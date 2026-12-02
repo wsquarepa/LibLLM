@@ -26,7 +26,7 @@ use adamantine_storage::db::{Database, FileSummaryRow};
 use crate::chat::ChatContext;
 
 /// The reason a file whose summary request would not fit the context is failed with.
-pub const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
+const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
 const EMPTY_SUMMARY: &str = "The summary came back empty";
 const SUMMARY_STOP_TOKENS: &[&str] = &["\nUser:", "\nAssistant:", "\nSystem:"];
 /// The most tokens a file summary may take: the request's `max_tokens`.
@@ -201,7 +201,7 @@ impl FileSummarizer {
 
     /// Summarizes `file` in `session_id` when it has no stored summary yet, and stores the
     /// outcome: `done` with the summary, or `failed` with the reason when the request would not
-    /// fit the context limit less the reply cap and a safety pad ([`TOO_LARGE_TO_SUMMARIZE`]),
+    /// fit the context limit less the reply cap and a safety pad ("Too large to summarize"),
     /// failed after two retries, or returned only whitespace. A file that has a stored summary,
     /// in any state, is left as it is. Read the outcome with [`Self::progress`].
     ///

@@ -1,7 +1,7 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`condense`] runs [`plan`] and [`CondensePlan::run`] to splice in a Summary when due;
+//! [`plan`] decides whether a Summary is due, and [`CondensePlan::run`] splices it in;
 //! [`plan_edit`] plans the same for the edit of a user message.
 //! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
 
@@ -119,24 +119,6 @@ fn store_summary_text(
     node.message.content = text.to_owned();
     db.upsert_message(session_id, &node)
         .map_err(CondenseError::Storage)
-}
-
-/// Condenses the branch the next request of `session_id` is answered from when it is due, as
-/// [`plan`] decides, and stores the Summary, as [`CondensePlan::run`] does. `replaced` and
-/// `sent` are as [`plan`] takes them.
-///
-/// Errors as [`plan`] and [`CondensePlan::run`] do.
-pub async fn condense(
-    ctx: &ChatContext,
-    session_id: &str,
-    replaced: Option<NodeId>,
-    sent: Vec<Message>,
-    stop: &StopHandle,
-) -> Result<Condensed, CondenseError> {
-    match plan(ctx, session_id, replaced, sent).await? {
-        Some(plan) => plan.run(ctx, stop).await,
-        None => Ok(Condensed::NotNeeded),
-    }
 }
 
 #[derive(Debug)]
@@ -398,11 +380,6 @@ pub(crate) fn is_file_snapshot(message: &Message) -> bool {
 }
 
 impl CondensePlan {
-    /// How many messages the Summary stands in for, the previous Summary not counted.
-    pub fn condensed(&self) -> usize {
-        self.condensed
-    }
-
     /// Asks for the Summary and stores it above the oldest kept message for a new Summary
     /// or replaces the existing node's text for a regeneration.
     /// The request goes to `[summarization] api_url`, or the main URL when it
@@ -546,6 +523,21 @@ mod tests {
 
     use super::*;
     use crate::chat::tests::{Store, all_events, api_url, context, sse_body, store, stored};
+
+    /// Condenses the branch the next request of `session_id` is answered from when it is due,
+    /// as a front end does: [`plan`], then [`CondensePlan::run`].
+    async fn condense(
+        ctx: &ChatContext,
+        session_id: &str,
+        replaced: Option<NodeId>,
+        sent: Vec<Message>,
+        stop: &StopHandle,
+    ) -> Result<Condensed, CondenseError> {
+        match plan(ctx, session_id, replaced, sent).await? {
+            Some(plan) => plan.run(ctx, stop).await,
+            None => Ok(Condensed::NotNeeded),
+        }
+    }
 
     /// A message long enough that a handful of them cross the trigger of [`condensing_context`].
     fn long(role: Role, word: &str) -> Message {

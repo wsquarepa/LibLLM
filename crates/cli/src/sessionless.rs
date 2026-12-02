@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 
 use crate::validation::{self, PasskeyKind};
 
-/// What a run without a session can learn about the stored presets.
+/// What a run without a session can learn about the stored presets and regex rules.
 enum Lookup {
     Read(Box<StoredPresets>),
     /// There is no database, none that has imported the presets, or one whose read failed and
@@ -36,7 +36,7 @@ pub(crate) struct Sessionless {
     pub(crate) regex_rules: Vec<RegexRule>,
 }
 
-/// Reads the presets of `default_directory` when that needs no prompt. Says so on stderr when
+/// Reads the presets and regex rules of `default_directory` when that needs no prompt. Says so on stderr when
 /// the built-in sampling values stand in for a Default preset it could not unlock.
 ///
 /// Pass `None` for `default_directory` when the run's directory has already been found locked.
@@ -71,7 +71,7 @@ pub(crate) fn resolve(
 }
 
 fn warn_lookup_failed(error: &anyhow::Error) {
-    eprintln!("Warning: the stored presets were not read: {error:#}");
+    eprintln!("Warning: the stored presets and regex rules were not read: {error:#}");
 }
 
 /// What to run with, and whether its sampling is the built-in values only because Default is

@@ -325,9 +325,9 @@ pub enum StoredRead {
 }
 
 /// Reads the presets and regex rules of the database at `database_path` without migrating or
-/// writing it. Returns a
-/// database error if an existing database cannot be read, including an encrypted one read with no
-/// key; a supplied key that does not open it is [`StoredRead::WrongKey`].
+/// writing it. Returns a database error if an existing database cannot be read, including an
+/// encrypted one read with no key; a supplied key that does not open it is
+/// [`StoredRead::WrongKey`].
 pub fn read_stored(database_path: &Path, key: Option<&DerivedKey>) -> Result<StoredRead> {
     match Database::open_read_only(database_path, key) {
         Ok(db) => Ok(StoredRead::Presets(Box::new(StoredPresets {

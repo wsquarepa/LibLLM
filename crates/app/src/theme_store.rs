@@ -67,7 +67,10 @@ impl ThemeEdit {
     /// colour is set or removed.
     pub fn apply(&self, theme: &mut Map<String, Value>) {
         theme.insert(NAME_KEY.to_owned(), Value::String(self.name.clone()));
-        theme.insert(MODE_KEY.to_owned(), Value::String(self.mode.as_str().to_owned()));
+        theme.insert(
+            MODE_KEY.to_owned(),
+            Value::String(self.mode.as_str().to_owned()),
+        );
         if self.colours.is_empty() {
             return;
         }
@@ -421,7 +424,12 @@ impl ThemeStore {
         let taken = || {
             self.built_ins
                 .iter()
-                .chain(named.iter().filter(|(_, other)| *other != path).map(|(name, _)| name))
+                .chain(
+                    named
+                        .iter()
+                        .filter(|(_, other)| *other != path)
+                        .map(|(name, _)| name),
+                )
                 .any(|taken| same_theme_name(taken, &edit.name))
         };
         if renamed && taken() {
@@ -429,7 +437,7 @@ impl ThemeStore {
                 name: edit.name.clone(),
             });
         }
-        let (mut set, theme) = read_theme_set(path.clone())?;
+        let ThemeSetFile { mut set, theme } = read_theme_set(path.clone())?;
         let mut edited = theme.clone();
         edit.apply(&mut edited);
         if edited == theme {
@@ -587,19 +595,23 @@ fn check_file(path: PathBuf, built_ins: &[String]) -> CheckedFile {
 
 /// The one theme object of the theme set file at `path`.
 fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError> {
-    read_theme_set(path).map(|(_, theme)| theme)
+    read_theme_set(path).map(|file| file.theme)
 }
 
-/// The theme set file at `path`, without its `themes` array, and the one theme object that
-/// array holds.
-fn read_theme_set(
-    path: PathBuf,
-) -> Result<(Map<String, Value>, Map<String, Value>), ThemeFileError> {
+/// A theme set file with its one theme object taken out. The set keeps its `themes` key where
+/// the file has it, so a theme put back under it keeps the file's key order.
+struct ThemeSetFile {
+    set: Map<String, Value>,
+    theme: Map<String, Value>,
+}
+
+/// The theme set file at `path`, with the one theme object its `themes` array holds taken out.
+fn read_theme_set(path: PathBuf) -> Result<ThemeSetFile, ThemeFileError> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(source) => return Err(ThemeFileError::Read { path, source }),
     };
-    let mut set: Value = match serde_json::from_str(&text) {
+    let set: Value = match serde_json::from_str(&text) {
         Ok(set) => set,
         Err(source) => {
             let line = text
@@ -618,16 +630,13 @@ fn read_theme_set(
             });
         }
     };
-    match (only_theme(&mut set), set) {
-        (Ok(theme), Value::Object(mut set)) => {
-            set.shift_remove(THEMES_KEY);
-            Ok((set, theme))
-        }
-        (Ok(_), _) => unreachable!("a value holding a `themes` array is an object"),
-        (Err(OnlyTheme::NotThemeSet(value)), _) => {
-            Err(ThemeFileError::NotThemeSet { path, value })
-        }
-        (Err(OnlyTheme::Count(count)), _) => Err(ThemeFileError::ThemeCount { path, count }),
+    let Value::Object(mut set) = set else {
+        return Err(ThemeFileError::NotThemeSet { path, value: None });
+    };
+    match only_theme(&mut set) {
+        Ok(theme) => Ok(ThemeSetFile { set, theme }),
+        Err(OnlyTheme::NotThemeSet(value)) => Err(ThemeFileError::NotThemeSet { path, value }),
+        Err(OnlyTheme::Count(count)) => Err(ThemeFileError::ThemeCount { path, count }),
     }
 }
 
@@ -698,7 +707,7 @@ enum OnlyTheme {
 }
 
 /// The one theme of the theme set `set`, taken out of its `themes` array.
-fn only_theme(set: &mut Value) -> Result<Map<String, Value>, OnlyTheme> {
+fn only_theme(set: &mut Map<String, Value>) -> Result<Map<String, Value>, OnlyTheme> {
     let themes = match set.get_mut(THEMES_KEY).map(Value::take) {
         Some(Value::Array(themes)) => themes,
         value => return Err(OnlyTheme::NotThemeSet(value)),

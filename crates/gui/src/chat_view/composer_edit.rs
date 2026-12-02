@@ -147,10 +147,26 @@ impl ChatView {
 
     /// Ends the edit open in the composer, if any, and brings back the draft it set aside. An
     /// edit refused meanwhile then opens in its place.
-    pub fn cancel_composer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.end_composer_edit(window, cx) {
-            return;
+    pub(super) fn cancel_composer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.end_composer_edit(window, cx) {
+            self.reopen_held_composer_edit(window, cx);
         }
+    }
+
+    /// Ends the edit open in the composer, if any, and brings back the draft it set aside,
+    /// dropping an edit refused meanwhile, as leaving the chat does.
+    pub fn abandon_composer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.held_composer_edit = None;
+        self.end_composer_edit(window, cx);
+    }
+
+    /// Opens the edit held while another was open in the composer, now that that one ended,
+    /// unless its message is no longer shown.
+    pub(super) fn reopen_held_composer_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let held = self.held_composer_edit.take().filter(|held| {
             self.messages()
                 .iter()

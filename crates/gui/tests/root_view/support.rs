@@ -1429,6 +1429,14 @@ pub(crate) fn wait_for_idle_chat(view: &Entity<AppView>, visual: &mut VisualTest
 /// window or an `admc` writing at the same time would. The lock is held until the returned
 /// sender is used or dropped; the handle ends once it is released.
 pub(crate) fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    hold_write_lock_then(String::new())
+}
+
+/// [`hold_write_lock`], running `sql` while the lock is held, so its writes land just before a
+/// write that waited for the lock.
+pub(crate) fn hold_write_lock_then(
+    sql: String,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let path = adamantine_config::data_dir().join("data.db");
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1437,6 +1445,7 @@ pub(crate) fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::Jo
         other
             .execute_batch("BEGIN IMMEDIATE")
             .expect("the write lock is taken");
+        other.execute_batch(&sql).expect("the held write runs");
         held_tx.send(()).expect("the test waits for the lock");
         release_rx.recv().ok();
         other

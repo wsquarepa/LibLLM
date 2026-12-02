@@ -1224,8 +1224,7 @@ impl ChatView {
             self.dismissed_role_problem = None;
         }
         if !same_session {
-            self.held_composer_edit = None;
-            self.end_composer_edit(window, cx);
+            self.abandon_composer_edit(window, cx);
             self.end_paste_offer(window, cx);
             self.abandon_generation();
             self.forget_condensing();
@@ -1264,8 +1263,7 @@ impl ChatView {
                 .any(|message| message.node_id == Some(node_id))
         });
         if !composer_edit_is_shown {
-            self.held_composer_edit = None;
-            self.end_composer_edit(window, cx);
+            self.abandon_composer_edit(window, cx);
         }
         self.recount_prompt(cx);
         cx.notify();
@@ -1389,6 +1387,7 @@ impl ChatView {
         };
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(request, window, cx);
+        self.reopen_held_composer_edit(window, cx);
     }
 
     /// Asks again for the last reply, or for the answer to the last message when it has none

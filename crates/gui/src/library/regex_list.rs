@@ -270,7 +270,10 @@ impl Library {
                     .order
                     .update(cx, |order, cx| order.clear_status(cx));
             }
-            RegexRequest::Save(_) => return self.draft_save_failed(message, cx),
+            RegexRequest::Save(_) if self.awaits_save() => {
+                return self.draft_save_failed(message, cx);
+            }
+            RegexRequest::Save(_) => {}
             RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}
         }
         self.regex.error = Some(message.into());

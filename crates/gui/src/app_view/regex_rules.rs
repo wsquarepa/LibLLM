@@ -45,7 +45,7 @@ type Listed = Result<Vec<StoredRegexRule>, DbError>;
 
 /// A stored change: the rules as it left them, and the rule the cursor moves to.
 struct Stored {
-    listed: Listed,
+    rules: Vec<StoredRegexRule>,
     select: Option<Uuid>,
 }
 
@@ -95,8 +95,10 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
             None
         }
     };
+    // A change whose rules cannot be listed again fails, so the Library and the chat never show
+    // rules older than the ones stored without saying so.
     Ok(Stored {
-        listed: list_rules(db),
+        rules: list_rules(db)?,
         select,
     })
 }
@@ -197,7 +199,8 @@ impl AppView {
     /// left in the Library and shows the chat with them. A move made while a move runs waits
     /// for it, so that moves are stored one at a time in the order they were made. Otherwise a
     /// request equal to the one running is dropped, since the running one answers it, and any
-    /// other made meanwhile fails at once with [`REGEX_WORK_BUSY`].
+    /// other made meanwhile, a second duplicate of the same rule included, fails at once with
+    /// [`REGEX_WORK_BUSY`].
     fn store_regex_change(
         &mut self,
         library: Entity<Library>,
@@ -207,7 +210,7 @@ impl AppView {
     ) {
         if let Some(running) = &self.regex_work.running {
             let moving = matches!(running, RegexRequest::Move { .. });
-            let answered = *running == request;
+            let answered = *running == request && !matches!(request, RegexRequest::Duplicate(_));
             match request {
                 RegexRequest::Move { id, to } if moving => {
                     self.regex_work
@@ -239,6 +242,8 @@ impl AppView {
             return;
         };
         self.regex_work.running = Some(request.clone());
+        // The change lists the rules once stored, which a reading under way may predate.
+        self.regex_work.reading = None;
         let asked = request.clone();
         let working = run_blocking(cx, move || -> Result<Stored, DbError> {
             let mut db = Database::open_current(&path, key.as_ref())?;
@@ -263,8 +268,8 @@ impl AppView {
                             );
                         }
                     }
-                    Ok(Stored { listed, select }) => {
-                        view.regex_rules_changed(listed.map_err(Into::into), window, cx);
+                    Ok(Stored { rules, select }) => {
+                        view.regex_rules_changed(Ok(rules), window, cx);
                         if let Some(id) = select {
                             library.update(cx, |library, cx| match request {
                                 RegexRequest::Save(_) => library.regex_rule_saved(id, window, cx),
@@ -302,7 +307,7 @@ impl AppView {
     /// Says why `request` was not stored in the Library that asked, inside its open editor for a
     /// Save and above its list otherwise, or in a toast once that Library has closed. A move not
     /// stored drops the moves waiting after it, which the Library shows on top of it, and the
-    /// rules are read again.
+    /// rules are read again, unless a change still runs, whose own listing shows them.
     fn regex_change_failed(
         &mut self,
         library: &Entity<Library>,
@@ -315,7 +320,9 @@ impl AppView {
         let message = failure_message(request, error);
         if let RegexRequest::Move { .. } = request {
             self.regex_work.waiting_moves.clear();
-            self.reread_regex_rules(window, cx);
+            if self.regex_work.running.is_none() {
+                self.reread_regex_rules(window, cx);
+            }
         }
         if self.library.as_ref() == Some(library) {
             library.update(cx, |library, cx| {

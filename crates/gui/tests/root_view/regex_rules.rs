@@ -857,6 +857,84 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
 }
 
 #[gpui::test]
+async fn typing_a_sample_keeps_why_the_save_was_refused(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, NEW_SELECTOR);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Name the rule")
+    );
+
+    type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "A colour");
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("Name the rule")
+    );
+
+    type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "colour");
+    assert_eq!(editor_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_save_that_fails_after_its_editor_was_left_says_why_above_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "f2");
+    type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes(&format!("{SAVE_DRAFT_KEYS} escape"));
+    visual.run_until_parked();
+    let discard = rendered(&mut visual, UNSAVED_DISCARD_SELECTOR).expect("the guard asks");
+    visual.simulate_click(discard.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(!editor_open(&view, &visual));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(error.starts_with("Could not save the rule: "), "{error}");
+}
+
+#[gpui::test]
+async fn a_second_duplicate_asked_for_while_the_first_is_stored_says_it_must_wait(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes(&format!("{DUPLICATE_ITEM_KEYS} {DUPLICATE_ITEM_KEYS}"));
+    visual.run_until_parked();
+    let error = list_error(&view, &visual).expect("the second duplicate is refused");
+    assert!(
+        error.starts_with("Could not duplicate the rule: Another change"),
+        "{error}"
+    );
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        stored_names(),
+        [
+            "american-spelling",
+            "american-spelling copy",
+            "broken",
+            "shout"
+        ]
+    );
+}
+
+#[gpui::test]
 async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_regex_rules(cx, &three_rules());

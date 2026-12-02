@@ -337,13 +337,17 @@ impl Library {
     }
 
     /// Shows the Sampling presets and opens an editor on `start`, for a user who asked for it
-    /// from outside the Library. A preset that is not stored leaves the list showing.
+    /// from outside the Library. A preset that is not stored leaves the list showing, and an
+    /// editor or import the Library already holds stays as it is.
     pub(crate) fn edit_preset_from_outside(
         &mut self,
         start: EditorStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.holds_editor_or_import() {
+            return;
+        }
         self.switch_kind(Kind::SamplingPreset, window, cx);
         let draft = match start {
             EditorStart::Stored(id) => {
@@ -661,6 +665,14 @@ impl Library {
     /// place, and returns where the editor was reached from.
     pub(super) fn drop_editor_to_reopen(&mut self) -> Option<Arrival> {
         self.editor.take().map(|editor| editor.arrival)
+    }
+
+    /// Whether the open editor waits for the answer to its save, which a draft left before the
+    /// answer came no longer does.
+    pub(super) fn awaits_save(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.after_save.is_some())
     }
 
     pub(super) fn finish_save(&mut self) -> Option<Leave> {

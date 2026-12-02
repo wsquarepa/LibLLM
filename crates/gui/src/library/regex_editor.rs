@@ -156,6 +156,7 @@ impl RegexEditor {
             }),
             cx.subscribe(&pattern, |editor: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    editor.clear_error(cx);
                     editor.refresh_preview(cx);
                 }
             }),
@@ -163,6 +164,7 @@ impl RegexEditor {
                 &replacement,
                 |editor: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
+                        editor.clear_error(cx);
                         editor.refresh_preview(cx);
                     }
                 },
@@ -306,7 +308,6 @@ impl RegexEditor {
     /// or sample changed.
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = self.preview_of(cx);
-        self.error = None;
         cx.notify();
     }
 

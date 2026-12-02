@@ -177,12 +177,30 @@ pub async fn plan(
     replaced: Option<NodeId>,
     draft: &str,
 ) -> Result<Option<CondensePlan>, CondenseError> {
+    let sent = if draft.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![Message::new(Role::User, draft.to_owned())]
+    };
+    plan_with_sent(ctx, session_id, replaced, sent).await
+}
+
+/// As [`plan`] for a request that sends `sent` after the branch, oldest first, rather than one
+/// user message: a message that carries file snapshots sends them above it. `sent` counts
+/// toward the trigger but is never condensed, so the range is the same as without it. Errors as
+/// [`plan`] does.
+pub async fn plan_with_sent(
+    ctx: &ChatContext,
+    session_id: &str,
+    replaced: Option<NodeId>,
+    sent: Vec<Message>,
+) -> Result<Option<CondensePlan>, CondenseError> {
     if !ctx.summarization.enabled {
         return Ok(None);
     }
-    let (read_ctx, id, draft) = (ctx.clone(), session_id.to_owned(), draft.to_owned());
+    let (read_ctx, id) = (ctx.clone(), session_id.to_owned());
     let (prompt, plan) =
-        tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, replaced, &draft))
+        tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, replaced, sent))
             .await
             .map_err(CondenseError::Interrupted)??;
     let Some(plan) = plan else {
@@ -241,13 +259,13 @@ pub async fn plan_regeneration(
     .map_err(CondenseError::Interrupted)?
 }
 
-/// The next turn prompt of the branch [`plan`] reads, with `draft` sent, and the plan for
+/// The next turn prompt of the branch [`plan`] reads, with `sent` sent, and the plan for
 /// condensing that branch as stored if any of it can be condensed.
 fn read_branch(
     ctx: &ChatContext,
     session_id: &str,
     replaced: Option<NodeId>,
-    draft: &str,
+    sent: Vec<Message>,
 ) -> Result<(TurnPrompt, Option<CondensePlan>), CondenseError> {
     let (db, mut session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
     if let Some(replaced) = replaced {
@@ -268,11 +286,9 @@ fn read_branch(
         session_id,
         ctx.summarization.keep_last,
     );
-    if !draft.trim().is_empty() {
+    for message in sent {
         let head = session.tree.head();
-        session
-            .tree
-            .push(head, Message::new(Role::User, draft.to_owned()));
+        session.tree.push(head, message);
     }
     Ok((load_turn_prompt(ctx, &db, &session)?, plan))
 }
@@ -712,7 +728,7 @@ mod tests {
         let mut ctx = condensing_context(&store, &server);
         let branch_tokens = {
             let (prompt, _) =
-                read_branch(&ctx, &store.session_id, None, "").expect("branch is read");
+                read_branch(&ctx, &store.session_id, None, Vec::new()).expect("branch is read");
             ctx.token_counter.heuristic_count(&prompt.render(0), 1)
         };
         ctx.context_limit = branch_tokens * 10;

@@ -7,6 +7,7 @@ use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
+use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{
     FileError, STDIN_NAME, build_snapshot_body, check_message_total, expand_path,
     file_reference_ranges,
@@ -18,6 +19,7 @@ use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
 use adamantine_protocol::ApiError;
+use adamantine_protocol::error::user_text;
 use adamantine_protocol::redact::redact_error_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
@@ -27,10 +29,15 @@ use thiserror::Error;
 
 use crate::attachments::{Attachment, AttachmentLimits, read_attachment, read_stdin_attachment};
 use crate::characters::{CharacterImportError, import_character, read_character_card};
+use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
+use crate::condensing::{self, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
+
+/// What `admc` prints to stderr, as the desktop app's status line reads, while condensing runs.
+const CONDENSING_PROGRESS: &str = "Condensing conversation\u{2026}";
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -46,6 +53,8 @@ pub struct OneShotRequest<'a> {
     pub sessionless_sampling: Option<SamplingParams>,
     pub continue_session: Option<&'a str>,
     pub save_mode: SaveMode,
+    /// The key `db` was opened with, which condensing opens its own connection with.
+    pub database_key: Option<&'a DerivedKey>,
 }
 
 #[derive(Debug, Error)]
@@ -76,6 +85,8 @@ pub enum OneShotError {
     Attachment(#[from] FileError),
     #[error(transparent)]
     Storage(#[from] DbError),
+    #[error("progress could not be written")]
+    Diagnostics(#[source] std::io::Error),
     #[error("completion request to {url} failed")]
     Completion {
         url: String,
@@ -91,10 +102,19 @@ pub enum OneShotError {
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
 /// refusal fails the turn with [`OneShotError::Attachment`].
+///
+/// A continued session is condensed first, as the desktop app does (see
+/// [`condensing::plan_with_sent`]), counting the file snapshots and text this turn adds. Its
+/// progress and outcome are written to `diagnostics`, and a condensing that fails is a warning
+/// there, after which the turn is sent with the oldest messages left out. Condensing is skipped
+/// when `[summarization] enabled` is off, when `overrides.no_summarize` is set, and when the run attaches
+/// characters, which saves the turn as a new session.
+/// Errors with [`OneShotError::Diagnostics`] when `diagnostics` cannot be written.
 pub async fn send_one_shot(
     request: OneShotRequest<'_>,
     db: Option<&mut Database>,
     writer: &mut impl Write,
+    diagnostics: &mut impl Write,
 ) -> Result<SaveMode, OneShotError> {
     let OneShotRequest {
         text,
@@ -107,6 +127,7 @@ pub async fn send_one_shot(
         sessionless_sampling,
         continue_session,
         mut save_mode,
+        database_key,
     } = request;
     let stdin = stdin.filter(|_| config.files.enabled);
     let text = match stdin {
@@ -158,10 +179,17 @@ pub async fn send_one_shot(
     } else {
         Vec::new()
     };
-    let counter = if stdin.is_some() || !paths.is_empty() {
+    let condensable = continue_session
+        .filter(|_| {
+            config.summarization.enabled
+                && !overrides.no_summarize
+                && overrides.characters.is_empty()
+        })
+        .zip(db.as_deref());
+    let counter = if stdin.is_some() || !paths.is_empty() || condensable.is_some() {
         TokenCounter::new(client.clone()).await
     } else {
-        super::estimating_token_counter()
+        estimating_token_counter()
     };
     let limits = AttachmentLimits {
         per_file_bytes: config.files.per_file_bytes,
@@ -175,15 +203,37 @@ pub async fn send_one_shot(
         &counter,
     )
     .await?;
-    for attachment in attachments {
-        let snapshot = build_snapshot_body(attachment.basename(), attachment.text());
-        session
-            .tree
-            .push(session.tree.head(), Message::new(Role::System, snapshot));
+    let mut sent: Vec<Message> = attachments
+        .iter()
+        .map(|attachment| {
+            let snapshot = build_snapshot_body(attachment.basename(), attachment.text());
+            Message::new(Role::System, snapshot)
+        })
+        .collect();
+    sent.push(Message::new(Role::User, text));
+    if let Some((id, db)) = condensable {
+        let ctx = ChatContext {
+            database_path: db.path().to_owned(),
+            database_key: database_key.cloned(),
+            client: client.clone(),
+            instruct_preset: instruct.clone(),
+            reasoning_preset: Some(reasoning.clone()),
+            sampling_overrides: overrides.sampling.clone(),
+            worldbooks: config.worldbooks.clone(),
+            regex: config.regex.clone(),
+            files: config.files.clone(),
+            context_limit,
+            token_counter: counter.clone(),
+            clock: system_clock(),
+            summarization: config.summarization.clone(),
+        };
+        if condense_before_send(&ctx, id, sent.clone(), diagnostics).await? {
+            session.tree = db.load_session(id)?.tree;
+        }
     }
-    session
-        .tree
-        .push(session.tree.head(), Message::new(Role::User, text));
+    for message in sent {
+        session.tree.push(session.tree.head(), message);
+    }
 
     let saved_prompt = session.system_prompt.clone();
     if let Some(prompt) = overrides.system_prompt {
@@ -221,6 +271,46 @@ pub async fn send_one_shot(
     );
     save_session_for_mode(&save_mode, &session, db)?;
     Ok(save_mode)
+}
+
+/// Condenses stored session `session_id` if sending `sent` after it would cross the trigger,
+/// telling `diagnostics` what happens. Whether a Summary was stored. A failure is a warning, not
+/// an error, so the send goes on with the oldest messages left out. Errors only when
+/// `diagnostics` cannot be written.
+async fn condense_before_send(
+    ctx: &ChatContext,
+    session_id: &str,
+    sent: Vec<Message>,
+    diagnostics: &mut impl Write,
+) -> Result<bool, OneShotError> {
+    let outcome = match condensing::plan_with_sent(ctx, session_id, None, sent).await {
+        Ok(None) => return Ok(false),
+        Ok(Some(plan)) => {
+            writeln!(diagnostics, "{CONDENSING_PROGRESS}").map_err(OneShotError::Diagnostics)?;
+            plan.run(ctx, &StopHandle::default()).await
+        }
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(Condensed::Stored { condensed, .. }) => {
+            writeln!(
+                diagnostics,
+                "Condensed {condensed} messages into a summary."
+            )
+            .map_err(OneShotError::Diagnostics)?;
+            Ok(true)
+        }
+        Ok(Condensed::NotNeeded | Condensed::Cancelled) => Ok(false),
+        Err(error) => {
+            writeln!(
+                diagnostics,
+                "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
+                redact_error_text(&user_text(&error))
+            )
+            .map_err(OneShotError::Diagnostics)?;
+            Ok(false)
+        }
+    }
 }
 
 /// The files the `@<path>` tokens in `text` name, resolved against `working_dir`, in order.

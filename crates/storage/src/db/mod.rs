@@ -354,6 +354,11 @@ impl Database {
         sessions::set_session_persona(&self.conn, id, persona)
     }
 
+    /// The file this database was opened from.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
         sessions::save_session(&mut self.conn, id, session)
     }

@@ -303,9 +303,11 @@ pub async fn run() -> anyhow::Result<()> {
         sessionless_sampling,
         continue_session: args.continue_session.as_deref(),
         save_mode,
+        database_key: keys.as_ref().map(KeySet::db_key),
     };
     let mut stdout = io::stdout().lock();
-    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout).await {
+    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout, &mut io::stderr()).await
+    {
         Ok(mode) => mode,
         Err(OneShotError::Group(error)) => {
             eprintln!("error: {}", error_chain(&error));

@@ -218,6 +218,8 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
+When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run.
+
 For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
 
 ## Characters And Personas

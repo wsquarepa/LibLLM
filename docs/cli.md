@@ -33,6 +33,7 @@ Run `admc --help` for the exact help text for your installed version.
 | `--talkativeness <VALUES>` | Per-character weights, such as `alice=0.7,bob=0.3` |
 | `--scenario <TEXT>` | Set the session scenario |
 | `--tls-skip-verify` | Disable TLS certificate verification |
+| `--no-summarize` | Do not condense the conversation for this run, even when `[summarization]` is enabled |
 | `--auth-type <TYPE>` | API auth type: `none`, `basic`, `bearer`, `header`, or `query` |
 | `--auth-basic-username <NAME>` | Basic auth username |
 | `--auth-header-name <NAME>` | Header auth field name |

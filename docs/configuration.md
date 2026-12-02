@@ -204,6 +204,8 @@ Disable in config:
 enabled = false
 ```
 
+`admc --no-summarize` turns condensing off for one run.
+
 ## File Attachments
 
 File attachments use `@<path>` tokens in messages. Configure limits under `[files]`:

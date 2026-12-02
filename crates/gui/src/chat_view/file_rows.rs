@@ -54,7 +54,7 @@ impl AttachedFile {
             name: attachment.basename().to_owned(),
             size: attachment.byte_size(),
             text: attachment.text().into(),
-            tokens: Some(attachment.tokens()),
+            tokens: attachment.tokens(),
         }
     }
 

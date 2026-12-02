@@ -14,6 +14,8 @@ use super::file_rows::AttachedFile;
 
 const SEPARATOR: &str = "\u{b7}";
 const READING: &str = "Reading\u{2026}";
+/// What a thumbnail says in place of the count of a kept file that could not be counted.
+const NOT_COUNTED: &str = "tokens not counted";
 
 /// Names one pending entry for as long as it exists, wherever it moves in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,12 +61,17 @@ impl PendingEntry {
             EntryState::Waiting(attachment) => {
                 format!("{} {SEPARATOR} {READING}", attachment.basename())
             }
-            EntryState::Read(attachment) => format!(
-                "{} {SEPARATOR} {} {SEPARATOR} {} tokens",
-                attachment.basename(),
-                format_size(attachment.byte_size() as u64),
-                thousands_separated(attachment.tokens()),
-            ),
+            EntryState::Read(attachment) => {
+                let tokens = attachment.tokens().map_or_else(
+                    || NOT_COUNTED.to_owned(),
+                    |tokens| format!("{} tokens", thousands_separated(tokens)),
+                );
+                format!(
+                    "{} {SEPARATOR} {} {SEPARATOR} {tokens}",
+                    attachment.basename(),
+                    format_size(attachment.byte_size() as u64),
+                )
+            }
         }
     }
 }
@@ -230,9 +237,17 @@ impl PendingAttachments {
             .any(|entry| !matches!(entry.state, EntryState::Read(_)))
     }
 
-    /// The tokens of the files read so far, which the composer's estimate adds.
+    /// The tokens of the files read so far that have a count, which the composer's estimate
+    /// adds.
     pub(super) fn tokens(&self) -> usize {
-        self.read().map(Attachment::tokens).sum()
+        self.read().filter_map(Attachment::tokens).sum()
+    }
+
+    /// How many files read so far have no count, which the composer's estimate names.
+    pub(super) fn uncounted(&self) -> usize {
+        self.read()
+            .filter(|attachment| attachment.tokens().is_none())
+            .count()
     }
 
     /// Takes every entry and the refusals away, returning the attachments read, in order.

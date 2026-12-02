@@ -17,13 +17,14 @@ pub struct AttachmentLimits {
 }
 
 /// A file accepted as an attachment: the text its file snapshot stores, counted by the server's
-/// tokenizer within the context limit. Only [`read_attachment`], [`read_stdin_attachment`] and
+/// tokenizer within the context limit, or, for a file an edit keeps from a stored message, with
+/// no count when none could be had. Only [`read_attachment`], [`read_stdin_attachment`] and
 /// [`stored_attachment`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     basename: String,
     text: String,
-    tokens: usize,
+    tokens: Option<usize>,
 }
 
 impl Attachment {
@@ -37,8 +38,9 @@ impl Attachment {
         &self.text
     }
 
-    /// The tokens the server's tokenizer counts in [`Self::text`].
-    pub fn tokens(&self) -> usize {
+    /// The tokens the server's tokenizer counts in [`Self::text`], or `None` for a file kept from
+    /// a stored message that could not be counted. Every file read from disk has its count.
+    pub fn tokens(&self) -> Option<usize> {
         self.tokens
     }
 
@@ -77,17 +79,46 @@ pub async fn read_stdin_attachment(
 }
 
 /// The attachment a file snapshot stores, named `basename` and holding `text`, as an edit of its
-/// message keeps it. Nothing is read from disk: only the stored text is counted again.
+/// message keeps it. Nothing is read from disk. Its count is `known_tokens`, or else what
+/// `counter` counts with the server's tokenizer, or else none: the file was accepted when it was
+/// sent, so a count that fails never refuses it.
 ///
-/// Refused, as a [`FileError`] that names it, when its text counts more than `context_tokens`
-/// or when `counter` cannot count it with the server's tokenizer.
+/// Refused, as [`FileError::OverContext`], only when its count is known and over
+/// `context_tokens`.
 pub async fn stored_attachment(
     basename: String,
     text: String,
+    known_tokens: Option<usize>,
     context_tokens: usize,
     counter: &TokenCounter,
 ) -> Result<Attachment, FileError> {
-    count(ExtractedFile { basename, text }, context_tokens, counter).await
+    let tokens = match known_tokens {
+        Some(tokens) => Some(tokens),
+        None => match counter.count_by_server(&text).await {
+            Ok(tokens) => Some(tokens),
+            Err(error) => {
+                tracing::warn!(
+                    name = basename.as_str(),
+                    result = "uncounted",
+                    error = %error_chain(&error),
+                    "attachments.stored_count"
+                );
+                None
+            }
+        },
+    };
+    if let Some(tokens) = tokens.filter(|&tokens| tokens > context_tokens) {
+        return Err(FileError::OverContext {
+            name: basename,
+            tokens,
+            limit: context_tokens,
+        });
+    }
+    Ok(Attachment {
+        basename,
+        text,
+        tokens,
+    })
 }
 
 async fn count(
@@ -113,7 +144,7 @@ async fn count(
     Ok(Attachment {
         basename,
         text,
-        tokens,
+        tokens: Some(tokens),
     })
 }
 
@@ -172,7 +203,7 @@ mod tests {
         assert_eq!(attachment.basename(), "notes.md");
         assert_eq!(attachment.text(), "the notes");
         assert_eq!(attachment.byte_size(), 9);
-        assert_eq!(attachment.tokens(), 4);
+        assert_eq!(attachment.tokens(), Some(4));
     }
 
     #[tokio::test]
@@ -239,6 +270,37 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.to_string(), "nope.md not found");
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_stored_file_the_tokenizer_cannot_count_is_kept_uncounted() {
+        let (_server, counter) = server_counter(ResponseTemplate::new(500)).await;
+
+        let kept = stored_attachment("notes.md".into(), "words".into(), None, 4, &counter)
+            .await
+            .expect("a count failure never refuses a kept file");
+
+        assert_eq!((kept.basename(), kept.text()), ("notes.md", "words"));
+        assert_eq!(kept.tokens(), None);
+    }
+
+    #[tokio::test]
+    async fn a_stored_file_with_a_known_count_is_not_counted_again_and_is_held_to_the_context() {
+        let (server, counter) = server_counter(tokens(1)).await;
+
+        let kept = stored_attachment("notes.md".into(), "words".into(), Some(3), 4, &counter)
+            .await
+            .expect("a count within the context is kept");
+        let refused = stored_attachment("notes.md".into(), "words".into(), Some(5), 4, &counter)
+            .await
+            .unwrap_err();
+
+        assert_eq!(kept.tokens(), Some(3));
+        assert_eq!(
+            refused.to_string(),
+            "notes.md is 5 tokens; the context limit is 4"
+        );
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 }

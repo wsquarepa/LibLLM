@@ -67,10 +67,16 @@ fn read_file(connection: &ChatConnection, path: &Path) -> ReadOutcome {
         .map_err(|error| error.to_string())
 }
 
-/// The attachment `name` holding `text`, as a file snapshot stored it, counted with the
-/// connection's tokenizer under the context limit it reads now. Blocks on the settings and the
-/// count, so it runs off the UI thread, inside the GUI's tokio runtime.
-fn count_stored_file(connection: &ChatConnection, name: String, text: String) -> ReadOutcome {
+/// The attachment `name` holding `text`, as a file snapshot stored it, with `tokens` as its
+/// count when that is known and otherwise counted with the connection's tokenizer, under the
+/// context limit it reads now (see [`stored_attachment`]). Blocks on the settings and the count,
+/// so it runs off the UI thread, inside the GUI's tokio runtime.
+fn keep_stored(
+    connection: &ChatConnection,
+    name: String,
+    text: String,
+    tokens: Option<usize>,
+) -> ReadOutcome {
     let context = connection
         .read_context()
         .map_err(|error| error_chain(&error))?;
@@ -78,6 +84,7 @@ fn count_stored_file(connection: &ChatConnection, name: String, text: String) ->
         .block_on(stored_attachment(
             name,
             text,
+            tokens,
             context.context_limit,
             &context.token_counter,
         ))
@@ -184,10 +191,10 @@ impl ChatView {
     /// Adds a thumbnail for the file kept from a stored message, holding `file`'s stored text,
     /// which is counted again but never read from disk.
     pub(super) fn keep_stored_file(&mut self, file: &AttachedFile, cx: &mut Context<Self>) {
-        let (name, text) = (file.name.clone(), file.text.to_string());
+        let (name, text, tokens) = (file.name.clone(), file.text.to_string(), file.tokens);
         self.start_read(
             file.name.clone(),
-            move |connection| count_stored_file(connection, name, text),
+            move |connection| keep_stored(connection, name, text, tokens),
             cx,
         );
     }

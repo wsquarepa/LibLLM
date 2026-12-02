@@ -2,6 +2,8 @@
 //! thumbnails, an edit that keeps them branches under the same file snapshots, one that changes
 //! them branches above them, and Branch navigation walks every version of the message.
 
+use adamantine_core::files::build_snapshot_body;
+use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_EDIT_SELECTOR, edit_selector, next_selector,
@@ -9,6 +11,8 @@ use adamantine_gui::chat_view::{
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::support::*;
 
@@ -296,4 +300,64 @@ async fn the_estimate_of_an_edit_counts_the_new_version_in_place_of_the_message(
     wait_for_counted_thumbnails(&view, &mut visual, 1);
 
     wait_for_strip_reading(&view, &mut visual, &composed);
+}
+
+#[gpui::test]
+async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_under_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(&runtime, &server, &["Read it again."]);
+    cx.executor().allow_parking();
+    // A file stored by an earlier session has no count until something counts it.
+    let snapshot = build_snapshot_body("notes.md", "NOTES TEXT");
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::System, &snapshot),
+            (Role::User, "Summarise it"),
+            (Role::Assistant, "Read it."),
+        ],
+    );
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(500))
+            .with_priority(1)
+            .mount(&server),
+    );
+
+    click(&mut visual, leak(edit_selector(0)));
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual) == ["notes.md \u{b7} 10 B \u{b7} tokens not counted"]
+    });
+    assert!(
+        chat_value(&view, &visual, |chat, _| chat.context_strip()).contains("1 file not counted"),
+        "the estimate says the kept file is not in its count"
+    );
+    send_edit(&view, &mut visual, " briefly");
+
+    assert_eq!(
+        rows(&view, &visual)[0],
+        (
+            "Summarise it briefly".to_owned(),
+            vec!["notes.md".to_owned()]
+        )
+    );
+    let session = stored_session(&id);
+    assert_eq!(
+        session.tree.node_count(),
+        5,
+        "no new file snapshot is stored"
+    );
+    let edited = session.tree.current_branch_ids()[1];
+    assert_eq!(
+        session.tree.node(edited).and_then(|node| node.parent),
+        Some(0)
+    );
+    let prompt = &completion_prompts(&runtime, &server)[0];
+    assert!(prompt.contains("NOTES TEXT"), "{prompt}");
 }

@@ -30,6 +30,9 @@ tempfile.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
 adamantine-backup = { workspace = true, features = ["test-support"] }

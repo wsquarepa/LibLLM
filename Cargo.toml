@@ -80,6 +80,7 @@ uuid = { version = "1.23.0", features = ["v4"] }
 walkdir = "2"
 widestring = "1"
 wiremock = "0.6"
+zbus = "5.19"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zeroize = "1.8.2"
 zstd = "0.13"

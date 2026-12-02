@@ -1,10 +1,14 @@
 //! OS re-authentication: an operating-system identity check that a gated remembered device runs
 //! before its key set opens the data directory (ADR-0026). It is a UI gate, not encryption.
 //!
-//! Implementations: [`UnsupportedOsAuthenticator`] for a build with no check for its platform and,
-//! for tests, [`ScriptedAuthenticator`].
+//! Implementations: `PolkitAuthenticator` on Linux, [`UnsupportedOsAuthenticator`] for a build
+//! with no check for its platform and, for tests, [`ScriptedAuthenticator`].
+
+#[cfg(target_os = "linux")]
+mod polkit;
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use thiserror::Error;
@@ -32,12 +36,25 @@ pub enum Availability {
 
 /// The operating system's identity check.
 pub trait OsAuthenticator: Send + Sync + fmt::Debug {
+    /// The name of the check, such as `polkit`, for logs.
+    fn mechanism(&self) -> &'static str;
+
     /// Whether [`OsAuthenticator::authenticate`] can run here, without prompting.
     fn availability(&self) -> Availability;
 
     /// Asks the user to prove their identity. Blocks until they answer, so call it off the UI
     /// thread. `Ok(())` means they passed.
     fn authenticate(&self) -> Result<(), OsReauthError>;
+}
+
+/// The check of this platform: polkit on Linux, and [`UnsupportedOsAuthenticator`] on a platform
+/// this build has no check for.
+pub fn for_this_platform() -> Arc<dyn OsAuthenticator> {
+    #[cfg(target_os = "linux")]
+    let authenticator = polkit::PolkitAuthenticator;
+    #[cfg(not(target_os = "linux"))]
+    let authenticator = UnsupportedOsAuthenticator;
+    Arc::new(authenticator)
 }
 
 const UNSUPPORTED_REASON: &str = "this build has no OS re-authentication for this platform";
@@ -48,6 +65,10 @@ const UNSUPPORTED_REASON: &str = "this build has no OS re-authentication for thi
 pub struct UnsupportedOsAuthenticator;
 
 impl OsAuthenticator for UnsupportedOsAuthenticator {
+    fn mechanism(&self) -> &'static str {
+        "unsupported"
+    }
+
     fn availability(&self) -> Availability {
         Availability::Unavailable {
             reason: UNSUPPORTED_REASON.to_owned(),
@@ -94,6 +115,10 @@ impl ScriptedAuthenticator {
 }
 
 impl OsAuthenticator for ScriptedAuthenticator {
+    fn mechanism(&self) -> &'static str {
+        "scripted"
+    }
+
     fn availability(&self) -> Availability {
         match &self.outcome {
             Err(OsReauthError::Unavailable { reason }) => Availability::Unavailable {

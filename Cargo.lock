@@ -109,6 +109,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wiremock",
+ "zbus",
  "zeroize",
 ]
 

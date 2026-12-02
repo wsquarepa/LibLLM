@@ -1665,9 +1665,9 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for the sampling preset reads and writes, the wizard's new chat, and the session reads
-/// and writes, that opening the app or an input started on the GUI's tokio runtime. Every other
-/// kind of work is left in flight.
+/// Waits for the sampling preset and regex rule reads and writes, the wizard's new chat, and the
+/// session reads and writes, that opening the app or an input started on the GUI's tokio
+/// runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
     // A save asked for on the way out closes the window, so the windows are looked up each time.
@@ -1680,6 +1680,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                     let view = view.read(cx);
                     Some(
                         view.sampling_presets_busy()
+                            || view.regex_rules_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy(),
                     )

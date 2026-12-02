@@ -136,7 +136,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
 
     keys(&mut visual, "down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
-    keys(&mut visual, "down up up");
+    keys(&mut visual, "up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
@@ -187,13 +187,19 @@ async fn library_rail_keeps_every_kind_name_on_one_line(cx: &mut TestAppContext)
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    let heights = [Kind::Character, Kind::Persona, Kind::SamplingPreset].map(|kind| {
+    let heights = [
+        Kind::Character,
+        Kind::Persona,
+        Kind::SamplingPreset,
+        Kind::RegexRule,
+    ]
+    .map(|kind| {
         bounds_of(&mut visual, leak(rail_selector(kind)))
             .size
             .height
     });
 
-    assert_eq!(heights, [heights[0]; 3]);
+    assert_eq!(heights, [heights[0]; 4]);
 }
 
 fn rail_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -208,9 +214,19 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 
     assert_eq!(
         rail_labels(&view, &visual),
-        ["Characters, 2", "Personas, 1", "Sampling presets, 1"]
+        [
+            "Characters, 2",
+            "Personas, 1",
+            "Sampling presets, 1",
+            "Regex rules, 0"
+        ]
     );
-    for kind in [Kind::Character, Kind::Persona, Kind::SamplingPreset] {
+    for kind in [
+        Kind::Character,
+        Kind::Persona,
+        Kind::SamplingPreset,
+        Kind::RegexRule,
+    ] {
         let entry = bounds_of(&mut visual, leak(rail_selector(kind)));
         let count = bounds_of(&mut visual, leak(rail_count_selector(kind)));
         assert!(entry.contains(&count.center()), "{kind:?}");

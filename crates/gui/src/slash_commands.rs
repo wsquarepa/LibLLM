@@ -15,12 +15,13 @@
 //! | `/persona` | opens the Persona chip's menu |
 //! | `/preset` | opens the Sampling preset chip's menu |
 //! | `/library` | opens the Library |
+//! | `/regex` | opens Library › Regex rules |
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -37,6 +38,7 @@ pub enum Action {
     SamplingPreset,
     Config,
     Library,
+    RegexRules,
     Sidebar,
     Composer,
     Passkey,
@@ -55,6 +57,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/persona" => Some(Action::Persona),
         "/preset" => Some(Action::SamplingPreset),
         "/library" => Some(Action::Library),
+        "/regex" => Some(Action::RegexRules),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
         "/composer" => Some(Action::Composer),
@@ -163,7 +166,6 @@ mod tests {
             "/export",
             "/macro",
             "/next",
-            "/regex",
             "/report",
         ] {
             let command = find(name).expect("a listed command");

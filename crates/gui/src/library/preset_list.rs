@@ -607,8 +607,8 @@ impl Library {
         )
     }
 
-    /// Runs the list's own keys that work from anywhere in the Library, such as its filter.
-    pub(super) fn on_preset_keys<E: InteractiveElement>(
+    /// Runs the row lists' own keys that work from anywhere in the Library, such as its filter.
+    pub(super) fn on_row_list_keys<E: InteractiveElement>(
         &self,
         element: E,
         cx: &Context<Self>,
@@ -622,12 +622,16 @@ impl Library {
                 }
             }))
             .on_action(cx.listener(|library, _: &DuplicateItem, _, cx| {
-                match library
+                let preset = library
                     .selected_preset()
-                    .filter(|_| library.browsing_presets())
-                {
-                    Some(id) => library.duplicate_preset(id, cx),
-                    None => cx.propagate(),
+                    .filter(|_| library.browsing_presets());
+                let rule = library
+                    .selected_regex_rule()
+                    .filter(|_| library.browsing_regex_rules());
+                match (preset, rule) {
+                    (Some(id), _) => library.duplicate_preset(id, cx),
+                    (None, Some(id)) => library.duplicate_regex_rule(id, cx),
+                    (None, None) => cx.propagate(),
                 }
             }))
     }

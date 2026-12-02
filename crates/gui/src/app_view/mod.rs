@@ -17,6 +17,7 @@ mod new_chat;
 mod passkey_change;
 mod presets;
 mod rebuild_index;
+mod regex_rules;
 mod remembered_device;
 mod restore;
 mod roles;
@@ -76,7 +77,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library};
+use crate::library::{EditorStart, Library, RegexRequest};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -230,6 +231,11 @@ pub struct AppView {
     creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
+    /// The change to the regex rules that is being stored.
+    regex_work: Option<RegexRequest>,
+    /// The latest reading of the Library's regex rules. Replacing it drops what it would still
+    /// have shown.
+    library_regex_reading: Option<Task<()>>,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
@@ -401,6 +407,8 @@ impl AppView {
             forking: false,
             creating_chat: false,
             preset_work: None,
+            regex_work: None,
+            library_regex_reading: None,
             sampling_chip_reading: None,
             library_presets_reading: None,
             sampling_chip_session: None,
@@ -527,6 +535,7 @@ impl AppView {
                 });
             }
             Some(Action::Library) => self.open_library(window, cx),
+            Some(Action::RegexRules) => self.open_regex_rules(window, cx),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }

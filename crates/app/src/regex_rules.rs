@@ -27,8 +27,8 @@ pub fn update(db: &Database, id: Uuid, rule: &RegexRule) -> Result<()> {
     db.update_regex_rule(id, rule)
 }
 
-/// Stores a disabled copy of the rule directly below it and returns the copy's UUID. Returns
-/// `RegexRuleNotFound`.
+/// Stores a disabled copy of the rule, named its name followed by " copy", directly below it and
+/// returns the copy's UUID. Returns `RegexRuleNotFound`.
 pub fn duplicate(db: &mut Database, id: Uuid) -> Result<Uuid> {
     let copy = Uuid::new_v4();
     db.duplicate_regex_rule(id, copy)?;
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_is_a_disabled_copy_inserted_below_its_source() {
+    fn a_duplicate_is_a_disabled_copy_named_as_a_copy_inserted_below_its_source() {
         let (_dir, db) = database();
         let [a, _, _] = store_three(&db);
         let mut db = db;
@@ -153,13 +153,14 @@ mod tests {
             StoredRegexRule {
                 id: copy,
                 rule: RegexRule {
+                    name: "a copy".to_owned(),
                     enabled: false,
                     ..rule("a")
                 },
             }
         );
         assert_ne!(copy, a);
-        assert_eq!(names(&db), ["a", "a", "b", "c"]);
+        assert_eq!(names(&db), ["a", "a copy", "b", "c"]);
         assert!(listed[0].rule.enabled, "the source stays enabled");
     }
 

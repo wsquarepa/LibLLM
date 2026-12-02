@@ -117,7 +117,11 @@ impl Library {
 /// `button` marked with `selector`, showing `tooltip` while the pointer rests on it. The
 /// tooltip's text is its selector, because a button's own tooltip would leave tests nothing to
 /// find.
-fn tooltipped(selector: &'static str, tooltip: &'static str, button: Button) -> Stateful<Div> {
+pub(super) fn tooltipped(
+    selector: &'static str,
+    tooltip: &'static str,
+    button: Button,
+) -> Stateful<Div> {
     marked(selector, button)
         .id(SharedString::from(format!("{selector}-tooltip")))
         .tooltip(move |window, cx| {
@@ -132,7 +136,7 @@ fn tooltipped(selector: &'static str, tooltip: &'static str, button: Button) -> 
 
 /// A square button named `name` that holds only `icon`, drawn in `color`. Without a colour the
 /// icon takes the button's, which is how a switched-off button looks switched off.
-fn icon_button(
+pub(super) fn icon_button(
     id: &'static str,
     icon: IconName,
     color: Option<Hsla>,

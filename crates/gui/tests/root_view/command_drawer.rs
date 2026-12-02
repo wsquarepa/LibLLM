@@ -231,6 +231,7 @@ async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) 
 async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    allow_library_reads(&visual);
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "re");
     assert_eq!(
@@ -249,12 +250,10 @@ async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut 
         "the first Enter only takes it"
     );
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
 
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("/regex is not available yet")
-    );
+    assert!(!library_closed(&view, &visual), "/regex opens the Library");
+    assert_eq!(chat_note(&view, &visual), None);
     assert!(!drawer_open(&view, &visual));
 }
 

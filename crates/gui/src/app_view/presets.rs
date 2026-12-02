@@ -21,11 +21,11 @@ pub(super) struct ChatLibrary {
     pub(super) regex_rules: Vec<RegexRule>,
 }
 
-/// The chat library, or why it could not be read. It is read once, as the database opens, so
-/// the foreground never queries it. That holds while nothing can edit these presets or rules as
-/// the app runs: the app has no editor for them, and the writer lock keeps `admc` from writing.
-/// An editor for them has to read the library again off the foreground after each change. The
-/// error is shared, as the chat, the sidebar and Settings each show it.
+/// The chat library, or why it could not be read. It is read as the database opens, so the
+/// foreground never queries it, and the writer lock keeps `admc` from changing it as the app
+/// runs. The app has no editor for these presets; each change the Library stores to the regex
+/// rules reads them again off the foreground and hands them to [`AppView::use_regex_rules`].
+/// The error is shared, as the chat, the sidebar and Settings each show it.
 pub(super) type StoredLibrary = Result<Arc<ChatLibrary>, Arc<DbError>>;
 
 pub(super) fn read_library(db: &Database) -> StoredLibrary {
@@ -39,6 +39,22 @@ pub(super) fn read_library(db: &Database) -> StoredLibrary {
 }
 
 impl AppView {
+    /// Shows the chat's messages with `regex_rules`, which a change in the Library stored, by
+    /// reading the open session again through them. A library that could not be read stays as it
+    /// is, still saying why.
+    pub(super) fn use_regex_rules(&mut self, regex_rules: Vec<RegexRule>, cx: &mut Context<Self>) {
+        let Some(Ok(library)) = &self.session.library else {
+            return;
+        };
+        let library = ChatLibrary {
+            presets: library.presets.clone(),
+            regex_rules,
+        };
+        self.session.library = Some(Ok(Arc::new(library)));
+        self.load_display(cx);
+        self.refresh_open_session(cx);
+    }
+
     /// Rebuilds how the chat shows messages, with the reasoning preset and the regex rules of the
     /// open database.
     pub(super) fn load_display(&mut self, cx: &mut Context<Self>) {

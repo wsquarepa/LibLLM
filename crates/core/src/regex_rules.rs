@@ -65,6 +65,13 @@ pub struct RegexRule {
     pub enabled: bool,
 }
 
+impl RegexRule {
+    /// Why the pattern does not compile, or `None` when it does.
+    pub fn pattern_error(&self) -> Option<regex::Error> {
+        Regex::new(&self.pattern).err()
+    }
+}
+
 /// A rule as the database holds it, under the UUID that names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRegexRule {
@@ -158,6 +165,21 @@ mod tests {
             targets: targets.iter().copied().collect(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn only_a_pattern_that_does_not_compile_has_a_pattern_error() {
+        let valid = rule("(a|b)+", "", &[], &[]);
+        let invalid = rule("(unclosed", "", &[], &[]);
+
+        assert!(valid.pattern_error().is_none());
+        assert!(
+            invalid
+                .pattern_error()
+                .is_some_and(|error| error.to_string().contains("unclosed group")),
+            "{:?}",
+            invalid.pattern_error()
+        );
     }
 
     #[test]

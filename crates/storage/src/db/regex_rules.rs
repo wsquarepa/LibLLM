@@ -194,8 +194,8 @@ impl Database {
         require_rule(changed, id)
     }
 
-    /// Stores a disabled copy of the rule `source` under `copy`, directly below it, in one
-    /// transaction. Errors with [`DbError::RegexRuleNotFound`].
+    /// Stores a disabled copy of the rule `source` under `copy`, named its name followed by
+    /// " copy", directly below it, in one transaction. Errors with [`DbError::RegexRuleNotFound`].
     pub fn duplicate_regex_rule(&mut self, source: Uuid, copy: Uuid) -> Result<()> {
         let transaction = self
             .conn
@@ -206,7 +206,7 @@ impl Database {
             .execute(
                 "INSERT INTO regex_rules
                      (id, position, name, pattern, replacement, scopes, targets, enabled)
-                 SELECT ?1, (SELECT MAX(position) + 1 FROM regex_rules), name, pattern,
+                 SELECT ?1, (SELECT MAX(position) + 1 FROM regex_rules), name || ' copy', pattern,
                         replacement, scopes, targets, 0
                  FROM regex_rules WHERE id = ?2",
                 params![copy.to_string(), source.to_string()],

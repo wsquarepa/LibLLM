@@ -1,0 +1,262 @@
+//! The database work behind Library › Regex rules: each change is stored off the foreground as
+//! soon as it is asked for, then the rules are read again so the Library lists them and the chat
+//! shows its messages with them.
+
+use adamantine_app::regex_rules;
+use adamantine_core::regex_rules::StoredRegexRule;
+use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
+use adamantine_storage::error::DbError;
+use gpui::{Context, Entity, Window};
+use uuid::Uuid;
+
+use super::sampling_presets::DATABASE_CLOSED;
+use super::worker::{read_database, run_blocking};
+use super::{AppView, feedback};
+use crate::confirm;
+use crate::library::{Kind, Library, RegexRequest};
+
+const REGEX_WORK_BUSY: &str =
+    "Another change to the regex rules is under way. Try again once it ends.";
+
+/// The stored rules, or why they could not be listed.
+type Listed = Result<Vec<StoredRegexRule>, DbError>;
+
+/// A stored change: the rules as it left them, and the rule the cursor moves to.
+struct Stored {
+    listed: Listed,
+    select: Option<Uuid>,
+}
+
+fn list_rules(db: &Database) -> Listed {
+    regex_rules::list(db).inspect_err(|error| {
+        tracing::error!(error = %error_chain(error), "app_view.list_regex_rules");
+    })
+}
+
+/// What a delete confirmation asks about the rule `number` in the order the rules run.
+fn deletion_question(number: usize, name: &str) -> String {
+    format!("Delete rule {number}, {name}? This cannot be undone.")
+}
+
+/// What the Library says above its list when `request` was not stored.
+fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
+    let what = match request {
+        RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
+        RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
+        RegexRequest::Duplicate(_) => "Could not duplicate the rule",
+        RegexRequest::Delete { .. } => "Could not delete the rule",
+    };
+    format!("{what}: {error:#}")
+}
+
+fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
+    let select = match request {
+        RegexRequest::SetEnabled { id, enabled } => {
+            regex_rules::set_enabled(db, *id, *enabled)?;
+            None
+        }
+        RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
+        RegexRequest::Delete { id, .. } => {
+            regex_rules::delete(db, *id)?;
+            None
+        }
+    };
+    Ok(Stored {
+        listed: list_rules(db),
+        select,
+    })
+}
+
+impl AppView {
+    /// Opens the Library on its Regex rules.
+    pub(super) fn open_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_library(window, cx);
+        if let Some(library) = self.library.clone() {
+            library.update(cx, |library, cx| {
+                library.switch_kind(Kind::RegexRule, window, cx)
+            });
+        }
+    }
+
+    /// Lists the stored rules in the Library, read off the foreground.
+    pub(super) fn show_library_regex_rules(
+        &mut self,
+        library: &Entity<Library>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(location) = self.database_location() else {
+            library.update(cx, |library, cx| {
+                library.show_regex_rules(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+            });
+            return;
+        };
+        let reading = read_database(cx, location, list_rules);
+        let library = library.downgrade();
+        self.library_regex_reading = Some(cx.spawn(async move |this, cx| {
+            let listed = reading.await;
+            this.update(cx, |view, cx| {
+                library
+                    .update(cx, |library, cx| library.show_regex_rules(listed, cx))
+                    .ok();
+                view.library_regex_reading = None;
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether the regex rules are still being read or changed.
+    #[doc(hidden)]
+    pub fn regex_rules_busy(&self) -> bool {
+        self.regex_work.is_some() || self.library_regex_reading.is_some()
+    }
+
+    pub(super) fn library_regex_request(
+        &mut self,
+        library: &Entity<Library>,
+        request: &RegexRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let RegexRequest::Delete { number, name, .. } = request else {
+            self.store_regex_change(library.clone(), request.clone(), window, cx);
+            return;
+        };
+        let this = cx.weak_entity();
+        let library = library.clone();
+        let request = request.clone();
+        confirm::destructive(
+            "Delete rule",
+            deletion_question(*number, name),
+            "Delete rule",
+            window,
+            cx,
+            move |window, cx| {
+                let (library, request) = (library.clone(), request.clone());
+                this.update(cx, |view, cx| {
+                    view.store_regex_change(library, request, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// Stores `request` off the foreground on a connection of its own, then lists the rules it
+    /// left in the Library and shows the chat with them. A request equal to the one running is
+    /// dropped, since the running one answers it; any other made meanwhile fails at once with
+    /// [`REGEX_WORK_BUSY`].
+    fn store_regex_change(
+        &mut self,
+        library: Entity<Library>,
+        request: RegexRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(running) = &self.regex_work {
+            if *running != request {
+                let busy = anyhow::Error::msg(REGEX_WORK_BUSY);
+                self.regex_change_failed(&library, &request, &busy, window, cx);
+            }
+            return;
+        }
+        let Some((path, key)) = self.database_location() else {
+            let closed = anyhow::Error::msg(DATABASE_CLOSED);
+            self.regex_change_failed(&library, &request, &closed, window, cx);
+            return;
+        };
+        self.regex_work = Some(request.clone());
+        let asked = request.clone();
+        let working = run_blocking(cx, move || -> Result<Stored, DbError> {
+            let mut db = Database::open_current(&path, key.as_ref())?;
+            store(&mut db, &asked)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = working.await;
+            this.update_in(cx, |view, window, cx| {
+                view.regex_work = None;
+                match outcome {
+                    Ok(Stored { listed, select }) => {
+                        view.regex_rules_changed(listed, cx);
+                        if let Some(id) = select {
+                            library.update(cx, |library, cx| library.select_regex_rule(id, cx));
+                        }
+                    }
+                    Err(error) => view.regex_change_failed(&library, &request, &error, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows the rules as a change left them in the Library and in the open chat.
+    fn regex_rules_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
+        if let Ok(rules) = &listed {
+            self.use_regex_rules(rules.iter().map(|stored| stored.rule.clone()).collect(), cx);
+        }
+        // A reading still under way may predate the change.
+        self.library_regex_reading = None;
+        if let Some(library) = self.library.clone() {
+            library.update(cx, |library, cx| {
+                library.show_regex_rules(listed.map_err(Into::into), cx);
+            });
+        }
+    }
+
+    /// Says why `request` was not stored above the list of the Library that asked, or in a
+    /// toast once that Library has closed.
+    fn regex_change_failed(
+        &mut self,
+        library: &Entity<Library>,
+        request: &RegexRequest,
+        error: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.regex_rule_change");
+        let message = failure_message(request, error);
+        if self.library.as_ref() == Some(library) {
+            library.update(cx, |library, cx| {
+                library.regex_change_failed(request, message, cx);
+            });
+        } else {
+            feedback::failure("Could not change the regex rules", message, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_says_which_change_was_not_stored() {
+        let error = anyhow::Error::msg("the disk is full");
+        let id = Uuid::nil();
+        let cases = [
+            (
+                RegexRequest::SetEnabled { id, enabled: true },
+                "Could not turn the rule on: the disk is full",
+            ),
+            (
+                RegexRequest::SetEnabled { id, enabled: false },
+                "Could not turn the rule off: the disk is full",
+            ),
+            (
+                RegexRequest::Duplicate(id),
+                "Could not duplicate the rule: the disk is full",
+            ),
+            (
+                RegexRequest::Delete {
+                    id,
+                    number: 1,
+                    name: "a".to_owned(),
+                },
+                "Could not delete the rule: the disk is full",
+            ),
+        ];
+        for (request, message) in cases {
+            assert_eq!(failure_message(&request, &error), message);
+        }
+    }
+}

@@ -14,7 +14,7 @@ use crate::composer_chips::SamplingChoices;
 use crate::confirm;
 use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
 
-const DATABASE_CLOSED: &str = "The data directory is not open.";
+pub(super) const DATABASE_CLOSED: &str = "The data directory is not open.";
 const PRESET_WORK_BUSY: &str =
     "Another change to the sampling presets is under way. Try again once it ends.";
 

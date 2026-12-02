@@ -214,7 +214,7 @@ pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uui
 
 /// The World books that apply to `session`: the `global` ones followed by the session's own,
 /// each once.
-pub fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
+fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
     let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + session.worldbooks.len());
     for &id in global.iter().chain(&session.worldbooks) {
         if !applying.contains(&id) {

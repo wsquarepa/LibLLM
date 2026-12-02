@@ -1545,7 +1545,7 @@ impl ChatView {
 
     /// Forgets the Active entries of every session but the `listed` ones, which are all that
     /// remain stored.
-    pub fn forget_active_entries_except(&mut self, listed: &[&str]) {
+    pub(crate) fn forget_active_entries_except(&mut self, listed: &[&str]) {
         self.active_entries
             .retain(|session, _| listed.contains(&session.as_str()));
     }

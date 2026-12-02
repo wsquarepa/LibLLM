@@ -231,7 +231,11 @@ impl ComposerChips {
     }
 
     /// Shows `active` as the open session's Active entries, in injection order.
-    pub fn show_active_entries(&mut self, active: Vec<Activation>, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn show_active_entries(
+        &mut self,
+        active: Vec<Activation>,
+        cx: &mut gpui::Context<Self>,
+    ) {
         self.active = active;
         cx.notify();
     }

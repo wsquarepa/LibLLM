@@ -397,6 +397,7 @@ impl AppView {
         let (imported, _, total) = import.read(cx).commit_counts();
         tracing::info!(imported, total, "app_view.import_commit");
         self.publish_roles(cx);
+        self.publish_world_book_chip(cx);
         // A replaced persona or world book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         let library = self.library.clone();

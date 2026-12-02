@@ -101,6 +101,61 @@ pub fn list(db: &Database, config_path: &Path) -> Result<Vec<WorldBookSummary>, 
     Ok(summaries)
 }
 
+/// A stored World book as the composer's chip offers it to one Session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionBook {
+    pub id: Uuid,
+    pub name: String,
+    pub entries: usize,
+    /// Whether the configuration attaches the book to every chat, which the Session cannot undo.
+    pub global: bool,
+    /// Whether the Session attaches the book itself. A global book can be attached this way too,
+    /// and the link matters again if the book stops being global.
+    pub attached: bool,
+}
+
+impl SessionBook {
+    /// Whether the book applies to the Session's turns.
+    pub fn applies(&self) -> bool {
+        self.global || self.attached
+    }
+}
+
+/// Every stored World book in name order, with whether it is global (from the config at
+/// `config_path`) and whether the Session `session_id` attaches it. Errors with
+/// [`DbError::SessionNotFound`] when there is no such Session, and when the books cannot be read
+/// or the config cannot be read or parsed.
+pub fn for_session(
+    db: &Database,
+    config_path: &Path,
+    session_id: &str,
+) -> Result<Vec<SessionBook>, WorldBookError> {
+    let attached = db.session_worldbooks(session_id)?;
+    Ok(list(db, config_path)?
+        .into_iter()
+        .map(|book| SessionBook {
+            attached: attached.contains(&book.id),
+            id: book.id,
+            name: book.name,
+            entries: book.entries,
+            global: book.global,
+        })
+        .collect())
+}
+
+/// Attaches the World book `id` to the Session, or detaches it, from its next turn. A global
+/// book stays global. Errors with [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
+pub fn set_attached(
+    db: &Database,
+    session_id: &str,
+    id: Uuid,
+    attached: bool,
+) -> Result<(), DbError> {
+    db.set_session_worldbook(session_id, id, attached)?;
+    tracing::info!(session_id, %id, attached, "worldbook.set_attached");
+    Ok(())
+}
+
 /// The World book `id` as [`list`] describes it. Errors with [`DbError::WorldbookNotFound`] when
 /// there is none.
 pub fn summary(
@@ -422,6 +477,52 @@ mod tests {
         assert!(matches!(
             save(&db, None, &book("  ")),
             Err(DbError::BlankWorldbookName)
+        ));
+    }
+
+    #[test]
+    fn a_book_applies_when_it_is_global_or_attached_and_toggling_leaves_global_alone() {
+        let dir = tempfile::tempdir().expect("a directory is made");
+        let mut db = Database::open(&dir.path().join("data.db"), None).expect("the database opens");
+        let config_path = dir.path().join("config.toml");
+        let book = |name: &str| WorldBook {
+            name: name.to_owned(),
+            entries: Vec::new(),
+        };
+        let own = save(&db, None, &book("Own")).expect("a book is stored");
+        let global = save(&db, None, &book("Global")).expect("a book is stored");
+        let neither = save(&db, None, &book("Neither")).expect("a book is stored");
+        set_global(&db, &config_path, global, true).expect("the book is made global");
+        let session = adamantine_core::session::generate_session_id();
+        db.insert_session(&session, &adamantine_core::session::Session::default())
+            .expect("the session is stored");
+
+        set_attached(&db, &session, own, true).expect("the book is attached");
+        set_attached(&db, &session, global, true).expect("the book is attached");
+        let books = for_session(&db, &config_path, &session).expect("the books are listed");
+
+        let applying: Vec<_> = books
+            .iter()
+            .filter(|book| book.applies())
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(applying, [global, own]);
+        assert!(
+            books
+                .iter()
+                .any(|book| book.id == neither && !book.applies())
+        );
+        set_attached(&db, &session, global, false).expect("the link is removed");
+        let books = for_session(&db, &config_path, &session).expect("the books are listed");
+        assert!(
+            books
+                .iter()
+                .find(|book| book.id == global)
+                .is_some_and(|book| book.global && !book.attached)
+        );
+        assert!(matches!(
+            for_session(&db, &config_path, "gone"),
+            Err(WorldBookError::Database(DbError::SessionNotFound { .. }))
         ));
     }
 

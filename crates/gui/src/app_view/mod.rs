@@ -29,6 +29,7 @@ mod updates;
 mod verify;
 mod window_geometry;
 mod worker;
+mod world_book_chip;
 mod world_books;
 
 use std::path::Path;
@@ -242,6 +243,14 @@ pub struct AppView {
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
+    /// The latest reading for the World books chip. Replacing it drops what it would still have
+    /// shown.
+    world_book_chip_reading: Option<Task<()>>,
+    /// The session whose attached books the World books chip was last asked to show.
+    world_book_chip_session: Option<String>,
+    /// The session that "+ New world book…" opened the editor for, which attaches the book that
+    /// editor saves. Forgotten when the Library closes.
+    world_book_for_chat: Option<String>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
@@ -409,6 +418,9 @@ impl AppView {
             pending_preset_editor: None,
             world_book_work: None,
             library_world_books_reading: None,
+            world_book_chip_reading: None,
+            world_book_chip_session: None,
+            world_book_for_chat: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,
@@ -528,6 +540,11 @@ impl AppView {
             Some(Action::SamplingPreset) => {
                 self.chat.update(cx, |chat, cx| {
                     chat.open_chip_menu(ChipKind::Sampling, window, cx);
+                });
+            }
+            Some(Action::WorldBooks) => {
+                self.chat.update(cx, |chat, cx| {
+                    chat.open_chip_menu(ChipKind::WorldBooks, window, cx);
                 });
             }
             Some(Action::Library) => self.open_library(window, cx),

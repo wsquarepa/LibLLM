@@ -122,7 +122,9 @@ impl AppView {
     /// Whether the World books are still being read or changed.
     #[doc(hidden)]
     pub fn world_books_busy(&self) -> bool {
-        self.world_book_work.is_some() || self.library_world_books_reading.is_some()
+        self.world_book_work.is_some()
+            || self.library_world_books_reading.is_some()
+            || self.world_book_chip_reading.is_some()
     }
 
     /// Shows the World books as a change left them in the Library.
@@ -134,6 +136,7 @@ impl AppView {
                 library.show_world_books(listed.map_err(Into::into), cx);
             });
         }
+        self.publish_world_book_chip(cx);
     }
 
     pub(super) fn library_world_book_request(
@@ -144,7 +147,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
-            WorldBookRequest::Edit(id) => self.edit_world_book(library, *id, window, cx),
+            WorldBookRequest::Edit(id) => {
+                self.edit_world_book(library, *id, Arrival::FromList, window, cx);
+            }
             WorldBookRequest::Save(draft) => self.save_world_book(library, draft, window, cx),
             WorldBookRequest::Rename { id, name } => {
                 self.rename_world_book(library, *id, name.clone(), window, cx);
@@ -196,11 +201,12 @@ impl AppView {
         );
     }
 
-    /// Reads the book and opens the editor on it, in the Library's list.
-    fn edit_world_book(
+    /// Reads the book and opens the editor on it, leaving for where `arrival` says.
+    pub(super) fn edit_world_book(
         &mut self,
         library: &Entity<Library>,
         id: Uuid,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -211,7 +217,7 @@ impl AppView {
             move |_, loaded, window, cx| match loaded {
                 Ok(book) => library.update(cx, |library, cx| {
                     let draft = WorldBookDraft::stored(id, book);
-                    library.open_world_book_editor(draft, Arrival::FromList, None, window, cx);
+                    library.open_world_book_editor(draft, arrival, None, window, cx);
                 }),
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
@@ -303,14 +309,29 @@ impl AppView {
     ) {
         let library = library.clone();
         let stored = draft.clone();
+        // Only a book the chip's "+ New world book…" started is attached to a chat.
+        let attach_to = self
+            .world_book_for_chat
+            .clone()
+            .filter(|_| draft.id.is_none());
+        let attach_asked = attach_to.is_some();
         self.request_world_book_work(
             WorldBookWork::Save(draft.clone()),
             move |db, config_path| {
                 let id = worldbooks::save(db, stored.id, &stored.book())?;
-                Ok((id, list_books(db, config_path)))
+                let attached = attach_to
+                    .map(|session| worldbooks::set_attached(db, &session, id, true))
+                    .transpose();
+                Ok((id, list_books(db, config_path), attached))
             },
             move |view, saved, window, cx| match saved {
-                Ok((id, listed)) => {
+                Ok((id, listed, attached)) => {
+                    if attach_asked {
+                        view.world_book_for_chat = None;
+                    }
+                    if let Err(error) = &attached {
+                        Self::report_unattached_world_book(error, window, cx);
+                    }
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| library.world_book_saved(id, window, cx));
                 }

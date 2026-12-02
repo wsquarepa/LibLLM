@@ -15,6 +15,10 @@ use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, observe_path_reveals,
 };
+use adamantine_gui::composer_chips::{
+    CHECKED_CHOICE_SELECTOR, ChipKind, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+    world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
+};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
 use adamantine_gui::confirm::{UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::import_view::{
@@ -1681,4 +1685,294 @@ fn delete_stored_book(id: Uuid) {
     stored_database()
         .delete_worldbook(id)
         .expect("the book is deleted");
+}
+
+/// The books the session `id` attaches itself, in the order it attached them.
+fn attached_to(id: &str) -> Vec<Uuid> {
+    stored_database()
+        .load_session(id)
+        .expect("the session is stored")
+        .worldbooks
+}
+
+fn option(book: Uuid) -> &'static str {
+    leak(world_book_option_selector(book))
+}
+
+fn chip_count(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    chip_label(view, visual, ChipKind::WorldBooks)
+}
+
+fn open_world_books_menu(visual: &mut VisualTestContext) {
+    allow_library_reads(visual);
+    click(visual, WORLD_BOOKS_CHIP_SELECTOR);
+}
+
+#[gpui::test]
+async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    click_row(&mut visual, &books.without);
+    assert_eq!(chip_count(&view, &visual), "0");
+    send_message(&view, &mut visual, "first");
+
+    open_world_books_menu(&mut visual);
+    click(&mut visual, option(books.alpha));
+    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(attached_to(&books.without), [books.alpha]);
+    assert_eq!(
+        open_menu(&view, &visual),
+        Some(ChipKind::WorldBooks),
+        "a multi-select stays open"
+    );
+    click(&mut visual, option(books.beta));
+    click(&mut visual, option(books.alpha));
+    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(attached_to(&books.without), [books.beta]);
+    press(&mut visual, "escape");
+    assert!(chip_focused(&view, &mut visual, ChipKind::WorldBooks));
+    send_message(&view, &mut visual, "second");
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[0].contains("BETA-ONLY"), "{}", prompts[0]);
+    assert!(prompts[1].contains("BETA-ONLY"), "{}", prompts[1]);
+    assert!(!prompts[1].contains(ALPHA_LORE), "{}", prompts[1]);
+}
+
+fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    library_closed(view, visual)
+        && !dialog_open(visual)
+        && chip_focused(view, visual, ChipKind::WorldBooks)
+}
+
+#[gpui::test]
+async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    attach_to_every_chat(&[books.alpha]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    assert_eq!(chip_count(&view, &visual), "1", "the global book applies");
+
+    open_world_books_menu(&mut visual);
+
+    let row = rendered(&mut visual, option(books.alpha)).expect("the row renders");
+    let check = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("one row is checked");
+    assert!(row.contains(&check.center()), "the global book is checked");
+    let caption = rendered(
+        &mut visual,
+        leak(world_book_all_chats_selector(books.alpha)),
+    )
+    .expect("the global book is captioned");
+    assert!(row.contains(&caption.center()));
+    for other in [books.beta, books.coastline] {
+        assert!(
+            rendered(&mut visual, leak(world_book_all_chats_selector(other))).is_none(),
+            "only a global book says All chats"
+        );
+    }
+
+    click(&mut visual, option(books.alpha));
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::WorldBooks));
+
+    click(&mut visual, leak(world_book_edit_selector(books.alpha)));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / Alpha")
+    );
+}
+
+#[gpui::test]
+async fn a_chat_that_also_attaches_a_global_book_counts_it_once_and_keeps_its_own_link(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    attach_to_every_chat(&[books.alpha]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.with_alpha);
+
+    assert_eq!(chip_count(&view, &visual), "1", "counted once");
+    open_world_books_menu(&mut visual);
+    click(&mut visual, option(books.beta));
+    assert_eq!(chip_count(&view, &visual), "2");
+    press(&mut visual, "escape");
+
+    attach_to_every_chat(&[]);
+    click_row(&mut visual, &books.without);
+    click_row(&mut visual, &books.with_alpha);
+    assert_eq!(chip_count(&view, &visual), "2");
+    assert_eq!(attached_to(&books.with_alpha), [books.alpha, books.beta]);
+}
+
+#[gpui::test]
+async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_to_the_chat(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+
+    open_world_books_menu(&mut visual);
+    click(&mut visual, leak(world_book_edit_selector(books.beta)));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / beta")
+    );
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+
+    open_world_books_menu(&mut visual);
+    press(&mut visual, "down down");
+    press(&mut visual, "enter");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / beta"),
+        "Enter opens the highlighted book"
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Beta renamed");
+    click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_book(books.beta).name, "Beta renamed");
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, option(books.beta)).is_some());
+}
+
+#[gpui::test]
+async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached_by_cancel(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    click_row(&mut visual, &books.without);
+
+    open_world_books_menu(&mut visual);
+    click(&mut visual, WORLD_BOOK_NEW_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / New world book")
+    );
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(
+        stored_database().list_worldbooks().expect("listed").len(),
+        3
+    );
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+
+    open_world_books_menu(&mut visual);
+    click(&mut visual, WORLD_BOOK_NEW_SELECTOR);
+    press(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Harbour");
+    click(&mut visual, NEW_ENTRY_SELECTOR);
+    type_into_focus(&mut visual, "ignored");
+    click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
+
+    assert!(back_in_the_chat(&view, &mut visual));
+    let harbour = stored_database()
+        .find_worldbook("Harbour")
+        .expect("books are searched")
+        .expect("the new book is stored")
+        .id;
+    assert_eq!(attached_to(&books.without), [harbour]);
+    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(
+        stored_database().list_worldbooks().expect("listed").len(),
+        4
+    );
+    open_world_books_menu(&mut visual);
+    assert!(rendered(&mut visual, option(harbour)).is_some());
+    let check = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("the new book is checked");
+    let row = rendered(&mut visual, option(harbour)).expect("the row renders");
+    assert!(row.contains(&check.center()));
+    assert_eq!(
+        attached_to(&books.with_alpha),
+        [books.alpha],
+        "another chat is left alone"
+    );
+}
+
+#[gpui::test]
+async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_character(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    open_world_books_menu(&mut visual);
+
+    press(&mut visual, "space");
+    assert_eq!(
+        attached_to(&books.without),
+        Vec::<Uuid>::new(),
+        "Space with nothing highlighted picks nothing"
+    );
+    press(&mut visual, "down");
+    press(&mut visual, "space");
+    assert_eq!(attached_to(&books.without), [books.alpha]);
+    assert_eq!(chip_count(&view, &visual), "1");
+
+    type_into_focus(&mut visual, "coa");
+    assert!(rendered(&mut visual, option(books.alpha)).is_none());
+    press(&mut visual, "space");
+    assert_eq!(
+        attached_to(&books.without),
+        [books.alpha],
+        "Space typed into the filter"
+    );
+    press(&mut visual, "down");
+    press(&mut visual, "space");
+    assert_eq!(attached_to(&books.without), [books.alpha, books.coastline]);
+    assert!(rendered(&mut visual, option(books.coastline)).is_some());
+    assert_eq!(chip_count(&view, &visual), "2");
+    press(&mut visual, "space");
+    assert_eq!(
+        attached_to(&books.without),
+        [books.alpha],
+        "the highlight is still there after a pick"
+    );
+}
+
+#[gpui::test]
+async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    submit(&mut visual, "/worldbook");
+
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("The world books cannot be listed")
+    );
+    let error = chips_value(&view, &visual, |chips| chips.error().map(str::to_owned));
+    assert!(
+        error.is_some_and(|error| error.contains("config.toml")),
+        "the footer says what could not be read"
+    );
 }

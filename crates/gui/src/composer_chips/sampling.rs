@@ -3,26 +3,18 @@
 
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, actions, div,
-    prelude::*, px,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, WeakEntity,
+    Window, actions, div,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Icon, IconName, StyledExt as _, h_flex};
+use gpui_component::IconName;
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{ICON_SIZE, MenuRow, RowInfo};
-use super::{ChipEvent, ComposerChips, NAME_LINE_HEIGHT, row_text};
-use crate::keyboard::{CHIP_ROW_ACTION_CONTEXT, SAMPLING_MENU_CONTEXT};
+use super::menu::{MenuRow, RowInfo, leave_for, new_row, row_action};
+use super::{ChipEvent, ComposerChips, row_text};
+use crate::keyboard::SAMPLING_MENU_CONTEXT;
 
 pub const SAMPLING_NEW_SELECTOR: &str = "sampling-new";
-const ACTION_SIZE: Pixels = px(26.);
-const DIVIDER_HEIGHT: Pixels = px(1.);
-const NEW_ROW_HEIGHT: Pixels = px(35.);
-const NEW_ROW_PADDING: Pixels = px(8.);
-const NEW_ROW_GAP: Pixels = px(8.);
 const NEW_PRESET_LABEL: &str = "New preset\u{2026}";
 /// How many of the parameters that filter tokens a summary has room for beside the temperature.
 const SUMMARY_FILTERS: usize = 2;
@@ -100,10 +92,7 @@ fn filter_value(value: f64, off: f64) -> String {
 }
 
 pub(super) fn info(preset: &SamplingPreset) -> RowInfo {
-    RowInfo {
-        label: preset.name.clone().into(),
-        pickable: true,
-    }
+    RowInfo::new(preset.name.clone().into(), true)
 }
 
 /// One row per preset, in order, with the session's preset checked.
@@ -118,6 +107,7 @@ pub(super) fn rows(
         .map(|preset| MenuRow {
             info: info(preset),
             checked: choices.active == Some(preset.id),
+            boxed: false,
             selector: sampling_option_selector(preset.id),
             content: vec![
                 row_text(
@@ -149,93 +139,15 @@ pub(super) fn rows(
         .collect()
 }
 
-fn row_action(
-    selector: String,
-    verb: &'static str,
-    icon: impl Into<Icon>,
-    preset_name: &str,
-    event: ChipEvent,
-    chips: WeakEntity<ComposerChips>,
-    cx: &App,
-) -> AnyElement {
-    let id = SharedString::from(selector.clone());
-    div()
-        .id(SharedString::from(format!("{selector}-tooltip")))
-        // The menu would take Enter on a focused button as choosing the highlighted row.
-        .key_context(CHIP_ROW_ACTION_CONTEXT)
-        .debug_selector(move || selector)
-        .flex_shrink_0()
-        // The button's own tooltip would leave tests nothing to find.
-        .tooltip(move |window, cx| {
-            Tooltip::element(move |_, _| div().debug_selector(move || verb.to_owned()).child(verb))
-                .build(window, cx)
-        })
-        .child(
-            Button::new(id)
-                .ghost()
-                .size(ACTION_SIZE)
-                .p_0()
-                .child(
-                    icon.into()
-                        .size(ICON_SIZE)
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .accessibility_label(format!("{verb} {preset_name}"))
-                .on_click(move |_, window, cx| {
-                    // The row under the button would choose its preset.
-                    cx.stop_propagation();
-                    manage(&chips, event.clone(), window, cx);
-                }),
-        )
-        .into_any_element()
-}
-
-fn manage(chips: &WeakEntity<ComposerChips>, event: ChipEvent, window: &mut Window, cx: &mut App) {
-    chips
-        .update(cx, |chips, cx| chips.leave_menu_for(event, window, cx))
-        .ok();
-}
-
 /// The divider and the "New preset…" row under the presets.
 pub(super) fn below_rows(chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
-    let chips = chips.clone();
-    let divider = div()
-        .h(DIVIDER_HEIGHT)
-        .flex_shrink_0()
-        .bg(cx.theme().border);
-    let new_preset = div()
-        // As on a row's actions, Enter belongs to the focused button.
-        .key_context(CHIP_ROW_ACTION_CONTEXT)
-        .debug_selector(|| SAMPLING_NEW_SELECTOR.to_owned())
-        .child(
-            Button::new(SAMPLING_NEW_SELECTOR)
-                .ghost()
-                .w_full()
-                .h(NEW_ROW_HEIGHT)
-                .p(NEW_ROW_PADDING)
-                .accessibility_label(NEW_PRESET_LABEL)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(NEW_ROW_GAP)
-                        .child(
-                            Icon::new(IconName::Plus)
-                                .size(ICON_SIZE)
-                                .text_color(cx.theme().foreground),
-                        )
-                        .child(
-                            div()
-                                .text_size(cx.theme().font_size)
-                                .line_height(NAME_LINE_HEIGHT)
-                                .font_medium()
-                                .child(NEW_PRESET_LABEL),
-                        ),
-                )
-                .on_click(move |_, window, cx| {
-                    manage(&chips, ChipEvent::NewSamplingPreset, window, cx);
-                }),
-        );
-    vec![divider.into_any_element(), new_preset.into_any_element()]
+    new_row(
+        SAMPLING_NEW_SELECTOR,
+        NEW_PRESET_LABEL,
+        ChipEvent::NewSamplingPreset,
+        chips,
+        cx,
+    )
 }
 
 /// Adds the keys that manage the presets to the menu.
@@ -251,7 +163,7 @@ pub(super) fn with_actions(
                 .ok()
                 .flatten();
             if let Some(preset) = preset {
-                manage(&chips, event(preset), window, cx);
+                leave_for(&chips, event(preset), window, cx);
             }
         }
     };
@@ -263,7 +175,7 @@ pub(super) fn with_actions(
         .on_action(move |_: &EditPreset, window, cx| edit(window, cx))
         .on_action(move |_: &DuplicatePreset, window, cx| duplicate(window, cx))
         .on_action(move |_: &NewPreset, window, cx| {
-            manage(&creating, ChipEvent::NewSamplingPreset, window, cx);
+            leave_for(&creating, ChipEvent::NewSamplingPreset, window, cx);
         })
         .child(menu)
 }
@@ -276,12 +188,6 @@ impl ComposerChips {
 
     fn highlighted_preset(&self) -> Option<Uuid> {
         self.preset_at(self.menu.as_ref()?.state.highlighted?)
-    }
-
-    /// Closes the menu and reports an action that leads away from it.
-    fn leave_menu_for(&mut self, event: ChipEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menu(window, cx);
-        cx.emit(event);
     }
 }
 

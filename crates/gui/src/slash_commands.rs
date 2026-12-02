@@ -14,13 +14,14 @@
 //! | `/character` | opens the Character chip's menu |
 //! | `/persona` | opens the Persona chip's menu |
 //! | `/preset` | opens the Sampling preset chip's menu |
+//! | `/worldbook` (`/lore`, `/world`, `/lorebook`) | opens the World books chip's menu |
 //! | `/library` | opens the Library |
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
+//! | everything else (`/system`, `/chat`, `/note`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -35,6 +36,7 @@ pub enum Action {
     Character,
     Persona,
     SamplingPreset,
+    WorldBooks,
     Config,
     Library,
     Sidebar,
@@ -54,6 +56,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/character" => Some(Action::Character),
         "/persona" => Some(Action::Persona),
         "/preset" => Some(Action::SamplingPreset),
+        "/worldbook" => Some(Action::WorldBooks),
         "/library" => Some(Action::Library),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
@@ -154,17 +157,17 @@ mod tests {
     }
 
     #[test]
+    fn a_world_book_alias_runs_the_world_books_operation() {
+        for name in ["/worldbook", "/lore", "/world", "/lorebook"] {
+            let command = find(name).expect("a listed command");
+            assert_eq!(action_for(command), Some(Action::WorldBooks), "{name}");
+        }
+    }
+
+    #[test]
     fn goal_spec_commands_have_no_operation() {
         for name in [
-            "/system",
-            "/chat",
-            "/note",
-            "/worldbook",
-            "/export",
-            "/macro",
-            "/next",
-            "/regex",
-            "/report",
+            "/system", "/chat", "/note", "/export", "/macro", "/next", "/regex", "/report",
         ] {
             let command = find(name).expect("a listed command");
             assert_eq!(action_for(command), None, "{name}");

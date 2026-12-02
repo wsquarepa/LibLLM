@@ -128,6 +128,7 @@ impl AppView {
         if self.library.take().is_some() {
             self._library_subscription = None;
             self.preset_for_wizard = None;
+            self.world_book_for_chat = None;
             window.close_dialog(cx);
         }
     }
@@ -199,6 +200,7 @@ impl AppView {
                             view.library = None;
                             view._library_subscription = None;
                             view.preset_for_wizard = None;
+                            view.world_book_for_chat = None;
                         })
                         .ok();
                 })

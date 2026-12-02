@@ -91,10 +91,10 @@ async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut 
     );
     assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
 
-    submit(&mut visual, "/lore");
+    submit(&mut visual, "/an");
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("/worldbook is not available yet"),
+        Some("/note is not available yet"),
         "an alias names its command"
     );
     assert_eq!(composer_text(&view, &visual), "");
@@ -463,6 +463,30 @@ async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
     press(&mut visual, "escape");
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
+}
+
+#[gpui::test]
+async fn slash_worldbook_and_its_aliases_open_the_world_books_menu(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for command in ["/worldbook", "/lore", "/world", "/lorebook"] {
+        submit(&mut visual, command);
+        assert_eq!(
+            open_menu(&view, &visual),
+            Some(ChipKind::WorldBooks),
+            "{command}"
+        );
+        assert_eq!(chat_note(&view, &visual), None, "{command}");
+        assert_eq!(composer_text(&view, &visual), "", "{command}");
+        press(&mut visual, "escape");
+        assert_eq!(open_menu(&view, &visual), None, "{command}");
+        assert!(
+            chip_focused(&view, &mut visual, ChipKind::WorldBooks),
+            "{command}"
+        );
+    }
 }
 
 #[gpui::test]

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::editing::{EditorEvent, EditorForm};
 use super::world_book_draft::WorldBookDraft;
 use super::world_book_editor::WorldBookEditor;
-use super::{Arrival, Library, LibraryEvent, WorldBookRequest};
+use super::{Arrival, Kind, Library, LibraryEvent, WorldBookRequest};
 
 impl Library {
     /// Asks for the stored book `id` to be read and opened in the editor.
@@ -21,8 +21,9 @@ impl Library {
         self.open_world_book_editor(draft, Arrival::FromList, None, window, cx);
     }
 
-    /// Opens the editor on `draft` with the entry at `entry` selected, or the first. Finishing
-    /// leads where `arrival` says: back to the list, or out of the Library.
+    /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,
+    /// or the first. Finishing leads where `arrival` says: back to the list, or out of the
+    /// Library.
     pub(crate) fn open_world_book_editor(
         &mut self,
         draft: WorldBookDraft,
@@ -34,6 +35,7 @@ impl Library {
         if self.editor.is_some() {
             return;
         }
+        self.switch_kind(Kind::WorldBook, window, cx);
         self.world_books.settle(cx);
         let form = cx.new(|cx| WorldBookEditor::new(draft, entry, window, cx));
         let subscription = cx.subscribe_in(

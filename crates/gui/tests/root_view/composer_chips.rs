@@ -17,8 +17,8 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, Chosen, PERSONA_CHIP_SELECTOR,
-    SAMPLING_CHIP_SELECTOR, character_option_selector, persona_option_selector,
-    sampling_option_selector,
+    SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, character_option_selector,
+    persona_option_selector, sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Target};
@@ -71,6 +71,7 @@ async fn the_chips_sit_under_the_composer_and_list_the_stored_characters(cx: &mu
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
     ] {
         let chip = rendered(&mut visual, selector).expect("the chip renders");
         assert!(chip.top() >= composer.bottom(), "{selector} {chip:?}");
@@ -1122,6 +1123,7 @@ async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
         CHARACTER_CHIP_SELECTOR,
         PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
+        WORLD_BOOKS_CHIP_SELECTOR,
         SEND_SELECTOR,
     ] {
         let control = rendered(&mut visual, selector).expect("the control renders");

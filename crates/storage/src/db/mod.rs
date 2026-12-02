@@ -361,6 +361,17 @@ impl Database {
         sessions::set_session_persona(&self.conn, id, persona)
     }
 
+    /// The World books the session attaches itself, in attaching order.
+    pub fn session_worldbooks(&self, id: &str) -> Result<Vec<Uuid>> {
+        sessions::session_worldbooks(&self.conn, id)
+    }
+
+    /// Attaches the World book to the session, or detaches it, without touching the session's
+    /// messages.
+    pub fn set_session_worldbook(&self, id: &str, worldbook: Uuid, attached: bool) -> Result<()> {
+        sessions::set_session_worldbook(&self.conn, id, worldbook, attached)
+    }
+
     pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
         sessions::save_session(&mut self.conn, id, session)
     }

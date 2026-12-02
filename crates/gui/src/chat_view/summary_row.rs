@@ -4,15 +4,16 @@
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, Styled as _, div, prelude::FluentBuilder as _, px,
+    Pixels, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex};
 
 use super::{ChatView, body_selector};
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
+pub const SUMMARY_EDIT_CANCEL_SELECTOR: &str = "chat-summary-edit-cancel";
 const NOT_SENT_LABEL: &str = "Not sent to the model";
 /// The lines a Summary shows until it is expanded.
 const COLLAPSED_LINES: usize = 2;
@@ -27,6 +28,14 @@ fn summary_label_selector(index: usize) -> String {
 
 pub fn summary_toggle_selector(index: usize) -> String {
     format!("chat-summary-toggle-{index}")
+}
+
+pub fn summary_regenerate_selector(index: usize) -> String {
+    format!("chat-summary-regenerate-{index}")
+}
+
+pub fn summary_failure_selector(index: usize) -> String {
+    format!("chat-summary-failure-{index}")
 }
 
 impl ChatView {
@@ -92,8 +101,45 @@ impl ChatView {
             .child(rule())
     }
 
-    /// The parts of the Summary at row `index`: its label, its `text` cut to two lines until it
-    /// is expanded, and the toggle between the two.
+    pub(super) fn summary_heading(&self, index: usize, cx: &Context<Self>) -> Div {
+        div()
+            .debug_selector(|| summary_label_selector(index))
+            .text_size(cx.theme().font_size)
+            .font_semibold()
+            .child(self.summary_label(index).unwrap_or_default())
+    }
+
+    pub(super) fn summary_failure_part(
+        &self,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let message = self.summary_failures.get(&self.message_node(index)?)?;
+        Some(
+            div()
+                .id(("chat-summary-failure", index))
+                .debug_selector(|| summary_failure_selector(index))
+                .role(gpui::Role::Alert)
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().danger)
+                .child(message.clone())
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn summary_cancel_button(index: usize, cx: &Context<Self>) -> Div {
+        div()
+            .debug_selector(|| SUMMARY_EDIT_CANCEL_SELECTOR.to_owned())
+            .child(
+                Button::new(("chat-summary-edit-cancel", index))
+                    .label("Cancel")
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(|view, _, window, cx| view.cancel_edit(window, cx))),
+            )
+    }
+
+    /// The Summary text, cut to two lines until it is expanded, and its expand toggle.
     pub(super) fn summary_parts(
         &self,
         index: usize,
@@ -101,11 +147,6 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let expanded = self.is_summary_expanded(index);
-        let label = div()
-            .debug_selector(|| summary_label_selector(index))
-            .text_size(cx.theme().font_size)
-            .font_semibold()
-            .child(self.summary_label(index).unwrap_or_default());
         let body = div()
             .debug_selector(|| body_selector(index))
             .text_size(MESSAGE_BODY_SIZE)
@@ -135,10 +176,6 @@ impl ChatView {
                             .child(toggle_label),
                     ),
             );
-        vec![
-            label.into_any_element(),
-            body.into_any_element(),
-            toggle.into_any_element(),
-        ]
+        vec![body.into_any_element(), toggle.into_any_element()]
     }
 }

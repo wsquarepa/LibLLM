@@ -10,9 +10,10 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::session::{Role, Session};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, DOCKED_BANNER_SELECTOR,
-    NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR, body_selector, message_selector,
-    summary_toggle_selector,
+    CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR,
+    NOT_SENT_DIVIDER_SELECTOR, STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, body_selector,
+    copy_selector, edit_selector, message_selector, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -565,4 +566,198 @@ async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppC
         expanded.size.height > collapsed.size.height * 2.,
         "collapsed {collapsed:?}, expanded {expanded:?}"
     );
+}
+
+#[gpui::test]
+async fn cancelling_a_summary_edit_leaves_the_summary_unchanged(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Old question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "New question"),
+        ],
+    );
+
+    click(&mut visual, leak(edit_selector(1)));
+    visual.simulate_input(" Discard this.");
+    assert!(chat_value(&view, &visual, |chat, cx| {
+        chat.editor_text(cx)
+            .is_some_and(|text| text.ends_with("Discard this."))
+    }));
+    click(&mut visual, SUMMARY_EDIT_CANCEL_SELECTOR);
+
+    assert_eq!(shown_texts(&view, &visual)[1], SUMMARY);
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(0), vec![2])]
+    );
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+}
+
+#[gpui::test]
+async fn editing_a_summary_in_place_sends_the_edited_text_on_the_next_turn(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Old question"),
+            (Role::Summary, SUMMARY),
+            (Role::Assistant, "Kept reply"),
+        ],
+    );
+    let before = stored_session(&id);
+
+    click(&mut visual, leak(copy_selector(1)));
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(SUMMARY));
+    focus_message(&mut visual, 1);
+    visual.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 1);
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(SUMMARY));
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 2);
+    visual.simulate_input(" Corrected.");
+    click(&mut visual, EDIT_SAVE_SELECTOR);
+    let edited = format!("{SUMMARY} Corrected.");
+    wait_until(&mut visual, |visual| {
+        shown_texts(&view, visual)[1] == edited
+    });
+
+    let after = stored_session(&id);
+    assert_eq!(after.tree.node_count(), before.tree.node_count());
+    assert_eq!(after.tree.head(), before.tree.head());
+    assert_eq!(
+        after.tree.preferred_child_map(),
+        before.tree.preferred_child_map()
+    );
+    assert_eq!(stored_summaries(&id), [(edited.clone(), Some(0), vec![2])]);
+
+    send(&mut visual, "Go on");
+    wait_for_idle_chat(&view, &mut visual);
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(sent.contains(&edited), "{sent}");
+    assert!(!sent.contains("Old question"), "{sent}");
+}
+
+#[gpui::test]
+async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        summary_reply().set_delay(Duration::from_secs(3)),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut config = condensing();
+    config.summarization.enabled = false;
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        config,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Ancient question"),
+            (Role::Summary, "Previous text"),
+            (Role::User, "Covered question"),
+            (Role::Assistant, "Covered answer"),
+            (Role::Summary, "Old summary text"),
+            (Role::User, "Kept question"),
+        ],
+    );
+
+    focus_message(&mut visual, 4);
+    keys(&mut visual, "shift-f10");
+    choose_from_menu(&mut visual, 3);
+    wait_until(&mut visual, |_| {
+        prompts(&runtime, &server, false).len() == 1
+    });
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+    assert!(prompts(&runtime, &server, true).is_empty());
+
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        stored_summaries(&id),
+        [
+            ("Previous text".to_owned(), Some(0), vec![2]),
+            (SUMMARY.to_owned(), Some(3), vec![5]),
+        ]
+    );
+    let summary = stored_session(&id);
+    assert_eq!(&summary.tree.node(4).unwrap().message.content, SUMMARY);
+    let requests = prompts(&runtime, &server, false);
+    assert_eq!(requests.len(), 1);
+    let regenerated = &requests[0];
+    assert!(
+        regenerated.contains(
+            "Previous summary: Previous text\nUser: Covered question\nAssistant: Covered answer"
+        ),
+        "{regenerated}"
+    );
+    for excluded in [
+        "Ancient question",
+        "Old summary text",
+        "Kept question",
+        "Go on",
+    ] {
+        assert!(!regenerated.contains(excluded), "{regenerated}");
+    }
+    let sent = &prompts(&runtime, &server, true)[0];
+    assert!(sent.contains(SUMMARY), "{sent}");
+    assert!(!sent.contains("Old summary text"), "{sent}");
+    assert_eq!(shown_texts(&view, &visual)[4], SUMMARY);
+}
+
+#[gpui::test]
+async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Covered question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "Kept question"),
+        ],
+    );
+
+    click(&mut visual, leak(summary_regenerate_selector(1)));
+    let failure = leak(summary_failure_selector(1));
+    wait_until(&mut visual, |visual| rendered(visual, failure).is_some());
+
+    assert_eq!(shown_texts(&view, &visual)[1], SUMMARY);
+    assert_eq!(
+        stored_summaries(&id),
+        [(SUMMARY.to_owned(), Some(0), vec![2])]
+    );
+    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert!(condense_failure(&view, &visual).is_none());
 }

@@ -38,7 +38,10 @@ pub use self::command_drawer::{
 use self::condensing::ActiveCondensing;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
-pub use self::summary_row::{NOT_SENT_DIVIDER_SELECTOR, summary_toggle_selector};
+pub use self::summary_row::{
+    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
+};
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -413,7 +416,8 @@ enum Request {
     Continue,
     /// Another reply to the user message that this reply answers.
     RetryReply(NodeId),
-    /// A sibling of a message with new text. A user message is answered; a reply only stored.
+    /// Edits a Summary in place or creates a sibling for an edited turn. Only user turns
+    /// ask for a reply.
     Edit {
         node_id: NodeId,
         role: Role,
@@ -428,7 +432,7 @@ impl Request {
         !matches!(
             self,
             Self::Edit {
-                role: Role::Assistant,
+                role: Role::Assistant | Role::Summary,
                 ..
             }
         )
@@ -475,13 +479,22 @@ fn run_request(
     session_id: &str,
     request: &Request,
     stop: StopHandle,
-) -> Result<Started, ChatError> {
+) -> anyhow::Result<Started> {
     Ok(match request {
         Request::Send(text) => Started::Generating(chat::send(ctx, session_id, text, stop)?),
         Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
         Request::Continue => Started::Generating(chat::continue_reply(ctx, session_id, stop)?),
         Request::RetryReply(node_id) => {
             Started::Generating(branches::retry_reply(ctx, session_id, *node_id, stop)?)
+        }
+        Request::Edit {
+            node_id,
+            role: Role::Summary,
+            original,
+            text,
+        } => {
+            adamantine_app::condensing::edit_summary(ctx, session_id, *node_id, original, text)?;
+            Started::Stored
         }
         Request::Edit { node_id, text, .. } => {
             match branches::edit_message(ctx, session_id, *node_id, text, stop)? {
@@ -582,6 +595,7 @@ pub struct ChatView {
     raw: HashMap<NodeId, Entity<TextareaState>>,
     /// The Summaries whose whole text is shown rather than its first lines.
     expanded_summaries: HashSet<NodeId>,
+    summary_failures: HashMap<NodeId, SharedString>,
     /// The messages whose reasoning the user opened or closed, and which of the two. The others
     /// follow `show_thinking`.
     reasoning_choices: HashMap<NodeId, bool>,
@@ -716,6 +730,7 @@ impl ChatView {
             drawn_status: None,
             raw: HashMap::new(),
             expanded_summaries: HashSet::new(),
+            summary_failures: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
             draft_reasoning: DraftReasoning::Thinking,
@@ -1432,10 +1447,7 @@ impl ChatView {
             }) else {
                 return;
             };
-            let started = match started.await {
-                Ok(started) => started.map_err(anyhow::Error::from),
-                Err(error) => Err(anyhow::Error::from(error)),
-            };
+            let started = started.await.map_err(anyhow::Error::from).flatten();
             let started = started.map(|(display, started)| {
                 this.update(cx, |view, cx| view.adopt_turn_display(display, cx))
                     .ok();
@@ -1798,8 +1810,8 @@ impl ChatView {
         }
     }
 
-    /// Stores the edited text as a new branch. Text that is blank stays in the editor, and text
-    /// that did not change closes it without storing anything.
+    /// Stores the edited text. Text that is blank stays in the editor, and text that did not
+    /// change closes it without storing anything.
     fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.as_ref() else {
             return;
@@ -1810,6 +1822,9 @@ impl ChatView {
         }
         if text == editing.original {
             self.cancel_edit(window, cx);
+            return;
+        }
+        if editing.role == Role::Summary && !self.can_condense() {
             return;
         }
         let request = Request::Edit {

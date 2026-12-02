@@ -1,18 +1,17 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`condense`] is the one entry point. It is [`plan`], which decides whether condensing is due
-//! and what it covers, followed by [`CondensePlan::run`], which asks for the Summary and splices
-//! it into the message tree, so a caller that reports progress can tell the two apart.
+//! [`condense`] runs [`plan`] and [`CondensePlan::run`] to splice in a Summary when due.
+//! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
 
 use std::ops::Range;
 
 use adamantine_core::files::{NullFileSummaryLookup, is_snapshot};
-use adamantine_core::session::{Message, NodeId, Role, Session};
+use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_protocol::ApiError;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
-use adamantine_storage::DbError;
+use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
 
 use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_session};
@@ -43,9 +42,13 @@ pub enum CondenseError {
     },
     #[error("the summary request to {url} returned no text")]
     EmptySummary { url: String },
-    #[error(
-        "message {node_id} of session {session_id} changed while the conversation was condensed"
-    )]
+    #[error("a summary cannot be empty")]
+    BlankEdit,
+    #[error("message {node_id} of session {session_id} is not a summary")]
+    NotSummary { session_id: String, node_id: NodeId },
+    #[error("summary {node_id} of session {session_id} has no earlier messages to summarize")]
+    NoSummaryRange { session_id: String, node_id: NodeId },
+    #[error("message {node_id} of session {session_id} changed before the summary could be saved")]
     BranchChanged { session_id: String, node_id: NodeId },
     #[error("the summary could not be stored")]
     Storage(#[source] DbError),
@@ -57,6 +60,60 @@ impl From<DbError> for CondenseError {
     fn from(error: DbError) -> Self {
         Self::Read(ChatError::from(error))
     }
+}
+
+/// Replaces the text of Summary `node_id` in `session_id` without changing its branch links.
+/// `original` is the stored text the edit started from. Errors if the text is blank, the
+/// Summary has changed, or it cannot be read or stored.
+pub fn edit_summary(
+    ctx: &ChatContext,
+    session_id: &str,
+    node_id: NodeId,
+    original: &str,
+    text: &str,
+) -> Result<(), CondenseError> {
+    if text.trim().is_empty() {
+        return Err(CondenseError::BlankEdit);
+    }
+    let (mut db, session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
+    let summary = summary_node(&session, session_id, node_id)?;
+    if summary.message.content != original {
+        return Err(CondenseError::BranchChanged {
+            session_id: session_id.to_owned(),
+            node_id,
+        });
+    }
+    store_summary_text(&mut db, session_id, summary, text)
+}
+
+fn summary_node<'a>(
+    session: &'a Session,
+    session_id: &str,
+    node_id: NodeId,
+) -> Result<&'a Node, CondenseError> {
+    let node = session
+        .tree
+        .node(node_id)
+        .ok_or(CondenseError::Read(ChatError::NodeNotFound { id: node_id }))?;
+    if node.message.role != Role::Summary {
+        return Err(CondenseError::NotSummary {
+            session_id: session_id.to_owned(),
+            node_id,
+        });
+    }
+    Ok(node)
+}
+
+fn store_summary_text(
+    db: &mut Database,
+    session_id: &str,
+    summary: &Node,
+    text: &str,
+) -> Result<(), CondenseError> {
+    let mut node = summary.clone();
+    node.message.content = text.to_owned();
+    db.upsert_message(session_id, &node)
+        .map_err(CondenseError::Storage)
 }
 
 /// Condenses the branch the next request of `session_id` is answered from when it is due, as
@@ -77,14 +134,17 @@ pub async fn condense(
     }
 }
 
+#[derive(Debug)]
+enum SummaryDestination {
+    SpliceAfter(Node),
+    Replace(Node),
+}
+
 /// What a Summary of a branch is to stand in for, and where it goes.
 #[derive(Debug)]
 pub struct CondensePlan {
     session_id: String,
-    /// The newest message the Summary stands in for, which becomes its parent.
-    parent: NodeId,
-    /// The message `parent` held when planned, so a branch changed meanwhile is not spliced into.
-    parent_message: Message,
+    destination: SummaryDestination,
     scenario: Option<String>,
     /// The previous Summary, if any, then the condensed messages, with the names filled in.
     request: Vec<Message>,
@@ -145,6 +205,40 @@ pub async fn plan(
     Ok(over_trigger.then_some(plan))
 }
 
+/// Plans a new summary over the same range as Summary `node_id` in `session_id`.
+/// Its ancestors determine the range regardless of the active Branch or automatic trigger.
+/// Errors when the Summary or its range cannot be read, or no earlier messages exist.
+pub async fn plan_regeneration(
+    ctx: &ChatContext,
+    session_id: &str,
+    node_id: NodeId,
+) -> Result<CondensePlan, CondenseError> {
+    let (ctx, session_id) = (ctx.clone(), session_id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let (db, mut session) = open_session(&ctx, &session_id).map_err(CondenseError::Read)?;
+        let summary = summary_node(&session, &session_id, node_id)?.clone();
+        session.tree.set_head(summary.parent);
+        let branch = session.tree.branch_path();
+        if branch.is_empty() {
+            return Err(CondenseError::NoSummaryRange {
+                session_id,
+                node_id,
+            });
+        }
+        let span = after_last_summary(&branch)..branch.len();
+        let names = RoleNames::of(&session, Some(&db))?;
+        Ok(CondensePlan {
+            session_id,
+            destination: SummaryDestination::Replace(summary),
+            scenario: session.scenario.clone(),
+            request: summary_request(&branch, span.clone(), names.as_ref()),
+            condensed: span.len(),
+        })
+    })
+    .await
+    .map_err(CondenseError::Interrupted)?
+}
+
 /// The next turn prompt of the branch [`plan`] reads, with `draft` sent, and the plan for
 /// condensing that branch as stored if any of it can be condensed.
 fn read_branch(
@@ -197,44 +291,50 @@ fn plan_for(
     if span.is_empty() {
         return None;
     }
-    let previous_summary = span.start.checked_sub(1);
-    let request = previous_summary
-        .into_iter()
-        .chain(span.clone())
-        .map(|index| {
-            let message = branch[index];
-            Message {
-                content: names.as_ref().map_or_else(
-                    || message.content.clone(),
-                    |names| names.fill(&message.content),
-                ),
-                ..message.clone()
-            }
-        })
-        .collect();
     let parent = ids[span.end - 1];
     Some(CondensePlan {
         session_id: session_id.to_owned(),
-        parent,
-        parent_message: session
-            .tree
-            .node(parent)
-            .expect("the visible branch holds only messages of the tree")
-            .message
-            .clone(),
+        destination: SummaryDestination::SpliceAfter(
+            session
+                .tree
+                .node(parent)
+                .expect("the visible branch holds only messages of the tree")
+                .clone(),
+        ),
         scenario: session.scenario.clone(),
-        request,
+        request: summary_request(&branch, span.clone(), names.as_ref()),
         condensed: span.len(),
     })
+}
+
+fn summary_request(
+    branch: &[&Message],
+    span: Range<usize>,
+    names: Option<&RoleNames>,
+) -> Vec<Message> {
+    branch[span.start.saturating_sub(1)..span.end]
+        .iter()
+        .map(|&message| Message {
+            content: names.map_or_else(
+                || message.content.clone(),
+                |names| names.fill(&message.content),
+            ),
+            ..message.clone()
+        })
+        .collect()
+}
+
+fn after_last_summary(branch: &[&Message]) -> usize {
+    branch
+        .iter()
+        .rposition(|message| message.role == Role::Summary)
+        .map_or(0, |summary| summary + 1)
 }
 
 /// The part of `branch` a Summary would stand in for: from just after its last Summary up to the
 /// first message of its last `keep_last` units (at least one), empty when nothing is older.
 fn condensed_span(branch: &[&Message], keep_last: usize) -> Range<usize> {
-    let start = branch
-        .iter()
-        .rposition(|message| message.role == Role::Summary)
-        .map_or(0, |summary| summary + 1);
+    let start = after_last_summary(branch);
     let mut kept_from = branch.len();
     for _ in 0..keep_last.max(1) {
         if kept_from <= start {
@@ -260,8 +360,9 @@ impl CondensePlan {
         self.condensed
     }
 
-    /// Asks for the Summary and stores it above the oldest kept message, where every Branch
-    /// below inherits it. The request goes to `[summarization] api_url`, or the main URL when it
+    /// Asks for the Summary and stores it above the oldest kept message for a new Summary
+    /// or replaces the existing node's text for a regeneration.
+    /// The request goes to `[summarization] api_url`, or the main URL when it
     /// is unset, with the main authentication and `[summarization] prompt`. The previous Summary
     /// is sent as "Previous summary", and each file snapshot as a note that its summary is
     /// unavailable. Messages are left out oldest first until the request fits the context.
@@ -269,7 +370,7 @@ impl CondensePlan {
     /// Returns [`Condensed::Cancelled`] when `stop` is called before the Summary arrives, and
     /// then nothing is stored. Errors with [`CondenseError::Request`] when the request fails,
     /// [`CondenseError::EmptySummary`] when it returns only whitespace,
-    /// [`CondenseError::BranchChanged`] when the parent was removed or changed meanwhile,
+    /// [`CondenseError::BranchChanged`] when the node being spliced after or updated changed,
     /// [`CondenseError::Read`] or [`CondenseError::Storage`] when the session cannot be read or
     /// written, and [`CondenseError::Interrupted`] when the blocking write does not finish.
     pub async fn run(
@@ -315,16 +416,31 @@ impl CondensePlan {
 
     fn store(self, ctx: &ChatContext, summary: &Message) -> Result<NodeId, CondenseError> {
         let (mut db, session) = open_session(ctx, &self.session_id).map_err(CondenseError::Read)?;
-        if session.tree.node(self.parent).map(|node| &node.message) != Some(&self.parent_message) {
+        let original = match &self.destination {
+            SummaryDestination::SpliceAfter(node) | SummaryDestination::Replace(node) => node,
+        };
+        let current = session
+            .tree
+            .node(original.id)
+            .filter(|node| node.parent == original.parent && node.message == original.message);
+        let Some(current) = current else {
             return Err(CondenseError::BranchChanged {
                 session_id: self.session_id,
-                node_id: self.parent,
+                node_id: original.id,
             });
+        };
+        match self.destination {
+            SummaryDestination::SpliceAfter(_) => {
+                let id = session.tree.node_count();
+                db.splice_message(&self.session_id, id, current.id, summary)
+                    .map_err(CondenseError::Storage)?;
+                Ok(id)
+            }
+            SummaryDestination::Replace(_) => {
+                store_summary_text(&mut db, &self.session_id, current, &summary.content)?;
+                Ok(current.id)
+            }
         }
-        let id = session.tree.node_count();
-        db.splice_message(&self.session_id, id, self.parent, summary)
-            .map_err(CondenseError::Storage)?;
-        Ok(id)
     }
 }
 

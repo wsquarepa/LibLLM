@@ -11,7 +11,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit_assets::IconName;
 
 use super::summary_row::UNSENT_OPACITY;
@@ -313,22 +315,37 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .child(div().debug_selector(|| EDITOR_SELECTOR.to_owned()).child(
+                        Textarea::new(&editing.state).aria_label(
+                            if message.role == Role::Summary {
+                                "Edit summary"
+                            } else {
+                                "Edit message"
+                            },
+                        ),
+                    ))
                     .child(
-                        div()
-                            .debug_selector(|| EDITOR_SELECTOR.to_owned())
-                            .child(Textarea::new(&editing.state).aria_label("Edit message")),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
+                        h_flex()
+                            .gap_1()
                             .child(
-                                Button::new(("chat-edit-save", index))
-                                    .label("Save")
-                                    .xsmall()
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.commit_edit(window, cx);
-                                    })),
-                            ),
+                                div()
+                                    .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
+                                    .child(
+                                        Button::new(("chat-edit-save", index))
+                                            .label("Save")
+                                            .xsmall()
+                                            .disabled(
+                                                message.role == Role::Summary
+                                                    && !self.can_condense(),
+                                            )
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.commit_edit(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(message.role == Role::Summary, |buttons| {
+                                buttons.child(Self::summary_cancel_button(index, cx))
+                            }),
                     )
                     .into_any_element(),
             ],
@@ -374,7 +391,15 @@ impl ChatView {
                     cx,
                 )
             });
+        if message.role == Role::Summary {
+            parts.push(self.summary_heading(index, cx).into_any_element());
+        }
         parts.extend(shown);
+        if message.role == Role::Summary
+            && let Some(failure) = self.summary_failure_part(index, cx)
+        {
+            parts.push(failure);
+        }
         let row = self.row_frame(
             index,
             message.role,

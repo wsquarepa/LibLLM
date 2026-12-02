@@ -21,10 +21,19 @@ pub(super) const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
 /// The title of the docked banner, and of its report, about a condensing that failed.
 pub(super) const CONDENSE_FAILED_TITLE: &str = "Couldn't condense the conversation";
 
+enum CondensingRequest {
+    Automatic {
+        replaced: Option<NodeId>,
+        draft: String,
+    },
+    Regenerate(NodeId),
+}
+
 /// Condensing under way. Dropping it, as showing another session does, cancels it, and its end
 /// releases the requests waiting on it.
 pub(super) struct ActiveCondensing {
     stop: StopHandle,
+    regenerating: Option<NodeId>,
     /// Whether the summary is being asked for, rather than whether one is due.
     summarizing: bool,
     /// Never sent on: a waiting request is released when this is dropped.
@@ -53,6 +62,20 @@ impl ChatView {
         draft: String,
         cx: &mut Context<Self>,
     ) {
+        self.start_condensing_request(CondensingRequest::Automatic { replaced, draft }, cx);
+    }
+
+    pub(super) fn regenerate_summary(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        self.start_condensing_request(CondensingRequest::Regenerate(node_id), cx);
+    }
+
+    pub(super) fn is_regenerating_summary(&self, node_id: NodeId) -> bool {
+        self.condensing
+            .as_ref()
+            .is_some_and(|active| active.regenerating == Some(node_id))
+    }
+
+    fn start_condensing_request(&mut self, request: CondensingRequest, cx: &mut Context<Self>) {
         if !self.can_condense() {
             return;
         }
@@ -60,6 +83,13 @@ impl ChatView {
             return;
         };
         let session_id = shown.id.clone();
+        let regenerating = match request {
+            CondensingRequest::Automatic { .. } => None,
+            CondensingRequest::Regenerate(node_id) => {
+                self.summary_failures.remove(&node_id);
+                Some(node_id)
+            }
+        };
         let session_write = self.session_write.clone();
         let stop = StopHandle::default();
         let run_stop = stop.clone();
@@ -72,7 +102,15 @@ impl ChatView {
                 connection.read_context()
             })
             .await??;
-            let outcome = match condensing::plan(&ctx, &session_id, replaced, &draft).await? {
+            let plan = match request {
+                CondensingRequest::Automatic { replaced, draft } => {
+                    condensing::plan(&ctx, &session_id, replaced, &draft).await?
+                }
+                CondensingRequest::Regenerate(summary) => {
+                    Some(condensing::plan_regeneration(&ctx, &session_id, summary).await?)
+                }
+            };
+            let outcome = match plan {
                 None => Condensed::NotNeeded,
                 Some(plan) => {
                     // Nobody listens once the view has gone.
@@ -93,10 +131,12 @@ impl ChatView {
         });
         self.condensing = Some(ActiveCondensing {
             stop,
+            regenerating,
             summarizing: false,
             released: watch::channel(()).0,
             _task: task,
         });
+        cx.notify();
     }
 
     /// Whether condensing can start now: neither it nor a request is running.
@@ -112,17 +152,29 @@ impl ChatView {
     }
 
     fn condensing_finished(&mut self, outcome: anyhow::Result<Condensed>, cx: &mut Context<Self>) {
-        self.condensing = None;
+        let regenerating = self
+            .condensing
+            .take()
+            .and_then(|active| active.regenerating);
         match outcome {
             Ok(Condensed::Stored { .. }) => {
-                self.condense_failure = None;
+                if regenerating.is_none() {
+                    self.condense_failure = None;
+                }
                 cx.emit(ChatViewEvent::Condensed);
             }
             Ok(Condensed::NotNeeded | Condensed::Cancelled) => {}
             Err(error) => {
                 let error: &(dyn std::error::Error + 'static) = error.as_ref();
-                tracing::warn!(error = %error_chain(error), "chat.condense");
-                self.condense_failure = Some(user_text(error).into());
+                tracing::warn!(summary = ?regenerating, error = %error_chain(error), "chat.condense");
+                if let Some(node_id) = regenerating {
+                    self.summary_failures.insert(
+                        node_id,
+                        format!("Couldn't regenerate the summary. {}", user_text(error)).into(),
+                    );
+                } else {
+                    self.condense_failure = Some(user_text(error).into());
+                }
             }
         }
         cx.notify();
@@ -158,6 +210,7 @@ impl ChatView {
     pub(super) fn forget_condensing(&mut self) {
         self.condensing = None;
         self.condense_failure = None;
+        self.summary_failures.clear();
     }
 
     /// Condenses again after a failure, from the banner's Retry, unless a request or condensing

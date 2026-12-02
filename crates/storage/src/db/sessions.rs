@@ -1006,15 +1006,34 @@ pub fn set_session_persona(conn: &Connection, id: &str, persona: Option<&str>) -
 }
 
 fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
-    conn.execute(
-        "DELETE FROM messages WHERE session_id = ?1 AND id = ?2",
-        params![session_id, node.id as i64],
-    )
-    .map_err(|source| DbError::Query {
-        context: "failed to delete message before upsert".to_owned(),
-        source,
-    })?;
-    insert_message(conn, session_id, node)
+    let updated = conn
+        .execute(
+            "UPDATE messages SET parent_id = ?3, role = ?4, content = ?5, timestamp = ?6,
+             thought_seconds = ?7, speaker_slug = ?8, pre_turn_action_points = ?9
+             WHERE session_id = ?1 AND id = ?2",
+            params![
+                session_id,
+                node.id as i64,
+                node.parent.map(|parent| parent as i64),
+                node.message.role.to_string(),
+                node.message.content,
+                node.message.timestamp,
+                node.message.thought_seconds.map(i64::from),
+                node.message.speaker,
+                node.message.pre_turn_action_points,
+            ],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!(
+                "failed to replace message {} of session {session_id}",
+                node.id
+            ),
+            source,
+        })?;
+    if updated == 0 {
+        insert_message(conn, session_id, node)?;
+    }
+    Ok(())
 }
 
 fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {

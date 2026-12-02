@@ -2418,3 +2418,60 @@ async fn a_file_turned_invalid_shows_why_without_reload_and_save_writes_every_co
     );
     assert_eq!(shown_theme(&mut visual), "Paper");
 }
+
+#[gpui::test]
+async fn save_after_keep_editing_writes_every_colour_the_form_shows_including_all_colours(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    let paper = |colors: Value| {
+        theme_file(json!({ "name": "Paper", "mode": "light", "radius": 3, "colors": colors }))
+    };
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(
+        cx,
+        config,
+        &[(
+            "paper.json",
+            paper(json!({ "background": "#123456", "popover.background": "#222222" })),
+        )],
+    );
+    edit_theme(&mut visual, "Paper");
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    type_text(&mut visual, "popover");
+    set_colour(&mut visual, "popover.foreground", "#2468ac");
+
+    save_theme_file(
+        "paper.json",
+        paper(json!({
+            "background": "#123456",
+            "popover.background": "#999999",
+            "link.hover": "#555555"
+        })),
+    );
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "radius": 3,
+            "colors": {
+                "background": "#123456",
+                "popover.background": "#222222",
+                "popover.foreground": "#2468ac"
+            }
+        }),
+        "the form's All colours replace the hand edit's, and a colour the form shows as derived \
+         loses the key the hand edit set"
+    );
+}

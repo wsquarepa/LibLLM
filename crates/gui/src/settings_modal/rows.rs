@@ -149,7 +149,7 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = row.title();
-        let description = row.description(SendKey::of(self.send_with_enter));
+        let description = row.description(SendKey::of(self.sends_with_enter()));
         let locked = self.locked_reason(row);
         let disabled = locked.is_some();
         let locked_note = locked.map(|reason| note(reason, cx));
@@ -159,7 +159,7 @@ impl SettingsModal {
                 switch(
                     SEND_WITH_ENTER_SELECTOR,
                     Switch::new("settings-send-with-enter")
-                        .checked(self.send_with_enter)
+                        .checked(self.sends_with_enter())
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
                             cx.emit(SettingsEvent::Change(SettingChange::SendWithEnter(
@@ -174,7 +174,7 @@ impl SettingsModal {
                 switch(
                     SHOW_THINKING_SELECTOR,
                     Switch::new("settings-show-thinking")
-                        .checked(self.show_thinking)
+                        .checked(self.shows_thinking())
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
                             cx.emit(SettingsEvent::Change(SettingChange::ShowThinking(*checked)));
@@ -432,7 +432,7 @@ impl SettingsModal {
                 switch(
                     BACKUPS_ENABLED_SELECTOR,
                     Switch::new("settings-backups-enabled")
-                        .checked(self.backup.enabled)
+                        .checked(self.saved.backup.enabled)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {

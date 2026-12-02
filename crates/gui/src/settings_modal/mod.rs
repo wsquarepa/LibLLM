@@ -33,7 +33,7 @@ use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
 use adamantine_app::theme_store::{Mode, same_theme_name};
-use adamantine_core::config::{AuthKind, BackupConfig, Config, ThemeMode};
+use adamantine_core::config::{AuthKind, Config, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
@@ -576,8 +576,6 @@ pub struct SettingsModal {
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     effective: Option<EffectiveSettings>,
-    send_with_enter: bool,
-    show_thinking: bool,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
@@ -594,11 +592,9 @@ pub struct SettingsModal {
     rebuild: RebuildRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
-    /// The `[backup]` settings as saved.
-    backup: BackupConfig,
     retention: RetentionInputs,
-    /// The `[files]` and `[summarization]` settings as saved, which the limits, the summary URL
-    /// and the prompts are compared with.
+    /// The settings as saved: the switches show them, and the retention, limit, summary URL and
+    /// prompt text is compared with them.
     saved: Config,
     limits: LimitInputs,
     summary_url: CommitInput,
@@ -708,8 +704,6 @@ impl SettingsModal {
             auth_select,
             presets,
             effective: None,
-            send_with_enter: true,
-            show_thinking: false,
             about,
             error: None,
             test: ConnectionTest::Idle,
@@ -723,7 +717,6 @@ impl SettingsModal {
             verify: VerifyRow::default(),
             rebuild: RebuildRow::default(),
             operation: None,
-            backup: BackupConfig::default(),
             retention,
             saved: Config::default(),
             limits,
@@ -812,12 +805,12 @@ impl SettingsModal {
 
     /// Whether the "Send with Enter" switch is on.
     pub fn sends_with_enter(&self) -> bool {
-        self.send_with_enter
+        self.saved.composer.send_with_enter
     }
 
     /// Whether the "Show thinking by default" switch is on.
     pub fn shows_thinking(&self) -> bool {
-        self.show_thinking
+        self.saved.messages.show_thinking
     }
 
     pub fn about(&self) -> &About {
@@ -965,16 +958,14 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let backup = &config.backup;
         for field in Field::ALL {
             let value = &field.setting(&settings).value;
             self.inputs.get(field).set_text(value, window, cx);
         }
         for number in RetentionNumber::ALL {
-            let value = number.value(backup).to_string();
+            let value = number.value(&config.backup).to_string();
             self.retention_input(number).set_text(&value, window, cx);
         }
-        self.backup = backup.clone();
         for number in LimitNumber::ALL {
             let value = number.value(config).to_string();
             self.limit_input(number).set_text(&value, window, cx);
@@ -989,8 +980,6 @@ impl SettingsModal {
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
-        self.send_with_enter = config.composer.send_with_enter;
-        self.show_thinking = config.messages.show_thinking;
         cx.notify();
     }
 
@@ -1194,7 +1183,7 @@ impl SettingsModal {
 
     /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
     fn retention_edit(&self, number: RetentionNumber, text: String) -> Option<SettingChange> {
-        let saved = number.value(&self.backup).to_string();
+        let saved = number.value(&self.saved.backup).to_string();
         (text.trim() != saved).then_some(SettingChange::Retention(number, text))
     }
 

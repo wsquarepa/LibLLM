@@ -482,6 +482,39 @@ fn import_does_not_take_a_named_json_object_without_a_card_signature_for_a_card(
 }
 
 #[test]
+fn import_does_not_detect_a_theme_set_since_admc_does_not_import_themes() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let json_path = dir.path().join("ocean.json");
+    std::fs::write(
+        &json_path,
+        r#"{"name": "Shared", "themes": [{"name": "Ocean", "mode": "dark"}]}"#,
+    )
+    .expect("write json");
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .arg(&json_path)
+        .output()
+        .expect("spawn client");
+
+    assert!(!output.status.success(), "expected non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "could not detect the content type. Use --type with one of: character, worldbook"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !data_dir.join("themes").exists(),
+        "no theme file is written"
+    );
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    assert!(db.list_characters().expect("list").is_empty());
+}
+
+#[test]
 fn import_fails_only_the_item_whose_name_is_taken() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");

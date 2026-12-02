@@ -1192,3 +1192,29 @@ async fn a_two_theme_set_shows_a_row_per_theme_and_commits_each_as_its_own_file(
     });
     assert_eq!(listed, [vec!["Light", "Paper"], vec!["Dark", "Ocean"]]);
 }
+
+#[gpui::test]
+async fn a_theme_set_is_detected_ahead_of_the_character_card_detector(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set =
+        format!(r#"{{"name": "Ocean", "description": "A card field", "themes": [{OCEAN_THEME}]}}"#);
+    let (_files, paths) = files_to_import(&[("ocean.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::Theme),
+            "Ocean",
+            "Theme · Dark",
+            &RowState::Ready
+        )],
+        "a theme set with a Character card field is still a theme set"
+    );
+}

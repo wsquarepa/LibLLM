@@ -80,7 +80,8 @@ impl OsAuthenticator for WithTextAgent {
     }
 
     fn authenticate(&self) -> Result<(), OsReauthError> {
-        let agent = TextAgent::start()
+        let agent = text_agent_command()
+            .and_then(TextAgent::start)
             .inspect_err(|error| {
                 tracing::warn!(
                     program = PROGRAM,
@@ -100,8 +101,17 @@ struct TextAgent {
     child: Child,
 }
 
+/// The pkttyagent command that registers an agent for this process.
+fn text_agent_command() -> Result<Command, TextAgentError> {
+    let stat = fs::read_to_string(STAT_PATH).map_err(TextAgentError::ReadStat)?;
+    let start_time = start_time(&stat).ok_or(TextAgentError::MalformedStat { stat })?;
+    let mut command = Command::new(PROGRAM);
+    command.args(arguments(process::id(), start_time));
+    Ok(command)
+}
+
 impl TextAgent {
-    /// Starts pkttyagent for this process and waits until its agent is registered, which is when
+    /// Starts `command`, pkttyagent for this process, and waits until its agent is registered, which is when
     /// it closes [`NOTIFY_FD`]. The wait ends too if it exits, as it does without a controlling
     /// terminal or polkit authority, and is bounded by its single D-Bus registration call.
     ///
@@ -111,14 +121,9 @@ impl TextAgent {
     /// the other, so a check landing between the two still takes the agent as ready; that loses
     /// only its log entry, because the check then runs without it as it would after a failed
     /// start.
-    fn start() -> Result<Self, TextAgentError> {
-        let stat = fs::read_to_string(STAT_PATH).map_err(TextAgentError::ReadStat)?;
-        let start_time = start_time(&stat).ok_or(TextAgentError::MalformedStat { stat })?;
+    fn start(mut command: Command) -> Result<Self, TextAgentError> {
         let (mut notifications, notifier) = io::pipe().map_err(TextAgentError::Pipe)?;
-        // The `Command` holding the write end is a temporary, dropped at the end of this
-        // statement, so the read below sees end-of-file once pkttyagent's copy is closed too.
-        let child = Command::new(PROGRAM)
-            .args(arguments(process::id(), start_time))
+        let child = command
             .stdin(Stdio::inherit())
             .stdout(notifier)
             // pkttyagent prompts on the controlling terminal and writes to stderr when it fails
@@ -130,6 +135,9 @@ impl TextAgent {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(TextAgentError::Spawn)?;
+        // The command holds the write end, so the read below sees end-of-file only once both
+        // its copy and pkttyagent's are closed.
+        drop(command);
         let mut agent = Self { child };
         notifications
             .read_to_end(&mut Vec::new())
@@ -267,6 +275,52 @@ mod tests {
             error.to_string(),
             "pkttyagent exited before it was ready (exit status: 1); cannot read what it wrote \
              on stderr"
+        );
+    }
+
+    /// A shell running `script` in place of pkttyagent.
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn is_running(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    #[test]
+    fn an_agent_that_closes_its_notify_pipe_and_runs_on_is_ready_until_dropped() {
+        let agent = TextAgent::start(shell("exec >&-; exec sleep 60")).expect("the agent is ready");
+        let pid = agent.child.id();
+        assert!(is_running(pid));
+
+        drop(agent);
+
+        assert!(!is_running(pid), "the agent is killed and reaped");
+    }
+
+    #[test]
+    fn an_agent_that_exits_without_a_word_is_reported_by_its_status() {
+        let error = TextAgent::start(Command::new("/bin/false"))
+            .err()
+            .expect("the agent exits before it is ready");
+
+        assert!(
+            matches!(&error, TextAgentError::Exited { status, stderr } if status.code() == Some(1) && stderr.is_empty()),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_exits_early_is_reported_with_its_status_and_stderr() {
+        let error = TextAgent::start(shell("echo 'no polkit authority' >&2; exit 3"))
+            .err()
+            .expect("the agent exits before it is ready");
+
+        assert_eq!(
+            error.to_string(),
+            "pkttyagent exited before it was ready (exit status: 3): no polkit authority"
         );
     }
 

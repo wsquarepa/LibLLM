@@ -1,29 +1,20 @@
 //! The Sampling presets row list: a virtualized list in name order with a filter, a keyboard
 //! cursor, inline rename and a context menu per row.
 
-use std::rc::Rc;
-
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
-    Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, Window, div, point,
-    prelude::*, px, size,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Pixels, Point, Role,
+    ScrollStrategy, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
+use gpui_component::{ActiveTheme as _, VirtualListScrollHandle};
 use uuid::Uuid;
 
-use super::{
-    DeleteItem, DuplicateItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, NewItem, OpenCard,
-    PresetRequest, RenameItem, ShowItemMenu,
-};
+use super::row_list::{RowList, menu_item, row_frame};
+use super::{DuplicateItem, Layout, Library, LibraryEvent, NewItem, PresetRequest};
 use crate::composer_chips::sampling_summary;
-use crate::keyboard::{
-    CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
-};
+use crate::keyboard::{CursorDirection, cursor_index};
 use crate::row_menu::RowMenu;
-use crate::theme;
 
 pub const PRESET_RENAME_ERROR_SELECTOR: &str = "library-preset-rename-error";
 pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be deleted";
@@ -390,17 +381,7 @@ impl Library {
         self.presets.settle(cx);
         self.select_preset(id, cx);
         window.focus(&self.presets.focus, cx);
-        let library = cx.weak_entity();
-        let item =
-            move |label: &'static str,
-                  run: fn(&mut Library, Uuid, &mut Window, &mut Context<Library>)| {
-                let library = library.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    library
-                        .update(cx, |library, cx| run(library, id, window, cx))
-                        .ok();
-                })
-            };
+        let item = menu_item(id, cx);
         let items = vec![
             item("Edit\u{2026}", Library::edit_preset),
             item("Rename", Library::begin_rename),
@@ -430,90 +411,36 @@ impl Library {
         }
     }
 
-    /// Where a menu opened by key goes: the top left corner of the row at `position`, or of the
-    /// part of it that is not scrolled out above the list.
-    fn row_menu_position(&self, position: usize) -> Point<Pixels> {
-        let scroll = self.presets.scroll.base_handle();
-        let list = scroll.bounds();
-        let above = (0..position)
-            .map(|above| self.presets.row_height(above))
-            .fold(px(0.), |total, height| total + height);
-        let top = list.top() + scroll.offset().y + above;
-        point(list.left(), top.max(list.top()))
-    }
-
     pub(super) fn preset_list(
         &self,
         width: Pixels,
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = self.presets.filtered.len();
-        let list = v_flex()
-            .id("library-preset-list")
-            .key_context(LIBRARY_LIST_CONTEXT)
-            .track_focus(&self.presets.focus.clone().tab_stop(count > 0))
-            .role(Role::ListBox)
-            .aria_label(self.kind.label())
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|library, _: &PreviousItem, _, cx| {
-                library.move_preset_cursor(CursorDirection::Previous, cx);
-            }))
-            .on_action(cx.listener(|library, _: &NextItem, _, cx| {
-                library.move_preset_cursor(CursorDirection::Next, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
-                library.open_preset_row(layout, window, cx);
-            }))
-            .on_action(cx.listener(|library, _: &RenameItem, window, cx| {
-                if let Some(id) = library.selected_preset() {
-                    library.begin_rename(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &DeleteItem, _, cx| {
-                if let Some(id) = library.selected_preset() {
-                    library.delete_preset(id, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &ShowItemMenu, window, cx| {
-                if let Some(position) = library.presets.cursor
-                    && let Some(id) = library.selected_preset()
-                {
-                    let at = library.row_menu_position(position);
-                    library.show_row_menu(id, at, window, cx);
-                }
-            }));
-
-        if let Some(status) = self.presets.status() {
-            return list.child(
-                div()
-                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            );
+        let status = self.presets.status();
+        let note = if status.is_none() {
+            self.presets.note.clone()
+        } else {
+            None
+        };
+        RowList {
+            id: "library-preset-list",
+            rows_id: "library-preset-rows",
+            focus: &self.presets.focus,
+            scroll: &self.presets.scroll,
+            count: self.presets.filtered.len(),
+            status,
+            row_height: |library, position| library.presets.row_height(position),
+            row: Self::preset_row,
+            selection: |library| Some((library.presets.cursor?, library.selected_preset()?)),
+            move_cursor: Self::move_preset_cursor,
+            open: Self::open_preset_row,
+            rename: Self::begin_rename,
+            delete: |library, id, _, cx| library.delete_preset(id, cx),
+            show_menu: Self::show_row_menu,
         }
-
-        let sizes = (0..count)
-            .map(|position| size(width, self.presets.row_height(position)))
-            .collect();
-        list.child(
-            v_virtual_list(
-                cx.entity(),
-                "library-preset-rows",
-                Rc::new(sizes),
-                move |library, visible, _, cx| {
-                    visible
-                        .filter_map(|position| library.preset_row(position, layout, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&self.presets.scroll),
-        )
-        .when_some(self.presets.note.clone(), |list, note| {
+        .render(self, width, layout, cx)
+        .when_some(note, |list, note| {
             list.child(
                 div()
                     .id("library-preset-note")
@@ -530,7 +457,7 @@ impl Library {
         position: usize,
         layout: Layout,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    ) -> Option<Stateful<Div>> {
         let preset = self.presets.at(position)?;
         let id = preset.id;
         let selected = self.presets.cursor == Some(position);
@@ -555,55 +482,39 @@ impl Library {
         };
         let error = renaming.and_then(|renaming| renaming.error.clone());
         Some(
-            v_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(Role::ListBoxOption)
-                .aria_label(preset.name.clone())
-                .aria_selected(selected)
-                .w_full()
-                .h(self.presets.row_height(position))
-                .px_2()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .map(|row| theme::focus_ring(row, selected, cx))
-                .when(selected, |row| row.bg(cx.theme().accent))
-                .hover(|row| row.bg(cx.theme().accent))
-                .child(name)
-                .when(renaming.is_none(), |row| {
-                    row.child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(sampling_summary(&preset.params)),
-                    )
-                })
-                .when_some(error, |row, error| {
-                    row.child(
-                        div()
-                            .id("library-preset-rename-error")
-                            .debug_selector(|| PRESET_RENAME_ERROR_SELECTOR.to_owned())
-                            .role(Role::Alert)
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(error),
-                    )
-                })
-                .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                    library.click_preset(id, event.click_count(), layout, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |library, event: &MouseDownEvent, window, cx| {
-                        // The list would otherwise take the focus back from the menu, as it
-                        // does on any press inside it.
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        library.show_row_menu(id, event.position, window, cx);
-                    }),
-                ),
+            row_frame(
+                selector,
+                preset.name.clone(),
+                self.presets.row_height(position),
+                selected,
+                id,
+                Self::show_row_menu,
+                cx,
+            )
+            .child(name)
+            .when(renaming.is_none(), |row| {
+                row.child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(sampling_summary(&preset.params)),
+                )
+            })
+            .when_some(error, |row, error| {
+                row.child(
+                    div()
+                        .id("library-preset-rename-error")
+                        .debug_selector(|| PRESET_RENAME_ERROR_SELECTOR.to_owned())
+                        .role(Role::Alert)
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+            .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
+                library.click_preset(id, event.click_count(), layout, window, cx);
+            })),
         )
     }
 

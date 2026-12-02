@@ -13,6 +13,7 @@ mod importing;
 mod preset_detail;
 mod preset_list;
 mod rail;
+mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
 mod system_prompts;

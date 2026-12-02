@@ -1,32 +1,24 @@
 //! The System prompts Library rows, selection, and actions.
 
-use std::rc::Rc;
-
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
-    Pixels, Point, Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Pixels, Point,
+    ScrollStrategy, Stateful, Window, div, prelude::*, px,
 };
-use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextViewState;
-use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
+use gpui_component::{ActiveTheme as _, VirtualListScrollHandle};
 use uuid::Uuid;
 
 use super::detail::marked;
+use super::row_list::{RowList, menu_item, row_frame};
 use super::system_prompt_editor::{Draft, SystemPromptEditorStart};
-use super::{
-    Arrival, DeleteItem, DuplicateItem, EMPTY_SELECTOR, Kind, Layout, Library, LibraryEvent,
-    NewItem, OpenCard, RenameItem, ShowItemMenu, name_matches,
-};
+use super::{Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, name_matches};
 use crate::confirm;
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
-use crate::keyboard::{
-    CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
-};
+use crate::keyboard::{CursorDirection, cursor_index};
 use crate::markdown::prepare;
 use crate::row_menu::RowMenu;
-use crate::theme;
 use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
@@ -332,17 +324,7 @@ impl Library {
         let builtin = entry.prompt.builtin;
         self.system_prompts.select(Some(position), cx);
         window.focus(&self.system_prompts.focus, cx);
-        let library = cx.weak_entity();
-        let item =
-            |label: &'static str,
-             run: fn(&mut Library, Uuid, &mut Window, &mut Context<Library>)| {
-                let library = library.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    library
-                        .update(cx, |library, cx| run(library, id, window, cx))
-                        .ok();
-                })
-            };
+        let item = menu_item(id, cx);
         let mut items = vec![
             item("Edit…", Self::edit_system_prompt),
             item("New", |library, _, window, cx| {
@@ -366,82 +348,34 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = self.system_prompts.filtered.len();
-        let list = v_flex()
-            .id("library-system-prompt-list")
-            .key_context(LIBRARY_LIST_CONTEXT)
-            .track_focus(&self.system_prompts.focus.clone().tab_stop(count > 0))
-            .role(Role::ListBox)
-            .aria_label(Kind::SystemPrompt.label())
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|library, _: &PreviousItem, _, cx| {
-                library.move_system_prompt_cursor(CursorDirection::Previous, cx);
-            }))
-            .on_action(cx.listener(|library, _: &NextItem, _, cx| {
-                library.move_system_prompt_cursor(CursorDirection::Next, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
-                library.open_system_prompt_row(layout, window, cx);
-            }))
-            .on_action(cx.listener(|library, _: &NewItem, window, cx| {
-                library.new_system_prompt(window, cx);
-            }))
-            .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-                if let Some(entry) = library.system_prompts.selected() {
-                    library.duplicate_system_prompt(entry.prompt.id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &RenameItem, window, cx| {
-                if let Some(entry) = library.system_prompts.selected() {
-                    library.rename_system_prompt(entry.prompt.id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &DeleteItem, window, cx| {
-                if let Some(entry) = library.system_prompts.selected() {
-                    library.delete_system_prompt(entry.prompt.id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &ShowItemMenu, window, cx| {
+        RowList {
+            id: "library-system-prompt-list",
+            rows_id: "library-system-prompt-rows",
+            focus: &self.system_prompts.focus,
+            scroll: &self.system_prompts.scroll,
+            count: self.system_prompts.filtered.len(),
+            status: self.system_prompts.status().map(Into::into),
+            row_height: |_, _| ROW_HEIGHT,
+            row: Self::system_prompt_row,
+            selection: |library| {
                 let prompts = &library.system_prompts;
-                if let Some(position) = prompts.cursor
-                    && let Some(entry) = prompts.at(position)
-                {
-                    let scroll = prompts.scroll.base_handle();
-                    let bounds = scroll.bounds();
-                    let top = bounds.top() + scroll.offset().y + ROW_HEIGHT * position as f32;
-                    library.show_system_prompt_menu(
-                        entry.prompt.id,
-                        point(bounds.left(), top.max(bounds.top())),
-                        window,
-                        cx,
-                    );
-                }
-            }));
-        if let Some(status) = self.system_prompts.status() {
-            return list.child(
-                div()
-                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status.to_owned()),
-            );
+                Some((prompts.cursor?, prompts.selected()?.prompt.id))
+            },
+            move_cursor: Self::move_system_prompt_cursor,
+            open: Self::open_system_prompt_row,
+            rename: Self::rename_system_prompt,
+            delete: Self::delete_system_prompt,
+            show_menu: Self::show_system_prompt_menu,
         }
-        list.child(
-            v_virtual_list(
-                cx.entity(),
-                "library-system-prompt-rows",
-                Rc::new(vec![size(width, ROW_HEIGHT); count]),
-                move |library, visible, _, cx| {
-                    visible
-                        .filter_map(|position| library.system_prompt_row(position, layout, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&self.system_prompts.scroll),
-        )
+        .render(self, width, layout, cx)
+        .on_action(cx.listener(|library, _: &NewItem, window, cx| {
+            library.new_system_prompt(window, cx);
+        }))
+        .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+            if let Some(entry) = library.system_prompts.selected() {
+                library.duplicate_system_prompt(entry.prompt.id, window, cx);
+            }
+        }))
     }
 
     fn system_prompt_row(
@@ -449,44 +383,30 @@ impl Library {
         position: usize,
         layout: Layout,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    ) -> Option<Stateful<Div>> {
         let entry = self.system_prompts.at(position)?;
         let id = entry.prompt.id;
         let selector = format!("library-system-prompt-{id}");
         let selected = self.system_prompts.cursor == Some(position);
         Some(
-            v_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(Role::ListBoxOption)
-                .aria_label(entry.prompt.name.clone())
-                .aria_selected(selected)
-                .w_full()
-                .h(ROW_HEIGHT)
-                .px_2()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .map(|row| theme::focus_ring(row, selected, cx))
-                .when(selected, |row| row.bg(cx.theme().accent))
-                .hover(|row| row.bg(cx.theme().accent))
-                .child(div().truncate().child(entry.prompt.name.clone()))
-                .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                    library.system_prompts.select(Some(position), cx);
-                    window.focus(&library.system_prompts.focus, cx);
-                    if layout == Layout::Narrow || event.click_count() == 2 {
-                        library.open_system_prompt_row(layout, window, cx);
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |library, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        library.show_system_prompt_menu(id, event.position, window, cx);
-                    }),
-                ),
+            row_frame(
+                selector,
+                entry.prompt.name.clone(),
+                ROW_HEIGHT,
+                selected,
+                id,
+                Self::show_system_prompt_menu,
+                cx,
+            )
+            .child(div().truncate().child(entry.prompt.name.clone()))
+            .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
+                library.system_prompts.select(Some(position), cx);
+                window.focus(&library.system_prompts.focus, cx);
+                if layout == Layout::Narrow || event.click_count() == 2 {
+                    library.open_system_prompt_row(layout, window, cx);
+                }
+                cx.notify();
+            })),
         )
     }
 

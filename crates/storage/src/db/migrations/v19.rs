@@ -10,7 +10,7 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::migrated_id;
+use super::{migrated_id, query_error};
 use crate::db::read_uuid;
 use crate::error::{DbError, Result};
 
@@ -116,19 +116,14 @@ fn generated_name(title: &str) -> String {
 /// `base`, or `base` with the first numeric suffix from 2 that is not in `taken`, which the
 /// returned name is added to.
 fn free_name(base: &str, taken: &mut HashSet<String>) -> String {
-    let name = std::iter::once(base.to_owned())
-        .chain((2..).map(|suffix| format!("{base} {suffix}")))
-        .find(|name| !taken.contains(&folded_name(name)))
-        .unwrap_or_else(|| unreachable!("the suffixes never run out"));
+    let mut name = base.to_owned();
+    let mut suffix = 1_u64;
+    while taken.contains(&folded_name(&name)) {
+        suffix += 1;
+        name = format!("{base} {suffix}");
+    }
     taken.insert(folded_name(&name));
     name
-}
-
-fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
-    move |source| DbError::Query {
-        context: context.to_owned(),
-        source,
-    }
 }
 
 fn stored_sessions(conn: &Connection) -> Result<Vec<StoredSession>> {

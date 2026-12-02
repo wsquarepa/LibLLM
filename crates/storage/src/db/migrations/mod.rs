@@ -41,6 +41,14 @@ pub const CURRENT_VERSION: i64 = v19::VERSION;
 /// by UUID (ADR-0018).
 const APPLICATION_NAMESPACE: Uuid = uuid!("340fecf1-477f-419a-81eb-26945ab16a16");
 
+/// Maps a SQLite failure to [`DbError::Query`] with `context`.
+fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
+    move |source| DbError::Query {
+        context: context.to_owned(),
+        source,
+    }
+}
+
 /// The UUID a migration gives the row of `kind` that was keyed by `slug`: UUIDv5 of the
 /// application namespace and `<kind>:<slug>`, so re-running the migration on a restored older
 /// backup gives the row the same UUID and references to it held outside the database still hold.

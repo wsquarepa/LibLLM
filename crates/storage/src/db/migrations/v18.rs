@@ -10,7 +10,7 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::migrated_id;
+use super::{migrated_id, query_error};
 use crate::error::{DbError, Result};
 
 pub(super) const VERSION: i64 = 18;
@@ -50,13 +50,6 @@ fn identity(slug: &str, name: &str) -> (Uuid, String, bool) {
             name.trim().to_owned(),
             false,
         ),
-    }
-}
-
-fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
-    move |source| DbError::Query {
-        context: context.to_owned(),
-        source,
     }
 }
 

@@ -6,6 +6,7 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, ffi, params};
 use uuid::Uuid;
 
+use super::sessions::HAS_CHARACTER;
 use super::{Database, is_constraint, read_uuid};
 use crate::error::{DbError, Result};
 
@@ -201,15 +202,13 @@ impl Database {
         if load(&transaction, id)?.builtin {
             return Err(DbError::DeleteBuiltinSystemPrompt { id });
         }
-        // A group has attachment rows and no legacy character mirror.
         transaction
             .execute(
-                "UPDATE sessions
-             SET system_prompt_id = CASE
-                 WHEN character IS NOT NULL OR EXISTS (
-                     SELECT 1 FROM session_characters WHERE session_id = sessions.id
-                 ) THEN ?2 ELSE ?3 END
-             WHERE system_prompt_id = ?1",
+                &format!(
+                    "UPDATE sessions
+                     SET system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?2 ELSE ?3 END
+                     WHERE system_prompt_id = ?1"
+                ),
                 params![
                     id.to_string(),
                     built_in_for(CharacterPresence::WithCharacter).to_string(),

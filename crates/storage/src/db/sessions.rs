@@ -136,6 +136,12 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
     Ok(())
 }
 
+/// An SQL condition on a `sessions` row: whether it has a character, one or a cast. A group has
+/// attachment rows and no legacy character mirror.
+pub(super) const HAS_CHARACTER: &str = "(character IS NOT NULL OR EXISTS (
+    SELECT 1 FROM session_characters WHERE session_id = sessions.id
+))";
+
 /// The system prompt a new row for `session` links: its type's built-in (ADR-0028). A stored
 /// session's link changes only through its own operations, never through a save.
 fn default_system_prompt(session: &Session) -> Uuid {
@@ -997,15 +1003,14 @@ pub fn set_session_character(
         };
         let affected = tx
             .execute(
-                "UPDATE sessions
-                 SET character = ?1, display_name = ?2,
-                     system_prompt_id = CASE
-                         WHEN system_prompt_id = CASE
-                             WHEN character IS NOT NULL OR EXISTS (
-                                 SELECT 1 FROM session_characters WHERE session_id = sessions.id
-                             ) THEN ?4 ELSE ?5 END
-                         THEN ?6 ELSE system_prompt_id END
-                 WHERE id = ?3",
+                &format!(
+                    "UPDATE sessions
+                     SET character = ?1, display_name = ?2,
+                         system_prompt_id = CASE
+                             WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?4 ELSE ?5 END
+                             THEN ?6 ELSE system_prompt_id END
+                     WHERE id = ?3"
+                ),
                 params![
                     slug,
                     name,

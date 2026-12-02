@@ -1,7 +1,7 @@
 //! What the World book editor edits, and what it says about an entry: the draft a save stores,
 //! an entry's row label, the filter's match and the name a new book starts with.
 
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use uuid::Uuid;
 
@@ -29,13 +29,11 @@ impl WorldBookDraft {
     /// name in any capitalisation.
     pub(crate) fn blank<'a>(taken: impl IntoIterator<Item = &'a str>) -> Self {
         let taken: Vec<String> = taken.into_iter().map(folded_name).collect();
-        let name = (1_u64..)
-            .map(|number| match number {
-                1 => NEW_BOOK_NAME.to_owned(),
-                number => format!("{NEW_BOOK_NAME} {number}"),
-            })
-            .find(|candidate| !taken.contains(&folded_name(candidate)))
-            .unwrap_or_else(|| NEW_BOOK_NAME.to_owned());
+        let name = first_free_name(
+            NEW_BOOK_NAME.to_owned(),
+            |number| format!("{NEW_BOOK_NAME} {number}"),
+            |candidate| taken.contains(&folded_name(candidate)),
+        );
         Self {
             id: None,
             name,

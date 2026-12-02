@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{CryptoError, write_atomic_shared};
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, WorldBookListing};
@@ -272,13 +272,11 @@ pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
 /// folded name is not in `taken`.
 fn copy_name(source: &str, taken: &HashSet<String>) -> String {
-    let mut candidate = format!("{source} (copy)");
-    let mut number = 1_u64;
-    while taken.contains(&folded_name(&candidate)) {
-        number += 1;
-        candidate = format!("{source} (copy {number})");
-    }
-    candidate
+    first_free_name(
+        format!("{source} (copy)"),
+        |number| format!("{source} (copy {number})"),
+        |name| taken.contains(&folded_name(name)),
+    )
 }
 
 /// Stores a copy of the World book `id` under a new UUID, with its entries and the first copy

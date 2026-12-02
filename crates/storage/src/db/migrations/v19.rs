@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use adamantine_core::session::now_iso8601;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, CharacterPresence, built_in_for};
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -116,12 +116,11 @@ fn generated_name(title: &str) -> String {
 /// `base`, or `base` with the first numeric suffix from 2 that is not in `taken`, which the
 /// returned name is added to.
 fn free_name(base: &str, taken: &mut HashSet<String>) -> String {
-    let mut name = base.to_owned();
-    let mut suffix = 1_u64;
-    while taken.contains(&folded_name(&name)) {
-        suffix += 1;
-        name = format!("{base} {suffix}");
-    }
+    let name = first_free_name(
+        base.to_owned(),
+        |number| format!("{base} {number}"),
+        |name| taken.contains(&folded_name(name)),
+    );
     taken.insert(folded_name(&name));
     name
 }

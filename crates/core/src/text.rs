@@ -34,6 +34,23 @@ pub fn folded_name(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+/// `first` when `taken` does not hold it, else the first of `numbered(2)`, `numbered(3)` and so
+/// on that `taken` does not hold. `taken` is asked about each candidate as written, so a caller
+/// whose names are unique ignoring case compares folded names there.
+pub fn first_free_name(
+    first: String,
+    numbered: impl Fn(u64) -> String,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    let mut candidate = first;
+    let mut number = 1_u64;
+    while taken(&candidate) {
+        number += 1;
+        candidate = numbered(number);
+    }
+    candidate
+}
+
 /// Removes terminal control sequences from `input` while preserving the FTS
 /// highlight marker bytes U+0001 and U+0002 that downstream renderers depend on.
 ///
@@ -102,7 +119,22 @@ pub fn truncate_bytes_with_ellipsis(text: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_terminal_controls, truncate_bytes_with_ellipsis};
+    use super::{first_free_name, strip_terminal_controls, truncate_bytes_with_ellipsis};
+
+    #[test]
+    fn the_first_free_name_is_the_first_candidate_or_the_lowest_free_number_from_two() {
+        let free = |taken: &[&str]| {
+            first_free_name(
+                "Lore".to_owned(),
+                |number| format!("Lore {number}"),
+                |name| taken.contains(&name),
+            )
+        };
+
+        assert_eq!(free(&[]), "Lore");
+        assert_eq!(free(&["Lore 2"]), "Lore");
+        assert_eq!(free(&["Lore", "Lore 2", "Lore 4"]), "Lore 3");
+    }
 
     #[test]
     fn strip_controls_passes_plain_text() {

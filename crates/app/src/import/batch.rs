@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use adamantine_core::text::first_free_name;
 use adamantine_storage::db::Database;
 
 use super::{DATABASE_KINDS, ImportError, ImportKind, stored_keys, theme};
@@ -192,15 +193,12 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
         .collect()
 }
 
-/// `name` with the first suffix " (2)", " (3)" and so on whose comparison key as a `kind` is not
-/// `taken`.
+/// `name`, or `name` with the first suffix " (2)", " (3)" and so on, whose comparison key as a
+/// `kind` is not `taken`.
 fn free_name(kind: ImportKind, name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut number = 2_u64;
-    loop {
-        let candidate = format!("{name} ({number})");
-        if !taken(&kind.name_key(&candidate)) {
-            return candidate;
-        }
-        number += 1;
-    }
+    first_free_name(
+        name.to_owned(),
+        |number| format!("{name} ({number})"),
+        |candidate| taken(&kind.name_key(candidate)),
+    )
 }

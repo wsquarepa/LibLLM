@@ -3,6 +3,7 @@
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams, SamplingPreset,
 };
+use adamantine_core::text::first_free_name;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 use uuid::Uuid;
@@ -40,14 +41,11 @@ pub fn save(db: &Database, id: Uuid, name: &str, params: &SamplingParams) -> Res
 /// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not
 /// `taken`.
 pub(crate) fn first_free_copy_name(source: &str, taken: impl Fn(&str) -> bool) -> String {
-    let base = format!("{source} copy");
-    let mut candidate = base.clone();
-    let mut number = 1_u64;
-    while taken(&candidate) {
-        number += 1;
-        candidate = format!("{base} {number}");
-    }
-    candidate
+    first_free_name(
+        format!("{source} copy"),
+        |number| format!("{source} copy {number}"),
+        taken,
+    )
 }
 
 /// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not in

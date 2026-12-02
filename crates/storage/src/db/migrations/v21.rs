@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WORLDBOOK_KIND, legacy_worldbook_id};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
@@ -121,13 +121,13 @@ fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
                 "" => book.slug.trim(),
                 trimmed => trimmed,
             };
-            let mut name = base.to_owned();
-            let mut suffix = 2;
-            while !taken.insert(folded_name(&name)) {
-                name = format!("{base} ({suffix})");
-                suffix += 1;
-            }
-            if suffix > 2 {
+            let name = first_free_name(
+                base.to_owned(),
+                |number| format!("{base} ({number})"),
+                |name| taken.contains(&folded_name(name)),
+            );
+            taken.insert(folded_name(&name));
+            if name != base {
                 renamed += 1;
             }
             name

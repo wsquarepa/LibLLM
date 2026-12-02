@@ -1,14 +1,25 @@
 //! World books in the Library: the list, the details with the switch that attaches a book to
 //! every chat, and rename, duplicate and delete.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
 use adamantine_core::session::Session;
 use adamantine_core::worldinfo::{Entry, WorldBook};
-use adamantine_gui::app_view::{AppView, FeedbackText};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, observe_path_reveals,
+};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
 use adamantine_gui::confirm::{UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR};
+use adamantine_gui::import_view::{
+    IMPORT_COMMIT_SELECTOR, RowState, collision_option_selector, collision_select_selector,
+};
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
 };
@@ -17,13 +28,14 @@ use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR,
     ENTRY_KEYS_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, Kind, NEW_ENTRY_SELECTOR,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
+    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
     WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
     WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
-    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
-    WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor, entry_row_selector, key_chip_selector,
-    ordered_row_selector, rail_selector, world_book_row_selector,
+    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
+    WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor,
+    entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
+    world_book_row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -1328,4 +1340,336 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
         None,
         "the hidden neighbour is not selected after a delete"
     );
+}
+
+/// A legacy SillyTavern lorebook of two entries, named "Lore".
+const LORE_FILE: &str = r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c", "comment": "First", "order": 1}, "1": {"key": ["l"], "content": "d", "order": 2}}}"#;
+
+fn import_row_summaries(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) -> Vec<(Option<ImportKind>, String, String, Option<CollisionChoice>)> {
+    import_rows(view, visual)
+        .into_iter()
+        .map(|row| (row.kind, row.name, row.preview, row.collision))
+        .collect()
+}
+
+fn stored_book_named(name: &str) -> Option<WorldBook> {
+    let db = stored_database();
+    let id = db.find_worldbook(name).expect("the books are read")?.id;
+    Some(db.get_worldbook(id).expect("the book is stored"))
+}
+
+#[gpui::test]
+async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_book(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    let (_files, paths) = files_to_import(&[("lore.json", LORE_FILE)]);
+
+    import_through_the_dialog(&mut visual, &paths);
+
+    assert_eq!(
+        import_row_summaries(&view, &mut visual),
+        [(
+            Some(ImportKind::WorldBook),
+            "Lore".to_owned(),
+            "2 entries".to_owned(),
+            None
+        )]
+    );
+    commit_import(&view, &mut visual);
+    click(&mut visual, IMPORT_BACK_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        book_labels(&view, visual).contains(&"Lore, 2 entries".to_owned())
+    });
+    assert_eq!(
+        stored_book_named("lore").map(|book| contents(&book)),
+        Some(vec!["c".to_owned(), "d".to_owned()])
+    );
+}
+
+#[gpui::test]
+async fn import_in_world_books_forces_the_kind_on_a_file_the_detection_would_read_otherwise(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+
+    import_through_the_dialog(&mut visual, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        matches!(rows[0].state, RowState::Unreadable(_)),
+        "a card is not a World book: {:?}",
+        rows[0].state
+    );
+}
+
+#[gpui::test]
+async fn a_name_collision_defaults_to_rename_and_skip_stores_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    let taken = LORE_FILE.replace("Lore", "alpha");
+    let (_files, paths) = files_to_import(&[("alpha.json", &taken)]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_row_summaries(&view, &mut visual);
+    assert_eq!(
+        rows,
+        [(
+            Some(ImportKind::WorldBook),
+            "alpha (2)".to_owned(),
+            "2 entries".to_owned(),
+            Some(CollisionChoice::Rename)
+        )]
+    );
+    commit_import(&view, &mut visual);
+    assert_eq!(
+        stored_book_named("alpha (2)").map(|book| contents(&book)),
+        Some(vec!["c".to_owned(), "d".to_owned()])
+    );
+    assert_eq!(contents(&stored_book(books.alpha))[0], ALPHA_LORE);
+
+    click(&mut visual, IMPORT_BACK_SELECTOR);
+    import_through_the_dialog(&mut visual, &paths);
+    import_rows(&view, &mut visual);
+    pick(
+        &mut visual,
+        leak(collision_select_selector(0, 0)),
+        collision_option_selector(0, 0, CollisionChoice::Skip),
+    );
+    let before = book_labels(&view, &visual);
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    settle_stored_work(&mut visual);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+    assert_eq!(book_labels(&view, &visual), before);
+    assert_eq!(stored_database().list_worldbooks().unwrap().len(), 4);
+}
+
+#[gpui::test]
+async fn replace_overwrites_the_book_in_place_and_keeps_its_attachments(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    attach_to_every_chat(&[books.alpha]);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    let replacement = LORE_FILE.replace("Lore", "ALPHA");
+    let (_files, paths) = files_to_import(&[("alpha.json", &replacement)]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    commit_import(&view, &mut visual);
+
+    let replaced = stored_book(books.alpha);
+    assert_eq!(replaced.name, "ALPHA");
+    assert_eq!(contents(&replaced), ["c", "d"]);
+    assert_eq!(chats_with(books.alpha), 1);
+    assert_eq!(attached_books(&books.with_alpha), [books.alpha]);
+    assert_eq!(global_entries(), [books.alpha.to_string()]);
+    assert_eq!(stored_database().list_worldbooks().unwrap().len(), 3);
+}
+
+/// Where the save dialog is answered: a new directory and the file name it chose.
+fn exported_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+    dir.path().join(name)
+}
+
+/// Answers the save dialog the Export… button opened with `path`, or cancels it.
+fn answer_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
+    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
+    visual.simulate_new_path_selection(|_| path);
+    settle_stored_work(visual);
+}
+
+/// What the platform was asked to reveal.
+fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
+    let revealed = Rc::new(RefCell::new(Vec::new()));
+    let captured = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| captured.borrow_mut().push(path.to_owned()))
+    });
+    revealed
+}
+
+fn store_exportable(db: &Database) -> Uuid {
+    let mut disabled = lore("Hidden", &["secret"], "HIDDEN-LORE");
+    disabled.enabled = false;
+    disabled.selective = true;
+    disabled.secondary_keys = vec!["moon".to_owned()];
+    disabled.case_sensitive = true;
+    disabled.order = 3;
+    disabled.depth = 7;
+    store_book(
+        db,
+        "Atlas",
+        vec![
+            lore("Harbour", &["harbour", "docks"], "HARBOUR-LORE"),
+            disabled,
+        ],
+    )
+}
+
+#[gpui::test]
+async fn export_in_the_detail_panel_writes_the_normalized_json_and_toasts_the_path(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let revealed = reveals(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_exportable(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(atlas));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = exported_path(&out, "atlas.json");
+
+    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the file is written"))
+            .expect("the file is JSON");
+    assert_eq!(written["name"], "Atlas");
+    assert!(
+        written.get("id").is_none() && written.get("uuid").is_none(),
+        "{written}"
+    );
+    let entries = written["entries"]
+        .as_array()
+        .expect("the entries are a list");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1]["title"], "Hidden");
+    assert_eq!(entries[1]["enabled"], false);
+    assert_toast_mentions(&shown, &[&file.display().to_string()]);
+
+    assert!(revealed.borrow().is_empty());
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    assert_eq!(*revealed.borrow(), [file]);
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
+}
+
+#[gpui::test]
+async fn export_in_the_row_menu_saves_the_book_where_the_dialog_chooses(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = exported_path(&out, "beta.json");
+
+    right_click(&mut visual, book_row(books.beta));
+    press(&mut visual, "down down down down");
+    activate_focused(&mut visual);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let exported: WorldBook =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the file is written"))
+            .expect("the file is a World book");
+    assert_eq!(exported.name, "beta");
+    assert_eq!(contents(&exported), ["BETA-ONLY"]);
+    assert_toast_mentions(&shown, &["beta", &file.display().to_string()]);
+}
+
+#[gpui::test]
+async fn cancelling_the_save_dialog_writes_nothing_and_shows_no_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(books.beta));
+
+    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, None);
+    visual.run_until_parked();
+
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn an_export_failure_is_reported_and_the_library_stays_usable(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(books.beta));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let unwritable = out.path().join("missing").join("beta.json");
+
+    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, Some(unwritable.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert!(!unwritable.exists());
+    assert_eq!(
+        shown.borrow().first(),
+        Some(&FeedbackText::Toast(
+            "Could not export the world book".into()
+        ))
+    );
+    assert!(!view.read_with(&visual, |view, _| view.world_books_busy()));
+}
+
+#[gpui::test]
+async fn an_exported_file_dropped_on_the_window_is_detected_as_a_world_book_and_comes_back_intact(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_exportable(&stored_database());
+    let original = stored_book(atlas);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(atlas));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = exported_path(&out, "atlas.json");
+    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    press(&mut visual, "escape");
+    delete_stored_book(atlas);
+
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &[file]);
+
+    assert_eq!(
+        import_row_summaries(&view, &mut visual),
+        [(
+            Some(ImportKind::WorldBook),
+            "Atlas".to_owned(),
+            "2 entries".to_owned(),
+            None
+        )]
+    );
+    commit_import(&view, &mut visual);
+    let restored = stored_book_named("Atlas").expect("the book is imported");
+    assert_eq!(restored.entries, original.entries);
+    assert_eq!(restored.name, original.name);
+}
+
+/// Deletes the book `id` straight from the database, with the attachments it had.
+fn delete_stored_book(id: Uuid) {
+    stored_database()
+        .delete_worldbook(id)
+        .expect("the book is deleted");
 }

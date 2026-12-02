@@ -220,6 +220,13 @@ pub fn parse_worldbook_json(
     })
 }
 
+/// The normalized JSON of `book`: its name and every entry, titles and disabled entries
+/// included, with no UUID. [`parse_worldbook_json`] reads it back unchanged, and detects it as a
+/// World book by its `entries` field.
+pub fn serialize_worldbook_json(book: &WorldBook) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(book)
+}
+
 /// A worldbook entry whose keywords matched the recent message window.
 pub struct ActivatedEntry {
     pub content: String,
@@ -383,6 +390,34 @@ fn build_window(messages: &[&str], depth: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serialized_json_parses_back_with_every_field() {
+        let book = WorldBook {
+            name: "Atlas".to_owned(),
+            entries: vec![
+                Entry {
+                    title: "Harbour".to_owned(),
+                    keys: vec!["harbour".to_owned()],
+                    secondary_keys: vec!["moon".to_owned()],
+                    selective: true,
+                    content: "Gulls.".to_owned(),
+                    constant: true,
+                    enabled: false,
+                    order: -3,
+                    depth: 7,
+                    case_sensitive: true,
+                },
+                Entry::blank(),
+            ],
+        };
+
+        let json = serialize_worldbook_json(&book).unwrap();
+        let parsed = parse_worldbook_json(&json, "fallback").unwrap();
+
+        assert_eq!(parsed.name, book.name);
+        assert_eq!(parsed.entries, book.entries);
+    }
 
     #[test]
     fn a_3x_name_names_the_book_stored_under_it_before_the_book_stored_under_its_slug() {

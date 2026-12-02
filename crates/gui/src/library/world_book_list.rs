@@ -47,6 +47,9 @@ fn world_book_row_menu(_: Uuid) -> Vec<MenuEntry> {
         MenuEntry::new("Duplicate", |library, id, _, cx| {
             library.duplicate_world_book(id, cx);
         }),
+        MenuEntry::new("Export\u{2026}", |library, id, _, cx| {
+            library.export_world_book(id, cx);
+        }),
         MenuEntry::new("Delete", |library, id, _, cx| {
             library.delete_world_book(id, cx);
         }),
@@ -167,6 +170,10 @@ impl Library {
 
     pub(super) fn duplicate_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
         cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Duplicate(id)));
+    }
+
+    pub(super) fn export_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Export(id)));
     }
 
     pub(super) fn delete_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {

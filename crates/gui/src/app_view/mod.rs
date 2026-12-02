@@ -61,7 +61,8 @@ use self::closing::{CloseBackup, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FeedbackText, REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
+    FEEDBACK_REVEAL_SELECTOR, FeedbackText, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    observe_feedback_text, observe_path_reveals,
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::presets::StoredLibrary;

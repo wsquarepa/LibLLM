@@ -2414,6 +2414,18 @@ pub(crate) fn somewhere_in_the_window(visual: &mut VisualTestContext) -> gpui::P
         .center()
 }
 
+/// Clicks Import… and answers the file dialog with `paths`.
+pub(crate) fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &[PathBuf]) {
+    click(visual, adamantine_gui::library::IMPORT_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let paths = paths.to_vec();
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(paths)
+    });
+    settle_stored_work(visual);
+}
+
 /// Clicks "Import N" and waits for the commit to end.
 pub(crate) fn commit_import(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     click(visual, IMPORT_COMMIT_SELECTOR);

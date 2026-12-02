@@ -21,6 +21,7 @@ pub const WORLD_BOOK_GLOBAL_SELECTOR: &str = "library-world-book-global";
 pub const WORLD_BOOK_NOTE_SELECTOR: &str = "library-world-book-note";
 pub const WORLD_BOOK_EDIT_SELECTOR: &str = "library-world-book-edit";
 pub const WORLD_BOOK_DUPLICATE_SELECTOR: &str = "library-world-book-duplicate";
+pub const WORLD_BOOK_EXPORT_SELECTOR: &str = "library-world-book-export";
 pub const WORLD_BOOK_DELETE_SELECTOR: &str = "library-world-book-delete";
 
 fn counts_line(book: &WorldBookSummary) -> String {
@@ -148,6 +149,16 @@ impl Library {
         .on_click(cx.listener(move |library, _, _, cx| {
             library.duplicate_world_book(id, cx);
         }));
+        let export = labelled_button(
+            WORLD_BOOK_EXPORT_SELECTOR,
+            Some(IconName::Upload),
+            "Export\u{2026}",
+            None,
+        )
+        .secondary()
+        .on_click(cx.listener(move |library, _, _, cx| {
+            library.export_world_book(id, cx);
+        }));
         let delete = icon_button(
             WORLD_BOOK_DELETE_SELECTOR,
             IconName::Trash,
@@ -166,6 +177,7 @@ impl Library {
                 "Duplicate",
                 duplicate,
             ))
+            .child(marked(WORLD_BOOK_EXPORT_SELECTOR, export))
             .child(h_flex().flex_1())
             .child(tooltipped(WORLD_BOOK_DELETE_SELECTOR, "Delete", delete));
         let scroll = SharedString::from(format!("library-world-book-scroll-{id}"));

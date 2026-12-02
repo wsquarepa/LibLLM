@@ -10,7 +10,7 @@ use std::path::Path;
 
 use adamantine_config::ConfigError;
 use adamantine_core::text::folded_name;
-use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id};
+use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, WorldBookListing};
 use thiserror::Error;
@@ -30,6 +30,24 @@ pub struct WorldBookSummary {
     pub chats: usize,
     /// Whether the configuration attaches the book to every chat.
     pub global: bool,
+}
+
+/// A World book as the Library writes it to a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldBookExport {
+    pub name: String,
+    /// The file name the save dialog suggests: the name, made safe to use as one.
+    pub file_name: String,
+    /// The normalized JSON, as [`serialize_worldbook_json`] writes it.
+    pub json: String,
+}
+
+#[derive(Debug, Error)]
+pub enum ExportError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("the world book could not be written as JSON")]
+    Serialize(#[from] serde_json::Error),
 }
 
 #[derive(Debug, Error)]
@@ -117,6 +135,45 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
         Some(id) => db.save_worldbook(id, book).map(|()| id),
         None => db.insert_worldbook(book),
     }
+}
+
+const EXPORT_EXTENSION: &str = ".json";
+const FALLBACK_EXPORT_STEM: &str = "world-book";
+
+/// The file name for exporting a book named `name`: the name with every character that a major
+/// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
+/// characters and control characters), then `.json`. A name left blank or made of dots only
+/// becomes "world-book".
+fn export_file_name(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim_end_matches(['.', ' ']);
+    let stem = if stem.is_empty() {
+        FALLBACK_EXPORT_STEM
+    } else {
+        stem
+    };
+    format!("{stem}{EXPORT_EXTENSION}")
+}
+
+/// The World book `id` as the file the Library exports: its normalized JSON and the file name to
+/// suggest. Errors with [`DbError::WorldbookNotFound`] when there is none.
+pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
+    let book = db.get_worldbook(id)?;
+    Ok(WorldBookExport {
+        file_name: export_file_name(&book.name),
+        json: serialize_worldbook_json(&book)?,
+        name: book.name,
+    })
 }
 
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
@@ -220,6 +277,47 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_file_name_is_the_book_name_made_safe_with_a_json_extension() {
+        assert_eq!(export_file_name("Atlas"), "Atlas.json");
+        assert_eq!(export_file_name("  My Lore  "), "My Lore.json");
+        assert_eq!(
+            export_file_name("a/b\\c:d*e?f\"g<h>i|j"),
+            "a_b_c_d_e_f_g_h_i_j.json"
+        );
+        assert_eq!(export_file_name("Etc..."), "Etc.json");
+        assert_eq!(export_file_name(".."), "world-book.json");
+        assert_eq!(export_file_name(""), "world-book.json");
+    }
+
+    #[test]
+    fn an_export_carries_the_name_the_file_name_and_the_normalized_json() {
+        let dir = tempfile::tempdir().expect("a directory is made");
+        let db = Database::open(&dir.path().join("data.db"), None).expect("the database opens");
+        let id = save(
+            &db,
+            None,
+            &WorldBook {
+                name: "A/B".to_owned(),
+                entries: vec![adamantine_core::worldinfo::Entry::blank()],
+            },
+        )
+        .expect("the book is stored");
+
+        let exported = export(&db, id).expect("the book is exported");
+
+        assert_eq!(exported.name, "A/B");
+        assert_eq!(exported.file_name, "A_B.json");
+        let parsed = adamantine_core::worldinfo::parse_worldbook_json(&exported.json, "x")
+            .expect("the JSON parses");
+        assert_eq!(parsed.entries.len(), 1);
+        assert!(!exported.json.contains(&id.to_string()));
+        assert!(matches!(
+            export(&db, Uuid::new_v4()),
+            Err(ExportError::Database(DbError::WorldbookNotFound { .. }))
+        ));
+    }
 
     #[test]
     fn saving_a_book_keeps_its_uuid_and_a_new_one_is_stored_only_when_saved() {

@@ -2,13 +2,14 @@
 
 use std::path::Path;
 
-use adamantine_app::worldbooks::{self, WorldBookError, WorldBookSummary};
+use adamantine_app::worldbooks::{self, WorldBookError, WorldBookExport, WorldBookSummary};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Window};
+use anyhow::Context as _;
+use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
@@ -23,6 +24,7 @@ static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
 pub(super) enum WorldBookWork {
     Rename { id: Uuid, name: String },
     Duplicate(Uuid),
+    Export(Uuid),
     Edit(Uuid),
     Save(WorldBookDraft),
     SetGlobal { id: Uuid, global: bool },
@@ -56,6 +58,21 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
         "Delete the world book \"{}\"?{reach} This cannot be undone.",
         book.name
     )
+}
+
+fn write_export(path: &Path, json: &str) -> anyhow::Result<()> {
+    std::fs::write(path, json)
+        .with_context(|| format!("Could not write the file {}", path.display()))
+}
+
+fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
+    tracing::error!(error = %error_chain(error.as_ref()), "app_view.world_book_export");
+    feedback::failure(
+        "Could not export the world book",
+        format!("{error:#}"),
+        window,
+        cx,
+    );
 }
 
 impl AppView {
@@ -139,6 +156,7 @@ impl AppView {
                 self.rename_world_book(library, *id, name.clone(), window, cx);
             }
             WorldBookRequest::Duplicate(id) => self.duplicate_world_book(library, *id, window, cx),
+            WorldBookRequest::Export(id) => self.export_world_book(*id, window, cx),
             WorldBookRequest::SetGlobal { id, global } => {
                 self.set_world_book_global(library, *id, *global, window, cx);
             }
@@ -214,6 +232,70 @@ impl AppView {
             window,
             cx,
         );
+    }
+
+    /// Reads the book, asks where to save it with the platform's dialog, writes its normalized
+    /// JSON there and toasts the path. A cancelled dialog does nothing.
+    fn export_world_book(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_world_book_work(
+            WorldBookWork::Export(id),
+            move |db, _| Ok(worldbooks::export(db, id)?),
+            move |view, exported, window, cx| match exported {
+                Ok(export) => view.choose_world_book_file(export, window, cx),
+                Err(error) => report_export_failure(&error, window, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn choose_world_book_file(
+        &mut self,
+        export: WorldBookExport,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The platform picks where the dialog opens when there is no home directory.
+        let directory = dirs::home_dir().unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&directory, Some(&export.file_name));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    this.update_in(cx, |_, window, cx| {
+                        report_export_failure(&error, window, cx)
+                    })
+                    .ok();
+                    return;
+                }
+                Err(error) => {
+                    let error = anyhow::Error::new(error);
+                    this.update_in(cx, |_, window, cx| {
+                        report_export_failure(&error, window, cx)
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let WorldBookExport { name, json, .. } = export;
+            let target = path.clone();
+            let Ok(writing) = this.update(cx, |_, cx| {
+                run_blocking(cx, move || write_export(&target, &json))
+            }) else {
+                return;
+            };
+            let written = writing.await;
+            this.update_in(cx, |_, window, cx| match written {
+                Ok(()) => {
+                    let message = format!("Exported \"{name}\" to {}", path.display());
+                    feedback::file_written(message, path, window, cx);
+                }
+                Err(error) => report_export_failure(&error, window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Stores the draft, in place when it is a stored book. A refused name is shown in the

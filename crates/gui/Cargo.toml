@@ -21,6 +21,7 @@ adamantine-storage.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true
+dirs.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
 interprocess = { workspace = true, features = ["tokio"] }

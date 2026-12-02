@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adamantine_core::preset::RejectedPresetFile;
@@ -15,6 +16,7 @@ use super::settings::ReturnFocus;
 use crate::settings_modal::Section;
 
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
+pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
 pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
 pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
@@ -44,6 +46,24 @@ impl Global for FeedbackTextObserver {}
 #[doc(hidden)]
 pub fn observe_feedback_text(cx: &mut App, observer: impl Fn(FeedbackText) + 'static) {
     cx.set_global(FeedbackTextObserver(Box::new(observer)));
+}
+
+struct PathRevealObserver(Box<dyn Fn(&Path)>);
+
+impl Global for PathRevealObserver {}
+
+/// Lets headless tests see which paths Show in folder reveals, in place of the platform's file
+/// manager, which a headless platform cannot open.
+#[doc(hidden)]
+pub fn observe_path_reveals(cx: &mut App, observer: impl Fn(&Path) + 'static) {
+    cx.set_global(PathRevealObserver(Box::new(observer)));
+}
+
+fn reveal(path: &Path, cx: &App) {
+    match cx.try_global::<PathRevealObserver>() {
+        Some(observer) => (observer.0)(path),
+        None => cx.reveal_path(path),
+    }
 }
 
 fn observe(cx: &App, text: impl FnOnce() -> FeedbackText) {
@@ -88,6 +108,26 @@ pub(super) fn failure(
 ) {
     observe(cx, || FeedbackText::Toast(title.into()));
     push_with_details(Notification::error(title), title, report.into(), window, cx);
+}
+
+/// The toast for a finished file output: `message`, which names the full `path`, and Show in
+/// folder, which reveals the file in the platform's file manager.
+pub(super) fn file_written(
+    message: impl Into<SharedString>,
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let message = message.into();
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    let notification = Notification::success(message).action(move |_, _, _| {
+        let path = path.clone();
+        Button::new(FEEDBACK_REVEAL_SELECTOR)
+            .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())
+            .label("Show in folder")
+            .on_click(move |_, _, cx| reveal(&path, cx))
+    });
+    window.push_notification(notification, cx);
 }
 
 /// A success toast that also carries Details, for an outcome whose report is worth reading.

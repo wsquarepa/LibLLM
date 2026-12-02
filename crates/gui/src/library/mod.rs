@@ -59,7 +59,7 @@ pub use self::sampling_editor::{
 };
 pub use self::world_book_detail::{
     WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
-    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
+    WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
 };
 pub(crate) use self::world_book_draft::WorldBookDraft;
 pub use self::world_book_editor::{
@@ -307,6 +307,8 @@ pub(crate) enum WorldBookRequest {
         name: String,
     },
     Duplicate(Uuid),
+    /// Write the book to a file the user chooses, then toast its path.
+    Export(Uuid),
     /// Attach the book to every chat, or stop. A failure is answered by
     /// [`Library::fail_world_book_switch`].
     SetGlobal {

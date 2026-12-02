@@ -253,8 +253,8 @@ impl Library {
     }
 
     /// Puts the rule's row back as it was before `request`, which was not stored, and says why
-    /// above the list. A move is undone by reading the rules again, and its announcement is
-    /// withdrawn.
+    /// above the list, or inside the open editor for a Save. A move is undone by reading the
+    /// rules again, and its announcement is withdrawn.
     pub(crate) fn regex_change_failed(
         &mut self,
         request: &RegexRequest,

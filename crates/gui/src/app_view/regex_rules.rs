@@ -39,7 +39,8 @@ fn deletion_question(number: usize, name: &str) -> String {
     format!("Delete rule {number}, {name}? This cannot be undone.")
 }
 
-/// What the Library says above its list when `request` was not stored.
+/// What the Library says when `request` was not stored: inside the open editor for a Save, above
+/// its list otherwise.
 fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
     let what = match request {
         RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
@@ -271,9 +272,10 @@ impl AppView {
         }
     }
 
-    /// Says why `request` was not stored above the list of the Library that asked, or in a
-    /// toast once that Library has closed. A move not stored drops the moves waiting after it,
-    /// which the Library shows on top of it, and the rules are read again.
+    /// Says why `request` was not stored in the Library that asked, inside its open editor for a
+    /// Save and above its list otherwise, or in a toast once that Library has closed. A move not
+    /// stored drops the moves waiting after it, which the Library shows on top of it, and the
+    /// rules are read again.
     fn regex_change_failed(
         &mut self,
         library: &Entity<Library>,

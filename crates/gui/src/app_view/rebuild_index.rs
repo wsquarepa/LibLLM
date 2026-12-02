@@ -29,11 +29,11 @@ const SMALLER_VERB: &str = "Replace index";
 
 /// What the rebuild's worker hands back.
 enum Rebuilt {
-    /// The rebuild ended: saved, cancelled, or failed. The operation has ended with it.
+    /// The rebuild ended: saved, cancelled, or failed.
     Ended(anyhow::Result<RebuildReport>),
     /// The rebuild found fewer points than the index lists, so saving it waits for an answer,
     /// under the operation it still holds.
-    Smaller(RebuiltIndex, DataOperationGuard),
+    Smaller(RebuiltIndex),
 }
 
 /// A smaller rebuilt index waiting for an answer, with the operation it holds.
@@ -64,11 +64,9 @@ impl AppView {
             Row::RebuildIndex,
             REBUILD_PROGRESS,
             operation,
-            move |progress, operation| {
-                rebuild(directory.path(), keys.as_ref(), progress, operation)
-            },
-            |view, outcome, window, cx| match outcome {
-                Ok(Rebuilt::Smaller(rebuilt, operation)) => {
+            move |progress| rebuild(directory.path(), keys.as_ref(), progress),
+            |view, outcome, operation, window, cx| match outcome {
+                Ok(Rebuilt::Smaller(rebuilt)) => {
                     view.ask_to_save_smaller(rebuilt, operation, window, cx);
                 }
                 Ok(Rebuilt::Ended(ended)) => view.finish_rebuild(ended, window, cx),
@@ -125,21 +123,18 @@ impl AppView {
     }
 
     /// Saves the smaller rebuilt index the user confirmed, off the foreground, under the
-    /// operation it holds.
+    /// operation it holds, which ends once the outcome is shown.
     fn save_smaller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(PendingRebuild { rebuilt, operation }) = self.pending_rebuild.take() else {
             return;
         };
-        let work = run_blocking(cx, move || {
-            let saved = rebuilt.save();
-            drop(operation);
-            saved
-        });
+        let work = run_blocking(cx, move || rebuilt.save());
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
             this.update_in(cx, |view, window, cx| {
-                view.load_backup_points(cx);
                 view.finish_rebuild(outcome, window, cx);
+                drop(operation);
+                view.load_backup_points(cx);
             })
             .ok();
         })
@@ -215,22 +210,13 @@ fn toast_title(end: &RebuildEnd) -> &'static str {
 }
 
 /// The rebuild's work on the worker: rebuilds the index and saves it at once unless it has
-/// fewer points than the index lists, in which case it hands the index back with `operation`
-/// for the user to answer.
-fn rebuild(
-    data_dir: &Path,
-    keys: Option<&KeySet>,
-    progress: &OperationProgress,
-    operation: DataOperationGuard,
-) -> Rebuilt {
-    let saved = match backup_rebuild::rebuild_backup_index(data_dir, keys, progress) {
-        Ok(Rebuild::Ready(rebuilt)) if rebuilt.shrinks() => {
-            return Rebuilt::Smaller(rebuilt, operation);
-        }
-        Ok(Rebuild::Ready(rebuilt)) => rebuilt.save().map_err(anyhow::Error::from),
-        Ok(Rebuild::Cancelled(report)) => Ok(report),
-        Err(error) => Err(error.into()),
-    };
-    drop(operation);
-    Rebuilt::Ended(saved)
+/// fewer points than the index lists, in which case it hands the index back for the user to
+/// answer.
+fn rebuild(data_dir: &Path, keys: Option<&KeySet>, progress: &OperationProgress) -> Rebuilt {
+    match backup_rebuild::rebuild_backup_index(data_dir, keys, progress) {
+        Ok(Rebuild::Ready(rebuilt)) if rebuilt.shrinks() => Rebuilt::Smaller(rebuilt),
+        Ok(Rebuild::Ready(rebuilt)) => Rebuilt::Ended(rebuilt.save().map_err(anyhow::Error::from)),
+        Ok(Rebuild::Cancelled(report)) => Rebuilt::Ended(Ok(report)),
+        Err(error) => Rebuilt::Ended(Err(error.into())),
+    }
 }

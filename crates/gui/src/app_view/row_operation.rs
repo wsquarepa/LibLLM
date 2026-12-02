@@ -19,13 +19,14 @@ pub(super) struct RunningRowOperation {
 
 impl AppView {
     /// Runs `work` off the foreground as the data operation `operation` holds, shown in Settings
-    /// under `row` as "{label}… done of total" while it runs. `work` owns `operation`: it ends
-    /// when the work drops it, which it does by returning without it, or it travels on in the
-    /// outcome for work the foreground still has to finish under it. Once the work ends,
-    /// `finished` gets its outcome, or why the worker did not return one, with Settings open or
-    /// closed; it decides whether the outcome is shown in the row or as a toast. An open
-    /// Settings then reads the backup points again, since a read is not started while a data
-    /// operation runs.
+    /// under `row` as "{label}… done of total" while it runs. Once the work ends, `finished`
+    /// gets its outcome, or why the worker did not return one, with Settings open or closed,
+    /// together with `operation`; it decides whether the outcome is shown in the row or as a
+    /// toast, and the operation ends when it drops `operation`, so an operation waiting for the
+    /// slot (the close backup) begins only after the outcome is shown. `finished` keeps
+    /// `operation` for work the foreground still has to finish under it. An open Settings then
+    /// reads the backup points again unless the operation was kept, since a read is not started
+    /// while a data operation runs.
     ///
     /// The caller has checked that no row operation runs: one data operation runs at a time,
     /// and `operation` proves this one holds the slot.
@@ -38,14 +39,20 @@ impl AppView {
         row: Row,
         label: &'static str,
         operation: DataOperationGuard,
-        work: impl FnOnce(&OperationProgress, DataOperationGuard) -> T + Send + 'static,
-        finished: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        work: impl FnOnce(&OperationProgress) -> T + Send + 'static,
+        finished: impl FnOnce(
+            &mut Self,
+            anyhow::Result<T>,
+            DataOperationGuard,
+            &mut Window,
+            &mut Context<Self>,
+        ) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let progress = OperationProgress::default();
         let worker_progress = progress.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || work(&worker_progress, operation));
+        let work = tokio_bridge::spawn_blocking(cx, move || work(&worker_progress));
         let mut changes = progress.changes();
         let redraw = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
@@ -61,7 +68,7 @@ impl AppView {
             shown: RowOperation {
                 row,
                 label,
-                progress: progress.clone(),
+                progress,
             },
             _redraw: redraw,
         });
@@ -69,19 +76,11 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await.map_err(anyhow::Error::from);
             this.update_in(cx, |view, window, cx| {
-                // The work may have ended its operation well before this runs, and another row
-                // operation may have begun since; that one stays shown.
-                if view
-                    .row_operation
-                    .as_ref()
-                    .is_some_and(|running| running.shown.progress.is_same(&progress))
-                {
-                    view.row_operation = None;
-                }
+                view.row_operation = None;
                 view.show_row_operation(cx);
+                finished(view, outcome, operation, window, cx);
                 // A Settings opened while the operation ran left the point list unread.
                 view.load_backup_points(cx);
-                finished(view, outcome, window, cx);
             })
             .ok();
         })

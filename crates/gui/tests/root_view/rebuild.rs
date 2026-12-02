@@ -4,14 +4,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
-use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    CANCEL_OPERATION_SELECTOR, REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section, SettingsEvent,
+    CANCEL_OPERATION_SELECTOR, REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -416,53 +415,4 @@ async fn closing_the_window_while_a_smaller_rebuild_asks_keeps_the_old_index(
         "the old index is kept and the closing backup is taken"
     );
     drop(view);
-}
-
-#[cfg(unix)]
-#[gpui::test]
-async fn a_row_operation_that_ends_late_leaves_a_newer_one_shown(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let startup = plaintext_startup();
-    take_points(1);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    open_settings_at(&mut visual, Section::DataSecurity);
-    let modal = settings_modal(&view, &visual);
-    let verify = |visual: &mut VisualTestContext| {
-        visual.update(|_, cx| {
-            modal.update(cx, |_, cx| {
-                cx.emit(SettingsEvent::Verify(VerifyScope::Files))
-            });
-        });
-    };
-
-    verify(&mut visual);
-    // The first check's worker ends and gives the operation back; its end is not handled on
-    // the foreground until the executor runs again.
-    for _ in 0..WAIT_STEPS {
-        if view
-            .read_with(&visual, |view, _| view.data_operations().running())
-            .is_none()
-        {
-            break;
-        }
-        std::thread::sleep(WAIT_STEP);
-    }
-    assert_eq!(
-        view.read_with(&visual, |view, _| view.data_operations().running()),
-        None
-    );
-    let mut held = HeldFile::new(point_file(0));
-    verify(&mut visual);
-    visual.run_until_parked();
-
-    assert_eq!(
-        operation_progress(&view, &visual).as_deref(),
-        Some("Checking backup points… 0 of 1"),
-        "the first check's end leaves the second one shown"
-    );
-    assert!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR).is_some());
-    held.release();
-    wait_until(&mut visual, |visual| {
-        operation_progress(&view, visual).is_none()
-    });
 }

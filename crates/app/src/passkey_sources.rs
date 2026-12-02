@@ -22,7 +22,7 @@ use adamantine_core::crypto::KeySet;
 pub enum KeySource {
     /// The key set remembered in the credential store. Only present when the user enabled the
     /// remembered device for the directory, so a missing entry is a stale one. A gated entry
-    /// asks `authenticator` first.
+    /// runs `authenticator` before its keys are used.
     RememberedDevice {
         store: Arc<dyn CredentialStore>,
         authenticator: Arc<dyn OsAuthenticator>,

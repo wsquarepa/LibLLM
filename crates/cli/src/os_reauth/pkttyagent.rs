@@ -81,7 +81,10 @@ struct TextAgent {
 impl TextAgent {
     /// Starts pkttyagent for this process and waits until its agent is registered, which is when
     /// it closes [`NOTIFY_FD`]. The wait ends too if it exits, as it does without a controlling
-    /// terminal or polkit authority, and is bounded by its single D-Bus registration call.
+    /// terminal or polkit authority, and is bounded by its single D-Bus registration call. An
+    /// agent that is dying closes the pipe before it can be reaped, so `try_wait` may not see it
+    /// exit yet and it is taken as ready; that loses only its log entry, because the check then
+    /// runs without it as it would after a failed start.
     fn start() -> Result<Self, TextAgentError> {
         let stat = fs::read_to_string(STAT_PATH).map_err(TextAgentError::ReadStat)?;
         let start_time = start_time(&stat).ok_or(TextAgentError::MalformedStat { stat })?;
@@ -92,9 +95,12 @@ impl TextAgent {
             .args(arguments(process::id(), start_time))
             .stdin(Stdio::inherit())
             .stdout(notifier)
-            // pkttyagent writes to stderr only when it fails to start, and prompts on the
-            // controlling terminal, so capturing it keeps that failure out of the user's terminal
-            // and in the log, beside admc's own line for the outcome.
+            // pkttyagent prompts on the controlling terminal and writes to stderr when it fails
+            // to start, so piping it keeps that failure out of the user's terminal and in the
+            // log, beside admc's own line for the outcome. Once it is ready, the
+            // polkit-agent-helper-1 it spawns for each prompt inherits this stderr and writes a
+            // line per attempt into the pipe, which nothing reads; that output is a few lines, far
+            // below the pipe's capacity, so it never blocks the helper.
             .stderr(Stdio::piped())
             .spawn()
             .map_err(TextAgentError::Spawn)?;

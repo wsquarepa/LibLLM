@@ -630,7 +630,7 @@ pub(crate) fn double_click(visual: &mut VisualTestContext, selector: &'static st
             click_count,
         });
     }
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 pub(crate) fn open_id(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -2735,14 +2735,17 @@ pub(crate) fn import_status(view: &Entity<AppView>, visual: &VisualTestContext) 
         .read_with(visual, |import, _| import.status())
 }
 
-/// Chooses Replace for the `item`th item of the `file`th file, which opens its confirmation.
+/// Chooses Replace for the `item`th item of the `file`th file and waits for its confirmation,
+/// which opens once the sessions that use the stored item are counted off the foreground.
 pub(crate) fn choose_replace(visual: &mut VisualTestContext, file: usize, item: usize) {
     pick(
         visual,
         leak(collision_select_selector(file, item)),
         collision_option_selector(file, item, CollisionChoice::Replace),
     );
-    settle_stored_work(visual);
+    wait_until(visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
 }
 
 pub(crate) fn input_blocked(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {

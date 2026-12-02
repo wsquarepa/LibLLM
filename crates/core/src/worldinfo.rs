@@ -72,8 +72,8 @@ pub struct WorldBook {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// Names the entry in the app and is never sent to the model. Normalized JSON written before
-    /// titles existed has none, so it reads as empty.
+    /// Names the entry in the app and is never sent to the model. Normalized JSON without a title
+    /// reads as empty.
     #[serde(default)]
     pub title: String,
     pub keys: Vec<String>,

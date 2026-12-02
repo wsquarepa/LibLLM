@@ -88,10 +88,9 @@ impl OrderedList {
                 content,
             } = row;
             let row_id = ElementId::from(&focus);
-            let selector = row_selector(&label);
             let row = h_flex()
                 .id(row_id.clone())
-                .debug_selector(move || selector)
+                .debug_selector(|| row_selector(&label))
                 .track_focus(&focus)
                 .role(Role::ListItem)
                 .aria_label(label)

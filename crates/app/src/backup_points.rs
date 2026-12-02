@@ -17,6 +17,7 @@ use adamantine_backup::index::{
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
+use adamantine_core::text::format_size;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use thiserror::Error;
 
@@ -24,8 +25,6 @@ use crate::sessions_store::age_between;
 
 /// How many hex digits of an archived chain's key fingerprint a point shows.
 const SHOWN_FINGERPRINT_DIGITS: usize = 8;
-const KIB: u64 = 1024;
-const MIB: u64 = 1024 * KIB;
 
 /// One backup point, with what the backup point list shows of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,17 +90,6 @@ impl BackupPoint {
         } else {
             "Not encrypted"
         }
-    }
-}
-
-/// A size in bytes as "512 B", "1.5 KB" or "2.0 MB", in powers of 1024.
-pub fn format_size(bytes: u64) -> String {
-    if bytes >= MIB {
-        format!("{:.1} MB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1} KB", bytes as f64 / KIB as f64)
-    } else {
-        format!("{bytes} B")
     }
 }
 

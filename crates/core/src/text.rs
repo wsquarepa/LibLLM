@@ -2,6 +2,9 @@
 
 use std::error::Error;
 
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+
 /// Formats an error and its sources in display order, separated by colons.
 pub fn error_chain(error: &dyn Error) -> String {
     let mut message = error.to_string();
@@ -12,6 +15,17 @@ pub fn error_chain(error: &dyn Error) -> String {
         source = error.source();
     }
     message
+}
+
+/// A size in bytes as "512 B", "1.5 KB" or "2.0 MB", in powers of 1024.
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= MIB {
+        format!("{:.1} MB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// Removes terminal control sequences from `input` while preserving the FTS

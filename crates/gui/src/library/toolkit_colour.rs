@@ -1,4 +1,6 @@
-//! Maps theme file keys to the resolved colours exposed by gpui-component 0.11.
+//! Maps theme file keys to the resolved colours exposed by gpui-component 0.11, mirroring the
+//! colour fields of its `theme/schema.rs`. Pinned to that release (ADR-0006); re-check this map
+//! against that file on any bump.
 
 use gpui::Hsla;
 use gpui_component::ThemeColor;

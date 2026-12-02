@@ -273,7 +273,9 @@ impl BuiltTheme {
 pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
     Theme::update(cx, |active| {
         // `apply_config` writes these only when the theme sets them, so each starts from the
-        // toolkit default rather than from the theme shown before.
+        // toolkit default rather than from the theme shown before. They are the settings of
+        // gpui-component 0.11's `Theme::apply_config` that are not colours, pinned to that
+        // release (ADR-0006); re-check this list against its `theme/schema.rs` on any bump.
         let toolkit = Theme::default();
         active.font_family = toolkit.font_family;
         active.font_size = toolkit.font_size;

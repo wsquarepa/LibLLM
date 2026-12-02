@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
-use crate::theme::install::toolkit_colour_keys;
+use crate::theme::toolkit_colour_keys;
 
 pub const THEME_COLOUR_FILTER_SELECTOR: &str = "theme-colour-filter";
 

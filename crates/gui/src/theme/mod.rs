@@ -1,6 +1,6 @@
 //! Configured light/dark themes and shared focus styling.
 
-pub(crate) mod install;
+mod install;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 
 use install::{BuiltTheme, ThemeError, build, build_custom, install};
 
+pub(crate) use install::toolkit_colour_keys;
 const LIGHT_THEME: BundledTheme = BundledTheme {
     file: "themes/light.json",
     json: include_str!("../../assets/themes/light.json"),

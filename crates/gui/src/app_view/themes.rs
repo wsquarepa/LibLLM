@@ -285,8 +285,10 @@ impl AppView {
     }
 
     /// Writes `draft` to the themes folder, and to the config the slots a rename moves to the
-    /// new name, first, so a failed write can put them back. Returns the old file of a renamed
-    /// theme that could not be removed: the rename is done, so the slots keep the new name.
+    /// new name, first, so a failed write can put them back. A stored theme whose file is gone
+    /// is written again from the whole draft, under a slug of the draft's name. Returns the old
+    /// file of a renamed theme that could not be removed: the rename is done, so the slots keep
+    /// the new name.
     fn write_theme(
         &mut self,
         draft: &ThemeDraft,
@@ -310,8 +312,17 @@ impl AppView {
         if moved {
             self.settings.save_appearance(after)?;
         }
-        match self.theme_store.save(stored, &draft.edit) {
-            Ok(saved) => Ok(saved.leftover),
+        let saved = match self.theme_store.save(stored, &draft.edit) {
+            // The file was deleted while the draft was open, so the draft is written as it stands
+            // to a new file.
+            Err(ThemeWriteError::Missing { .. }) => self
+                .theme_store
+                .insert(name, draft.theme.clone())
+                .map(|_| None),
+            saved => saved.map(|saved| saved.leftover),
+        };
+        match saved {
+            Ok(leftover) => Ok(leftover),
             Err(save) => {
                 if moved && let Err(rollback) = self.settings.save_appearance(before) {
                     return Err(ThemeSaveError::Rollback {

@@ -2294,3 +2294,50 @@ async fn keep_editing_dismisses_the_notice_until_the_next_change_and_save_writes
         "the draft wins wherever the form shows it, and the file's own content everywhere else"
     );
 }
+
+#[gpui::test]
+async fn a_deleted_file_shows_the_notice_without_reload_and_save_writes_the_draft_to_it_again(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view,
+        mut visual,
+        config_text: written,
+        ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+
+    fs::remove_file(adamantine_config::data_dir().join("themes/paper.json"))
+        .expect("the theme file is removed");
+
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    assert_eq!(
+        file_notice(&view, &visual).as_deref(),
+        Some(
+            "This theme's file changed on disk. The file was deleted. Save writes the draft to it again."
+        )
+    );
+    click(&mut visual, THEME_FILE_RELOAD_SELECTOR);
+    assert!(
+        file_notice(&view, &visual).is_some(),
+        "Reload has nothing to load"
+    );
+
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({
+            "name": "Paper",
+            "mode": "light",
+            "colors": { "background": "#123456", "foreground": "#111111" }
+        })
+    );
+    assert_eq!(config_text(), written, "the name did not change");
+    assert_eq!(shown_theme(&mut visual), "Paper");
+}

@@ -13,7 +13,9 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_f
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, leave_for, muted_line};
+use super::menu::{
+    Check, ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, leave_for, muted_line,
+};
 use super::note::NoteSection;
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::keyboard::CHIP_ROW_ACTION_CONTEXT;
@@ -59,7 +61,7 @@ pub(super) fn rows(choices: &PromptChoices, cx: &App) -> Vec<MenuRow> {
         .iter()
         .map(|prompt| MenuRow {
             info: info(prompt),
-            checked: prompt.id == choices.linked,
+            check: Check::when(prompt.id == choices.linked),
             boxed: false,
             selector: prompt_option_selector(prompt.id),
             content: vec![row_text(prompt.name.clone().into(), None, cx).into_any_element()],

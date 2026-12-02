@@ -13,19 +13,17 @@ use std::str::FromStr;
 use adamantine_core::worldinfo::Entry;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*,
+    SharedString, Subscription, Window, prelude::*,
 };
-use gpui_component::ActiveTheme as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, InputEvent, InputState, TextareaState};
+use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use thiserror::Error;
 
 use super::NewItem;
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::world_book_draft::{WorldBookDraft, entry_label, entry_matches, never_activates_hint};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
-use crate::long_text::ExpandLongText;
+use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
 
 pub const WORLD_BOOK_EDITOR_NAME_SELECTOR: &str = "world-book-editor-name";
@@ -49,6 +47,11 @@ pub const ENTRY_DEPTH_ERROR_SELECTOR: &str = "world-book-entry-depth-error";
 pub const ENTRY_ORDER_ERROR_SELECTOR: &str = "world-book-entry-order-error";
 pub const ENTRY_EXPAND_SELECTOR: &str = "world-book-entry-expand";
 pub const ENTRY_HINT_SELECTOR: &str = "world-book-entry-hint";
+
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
+    save: WORLD_BOOK_EDITOR_SAVE_SELECTOR,
+};
 
 /// Names an entry's row so headless tests can find it. `index` counts from 0 in the full list.
 pub fn entry_row_selector(index: usize) -> String {
@@ -86,18 +89,40 @@ struct EditorEntry {
     data: Entry,
     /// Follows the entry through moves, and is the list row's focus.
     focus: FocusHandle,
+    /// What was typed into Depth or Order and is not a number. The entry keeps its last number,
+    /// and the text and its error stay with the entry while another one is selected.
+    unparsed: Unparsed,
+}
+
+#[derive(Default)]
+struct Unparsed {
+    depth: Option<String>,
+    order: Option<String>,
+}
+
+impl Unparsed {
+    fn slot(&mut self, field: DraftError) -> &mut Option<String> {
+        match field {
+            DraftError::Depth => &mut self.depth,
+            DraftError::Order => &mut self.order,
+        }
+    }
+
+    fn error(&self) -> Option<DraftError> {
+        self.depth
+            .as_ref()
+            .map(|_| DraftError::Depth)
+            .or(self.order.as_ref().map(|_| DraftError::Order))
+    }
 }
 
 struct EntryForm {
     title: Entity<InputState>,
     keys: Entity<ChipField>,
     secondary: Entity<ChipField>,
-    content: Entity<TextareaState>,
+    content: Entity<LongTextField>,
     depth: Entity<InputState>,
     order: Entity<InputState>,
-    /// What was typed into Depth or Order and is not a number; the entry keeps its last number.
-    depth_error: Option<DraftError>,
-    order_error: Option<DraftError>,
     focus: FocusHandle,
 }
 
@@ -113,7 +138,6 @@ pub struct WorldBookEditor {
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
-    expanded: bool,
     /// Why the last save was refused, shown at the foot, unless it was the name.
     error: Option<SharedString>,
     /// Why the last save refused the name, shown at the Name field.
@@ -146,6 +170,7 @@ impl WorldBookEditor {
             .map(|data| EditorEntry {
                 data: data.clone(),
                 focus: cx.focus_handle(),
+                unparsed: Unparsed::default(),
             })
             .collect();
         let selected = selected
@@ -173,11 +198,14 @@ impl WorldBookEditor {
                     editor.title_changed(cx);
                 }
             }),
-            cx.subscribe(&form.content, |editor, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.content_changed(cx);
-                }
-            }),
+            cx.subscribe(
+                &form.content,
+                |editor, _, event: &LongTextEvent, cx| match event {
+                    LongTextEvent::Changed => editor.content_changed(cx),
+                    LongTextEvent::Resized => cx.notify(),
+                    LongTextEvent::Blurred => {}
+                },
+            ),
             cx.subscribe(&form.depth, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     editor.number_changed(
@@ -213,7 +241,6 @@ impl WorldBookEditor {
             entries,
             selected,
             form,
-            expanded: false,
             error: None,
             name_error: None,
             _subscriptions: subscriptions,
@@ -299,13 +326,13 @@ impl WorldBookEditor {
     }
 
     /// Whether the content field fills the editor.
-    pub fn expanded(&self) -> bool {
-        self.expanded
+    pub fn expanded(&self, cx: &App) -> bool {
+        self.form.content.read(cx).is_expanded()
     }
 
     /// The live token count under the content field.
     pub fn token_line(&self, cx: &App) -> String {
-        entry_form::token_line(&self.form.content.read(cx).value())
+        self.form.content.read(cx).token_line(cx)
     }
 
     /// Which part of the editor holds the keyboard focus.
@@ -359,18 +386,27 @@ impl WorldBookEditor {
                 .any(|(entry, original)| entry.data != *original)
             || !self.form.keys.read(cx).pending(cx).is_empty()
             || !self.form.secondary.read(cx).pending(cx).is_empty()
-            || self.form.depth_error.is_some()
-            || self.form.order_error.is_some()
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.unparsed.error().is_some())
     }
 
-    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved.
+    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
+    /// with the first entry holding a number that is not one selected to show it.
     pub(super) fn draft(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<WorldBookDraft, DraftError> {
         self.commit_pending(window, cx);
-        if let Some(error) = self.form.depth_error.or(self.form.order_error) {
+        if let Some((index, error)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
+        {
+            self.select(Some(index), window, cx);
             return Err(error);
         }
         Ok(WorldBookDraft {
@@ -393,9 +429,7 @@ impl WorldBookEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.expanded {
-            self.set_expanded(false, window, cx);
-        }
+        self.collapse(window, cx);
         self.name_error = Some(message.into());
         self.name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();
@@ -410,31 +444,9 @@ impl WorldBookEditor {
 
     /// Leaves the expanded content field for the form. Returns whether it was expanded.
     pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let expanded = self.expanded;
-        if expanded {
-            self.set_expanded(false, window, cx);
-        }
-        expanded
-    }
-
-    fn set_expanded(&mut self, expanded: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.expanded = expanded;
-        let (min, max) = if expanded {
-            entry_form::EXPANDED_ROWS
-        } else {
-            entry_form::COLLAPSED_ROWS
-        };
-        self.form.content.update(cx, |content, cx| {
-            content.set_auto_grow(min, max, cx);
-            content.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_some() {
-            self.set_expanded(!self.expanded, window, cx);
-        }
+        self.form
+            .content
+            .update(cx, |content, cx| content.collapse(window, cx))
     }
 
     /// Selects the entry at `index`, keeping what was typed into the key fields for the entry it
@@ -472,6 +484,7 @@ impl WorldBookEditor {
         self.entries.push(EditorEntry {
             data: Entry::blank(),
             focus: cx.focus_handle(),
+            unparsed: Unparsed::default(),
         });
         self.selected = Some(self.entries.len() - 1);
         self.load_form(window, cx);
@@ -516,7 +529,7 @@ impl WorldBookEditor {
     }
 
     fn content_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.form.content.read(cx).value().to_string();
+        let text = self.form.content.read(cx).value(cx);
         if let Some(entry) = self.selected_data_mut()
             && entry.content != text
         {
@@ -526,7 +539,8 @@ impl WorldBookEditor {
     }
 
     /// Writes the number typed into the field whose error is `field` into the selected entry
-    /// with `set`, or keeps the entry's last number and shows `field` under the form.
+    /// with `set`, or keeps the entry's last number and holds the text, whose error shows under
+    /// the form.
     fn number_changed<T: FromStr>(
         &mut self,
         field: DraftError,
@@ -537,14 +551,16 @@ impl WorldBookEditor {
             DraftError::Depth => &self.form.depth,
             DraftError::Order => &self.form.order,
         };
-        let parsed = input.read(cx).value().trim().parse::<T>();
-        let error = parsed.is_err().then_some(field);
-        match field {
-            DraftError::Depth => self.form.depth_error = error,
-            DraftError::Order => self.form.order_error = error,
-        }
-        if let (Ok(number), Some(entry)) = (parsed, self.selected_data_mut()) {
-            set(entry, number);
+        let text = input.read(cx).value().to_string();
+        let Some(entry) = self.selected.and_then(|index| self.entries.get_mut(index)) else {
+            return;
+        };
+        match text.trim().parse::<T>() {
+            Ok(number) => {
+                set(&mut entry.data, number);
+                *entry.unparsed.slot(field) = None;
+            }
+            Err(_) => *entry.unparsed.slot(field) = Some(text),
         }
         self.clear_error(cx);
         cx.notify();
@@ -575,34 +591,13 @@ impl WorldBookEditor {
         }
         cx.notify();
     }
-
-    fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-        h_flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                wrapped(WORLD_BOOK_EDITOR_CANCEL_SELECTOR).child(
-                    Button::new(WORLD_BOOK_EDITOR_CANCEL_SELECTOR)
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                ),
-            )
-            .child(
-                wrapped(WORLD_BOOK_EDITOR_SAVE_SELECTOR).child(
-                    Button::new(WORLD_BOOK_EDITOR_SAVE_SELECTOR)
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                ),
-            )
-    }
 }
 
 impl Render for WorldBookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.expanded {
-            self.expanded_content(cx).into_any_element()
+        let expanded = self.expanded(cx);
+        let body = if expanded {
+            self.expanded_content().into_any_element()
         } else {
             h_flex()
                 .flex_1()
@@ -616,7 +611,7 @@ impl Render for WorldBookEditor {
         v_flex()
             .size_full()
             .gap_3()
-            .when(self.expanded, |editor| {
+            .when(expanded, |editor| {
                 editor.capture_action(cx.listener(|editor, _: &Escape, window, cx| {
                     editor.collapse(window, cx);
                     cx.stop_propagation();
@@ -625,27 +620,25 @@ impl Render for WorldBookEditor {
             .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
                 editor.new_entry(window, cx);
             }))
+            // The field toggles itself while it has the focus; anywhere else in the editor the
+            // shortcut only collapses it.
             .on_action(cx.listener(|editor, _: &ExpandLongText, window, cx| {
-                let content = editor.form.content.read(cx).focus_handle(cx);
-                if editor.expanded || content.is_focused(window) {
-                    editor.toggle_expanded(window, cx);
-                } else {
+                if !editor.collapse(window, cx) {
                     cx.propagate();
                 }
             }))
             .child(body)
-            .when_some(self.error.clone(), |editor, error| {
-                editor.child(
-                    div()
-                        .id("world-book-editor-error")
-                        .debug_selector(|| WORLD_BOOK_EDITOR_ERROR_SELECTOR.to_owned())
-                        .role(gpui::Role::Alert)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .child(self.render_footer(cx))
+            .children(editor_error(
+                WORLD_BOOK_EDITOR_ERROR_SELECTOR,
+                self.error.clone(),
+                cx,
+            ))
+            .child(editor_footer(
+                FOOTER_SELECTORS,
+                None,
+                FormState::Editing,
+                cx,
+            ))
     }
 }
 

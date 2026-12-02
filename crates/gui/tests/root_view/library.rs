@@ -20,7 +20,7 @@ use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
@@ -650,9 +650,13 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     type_text(&mut visual, "ada");
     assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
 
-    keys(&mut visual, "tab right");
+    click(&mut visual, character_card(ADA_SLUG));
     press_enter(&mut visual);
     visual.run_until_parked();
+    assert!(
+        rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_some(),
+        "the narrow window shows the detail view on its own"
+    );
     visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     visual.run_until_parked();
     assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_some());
@@ -1275,6 +1279,36 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
 }
 
 #[gpui::test]
+async fn system_prompt_shortcuts_work_from_the_filter_and_back_returns_to_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let assistant = system_prompt_row(ASSISTANT_SYSTEM_PROMPT_ID);
+    wait_until(&mut visual, |visual| rendered(visual, assistant).is_some());
+    click(&mut visual, assistant);
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+
+    keys(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant copy")
+    );
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!library_closed(&view, &visual));
+
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    keys(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / New system prompt")
+    );
+}
+
+#[gpui::test]
 async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_did_not_open(
     cx: &mut TestAppContext,
 ) {
@@ -1302,6 +1336,69 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / New system prompt")
+    );
+}
+
+#[gpui::test]
+async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exists(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    allow_library_reads(&visual);
+    visual.run_until_parked();
+    let shown = capture_feedback(cx);
+    let open_stale = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.open_system_prompt_editor(
+                    SystemPromptEditorStart::Stored(Uuid::new_v4()),
+                    Box::new(|_, _, _| panic!("nothing is saved")),
+                    window,
+                    cx,
+                );
+            });
+        });
+    };
+
+    open_stale(&mut visual);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The system prompt no longer exists");
+
+    shown.borrow_mut().clear();
+    open_stale(&mut visual);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+    assert_toast_text(&shown, "The system prompt no longer exists");
+    assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
+}
+
+#[gpui::test]
+async fn a_window_close_asked_for_while_a_system_prompt_saves_closes_once_it_is_stored(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    visual.simulate_input("Brief");
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes(SAVE_DRAFT_KEYS);
+    visual.run_until_parked();
+    assert!(!visual.simulate_close(), "the save is under way");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert!(
+        stored_database()
+            .list_system_prompts()
+            .unwrap()
+            .iter()
+            .any(|prompt| prompt.name == "Brief")
     );
 }
 

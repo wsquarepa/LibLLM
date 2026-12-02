@@ -6,16 +6,16 @@ use adamantine_app::sampling_parameters::{
 };
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels, Role,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_NAME_SELECTOR: &str = "sampling-editor-name";
@@ -24,6 +24,10 @@ pub const EDITOR_RESET_SELECTOR: &str = "sampling-editor-reset";
 pub const EDITOR_CANCEL_SELECTOR: &str = "sampling-editor-cancel";
 pub const EDITOR_SAVE_SELECTOR: &str = "sampling-editor-save";
 
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: EDITOR_CANCEL_SELECTOR,
+    save: EDITOR_SAVE_SELECTOR,
+};
 const NEW_PRESET_TITLE: &str = "New preset";
 const LABEL_WIDTH: Pixels = px(200.);
 const NUMBER_WIDTH: Pixels = px(96.);
@@ -273,37 +277,16 @@ impl SamplingEditor {
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-        h_flex()
-            .gap_2()
-            .justify_between()
+        let reset = div()
+            .debug_selector(|| EDITOR_RESET_SELECTOR.to_owned())
             .child(
-                wrapped(EDITOR_RESET_SELECTOR).child(
-                    Button::new(EDITOR_RESET_SELECTOR)
-                        .danger()
-                        .label("Reset to defaults")
-                        .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx))),
-                ),
+                Button::new(EDITOR_RESET_SELECTOR)
+                    .danger()
+                    .label("Reset to defaults")
+                    .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx))),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        wrapped(EDITOR_CANCEL_SELECTOR).child(
-                            Button::new(EDITOR_CANCEL_SELECTOR)
-                                .label("Cancel")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                        ),
-                    )
-                    .child(
-                        wrapped(EDITOR_SAVE_SELECTOR).child(
-                            Button::new(EDITOR_SAVE_SELECTOR)
-                                .primary()
-                                .label("Save")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                        ),
-                    ),
-            )
+            .into_any_element();
+        editor_footer(FOOTER_SELECTORS, Some(reset), FormState::Editing, cx)
     }
 }
 
@@ -328,17 +311,7 @@ impl Render for SamplingEditor {
             .size_full()
             .gap_3()
             .child(fields)
-            .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    div()
-                        .id("sampling-editor-error")
-                        .debug_selector(|| EDITOR_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
+            .children(editor_error(EDITOR_ERROR_SELECTOR, self.error.clone(), cx))
             .child(self.footer(cx))
     }
 }

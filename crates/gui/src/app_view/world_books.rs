@@ -353,7 +353,7 @@ impl AppView {
                         if refuses_the_name(&error) {
                             library.world_book_name_refused(message, window, cx);
                         } else {
-                            library.draft_save_failed(message, cx);
+                            library.draft_save_failed(message, window, cx);
                         }
                     });
                 }
@@ -477,7 +477,8 @@ impl AppView {
     }
 
     /// Deletes the book everywhere and answers the confirmation: it closes, or says in place
-    /// why the book or its global attachment could not be removed.
+    /// why the book or its global attachment could not be removed. While other World book work
+    /// runs, the confirmation says so and can be answered again.
     fn delete_world_book(
         &mut self,
         id: Uuid,
@@ -485,6 +486,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.world_book_work.is_some() {
+            reported.refuse(WORLD_BOOK_WORK.busy, window, cx);
+            return;
+        }
         self.request_world_book_work(
             WorldBookWork::Delete(id),
             move |db, config_path| {

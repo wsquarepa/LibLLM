@@ -34,7 +34,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h
 use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
-use self::menu::{MenuRow, MenuState, MenuView, RowInfo};
+use self::menu::{Check, MenuRow, MenuState, MenuView, RowInfo};
 use self::note::{NoteEditor, NoteSection};
 pub use self::note::{
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR,
@@ -75,6 +75,8 @@ const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
+const NO_SYSTEM_PROMPT: &str = "No system prompt";
+const NO_SAMPLING_PRESET: &str = "No sampling preset";
 const WORLD_BOOKS_UNLISTED: &str = "The world books cannot be listed";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
@@ -183,16 +185,6 @@ impl ChipKind {
         }
     }
 
-    fn nothing_chosen(self) -> &'static str {
-        match self {
-            Self::Character => "No character",
-            Self::Persona => "No persona",
-            Self::Sampling => "No sampling preset",
-            Self::WorldBooks => "No world books",
-            Self::Prompt => "No system prompt",
-        }
-    }
-
     /// The sampling presets and system prompts are few enough to go without a filter.
     fn filter_placeholder(self) -> Option<&'static str> {
         match self {
@@ -212,6 +204,14 @@ enum RoleKind {
 }
 
 impl RoleKind {
+    /// The chip's label when the session goes without one.
+    fn nothing_chosen(self) -> &'static str {
+        match self {
+            Self::Character => "No character",
+            Self::Persona => "No persona",
+        }
+    }
+
     fn option_selector(self, slug: Option<&str>) -> String {
         match self {
             Self::Character => character_option_selector(slug),
@@ -308,8 +308,8 @@ impl Choice {
 
 /// The Prompt chip's prompts, as far as they are read.
 enum PromptState {
-    /// The open session's prompts are being read, or no session is open. The chip shows its
-    /// icon alone.
+    /// The open session's prompts are being read, or no session is open, which the label tells
+    /// apart. The chip shows its icon alone.
     Loading,
     Loaded {
         /// The session the prompts and the note were read for.
@@ -318,6 +318,15 @@ enum PromptState {
     },
     /// They could not be read, which the chips' error says.
     Failed,
+}
+
+/// A note handed over to be stored that the Prompt chip's listing may not show yet, which a
+/// Prompt menu opened for its session starts from.
+struct PendingNote {
+    session_id: String,
+    note: AuthorNote,
+    /// Whether storing it failed, so that the menu hands it over again.
+    failed: bool,
 }
 
 /// The menu on screen.
@@ -349,6 +358,7 @@ pub struct ComposerChips {
     /// The open session's Active entries, in injection order.
     active: Vec<Activation>,
     prompt: PromptState,
+    pending_note: Option<PendingNote>,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
@@ -375,6 +385,7 @@ impl ComposerChips {
             world_books: Some(Vec::new()),
             active: Vec::new(),
             prompt: PromptState::Loading,
+            pending_note: None,
             error: None,
             menu: None,
             chip_tops: Default::default(),
@@ -441,10 +452,11 @@ impl ComposerChips {
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
                 return match &self.prompt {
+                    PromptState::Loading if self.chosen.is_none() => NO_SYSTEM_PROMPT.into(),
                     PromptState::Loading => PROMPTS_LOADING.into(),
-                    PromptState::Failed => kind.nothing_chosen().into(),
+                    PromptState::Failed => NO_SYSTEM_PROMPT.into(),
                     PromptState::Loaded { choices, .. } => self.linked_prompt().map_or_else(
-                        || kind.nothing_chosen().into(),
+                        || NO_SYSTEM_PROMPT.into(),
                         |prompt| note::chip_label(&prompt.name, &choices.note).into(),
                     ),
                 };
@@ -454,12 +466,12 @@ impl ComposerChips {
                 .as_ref()
                 .and_then(SamplingChoices::active_preset)
                 .map_or_else(
-                    || kind.nothing_chosen().into(),
+                    || NO_SAMPLING_PRESET.into(),
                     |preset| preset.name.clone().into(),
                 );
         };
         match self.chosen.as_ref().and_then(|chosen| chosen.slug(role)) {
-            None => kind.nothing_chosen().into(),
+            None => role.nothing_chosen().into(),
             Some(slug) => self
                 .choices(role)
                 .into_iter()
@@ -512,10 +524,17 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         self.prompt = match listed {
-            Ok(choices) => PromptState::Loaded {
-                session_id,
-                choices,
-            },
+            Ok(choices) => {
+                if self.pending_note.as_ref().is_some_and(|pending| {
+                    pending.session_id == session_id && pending.note == choices.note
+                }) {
+                    self.pending_note = None;
+                }
+                PromptState::Loaded {
+                    session_id,
+                    choices,
+                }
+            }
             Err(error) => {
                 self.error = Some(format!("{error:#}").into());
                 PromptState::Failed
@@ -659,12 +678,16 @@ impl ComposerChips {
                     session_id,
                     choices,
                 },
-            ) => Some(NoteEditor::new(
-                session_id.clone(),
-                &choices.note,
-                window,
-                cx,
-            )),
+            ) => {
+                let pending = self
+                    .pending_note
+                    .as_ref()
+                    .filter(|pending| pending.session_id == *session_id);
+                let note = pending.map_or(&choices.note, |pending| &pending.note);
+                let mut editor = NoteEditor::new(session_id.clone(), note, window, cx);
+                editor.retry = pending.is_some_and(|pending| pending.failed);
+                Some(editor)
+            }
             _ => None,
         };
         OpenMenu {
@@ -1131,7 +1154,7 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
         .map(|problem| format!("Unreadable: {problem}").into());
     MenuRow {
         info: choice.info(),
-        checked,
+        check: Check::when(checked),
         boxed: false,
         selector: kind.option_selector(choice.slug.as_deref()),
         content: vec![

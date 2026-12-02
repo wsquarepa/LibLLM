@@ -12,9 +12,9 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    body_selector, copy_selector, display_rules_badge_selector, previous_selector, raw_selector,
-    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
-    thought_brain_selector, thought_chevron_selector,
+    author_selector, body_selector, copy_selector, display_rules_badge_selector, previous_selector,
+    raw_selector, raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector,
+    retry_row_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{PERSONA_CHIP_SELECTOR, persona_option_selector};
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -268,6 +268,35 @@ async fn a_display_rule_stored_while_the_app_runs_shows_from_the_next_turn(
     wait_for_idle_chat(&view, &mut visual);
     let stored = rendered_text(&view, &visual, 1).expect("the reply is rendered");
     assert_eq!(stored.trim_end(), "the color red");
+}
+
+#[gpui::test]
+async fn a_user_messages_display_rule_badge_follows_its_mirrored_header(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat_showing_with_rules(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "Which colour?"), (Role::Assistant, "Red")],
+        &[display_rule("colour", "color", RuleTarget::User)],
+    );
+
+    let badge = bounds_of(&mut visual, leak(display_rules_badge_selector(0)));
+    let timestamp = bounds_of(&mut visual, leak(timestamp_selector(0)));
+    let author = bounds_of(&mut visual, leak(author_selector(0)));
+
+    assert!(
+        timestamp.right() <= author.left(),
+        "{timestamp:?} {author:?}"
+    );
+    assert!(badge.right() <= timestamp.left(), "{badge:?} {timestamp:?}");
+    assert_eq!(
+        rendered(&mut visual, leak(display_rules_badge_selector(1))),
+        None
+    );
 }
 
 const RAW_REPLY: &str = "# Title\n\n- first\n- second  \n\n  indented *line*  \n";

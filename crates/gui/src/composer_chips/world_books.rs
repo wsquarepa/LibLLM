@@ -16,7 +16,8 @@ use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action, section_heading,
+    Check, MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action,
+    section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::entry_name;
@@ -28,9 +29,11 @@ pub const ACTIVE_ENTRIES_SELECTOR: &str = "world-book-active-entries";
 const NEW_BOOK_LABEL: &str = "New world book\u{2026}";
 const ALL_CHATS: &str = "All chats";
 const ACTIVE_HEADING: &str = "ACTIVE IN LAST TURN";
-/// The Active entries scroll past three rows, so the books above them stay in view.
-const ACTIVE_LIST_MAX_HEIGHT: Pixels = px(132.);
-const ACTIVE_ROW_HEIGHT: Pixels = px(44.);
+const ACTIVE_ROW_HEIGHT_PX: f32 = 44.;
+const ACTIVE_ROW_HEIGHT: Pixels = px(ACTIVE_ROW_HEIGHT_PX);
+/// The Active entries scroll past this many rows, so the books above them stay in view.
+const ACTIVE_VISIBLE_ROWS: f32 = 3.;
+const ACTIVE_LIST_MAX_HEIGHT: Pixels = px(ACTIVE_VISIBLE_ROWS * ACTIVE_ROW_HEIGHT_PX);
 
 /// Names a world book's menu entry so headless tests can click it.
 pub fn world_book_option_selector(id: Uuid) -> String {
@@ -100,7 +103,11 @@ pub(super) fn rows(
             ));
             MenuRow {
                 info: info(book),
-                checked: book.applies(),
+                check: if book.global {
+                    Check::Fixed
+                } else {
+                    Check::when(book.applies())
+                },
                 boxed: true,
                 selector: world_book_option_selector(book.id),
                 content,

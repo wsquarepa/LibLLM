@@ -55,7 +55,7 @@ pub use self::colour_field::{
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, EditorStart, Leave};
+pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 pub(crate) use self::grid::{
     CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,
@@ -125,7 +125,9 @@ use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
-pub use crate::ordered_list::row_selector as ordered_row_selector;
+pub use crate::ordered_list::{
+    handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
+};
 use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
@@ -648,6 +650,10 @@ impl Library {
 
     fn browsing_presets(&self) -> bool {
         self.editor.is_none() && self.kind == Kind::SamplingPreset
+    }
+
+    fn browsing_system_prompts(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::SystemPrompt
     }
 
     fn browsing_regex_rules(&self) -> bool {

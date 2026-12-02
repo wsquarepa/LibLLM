@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels,
-    Point, Role, ScrollStrategy, SharedString, Stateful, Subscription, Window, div, point,
-    prelude::*, px, size,
+    Point, Role, ScrollHandle, ScrollStrategy, SharedString, Stateful, Subscription, Window, div,
+    point, prelude::*, px, size,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::PopupMenuItem;
@@ -36,7 +36,44 @@ pub(super) trait Row<I = Uuid> {
     fn name(&self) -> &str;
 }
 
-pub(super) struct RowList<T, I = Uuid> {
+/// How a row list's host scrolls its rows: a virtualized list, or a plain element whose children
+/// are the rows.
+pub(super) trait RowScroll {
+    fn new() -> Self;
+    /// Scrolls the row at `position` into view on the next frame.
+    fn reveal(&self, position: usize);
+    fn base(&self) -> &ScrollHandle;
+}
+
+impl RowScroll for VirtualListScrollHandle {
+    fn new() -> Self {
+        VirtualListScrollHandle::new()
+    }
+
+    fn reveal(&self, position: usize) {
+        self.scroll_to_item(position, ScrollStrategy::Nearest);
+    }
+
+    fn base(&self) -> &ScrollHandle {
+        self.base_handle()
+    }
+}
+
+impl RowScroll for ScrollHandle {
+    fn new() -> Self {
+        ScrollHandle::new()
+    }
+
+    fn reveal(&self, position: usize) {
+        self.scroll_to_item(position);
+    }
+
+    fn base(&self) -> &ScrollHandle {
+        self
+    }
+}
+
+pub(super) struct RowList<T, I = Uuid, S = VirtualListScrollHandle> {
     /// `None` until the stored objects have been read.
     listed: Option<Result<Vec<T>, String>>,
     /// Positions in the listed objects of those the filter keeps.
@@ -45,13 +82,13 @@ pub(super) struct RowList<T, I = Uuid> {
     pub(super) cursor: Option<usize>,
     query: String,
     pub(super) focus: FocusHandle,
-    pub(super) scroll: VirtualListScrollHandle,
+    pub(super) scroll: S,
     pub(super) row_menu: Entity<RowMenu>,
     /// The object the row menu was last opened for.
     menu_row: Option<I>,
 }
 
-impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
+impl<T: Row<I>, I: Clone + PartialEq, S: RowScroll> RowList<T, I, S> {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             listed: None,
@@ -59,7 +96,7 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
             cursor: None,
             query: String::new(),
             focus: cx.focus_handle(),
-            scroll: VirtualListScrollHandle::new(),
+            scroll: S::new(),
             row_menu: cx.new(|_| RowMenu::default()),
             menu_row: None,
         }
@@ -129,7 +166,8 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
     }
 
     /// Shows `listed`, or why it could not be read, and keeps the selection. If the selected
-    /// object was removed, the cursor stays at its former position, clamped to the list.
+    /// object was removed, the cursor stays at its former position, clamped to the list and
+    /// scrolled into view.
     pub(super) fn relist(&mut self, listed: Result<Vec<T>, String>) {
         let selected = self.selected().map(T::id);
         let previous_position = self.cursor.unwrap_or(0);
@@ -144,6 +182,11 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
                 Some(0)
             }
         });
+        if position.is_none()
+            && let Some(cursor) = self.cursor
+        {
+            self.scroll.reveal(cursor);
+        }
     }
 
     /// Moves the object at `from` in the stored order to `to`, keeping the cursor on the row it
@@ -169,7 +212,7 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
         self.query = query;
         self.refilter();
         self.cursor = self.first();
-        self.scroll.base_handle().set_offset(Point::default());
+        self.scroll.base().set_offset(Point::default());
     }
 
     /// Moves the cursor to `position` and scrolls it into view. Returns whether it moved.
@@ -177,8 +220,7 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
         let moved = self.cursor != position;
         self.cursor = position;
         if let Some(position) = position {
-            self.scroll
-                .scroll_to_item(position, ScrollStrategy::Nearest);
+            self.scroll.reveal(position);
         }
         moved
     }
@@ -241,7 +283,7 @@ impl<T: Row<I>, I: Clone + PartialEq> RowList<T, I> {
         position: usize,
         row_height: impl Fn(usize) -> Pixels,
     ) -> Point<Pixels> {
-        menu_origin(&self.scroll, position, row_height)
+        menu_origin(self.scroll.base(), position, row_height)
     }
 
     /// The line the list shows instead of rows. `kind` names what it lists, in lower case.
@@ -496,11 +538,10 @@ pub(super) fn renamable_row<T: Row>(
 /// of it that is not scrolled out above the list. `row_height` gives each row's height by
 /// position.
 fn menu_origin(
-    scroll: &VirtualListScrollHandle,
+    scroll: &ScrollHandle,
     position: usize,
     row_height: impl Fn(usize) -> Pixels,
 ) -> Point<Pixels> {
-    let scroll = scroll.base_handle();
     let list = scroll.bounds();
     let above = (0..position)
         .map(row_height)

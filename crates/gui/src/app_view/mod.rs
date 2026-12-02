@@ -36,7 +36,6 @@ mod worker;
 mod world_book_chip;
 mod world_books;
 
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -62,7 +61,6 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
-use uuid::Uuid;
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
@@ -77,6 +75,7 @@ use self::hourly_backup::HourlyBackupTimer;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
+use self::regex_rules::RegexWork;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
@@ -88,7 +87,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library, RegexRequest};
+use crate::library::{EditorStart, Library};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -271,14 +270,8 @@ pub struct AppView {
     creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
-    /// The change to the regex rules that is being stored.
-    regex_work: Option<RegexRequest>,
-    /// The moves, as (rule, final index), the Library already shows and that wait for the
-    /// running move to be stored, in the order the user made them.
-    regex_moves: VecDeque<(Uuid, usize)>,
-    /// The latest reading of the Library's regex rules. Replacing it drops what it would still
-    /// have shown.
-    library_regex_reading: Option<Task<()>>,
+    /// The changes to the regex rules being stored and the reading of them under way.
+    regex_work: RegexWork,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
     /// drops what it would still have shown.
     sampling_chip_reading: Option<Task<()>>,
@@ -488,9 +481,7 @@ impl AppView {
             forking: false,
             creating_chat: false,
             preset_work: None,
-            regex_work: None,
-            regex_moves: VecDeque::new(),
-            library_regex_reading: None,
+            regex_work: RegexWork::default(),
             sampling_chip_reading: None,
             library_presets_reading: None,
             sampling_chip_session: None,

@@ -541,9 +541,9 @@ impl Library {
 
     /// Keeps the theme editor open after its save was refused because the draft's file no longer
     /// held what the user last saw, and shows the notice about what it holds now.
-    pub(crate) fn theme_file_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn theme_file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = self.theme_editor().cloned();
-        self.refuse_save(|_, _| {}, cx);
+        self.refuse_save(|_, _, _| {}, window, cx);
         if let Some(form) = form {
             form.update(cx, |form, cx| form.file_changed_under_save(cx));
         }

@@ -191,7 +191,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             crate::long_text::ExpandLongText,
             Some(LONG_TEXT_CONTEXT),
         ),
-        // The World book editor expands its entry content from anywhere in the editor.
+        // The World book editor collapses its expanded entry content from anywhere in the editor.
         KeyBinding::new(
             EXPAND_FIELD_KEYS,
             crate::long_text::ExpandLongText,

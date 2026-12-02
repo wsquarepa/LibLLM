@@ -1857,6 +1857,68 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_reply_the_receive_rules_empty_is_not_stored() {
+        let store = store();
+        let (url, _closed) = stalled_stream(&["<junk>"]).await;
+        let stop = StopHandle::default();
+        let mut ctx = context(&store, &url);
+        ctx.regex = vec![rule(
+            "<junk>",
+            "",
+            &[Scope::PromptRecv],
+            &[Target::Assistant],
+        )];
+        let mut generation = send(&ctx, &store.session_id, "Hello", &[], stop.clone()).unwrap();
+        next_event(&mut generation).await;
+
+        stop.stop();
+
+        assert_eq!(
+            all_events(&mut generation).await,
+            [ChatEvent::Stopped { node_id: None }]
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Hello".to_owned())]
+        );
+    }
+
+    /// A continuation is not split into thinking and answer, so a draft built from the original
+    /// text followed by what streams in holds the thinking markers where storing puts them.
+    #[tokio::test]
+    async fn a_continuation_streams_thinking_markers_as_reply_text_after_the_original() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![Message::new(Role::Assistant, "Once upon".to_owned())],
+        );
+        let server = mock_completions(
+            ResponseTemplate::new(200)
+                .set_body_string(sse_body(&["<think>\nplan\n</think>", " a time"])),
+        )
+        .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.reasoning_preset = Some(deepseek());
+
+        let mut generation =
+            continue_reply(&ctx, &store.session_id, StopHandle::default()).unwrap();
+        let events = all_events(&mut generation).await;
+
+        let streamed: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::Token(token) => Some(token.as_str()),
+                ChatEvent::ReasoningToken(_) => panic!("a continuation streams no thinking"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            contents(&stored(&store))[1],
+            (Role::Assistant, format!("Once upon{streamed}"))
+        );
+    }
+
+    #[tokio::test]
     async fn a_file_snapshot_is_sent_untouched_by_send_rules() {
         let mut store = store();
         let snapshot = build_snapshot_body("notes.txt", "the colour chart");

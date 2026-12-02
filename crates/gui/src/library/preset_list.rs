@@ -281,6 +281,8 @@ impl Library {
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
                 if library.browsing_presets() {
                     library.new_preset(window, cx);
+                } else if library.browsing_system_prompts() {
+                    library.new_system_prompt(window, cx);
                 } else if library.browsing_regex_rules() {
                     library.new_regex_rule(window, cx);
                 } else if library.browsing_world_books() {
@@ -289,7 +291,13 @@ impl Library {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|library, _: &DuplicateItem, _, cx| {
+            .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+                if library.browsing_system_prompts() {
+                    if let Some(entry) = library.system_prompts.rows.selected() {
+                        library.duplicate_system_prompt(entry.prompt.id, window, cx);
+                    }
+                    return;
+                }
                 let preset = library
                     .selected_preset()
                     .filter(|_| library.browsing_presets());

@@ -2,30 +2,27 @@
 //! and Expand, the switches, Depth and Order.
 
 use adamantine_core::worldinfo::Entry;
-use adamantine_protocol::tokenizer::HeuristicTokenizer;
-use gpui::{
-    AnyElement, AppContext as _, Context, Role, SharedString, Window, div, prelude::*, relative,
-};
-use gpui_component::button::Button;
-use gpui_component::input::{Input, Textarea, TextareaState};
+use gpui::{AnyElement, AppContext as _, Context, Role, SharedString, Window, div, prelude::*};
+use gpui_component::input::Input;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
     DraftError, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EntryForm, WorldBookEditor, key_selectors,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorEntry, EntryForm, WorldBookEditor,
+    key_selectors,
 };
 use crate::chip_field::ChipField;
 use crate::library::detail::marked;
 use crate::library::world_book_draft::never_activates_hint;
+use crate::long_text::{LongTextField, LongTextSelectors};
 
-/// The rows the content field shows at rest, growing from the first to the last with its text.
-pub(super) const COLLAPSED_ROWS: (usize, usize) = (3, 8);
-/// The rows it holds to when it fills the editor: the field takes the editor's height and
-/// scrolls its text, never growing past the editor however long the text is.
-pub(super) const EXPANDED_ROWS: (usize, usize) = (COLLAPSED_ROWS.0, COLLAPSED_ROWS.0);
+const CONTENT_SELECTORS: LongTextSelectors = LongTextSelectors {
+    field: ENTRY_CONTENT_SELECTOR,
+    expand: ENTRY_EXPAND_SELECTOR,
+};
 
 /// Which of an entry's switches a click flips.
 #[derive(Clone, Copy)]
@@ -74,39 +71,40 @@ impl Flag {
     }
 }
 
-/// An estimate of the tokens `text` takes, which is what a live count under a field can afford;
-/// the model's own tokenizer is only reachable through the server.
-pub(super) fn token_line(text: &str) -> String {
-    format!("~{} tokens", HeuristicTokenizer::standard().count(text, 0))
-}
-
 impl EntryForm {
     pub(super) fn new(window: &mut Window, cx: &mut Context<WorldBookEditor>) -> Self {
         let (keys, secondary) = key_selectors();
-        let (min, max) = COLLAPSED_ROWS;
         Self {
             title: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
             keys: cx.new(|cx| ChipField::new("Key", "Keys", keys, window, cx)),
             secondary: cx.new(|cx| ChipField::new("Key", "Secondary keys", secondary, window, cx)),
-            content: cx.new(|cx| TextareaState::new(window, cx).auto_grow(min, max)),
+            content: cx
+                .new(|cx| LongTextField::new("", "Content", CONTENT_SELECTORS, None, window, cx)),
             depth: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
             order: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
-            depth_error: None,
-            order_error: None,
             focus: cx.focus_handle(),
         }
     }
 }
 
 impl WorldBookEditor {
-    /// Shows the selected entry's values in the form's inputs.
+    /// Shows the selected entry's values in the form's inputs, with the Depth or Order text it
+    /// holds that is not a number in place of that number.
     pub(super) fn load_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form.depth_error = None;
-        self.form.order_error = None;
-        self.expanded = false;
-        let Some(entry) = self.selected_data().cloned() else {
+        let Some(shown) = self.selected.and_then(|index| self.entries.get(index)) else {
             return;
         };
+        let entry = shown.data.clone();
+        let depth = shown
+            .unparsed
+            .depth
+            .clone()
+            .unwrap_or_else(|| entry.depth.to_string());
+        let order = shown
+            .unparsed
+            .order
+            .clone()
+            .unwrap_or_else(|| entry.order.to_string());
         self.form.title.update(cx, |title, cx| {
             title.set_value(entry.title.clone(), window, cx)
         });
@@ -116,17 +114,15 @@ impl WorldBookEditor {
         self.form.secondary.update(cx, |secondary, cx| {
             secondary.set_chips(&entry.secondary_keys, window, cx);
         });
-        let (min, max) = COLLAPSED_ROWS;
-        self.form.content.update(cx, |content, cx| {
-            content.set_auto_grow(min, max, cx);
-            content.set_value(entry.content.clone(), window, cx);
-        });
-        self.form.depth.update(cx, |depth, cx| {
-            depth.set_value(entry.depth.to_string(), window, cx)
-        });
-        self.form.order.update(cx, |order, cx| {
-            order.set_value(entry.order.to_string(), window, cx)
-        });
+        self.form
+            .content
+            .update(cx, |content, cx| content.show(&entry.content, window, cx));
+        self.form
+            .depth
+            .update(cx, |field, cx| field.set_value(depth, window, cx));
+        self.form
+            .order
+            .update(cx, |field, cx| field.set_value(order, window, cx));
     }
 
     fn labelled(label: &'static str, field: impl IntoElement) -> impl IntoElement {
@@ -167,48 +163,9 @@ impl WorldBookEditor {
         })
     }
 
-    fn content_field(&self, cx: &Context<Self>) -> impl IntoElement {
-        let tokens = token_line(&self.form.content.read(cx).value());
-        let label = if self.expanded { "Collapse" } else { "Expand" };
-        let filling = self.expanded;
-        v_flex()
-            .gap_1()
-            .when(filling, |field| field.flex_1().min_h_0())
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().text_sm().child("Content"))
-                    .child(marked(
-                        ENTRY_EXPAND_SELECTOR,
-                        Button::new(ENTRY_EXPAND_SELECTOR)
-                            .small()
-                            .label(label)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.toggle_expanded(window, cx);
-                            })),
-                    )),
-            )
-            .child(
-                div()
-                    .debug_selector(|| ENTRY_CONTENT_SELECTOR.to_owned())
-                    .when(filling, |slot| slot.flex_1().min_h_0())
-                    .child(
-                        Textarea::new(&self.form.content)
-                            .aria_label("Content")
-                            .when(filling, |field| field.h(relative(1.))),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tokens),
-            )
-    }
-
     /// The content field alone, filling the editor.
-    pub(super) fn expanded_content(&self, cx: &Context<Self>) -> impl IntoElement {
-        v_flex().flex_1().min_h_0().child(self.content_field(cx))
+    pub(super) fn expanded_content(&self) -> impl IntoElement {
+        v_flex().flex_1().min_h_0().child(self.form.content.clone())
     }
 
     /// The form of the selected entry, or what stands in its place without one.
@@ -221,7 +178,12 @@ impl WorldBookEditor {
             .h_full()
             .overflow_y_scroll()
             .gap_3();
-        let Some(entry) = self.selected_data() else {
+        let Some(EditorEntry {
+            data: entry,
+            unparsed,
+            ..
+        }) = self.selected.and_then(|index| self.entries.get(index))
+        else {
             return column.children(
                 self.form_placeholder()
                     .map(|text| div().text_color(cx.theme().muted_foreground).child(text)),
@@ -239,7 +201,7 @@ impl WorldBookEditor {
             .when(entry.selective, |form| {
                 form.child(self.form.secondary.clone())
             })
-            .child(self.content_field(cx))
+            .child(self.form.content.clone())
             .child(
                 h_flex()
                     .flex_wrap()
@@ -266,12 +228,12 @@ impl WorldBookEditor {
                     )),
             )
             .children(Self::field_error(
-                self.form.depth_error,
+                unparsed.depth.is_some().then_some(DraftError::Depth),
                 ENTRY_DEPTH_ERROR_SELECTOR,
                 cx,
             ))
             .children(Self::field_error(
-                self.form.order_error,
+                unparsed.order.is_some().then_some(DraftError::Order),
                 ENTRY_ORDER_ERROR_SELECTOR,
                 cx,
             ))

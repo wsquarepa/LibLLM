@@ -11,14 +11,14 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
     SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::ColourKey;
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::theme_colours::{ColourChanged, ThemeColours};
 use crate::confirm;
 use crate::theme::mode_label;
@@ -32,6 +32,11 @@ pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
 pub const THEME_EDITOR_RESET_COLOURS_SELECTOR: &str = "theme-editor-reset-colours";
 pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
 pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
+
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: THEME_EDITOR_CANCEL_SELECTOR,
+    save: THEME_EDITOR_SAVE_SELECTOR,
+};
 pub const THEME_FILE_NOTICE_SELECTOR: &str = "theme-editor-file-notice";
 pub const THEME_FILE_RELOAD_SELECTOR: &str = "theme-editor-file-reload";
 pub const THEME_FILE_KEEP_EDITING_SELECTOR: &str = "theme-editor-file-keep-editing";
@@ -648,36 +653,22 @@ impl ThemeEditor {
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-        h_flex()
-            .gap_2()
-            .justify_end()
+        let reset = div()
+            .debug_selector(|| THEME_EDITOR_RESET_COLOURS_SELECTOR.to_owned())
             .child(
-                wrapped(THEME_EDITOR_RESET_COLOURS_SELECTOR)
-                    .mr_auto()
-                    .child(
-                        Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
-                            .label(RESET_COLOURS)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.confirm_reset_colours(window, cx);
-                            })),
-                    ),
+                Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
+                    .label(RESET_COLOURS)
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        editor.confirm_reset_colours(window, cx);
+                    })),
             )
-            .child(
-                wrapped(THEME_EDITOR_CANCEL_SELECTOR).child(
-                    Button::new(THEME_EDITOR_CANCEL_SELECTOR)
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                ),
-            )
-            .child(
-                wrapped(THEME_EDITOR_SAVE_SELECTOR).child(
-                    Button::new(THEME_EDITOR_SAVE_SELECTOR)
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                ),
-            )
+            .into_any_element();
+        let state = if self.saving {
+            FormState::Saving
+        } else {
+            FormState::Editing
+        };
+        editor_footer(FOOTER_SELECTORS, Some(reset), state, cx)
     }
 }
 
@@ -707,17 +698,11 @@ impl Render for ThemeEditor {
             .gap_3()
             .children(self.file_notice_view(cx))
             .child(fields)
-            .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    div()
-                        .id(THEME_EDITOR_ERROR_SELECTOR)
-                        .debug_selector(|| THEME_EDITOR_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
+            .children(editor_error(
+                THEME_EDITOR_ERROR_SELECTOR,
+                self.error.clone(),
+                cx,
+            ))
             .child(self.footer(cx))
     }
 }

@@ -9,13 +9,12 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
     SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::regex_list::{scope_label, target_label};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -30,6 +29,11 @@ pub const REGEX_EDITOR_PREVIEW_SELECTOR: &str = "regex-editor-preview";
 pub const REGEX_EDITOR_ERROR_SELECTOR: &str = "regex-editor-error";
 pub const REGEX_EDITOR_CANCEL_SELECTOR: &str = "regex-editor-cancel";
 pub const REGEX_EDITOR_SAVE_SELECTOR: &str = "regex-editor-save";
+
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: REGEX_EDITOR_CANCEL_SELECTOR,
+    save: REGEX_EDITOR_SAVE_SELECTOR,
+};
 
 const NEW_RULE_TITLE: &str = "New rule";
 const PATTERN_HELP: &str = "Uses the Rust regex syntax. Start the pattern with (?i) to ignore \
@@ -445,28 +449,6 @@ impl RegexEditor {
                     .child(result),
             )
     }
-
-    fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-        h_flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                wrapped(REGEX_EDITOR_CANCEL_SELECTOR).child(
-                    Button::new(REGEX_EDITOR_CANCEL_SELECTOR)
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                ),
-            )
-            .child(
-                wrapped(REGEX_EDITOR_SAVE_SELECTOR).child(
-                    Button::new(REGEX_EDITOR_SAVE_SELECTOR)
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                ),
-            )
-    }
 }
 
 /// A checkbox named `selector`, drawn in a box of its own so a test can click it.
@@ -535,17 +517,16 @@ impl Render for RegexEditor {
             .size_full()
             .gap_3()
             .child(fields)
-            .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    div()
-                        .id("regex-editor-error")
-                        .debug_selector(|| REGEX_EDITOR_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .child(self.footer(cx))
+            .children(editor_error(
+                REGEX_EDITOR_ERROR_SELECTOR,
+                self.error.clone(),
+                cx,
+            ))
+            .child(editor_footer(
+                FOOTER_SELECTORS,
+                None,
+                FormState::Editing,
+                cx,
+            ))
     }
 }

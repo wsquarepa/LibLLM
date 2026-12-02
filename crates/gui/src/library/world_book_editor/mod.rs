@@ -13,16 +13,14 @@ use std::str::FromStr;
 use adamantine_core::worldinfo::Entry;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*,
+    SharedString, Subscription, Window, prelude::*,
 };
-use gpui_component::ActiveTheme as _;
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use thiserror::Error;
 
 use super::NewItem;
-use super::editing::EditorEvent;
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::world_book_draft::{WorldBookDraft, entry_label, entry_matches, never_activates_hint};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField};
@@ -49,6 +47,11 @@ pub const ENTRY_DEPTH_ERROR_SELECTOR: &str = "world-book-entry-depth-error";
 pub const ENTRY_ORDER_ERROR_SELECTOR: &str = "world-book-entry-order-error";
 pub const ENTRY_EXPAND_SELECTOR: &str = "world-book-entry-expand";
 pub const ENTRY_HINT_SELECTOR: &str = "world-book-entry-hint";
+
+const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
+    cancel: WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
+    save: WORLD_BOOK_EDITOR_SAVE_SELECTOR,
+};
 
 /// Names an entry's row so headless tests can find it. `index` counts from 0 in the full list.
 pub fn entry_row_selector(index: usize) -> String {
@@ -588,28 +591,6 @@ impl WorldBookEditor {
         }
         cx.notify();
     }
-
-    fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-        h_flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                wrapped(WORLD_BOOK_EDITOR_CANCEL_SELECTOR).child(
-                    Button::new(WORLD_BOOK_EDITOR_CANCEL_SELECTOR)
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-                ),
-            )
-            .child(
-                wrapped(WORLD_BOOK_EDITOR_SAVE_SELECTOR).child(
-                    Button::new(WORLD_BOOK_EDITOR_SAVE_SELECTOR)
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-                ),
-            )
-    }
 }
 
 impl Render for WorldBookEditor {
@@ -647,18 +628,17 @@ impl Render for WorldBookEditor {
                 }
             }))
             .child(body)
-            .when_some(self.error.clone(), |editor, error| {
-                editor.child(
-                    div()
-                        .id("world-book-editor-error")
-                        .debug_selector(|| WORLD_BOOK_EDITOR_ERROR_SELECTOR.to_owned())
-                        .role(gpui::Role::Alert)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .child(self.render_footer(cx))
+            .children(editor_error(
+                WORLD_BOOK_EDITOR_ERROR_SELECTOR,
+                self.error.clone(),
+                cx,
+            ))
+            .child(editor_footer(
+                FOOTER_SELECTORS,
+                None,
+                FormState::Editing,
+                cx,
+            ))
     }
 }
 

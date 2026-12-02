@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
 use super::regex_editor::{RegexDraft, RegexEditor};
@@ -83,6 +83,71 @@ pub(super) enum EditorEvent {
     Preview(serde_json::Map<String, serde_json::Value>),
     /// Discard the theme draft and open the editor again on its file as the folder now holds it.
     Reload,
+}
+
+/// The names headless tests find an editor's Cancel and Save by.
+#[derive(Clone, Copy)]
+pub(super) struct FooterSelectors {
+    pub(super) cancel: &'static str,
+    pub(super) save: &'static str,
+}
+
+/// Whether a form waits for a save that answers later, which disables its Cancel and Save.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormState {
+    Editing,
+    Saving,
+}
+
+/// Why the last save was refused, as an alert named `selector` above the editor's footer.
+pub(super) fn editor_error(
+    selector: &'static str,
+    error: Option<SharedString>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let danger = cx.theme().danger;
+    error.map(|error| {
+        div()
+            .id(selector)
+            .debug_selector(move || selector.to_owned())
+            .role(Role::Alert)
+            .text_sm()
+            .text_color(danger)
+            .child(error)
+    })
+}
+
+/// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
+/// Save at the end, each asking the Library through [`EditorEvent`].
+pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
+    selectors: FooterSelectors,
+    leading: Option<AnyElement>,
+    state: FormState,
+    cx: &Context<T>,
+) -> impl IntoElement + use<T> {
+    let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
+    let saving = state == FormState::Saving;
+    h_flex()
+        .gap_2()
+        .justify_end()
+        .children(leading.map(|leading| div().mr_auto().child(leading)))
+        .child(
+            wrapped(selectors.cancel).child(
+                Button::new(selectors.cancel)
+                    .label("Cancel")
+                    .disabled(saving)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
+            ),
+        )
+        .child(
+            wrapped(selectors.save).child(
+                Button::new(selectors.save)
+                    .primary()
+                    .label("Save")
+                    .disabled(saving)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
+            ),
+        )
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.

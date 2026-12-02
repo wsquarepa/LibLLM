@@ -475,10 +475,11 @@ impl OsAuthenticator for UnregisteredAction {
     }
 }
 
-/// An installer that stands in for `pkexec`: each install waits for the test's answer, and a
-/// successful one registers the action.
+/// An installer that stands in for `pkexec`: it can run while `pkexec_on_path` is set, each
+/// install waits for the test's answer, and a successful one registers the action.
 #[derive(Debug)]
 struct ScriptedInstaller {
+    pkexec_on_path: bool,
     action: Arc<UnregisteredAction>,
     answers: Mutex<Receiver<Result<(), PolicyInstallError>>>,
     installs: AtomicUsize,
@@ -491,6 +492,10 @@ impl ScriptedInstaller {
 }
 
 impl PolicyInstaller for ScriptedInstaller {
+    fn can_run(&self) -> bool {
+        self.pkexec_on_path
+    }
+
     fn install(&self) -> Result<(), PolicyInstallError> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         let answer = self
@@ -507,7 +512,8 @@ impl PolicyInstaller for ScriptedInstaller {
 }
 
 /// The app relaunched on a remembered directory whose check reports `availability`'s
-/// authenticator, with Settings open at Data & security and a scripted installer.
+/// authenticator, with Settings open at Data & security and a scripted installer that can run
+/// while `pkexec_on_path` is set.
 struct InstallSetup {
     _window: WindowHandle<Root>,
     view: Entity<AppView>,
@@ -520,12 +526,14 @@ struct InstallSetup {
 fn install_setup(
     cx: &mut TestAppContext,
     authenticator: impl FnOnce(&Arc<UnregisteredAction>) -> Arc<dyn OsAuthenticator>,
+    pkexec_on_path: bool,
 ) -> InstallSetup {
     let store = in_memory_store();
     remembered_with_gate(cx, &store, Gate::Ungated);
     let action = Arc::new(UnregisteredAction::default());
     let (answer, answers) = mpsc::channel();
     let installer = Arc::new(ScriptedInstaller {
+        pkexec_on_path,
         action: action.clone(),
         answers: Mutex::new(answers),
         installs: AtomicUsize::new(0),
@@ -572,7 +580,7 @@ fn finish_install(setup: &mut InstallSetup, answer: Result<(), PolicyInstallErro
 async fn a_missing_polkit_action_locks_the_row_and_offers_to_install_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
 
-    let mut setup = install_setup(cx, unregistered);
+    let mut setup = install_setup(cx, unregistered, true);
 
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
@@ -590,7 +598,7 @@ async fn a_missing_polkit_action_locks_the_row_and_offers_to_install_it(cx: &mut
 async fn a_check_that_cannot_run_for_another_reason_offers_no_install(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
 
-    let mut setup = install_setup(cx, |_| unavailable());
+    let mut setup = install_setup(cx, |_| unavailable(), true);
 
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
@@ -605,7 +613,7 @@ async fn a_check_that_cannot_run_for_another_reason_offers_no_install(cx: &mut T
 #[gpui::test]
 async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut setup = install_setup(cx, unregistered);
+    let mut setup = install_setup(cx, unregistered, true);
 
     start_install(&mut setup);
 
@@ -641,7 +649,7 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let mut setup = install_setup(cx, unregistered);
+    let mut setup = install_setup(cx, unregistered, true);
     start_install(&mut setup);
 
     finish_install(
@@ -678,7 +686,7 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
 #[gpui::test]
 async fn without_pkexec_the_reason_points_to_the_manual_steps(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut setup = install_setup(cx, unregistered);
+    let mut setup = install_setup(cx, unregistered, true);
     start_install(&mut setup);
 
     finish_install(&mut setup, Err(PolicyInstallError::NoPkexec));
@@ -696,9 +704,39 @@ async fn without_pkexec_the_reason_points_to_the_manual_steps(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn without_pkexec_on_path_the_row_points_to_the_manual_steps_on_every_opening(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered, false);
+
+    for opening in ["first", "reopened"] {
+        let reason = locked_reason(&setup.view, &setup.visual).expect("the row is locked");
+        assert!(reason.starts_with(ACTION_MISSING), "{opening}: {reason}");
+        assert!(
+            reason.contains("pkexec is not on PATH"),
+            "{opening}: {reason}"
+        );
+        assert!(reason.contains("manual steps"), "{opening}: {reason}");
+        assert!(
+            rendered(&mut setup.visual, OS_SIGN_IN_MANUAL_STEPS_SELECTOR).is_some(),
+            "{opening}"
+        );
+        assert_eq!(
+            rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR),
+            None,
+            "{opening}"
+        );
+        click(&mut setup.visual, CLOSE_SELECTOR);
+        open_data_and_security(&setup.view, &mut setup.visual);
+    }
+    assert_eq!(setup.installer.installs(), 0);
+}
+
+#[gpui::test]
 async fn settings_reopened_during_the_install_still_show_it_running(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut setup = install_setup(cx, unregistered);
+    let mut setup = install_setup(cx, unregistered, true);
     start_install(&mut setup);
 
     click(&mut setup.visual, CLOSE_SELECTOR);

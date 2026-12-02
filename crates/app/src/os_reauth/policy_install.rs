@@ -30,6 +30,10 @@ fn exit_description(code: Option<i32>) -> String {
 /// Puts the polkit policy file in the system polkit actions directory, asking for administrator
 /// authentication.
 pub trait PolicyInstaller: Send + Sync + fmt::Debug {
+    /// Whether [`PolicyInstaller::install`] can run here, found without running it: `false` when
+    /// there is no `pkexec` on `PATH`, so only the manual steps can install the file.
+    fn can_run(&self) -> bool;
+
     /// Installs the file. Blocks until the administrator authentication is answered, so call it
     /// off the UI thread.
     fn install(&self) -> Result<(), PolicyInstallError>;

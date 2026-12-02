@@ -23,20 +23,35 @@ fn locked(reason: impl Into<String>) -> OsSignIn {
     }
 }
 
+/// What a missing polkit action offers: nothing when this build has no installer
+/// (`installer_runs` is `None`), the install when the installer can run, and the manual steps
+/// when it cannot, because there is no `pkexec`.
+fn missing_action_offer(installer_runs: Option<bool>) -> PolkitInstall {
+    match installer_runs {
+        None => PolkitInstall::NotOffered,
+        Some(true) => PolkitInstall::Offered,
+        Some(false) => PolkitInstall::ManualSteps,
+    }
+}
+
+/// The lock reason of a missing polkit action that only the manual steps can install.
+fn manual_steps_reason(reason: &str) -> String {
+    format!(
+        "{reason}; {}, so install it by hand with the manual steps",
+        PolicyInstallError::NoPkexec
+    )
+}
+
 /// The row for a switch at `required` once the check's availability is known. A missing polkit
-/// action is offered for install when this build has an installer.
-fn available_row(required: bool, availability: Availability, installable: bool) -> OsSignIn {
+/// action gets `offer`, with the reason pointing to the manual steps when that is all it offers.
+fn available_row(required: bool, availability: Availability, offer: PolkitInstall) -> OsSignIn {
     let (locked, install) = match availability {
         Availability::Available => (None, PolkitInstall::NotOffered),
         Availability::Unavailable { reason } => (Some(reason), PolkitInstall::NotOffered),
-        Availability::PolkitActionMissing { reason } => {
-            let install = if installable {
-                PolkitInstall::Offered
-            } else {
-                PolkitInstall::NotOffered
-            };
-            (Some(reason), install)
+        Availability::PolkitActionMissing { reason } if offer == PolkitInstall::ManualSteps => {
+            (Some(manual_steps_reason(&reason)), offer)
         }
+        Availability::PolkitActionMissing { reason } => (Some(reason), offer),
     };
     OsSignIn {
         required,
@@ -46,14 +61,16 @@ fn available_row(required: bool, availability: Availability, installable: bool) 
     }
 }
 
-/// What the row shows once the remembered entry's gate and the check's availability are read,
-/// or why they could not be.
-fn read_row(read: anyhow::Result<(Option<Gate>, Availability)>, installable: bool) -> OsSignIn {
+/// What the row shows once the remembered entry's gate, the check's availability and whether
+/// the installer can run (`None` without one) are read, or why they could not be.
+fn read_row(read: anyhow::Result<(Option<Gate>, Availability, Option<bool>)>) -> OsSignIn {
     match read {
-        Ok((Some(gate), availability)) => {
-            available_row(gate == Gate::Gated, availability, installable)
-        }
-        Ok((None, _)) => locked(NOTHING_REMEMBERED),
+        Ok((Some(gate), availability, installer_runs)) => available_row(
+            gate == Gate::Gated,
+            availability,
+            missing_action_offer(installer_runs),
+        ),
+        Ok((None, _, _)) => locked(NOTHING_REMEMBERED),
         Err(error) => locked(format!("{error:#}")),
     }
 }
@@ -63,14 +80,15 @@ fn read_row(read: anyhow::Result<(Option<Gate>, Availability)>, installable: boo
 /// with the install offered again.
 fn installed_row(shown: OsSignIn, installed: anyhow::Result<Availability>) -> OsSignIn {
     let error = match installed {
-        Ok(availability) => return available_row(shown.required, availability, true),
+        Ok(availability) => {
+            return available_row(shown.required, availability, PolkitInstall::Offered);
+        }
         Err(error) => error,
     };
     if let Some(PolicyInstallError::NoPkexec) = error.downcast_ref::<PolicyInstallError>() {
-        let reason = shown.locked.unwrap_or_default();
         return OsSignIn {
-            locked: Some(format!(
-                "{reason}; {error}, so install it by hand with the manual steps"
+            locked: Some(manual_steps_reason(
+                shown.locked.as_deref().unwrap_or_default(),
             )),
             install: PolkitInstall::ManualSteps,
             busy: false,
@@ -107,7 +125,7 @@ impl AppView {
             return;
         };
         let authenticator = self.process.authenticator.clone();
-        let installable = self.process.policy_installer.is_some();
+        let installer = self.process.policy_installer.clone();
         self.show_os_sign_in(
             OsSignIn {
                 busy: true,
@@ -117,10 +135,11 @@ impl AppView {
         );
         let work = run_blocking(cx, move || {
             let gate = remembered_device::remembered_gate(store.as_ref(), &path)?;
-            Ok::<_, RememberedDeviceError>((gate, authenticator.availability()))
+            let installer_runs = installer.map(|installer| installer.can_run());
+            Ok::<_, RememberedDeviceError>((gate, authenticator.availability(), installer_runs))
         });
         self.os_sign_in_work = Some(cx.spawn(async move |this, cx| {
-            let row = read_row(work.await, installable);
+            let row = read_row(work.await);
             this.update(cx, |view, cx| view.show_os_sign_in(row, cx))
                 .ok();
         }));

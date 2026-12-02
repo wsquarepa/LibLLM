@@ -1,8 +1,11 @@
 //! The Linux [`PolicyInstaller`]: `pkexec` copies the embedded policy file into the system
 //! polkit actions directory as root.
 
+use std::env;
+use std::ffi::OsStr;
 use std::io;
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -41,6 +44,19 @@ fn install_command(source: &Path) -> Command {
     command
 }
 
+/// Any of the owner, group or other execute bits.
+const EXECUTABLE_BITS: u32 = 0o111;
+
+/// Whether a directory of `search_path`, a `PATH` value, holds an executable file named
+/// `program`, as the lookup `Command` makes for a bare program name would find it.
+fn on_path(search_path: &OsStr, program: &str) -> bool {
+    env::split_paths(search_path).any(|directory| {
+        directory.join(program).metadata().is_ok_and(|metadata| {
+            metadata.is_file() && metadata.permissions().mode() & EXECUTABLE_BITS != 0
+        })
+    })
+}
+
 /// What running `pkexec` came to. A `pkexec` that could not be found is not on `PATH`.
 fn result_of(ran: io::Result<Output>) -> Result<(), PolicyInstallError> {
     let output = ran.map_err(|error| match error.kind() {
@@ -61,6 +77,10 @@ fn result_of(ran: io::Result<Output>) -> Result<(), PolicyInstallError> {
 pub struct PkexecInstaller;
 
 impl PolicyInstaller for PkexecInstaller {
+    fn can_run(&self) -> bool {
+        env::var_os("PATH").is_some_and(|search_path| on_path(&search_path, PKEXEC))
+    }
+
     fn install(&self) -> Result<(), PolicyInstallError> {
         let staged = staged_policy()?;
         result_of(install_command(staged.path()).output())
@@ -69,13 +89,15 @@ impl PolicyInstaller for PkexecInstaller {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::io;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::ExitStatusExt as _;
     use std::path::Path;
     use std::process::{ExitStatus, Output};
 
-    use super::{PolicyInstallError, install_command, result_of, staged_policy};
+    use super::{PolicyInstallError, install_command, on_path, result_of, staged_policy};
 
     const PACKAGED_POLICY: &str =
         include_str!("../../../../packaging/linux/dev.wsquarepa.Adamantine.policy");
@@ -140,5 +162,33 @@ mod tests {
             .expect_err("pkexec did not start");
 
         assert!(matches!(error, PolicyInstallError::NoPkexec), "{error:?}");
+    }
+
+    /// A `PATH` value of an empty directory and one holding `pkexec` with `mode`.
+    fn search_path_with_pkexec(mode: u32) -> (tempfile::TempDir, tempfile::TempDir, OsString) {
+        let empty = tempfile::tempdir().expect("a directory is made");
+        let holding = tempfile::tempdir().expect("a directory is made");
+        let pkexec = holding.path().join("pkexec");
+        fs::write(&pkexec, "").expect("the file is written");
+        fs::set_permissions(&pkexec, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let search_path =
+            std::env::join_paths([empty.path(), holding.path()]).expect("the paths join");
+        (empty, holding, search_path)
+    }
+
+    #[test]
+    fn an_executable_pkexec_in_any_directory_of_the_path_is_found() {
+        let (_empty, _holding, search_path) = search_path_with_pkexec(0o755);
+
+        assert!(on_path(&search_path, "pkexec"));
+    }
+
+    #[test]
+    fn a_pkexec_that_is_not_executable_or_not_there_is_not_found() {
+        let (_empty, _holding, search_path) = search_path_with_pkexec(0o644);
+
+        assert!(!on_path(&search_path, "pkexec"));
+        assert!(!on_path(&search_path, "pkttyagent"));
+        assert!(!on_path(OsStr::new(""), "pkexec"));
     }
 }

@@ -9,8 +9,7 @@ use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{
-    FileError, STDIN_NAME, build_snapshot_body, check_message_total, expand_path,
-    file_reference_ranges,
+    FileError, STDIN_NAME, check_message_total, expand_path, file_reference_ranges,
 };
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
@@ -104,7 +103,7 @@ pub enum OneShotError {
 /// refusal fails the turn with [`OneShotError::Attachment`].
 ///
 /// A continued session is condensed first, as the desktop app does (see
-/// [`condensing::plan_with_sent`]), counting the file snapshots and text this turn adds. Its
+/// [`condensing::plan`]), counting the file snapshots and text this turn adds. Its
 /// progress and outcome are written to `diagnostics`, and a condensing that fails is a warning
 /// there, after which the turn is sent with the oldest messages left out. Condensing is skipped
 /// when `[summarization] enabled` is off, when `overrides.no_summarize` is set, and when the run attaches
@@ -203,14 +202,7 @@ pub async fn send_one_shot(
         &counter,
     )
     .await?;
-    let mut sent: Vec<Message> = attachments
-        .iter()
-        .map(|attachment| {
-            let snapshot = build_snapshot_body(attachment.basename(), attachment.text());
-            Message::new(Role::System, snapshot)
-        })
-        .collect();
-    sent.push(Message::new(Role::User, text));
+    let sent = super::sent_messages(&text, &attachments);
     if let Some((id, db)) = condensable {
         let ctx = ChatContext {
             database_path: db.path().to_owned(),
@@ -283,7 +275,7 @@ async fn condense_before_send(
     sent: Vec<Message>,
     diagnostics: &mut impl Write,
 ) -> Result<bool, OneShotError> {
-    let outcome = match condensing::plan_with_sent(ctx, session_id, None, sent).await {
+    let outcome = match condensing::plan(ctx, session_id, None, sent).await {
         Ok(None) => return Ok(false),
         Ok(Some(plan)) => {
             writeln!(diagnostics, "{CONDENSING_PROGRESS}").map_err(OneShotError::Diagnostics)?;

@@ -465,11 +465,11 @@ impl Request {
         )
     }
 
-    /// What condensing before this request reads, as [`condensing::plan_with_sent`] takes it: the
+    /// What condensing before this request reads, as [`condensing::plan`] takes it: the
     /// message the request replaces with a sibling, if any, and the messages it stores. `None`
     /// for a request that asks for no reply, which only waits for condensing under way.
     ///
-    /// [`condensing::plan_with_sent`]: adamantine_app::condensing::plan_with_sent
+    /// [`condensing::plan`]: adamantine_app::condensing::plan
     fn condensing_target(&self) -> Option<(Option<NodeId>, Vec<Message>)> {
         match self {
             Self::Send { text, attachments } => {

@@ -120,17 +120,17 @@ fn store_summary_text(
 
 /// Condenses the branch the next request of `session_id` is answered from when it is due, as
 /// [`plan`] decides, and stores the Summary, as [`CondensePlan::run`] does. `replaced` and
-/// `draft` are as [`plan`] takes them.
+/// `sent` are as [`plan`] takes them.
 ///
 /// Errors as [`plan`] and [`CondensePlan::run`] do.
 pub async fn condense(
     ctx: &ChatContext,
     session_id: &str,
     replaced: Option<NodeId>,
-    draft: &str,
+    sent: Vec<Message>,
     stop: &StopHandle,
 ) -> Result<Condensed, CondenseError> {
-    match plan(ctx, session_id, replaced, draft).await? {
+    match plan(ctx, session_id, replaced, sent).await? {
         Some(plan) => plan.run(ctx, stop).await,
         None => Ok(Condensed::NotNeeded),
     }
@@ -156,10 +156,13 @@ pub struct CondensePlan {
 /// Whether the branch the next request of `session_id` is answered from is due for condensing,
 /// and what condensing it covers. That branch is the visible one, or, when the request replaces
 /// message `replaced` with a sibling (another reply to the same message, or an edited user
-/// message), the branch down to the parent of `replaced`. `draft` is a user message the request
-/// sends, which counts toward the trigger; pass `""` when there is none.
+/// message), the branch down to the parent of `replaced`. `sent` is what the request stores
+/// after that branch before asking for the reply, oldest first: a send's file snapshots then its
+/// user message, as [`crate::chat::sent_messages`] builds them for both the desktop app and
+/// `admc`, or an edited user message, or nothing. `sent` counts toward the trigger but is never
+/// condensed, so the range is the same as without it.
 ///
-/// `None` when condensing is off, when the next turn prompt (with `draft` sent) is within
+/// `None` when condensing is off, when the next turn prompt (with `sent` stored) is within
 /// `trigger_percent` of the context limit, or when every message after the last Summary belongs
 /// to the `keep_last` units kept verbatim.
 ///
@@ -172,24 +175,6 @@ pub struct CondensePlan {
 /// cannot be read, [`CondenseError::Count`] when the prompt cannot be counted, and
 /// [`CondenseError::Interrupted`] when the blocking read does not finish.
 pub async fn plan(
-    ctx: &ChatContext,
-    session_id: &str,
-    replaced: Option<NodeId>,
-    draft: &str,
-) -> Result<Option<CondensePlan>, CondenseError> {
-    let sent = if draft.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![Message::new(Role::User, draft.to_owned())]
-    };
-    plan_with_sent(ctx, session_id, replaced, sent).await
-}
-
-/// As [`plan`] for a request that sends `sent` after the branch, oldest first, rather than one
-/// user message: a message that carries file snapshots sends them above it. `sent` counts
-/// toward the trigger but is never condensed, so the range is the same as without it. Errors as
-/// [`plan`] does.
-pub async fn plan_with_sent(
     ctx: &ChatContext,
     session_id: &str,
     replaced: Option<NodeId>,
@@ -259,7 +244,7 @@ pub async fn plan_regeneration(
     .map_err(CondenseError::Interrupted)?
 }
 
-/// The next turn prompt of the branch [`plan`] reads, with `sent` sent, and the plan for
+/// The next turn prompt of the branch [`plan`] reads, with `sent` stored, and the plan for
 /// condensing that branch as stored if any of it can be condensed.
 fn read_branch(
     ctx: &ChatContext,
@@ -585,9 +570,15 @@ mod tests {
         let server = summarizing_server(" They traded fruit. ").await;
         let ctx = condensing_context(&store, &server);
 
-        let condensed = condense(&ctx, &store.session_id, None, "", &StopHandle::default())
-            .await
-            .expect("condensing succeeds");
+        let condensed = condense(
+            &ctx,
+            &store.session_id,
+            None,
+            Vec::new(),
+            &StopHandle::default(),
+        )
+        .await
+        .expect("condensing succeeds");
 
         let session = stored(&store);
         let Condensed::Stored { summary, condensed } = condensed else {
@@ -611,9 +602,15 @@ mod tests {
     }
 
     async fn condensed(store: &Store, ctx: &ChatContext) -> Condensed {
-        condense(ctx, &store.session_id, None, "", &StopHandle::default())
-            .await
-            .expect("condensing succeeds")
+        condense(
+            ctx,
+            &store.session_id,
+            None,
+            Vec::new(),
+            &StopHandle::default(),
+        )
+        .await
+        .expect("condensing succeeds")
     }
 
     fn six_turns() -> Vec<Message> {
@@ -732,17 +729,18 @@ mod tests {
             ctx.token_counter.heuristic_count(&prompt.render(0), 1)
         };
         ctx.context_limit = branch_tokens * 10;
-        let draft = "grape ".repeat(200);
+        let sent = vec![Message::new(Role::User, "grape ".repeat(200))];
 
-        let before = condense(&ctx, &store.session_id, None, "", &StopHandle::default()).await;
-        let with_draft = condense(
+        let before = condense(
             &ctx,
             &store.session_id,
             None,
-            &draft,
+            Vec::new(),
             &StopHandle::default(),
         )
         .await;
+        let with_draft =
+            condense(&ctx, &store.session_id, None, sent, &StopHandle::default()).await;
 
         assert_eq!(before.expect("condensing succeeds"), Condensed::NotNeeded);
         assert!(matches!(
@@ -760,7 +758,7 @@ mod tests {
         let stop = StopHandle::default();
         stop.stop();
 
-        let outcome = condense(&ctx, &store.session_id, None, "", &stop).await;
+        let outcome = condense(&ctx, &store.session_id, None, Vec::new(), &stop).await;
 
         assert_eq!(
             outcome.expect("cancelling is no error"),
@@ -785,7 +783,7 @@ mod tests {
             &condensing_context(&store, &failing),
             &store.session_id,
             None,
-            "",
+            Vec::new(),
             &StopHandle::default(),
         )
         .await;
@@ -793,7 +791,7 @@ mod tests {
             &condensing_context(&store, &empty),
             &store.session_id,
             None,
-            "",
+            Vec::new(),
             &StopHandle::default(),
         )
         .await;
@@ -837,7 +835,7 @@ mod tests {
             &ctx,
             &store.session_id,
             Some(ids[5]),
-            "",
+            Vec::new(),
             &StopHandle::default(),
         )
         .await;

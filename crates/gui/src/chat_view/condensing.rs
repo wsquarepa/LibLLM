@@ -54,7 +54,7 @@ impl ChatView {
     }
 
     /// Condenses the branch the shown session's next request is answered from if it is due, as
-    /// [`condensing::plan_with_sent`] reads it from `replaced` and `sent`. Nothing starts while
+    /// [`condensing::plan`] reads it from `replaced` and `sent`. Nothing starts while
     /// condensing already runs, or while a request runs, since both may store a message.
     pub(super) fn start_condensing(
         &mut self,
@@ -104,7 +104,7 @@ impl ChatView {
             .await??;
             let plan = match request {
                 CondensingRequest::Automatic { replaced, sent } => {
-                    condensing::plan_with_sent(&ctx, &session_id, replaced, sent).await?
+                    condensing::plan(&ctx, &session_id, replaced, sent).await?
                 }
                 CondensingRequest::Regenerate(summary) => {
                     Some(condensing::plan_regeneration(&ctx, &session_id, summary).await?)

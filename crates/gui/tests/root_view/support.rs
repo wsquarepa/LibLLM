@@ -22,6 +22,7 @@ use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
 use adamantine_app::settings::{Environment, RetentionNumber};
+use adamantine_app::theme_store::Mode;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::{
@@ -61,7 +62,7 @@ use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent,
     SettingsModal, auth_mode_selector, backup_point_selector, retention_selector, section_selector,
-    settings_row_selector,
+    settings_row_selector, theme_option_selector, theme_slot_selector,
 };
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
@@ -397,6 +398,39 @@ pub(crate) fn set_theme_mode(
             view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx));
         })
         .expect("window is open");
+}
+
+/// Writes `theme` into the data directory's themes folder as a theme set holding only it, under
+/// its name. Call after the directory is set up: a folder there beforehand makes it look foreign.
+pub(crate) fn write_theme(theme: Value) {
+    let name = theme["name"].as_str().expect("the test theme has a name");
+    let folder = adamantine_config::data_dir().join("themes");
+    std::fs::create_dir_all(&folder).expect("the themes folder is created");
+    let set = json!({ "name": "Test themes", "themes": [theme] });
+    std::fs::write(folder.join(format!("{name}.json")), set.to_string())
+        .expect("the theme file is written");
+}
+
+/// Opens the window over a plaintext directory whose themes folder holds `themes`.
+pub(crate) fn open_with_themes(
+    cx: &mut TestAppContext,
+    config: Config,
+    themes: impl IntoIterator<Item = Value>,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = plaintext_startup();
+    for theme in themes {
+        write_theme(theme);
+    }
+    open_visual_app_with_config(cx, config, startup)
+}
+
+/// Picks the theme called `name` in Settings › Appearance as the theme shown in `mode`.
+pub(crate) fn pick_theme(visual: &mut VisualTestContext, mode: Mode, name: &str) {
+    pick(
+        visual,
+        theme_slot_selector(mode),
+        theme_option_selector(mode, name),
+    );
 }
 
 pub(crate) const PASSKEY: &str = "correct horse battery staple";

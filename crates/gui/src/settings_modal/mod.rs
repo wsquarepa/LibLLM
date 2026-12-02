@@ -31,6 +31,7 @@ use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
+use adamantine_app::theme_store::{Mode, same_theme_name};
 use adamantine_core::config::{AuthKind, BackupConfig, Config, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
@@ -128,6 +129,19 @@ pub fn theme_mode_selector(mode: ThemeMode) -> &'static str {
     }
 }
 
+/// Names the select of the theme shown in `mode`.
+pub fn theme_slot_selector(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "settings-light-theme",
+        Mode::Dark => "settings-dark-theme",
+    }
+}
+
+/// Names a theme's option in the open select of the theme shown in `mode`.
+pub fn theme_option_selector(mode: Mode, name: &str) -> String {
+    format!("{}-option-{name}", theme_slot_selector(mode))
+}
+
 /// Names the select of a default preset.
 pub fn preset_select_selector(kind: PresetKind) -> &'static str {
     match kind {
@@ -193,6 +207,7 @@ pub fn section_selector(section: Section) -> &'static str {
     match section {
         Section::General => "settings-section-general",
         Section::Connection => "settings-section-connection",
+        Section::Appearance => "settings-section-appearance",
         Section::Generation => "settings-section-generation",
         Section::DataSecurity => "settings-section-data-security",
         Section::About => "settings-section-about",
@@ -259,6 +274,11 @@ pub struct About {
 pub enum SettingsEvent {
     Change(SettingChange),
     ThemeMode(ThemeMode),
+    /// A theme picked as the one shown in `mode`.
+    Theme {
+        mode: Mode,
+        name: String,
+    },
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
@@ -275,6 +295,42 @@ pub enum SettingsEvent {
     Restore(BackupPoint),
     /// "Check with its passkey…" on the backup point with this id.
     CheckWithPasskey(String),
+}
+
+/// What the select of the theme shown in `mode` offers.
+pub(crate) struct ThemeSlot {
+    pub(crate) mode: Mode,
+    /// The names of the themes of `mode`, in the select's order.
+    pub(crate) names: Vec<String>,
+    /// The name the config holds for `mode`.
+    pub(crate) configured: String,
+}
+
+/// The select of the theme shown in one mode, with the names it lists.
+struct ThemeSelect {
+    select: ChoiceSelect<String>,
+    names: Vec<String>,
+}
+
+struct ThemeSelects {
+    light: ThemeSelect,
+    dark: ThemeSelect,
+}
+
+impl ThemeSelects {
+    fn get(&self, mode: Mode) -> &ThemeSelect {
+        match mode {
+            Mode::Light => &self.light,
+            Mode::Dark => &self.dark,
+        }
+    }
+
+    fn get_mut(&mut self, mode: Mode) -> &mut ThemeSelect {
+        match mode {
+            Mode::Light => &mut self.light,
+            Mode::Dark => &mut self.dark,
+        }
+    }
 }
 
 /// The select of one kind of default preset, with the names it lists.
@@ -456,6 +512,7 @@ pub struct SettingsModal {
     search: Entity<InputState>,
     inputs: Inputs,
     theme_select: ChoiceSelect<ThemeMode>,
+    themes: ThemeSelects,
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     effective: Option<EffectiveSettings>,
@@ -565,12 +622,28 @@ impl SettingsModal {
             context: preset_select(PresetKind::Context),
             reasoning: preset_select(PresetKind::Reasoning),
         };
+        let mut slot_select = |mode: Mode| {
+            let (select, subscription) =
+                choice_select(Vec::new(), window, cx, move |_, name, _, cx| {
+                    cx.emit(SettingsEvent::Theme { mode, name });
+                });
+            subscriptions.push(subscription);
+            ThemeSelect {
+                select,
+                names: Vec::new(),
+            }
+        };
+        let themes = ThemeSelects {
+            light: slot_select(Mode::Light),
+            dark: slot_select(Mode::Dark),
+        };
 
         Self {
             section: Section::General,
             search,
             inputs,
             theme_select,
+            themes,
             auth_select,
             presets,
             effective: None,
@@ -741,6 +814,21 @@ impl SettingsModal {
             .copied()
     }
 
+    /// The names the select of the theme shown in `mode` lists, in order.
+    pub fn theme_names(&self, mode: Mode) -> &[String] {
+        &self.themes.get(mode).names
+    }
+
+    /// The theme the select of `mode` shows as chosen.
+    pub fn chosen_theme(&self, mode: Mode, cx: &App) -> Option<String> {
+        self.themes
+            .get(mode)
+            .select
+            .read(cx)
+            .selected_value()
+            .cloned()
+    }
+
     /// The authentication mode the select shows as chosen.
     pub fn selected_auth(&self, cx: &App) -> Option<AuthKind> {
         self.auth_select.read(cx).selected_value().copied()
@@ -861,6 +949,43 @@ impl SettingsModal {
                 .update(cx, |select, cx| select.set_items(choices, window, cx));
             show_choice(&preset.select, &chosen, window, cx);
         }
+        cx.notify();
+    }
+
+    /// Offers the themes of `slot`'s mode, showing the one its config names. Names match
+    /// case-insensitively, so the option shown carries the theme's own spelling.
+    pub(crate) fn show_themes(
+        &mut self,
+        slot: ThemeSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ThemeSlot {
+            mode,
+            names,
+            configured,
+        } = slot;
+        let chosen = names
+            .iter()
+            .find(|name| same_theme_name(name, &configured))
+            .cloned()
+            .unwrap_or(configured);
+        let choices: Vec<_> = names
+            .iter()
+            .map(|name| {
+                Choice::new(
+                    name.clone(),
+                    name.clone(),
+                    theme_option_selector(mode, name),
+                )
+            })
+            .collect();
+        let theme = self.themes.get_mut(mode);
+        theme.names = names;
+        theme
+            .select
+            .update(cx, |select, cx| select.set_items(choices, window, cx));
+        show_choice(&theme.select, &chosen, window, cx);
         cx.notify();
     }
 

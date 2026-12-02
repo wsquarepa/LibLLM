@@ -17,9 +17,21 @@ use serde_json::{Map, Value};
 
 const MODE_KEY: &str = "mode";
 const HIGHLIGHT_KEY: &str = "highlight";
+/// The settings that are not colours, which a custom theme takes from the built-in of its mode
+/// wherever it omits them.
+const INHERITED_KEYS: [&str; 8] = [
+    "font.family",
+    "font.size",
+    "mono_font.family",
+    "mono_font.size",
+    "radius",
+    "radius.lg",
+    "window.radius",
+    "shadow",
+];
 
 #[derive(Debug, thiserror::Error)]
-pub enum ThemeError {
+pub(crate) enum ThemeError {
     #[error("the theme has no `{MODE_KEY}`")]
     MissingMode,
     #[error("the theme does not match the toolkit theme schema")]
@@ -32,7 +44,7 @@ pub enum ThemeError {
 
 /// A toolkit theme made by [`build`], ready for [`install`].
 #[derive(Clone, Debug)]
-pub struct BuiltTheme(Rc<ThemeConfig>);
+pub(super) struct BuiltTheme(Rc<ThemeConfig>);
 
 /// Builds the theme `theme` describes. `theme` is one entry of a toolkit theme set's `themes`
 /// array. Its `highlight` block is merged key by key, down to each field of a syntax entry, over
@@ -44,7 +56,7 @@ pub struct BuiltTheme(Rc<ThemeConfig>);
 /// [`ThemeError::NotAnObject`] when `highlight` is neither an object nor `null`, and
 /// [`ThemeError::Schema`] when a value, an unknown mode among them, does not fit the toolkit theme
 /// schema.
-pub fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
+pub(super) fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
         .map_err(ThemeError::DefaultHighlight)?;
     match theme.get(HIGHLIGHT_KEY) {
@@ -59,7 +71,7 @@ pub fn build(theme: &Map<String, Value>) -> Result<BuiltTheme, ThemeError> {
 }
 
 /// Makes `theme` the active theme and refreshes every window.
-pub fn install(theme: &BuiltTheme, cx: &mut App) {
+pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
     Theme::update(cx, |active| {
         // `apply_config` writes these only when the theme sets them, so each starts from the
         // toolkit default rather than from the theme shown before.
@@ -74,6 +86,29 @@ pub fn install(theme: &BuiltTheme, cx: &mut App) {
         active.shadow = toolkit.shadow;
         active.apply_config(&theme.0);
     });
+}
+
+/// `theme` with what it inherits from `built_in`, the built-in of its mode: each setting that is
+/// not a colour wherever `theme` omits it or sets it to `null`, and a `highlight` block that is
+/// `built_in`'s with `theme`'s merged over it as [`merge`] does. Colours are never inherited, so
+/// those `theme` omits stay unset and the toolkit derives them from `theme`'s own base colours.
+pub(super) fn inherit(
+    theme: &Map<String, Value>,
+    built_in: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut resolved = theme.clone();
+    for key in INHERITED_KEYS {
+        let omitted = resolved.get(key).is_none_or(Value::is_null);
+        if let Some(value) = built_in.get(key).filter(|_| omitted) {
+            resolved.insert(key.to_owned(), value.clone());
+        }
+    }
+    let mut highlight = built_in.get(HIGHLIGHT_KEY).cloned().unwrap_or(Value::Null);
+    if let Some(own) = theme.get(HIGHLIGHT_KEY) {
+        merge(&mut highlight, own.clone());
+    }
+    resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
+    resolved
 }
 
 /// The light or dark mode `theme` declares. Returns the errors [`build`] documents for a missing

@@ -22,7 +22,7 @@ use super::{
     SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
     SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
     preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector,
+    retention_selector, settings_row_selector, theme_slot_selector,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
@@ -171,6 +171,15 @@ impl SettingsModal {
                     THEME_SELECTOR,
                     THEME_SELECT_WIDTH,
                     Select::new(&self.theme_select).accessibility_label(title),
+                )
+                .into_any_element(),
+            ),
+            Row::ThemeSlot(mode) => (
+                None,
+                select_box(
+                    theme_slot_selector(mode),
+                    SELECT_WIDTH,
+                    Select::new(&self.themes.get(mode).select).accessibility_label(title),
                 )
                 .into_any_element(),
             ),

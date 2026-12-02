@@ -262,9 +262,13 @@ Use `admc recover` to list, verify, and restore backup points.
 ```toml
 [appearance]
 theme_mode = "system"   # "system" follows the operating system and changes live; or "light" / "dark"
+light_theme = "Light"   # the theme shown in light mode
+dark_theme = "Dark"     # the theme shown in dark mode
 ```
 
-`theme_mode` defaults to `"system"`. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme_mode`.
+`theme_mode` defaults to `"system"`. `light_theme` and `dark_theme` name the theme shown in each mode, whether the mode is set or follows the operating system; names match without regard to case, and default to the built-in Light and Dark. The desktop app sets the mode under Settings › General › Theme and the two themes under Settings › Appearance.
+
+A custom theme is a gpui-component theme file in the data directory's `themes/` folder: a `.json` theme set whose `themes` array holds one theme with a `name` and a `mode` of `"light"` or `"dark"`. It is offered for the mode it declares. Fonts, radii, the window radius, the shadow and the syntax highlighting it leaves out come from the built-in of its mode, and its `highlight` block is merged over that built-in's key by key. Colours it leaves out are derived from its own base colours, such as `background` and `primary.background`. A file that cannot be read as a theme is left out and logged as a warning; a theme name that matches no theme of its mode shows the built-in of that mode. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme_mode`.
 
 ## Composer
 

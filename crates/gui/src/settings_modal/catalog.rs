@@ -2,6 +2,7 @@
 
 use adamantine_app::presets::PresetKind;
 use adamantine_app::settings::{LimitNumber, PromptKind, RetentionNumber};
+use adamantine_app::theme_store::Mode;
 use adamantine_core::config::AuthKind;
 
 use super::field::Field;
@@ -28,6 +29,7 @@ impl SendKey {
 pub enum Section {
     General,
     Connection,
+    Appearance,
     Generation,
     DataSecurity,
     About,
@@ -35,9 +37,10 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the rail's order.
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::General,
         Section::Connection,
+        Section::Appearance,
         Section::Generation,
         Section::DataSecurity,
         Section::About,
@@ -47,6 +50,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Connection => "Connection",
+            Section::Appearance => "Appearance",
             Section::Generation => "Generation",
             Section::DataSecurity => "Data & security",
             Section::About => "About",
@@ -57,6 +61,7 @@ impl Section {
         match self {
             Section::General => "general",
             Section::Connection => "connection",
+            Section::Appearance => "appearance",
             Section::Generation => "generation",
             Section::DataSecurity => "data-security",
             Section::About => "about",
@@ -82,6 +87,8 @@ pub enum Row {
     SendWithEnter,
     ShowThinking,
     Theme,
+    /// The theme shown in a mode.
+    ThemeSlot(Mode),
     ApiUrl,
     Authentication,
     AuthField(Field),
@@ -113,6 +120,8 @@ impl Row {
             Row::SendWithEnter => "Send with Enter",
             Row::ShowThinking => "Show thinking by default",
             Row::Theme => "Theme",
+            Row::ThemeSlot(Mode::Light) => "Light theme",
+            Row::ThemeSlot(Mode::Dark) => "Dark theme",
             Row::ApiUrl => Field::ApiUrl.label(),
             Row::Authentication => "Authentication",
             Row::AuthField(field) => field.label(),
@@ -155,6 +164,7 @@ impl Row {
     pub(super) fn heading(self) -> &'static str {
         match self {
             Row::SendWithEnter | Row::ShowThinking | Row::Theme => "Sessions",
+            Row::ThemeSlot(_) => "Themes",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
@@ -189,6 +199,8 @@ impl Row {
             },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
             Row::Theme => "Follows the OS unless set",
+            Row::ThemeSlot(Mode::Light) => "Used whenever the window is light",
+            Row::ThemeSlot(Mode::Dark) => "Used whenever the window is dark",
             Row::ApiUrl => Field::ApiUrl.description(),
             Row::Authentication => "How requests sign in to the server",
             Row::AuthField(field) => field.description(),
@@ -271,6 +283,8 @@ impl Row {
             Row::SendWithEnter => "send-with-enter",
             Row::ShowThinking => "show-thinking",
             Row::Theme => "theme",
+            Row::ThemeSlot(Mode::Light) => "light-theme",
+            Row::ThemeSlot(Mode::Dark) => "dark-theme",
             Row::ApiUrl => "api-url",
             Row::Authentication => "authentication",
             Row::AuthField(field) => field.selector(),
@@ -337,6 +351,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 .chain([Row::TlsSkipVerify, Row::TestConnection])
                 .collect()
         }
+        Section::Appearance => vec![Row::ThemeSlot(Mode::Light), Row::ThemeSlot(Mode::Dark)],
         Section::Generation => [
             PresetKind::Instruct,
             PresetKind::Context,

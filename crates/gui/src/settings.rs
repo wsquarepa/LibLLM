@@ -1,5 +1,6 @@
 //! The desktop app's copy of the settings it owns, and their write-back to `config.toml`.
 
+use adamantine_app::theme_store::Mode;
 use adamantine_config::ConfigError;
 use adamantine_core::config::{AppearanceConfig, Config, ThemeMode, WindowConfig};
 use adamantine_core::text::error_chain;
@@ -52,6 +53,10 @@ impl Settings {
         self.appearance.theme_mode
     }
 
+    pub fn appearance(&self) -> &AppearanceConfig {
+        &self.appearance
+    }
+
     /// Applies `change` to the window settings. Returns whether anything changed.
     pub fn edit_window(&mut self, change: impl FnOnce(&mut WindowConfig)) -> bool {
         let before = self.window.clone();
@@ -75,6 +80,26 @@ impl Settings {
     pub fn set_theme_mode(&mut self, mode: ThemeMode) -> bool {
         let changed = self.appearance.theme_mode != mode;
         self.appearance.theme_mode = mode;
+        self.dirty |= changed;
+        changed
+    }
+
+    /// The name of the theme shown in `mode`.
+    pub fn theme(&self, mode: Mode) -> &str {
+        match mode {
+            Mode::Light => &self.appearance.light_theme,
+            Mode::Dark => &self.appearance.dark_theme,
+        }
+    }
+
+    /// Names `name` as the theme shown in `mode`. Returns whether the name changed.
+    pub fn set_theme(&mut self, mode: Mode, name: String) -> bool {
+        let slot = match mode {
+            Mode::Light => &mut self.appearance.light_theme,
+            Mode::Dark => &mut self.appearance.dark_theme,
+        };
+        let changed = *slot != name;
+        *slot = name;
         self.dirty |= changed;
         changed
     }

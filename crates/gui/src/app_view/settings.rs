@@ -1,16 +1,19 @@
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
+use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
-use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
+use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen};
 use crate::dialog_controls::modal_frame;
 use crate::library::Leave;
-use crate::settings_modal::{About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal};
+use crate::settings_modal::{
+    About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal, ThemeSlot,
+};
 use crate::{theme, tokio_bridge};
 
 /// Where the focus goes when Settings closes.
@@ -38,18 +41,29 @@ impl AppView {
         self.settings.theme_mode()
     }
 
-    /// Switches the theme and saves the choice.
+    /// Switches the theme mode and saves the choice.
     pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &Window, cx: &mut Context<Self>) {
         self.settings.set_theme_mode(mode);
         self.settings.flush();
-        theme::apply(mode, window, cx);
+        self.apply_theme(window, cx);
+    }
+
+    /// Names `name` as the theme shown in `mode`, saves it and shows it if `mode` applies.
+    fn set_theme(&mut self, mode: Mode, name: String, window: &Window, cx: &mut Context<Self>) {
+        self.settings.set_theme(mode, name);
+        self.settings.flush();
+        self.apply_theme(window, cx);
     }
 
     /// The operating system's light/dark preference changed. Only `System` mode follows it.
     pub(super) fn system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.settings.theme_mode() == ThemeMode::System {
-            theme::apply(ThemeMode::System, window, cx);
+            self.apply_theme(window, cx);
         }
+    }
+
+    fn apply_theme(&self, window: &Window, cx: &mut App) {
+        theme::apply(self.settings.appearance(), &self.themes, window, cx);
     }
 
     /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
@@ -112,8 +126,16 @@ impl AppView {
         };
         let mode = self.settings.theme_mode();
         let config = &self.saved_config;
+        let themes = [Mode::Light, Mode::Dark].map(|mode| ThemeSlot {
+            mode,
+            names: self.themes.names(mode, cx),
+            configured: self.settings.theme(mode).to_owned(),
+        });
         modal.update(cx, |modal, cx| {
             modal.show(effective, mode, config, window, cx);
+            for slot in themes {
+                modal.show_themes(slot, window, cx);
+            }
         });
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);
@@ -206,6 +228,9 @@ impl AppView {
         if self.effective.is_none() {
             return;
         }
+        // Until the themes folder is watched, opening Settings is when a file added by hand
+        // becomes a choice.
+        self.themes = theme::load_custom(&self.theme_store, cx);
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
         if let Some(library) = self.library.clone()
@@ -288,6 +313,10 @@ impl AppView {
             }
             SettingsEvent::ThemeMode(mode) => {
                 self.set_theme_mode(mode, window, cx);
+                self.publish_settings(window, cx);
+            }
+            SettingsEvent::Theme { mode, name } => {
+                self.set_theme(mode, name, window, cx);
                 self.publish_settings(window, cx);
             }
             SettingsEvent::TestConnection => self.test_connection(window, cx),

@@ -44,6 +44,7 @@ use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
+use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
 use adamantine_core::config::{CliOverrides, Config};
@@ -97,7 +98,7 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::single_instance::FocusAvailability;
 use crate::slash_commands::{self, Action};
 use crate::startup::ProcessInputs;
-use crate::theme;
+use crate::theme::{self, CustomThemes};
 
 actions!(
     adamantine,
@@ -186,6 +187,9 @@ pub struct AppView {
     retry: Option<Target>,
     backend: BackendState,
     settings: Settings,
+    theme_store: ThemeStore,
+    /// The custom themes, as read at startup and whenever Settings opens.
+    themes: CustomThemes,
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     process: ProcessInputs,
@@ -366,7 +370,11 @@ impl AppView {
             }),
         ];
         let remember_device = config.unlock.remember_device;
-        theme::apply(config.appearance.theme_mode, window, cx);
+        // Reading the theme files inline keeps the first frame from showing a built-in first;
+        // they are few and small.
+        let theme_store = ThemeStore::new(&adamantine_config::data_dir());
+        let themes = theme::load_custom(&theme_store, cx);
+        theme::apply(&config.appearance, &themes, window, cx);
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         // The reasoning preset and the regex rules live in the database, so they join when the
         // directory opens.
@@ -415,6 +423,8 @@ impl AppView {
             saved_config: config.clone(),
             display,
             settings: Settings::new(config),
+            theme_store,
+            themes,
             update_check,
             update_status: UpdateStatus::NotStarted,
             process,

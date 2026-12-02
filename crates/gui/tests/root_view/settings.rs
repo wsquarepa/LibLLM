@@ -5,6 +5,7 @@ use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
+use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{
     Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeMode,
 };
@@ -24,12 +25,13 @@ use adamantine_gui::settings_modal::{
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     limit_selector, option_title_selector, preset_option_selector, preset_select_selector,
     prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, theme_mode_selector,
+    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_protocol::client::ApiClient;
 use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
@@ -154,7 +156,7 @@ async fn the_filter_shortcut_returns_to_the_settings_search_field(cx: &mut TestA
     );
 }
 
-const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
+const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
     (
         Section::General,
         "Settings / General",
@@ -169,6 +171,11 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 5] = [
             Row::TlsSkipVerify,
             Row::TestConnection,
         ],
+    ),
+    (
+        Section::Appearance,
+        "Settings / Appearance",
+        &[Row::ThemeSlot(Mode::Light), Row::ThemeSlot(Mode::Dark)],
     ),
     (
         Section::Generation,
@@ -241,7 +248,7 @@ async fn the_settings_rail_moves_between_sections_with_the_arrow_keys(cx: &mut T
     open_settings_at(&mut visual, Section::General);
 
     keys(&mut visual, "down down");
-    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Appearance");
     keys(&mut visual, "up");
     assert_eq!(breadcrumb(&view, &visual), "Settings / Connection");
     assert!(row_shown(&mut visual, Row::ApiUrl));
@@ -373,7 +380,7 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
     assert!(rendered(&mut visual, on).is_none());
 }
 
-const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
+const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
     (Section::General, &["settings-heading-Sessions"]),
     (
         Section::Connection,
@@ -383,6 +390,7 @@ const SECTION_HEADINGS: [(Section, &[&str]); 5] = [
             "settings-heading-Verification",
         ],
     ),
+    (Section::Appearance, &["settings-heading-Themes"]),
     (
         Section::Generation,
         &[
@@ -1102,6 +1110,107 @@ async fn the_theme_mode_chosen_in_settings_applies_live_and_is_saved(cx: &mut Te
         view.read_with(&visual, |v, _| v.theme_mode()),
         ThemeMode::Dark
     );
+}
+
+fn paper() -> Value {
+    json!({ "name": "Paper", "mode": "light", "colors": { "background": "#fdf6e3" } })
+}
+
+fn night() -> Value {
+    json!({ "name": "Night", "mode": "dark", "colors": { "background": "#002b36" } })
+}
+
+fn active_theme_name(visual: &mut VisualTestContext) -> String {
+    visual.update(|_, cx| Theme::global(cx).theme_name().to_string())
+}
+
+#[gpui::test]
+async fn a_general_theme_pick_saves_the_mode_and_leaves_both_theme_slots(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.dark_theme = "Night".to_owned();
+    let (_view, mut visual) = open_with_themes(cx, config, [paper(), night()]);
+    open_settings(&mut visual);
+
+    pick(
+        &mut visual,
+        THEME_SELECTOR,
+        theme_mode_selector(ThemeMode::Dark).to_owned(),
+    );
+
+    assert_eq!(active_theme_name(&mut visual), "Night");
+    let saved = saved_config().appearance;
+    assert_eq!(saved.theme_mode, ThemeMode::Dark);
+    assert_eq!(saved.light_theme, "Paper");
+    assert_eq!(saved.dark_theme, "Night");
+}
+
+#[gpui::test]
+async fn each_appearance_select_lists_the_themes_of_its_mode_and_shows_the_configured_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let ash = json!({ "name": "Ash", "mode": "light" });
+    let (view, mut visual) = open_with_themes(cx, Config::default(), [paper(), night(), ash]);
+
+    open_settings_at(&mut visual, Section::Appearance);
+
+    let settings = settings_modal(&view, &visual);
+    let (names, chosen) = settings.read_with(&visual, |settings, cx| {
+        (
+            [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec()),
+            [Mode::Light, Mode::Dark].map(|mode| settings.chosen_theme(mode, cx)),
+        )
+    });
+    assert_eq!(
+        names,
+        [vec!["Light", "Ash", "Paper"], vec!["Dark", "Night"]]
+    );
+    assert_eq!(chosen, [Some("Light".to_owned()), Some("Dark".to_owned())]);
+    click(&mut visual, theme_slot_selector(Mode::Light));
+    let listed = |visual: &mut VisualTestContext, mode, name| {
+        rendered(visual, leak(theme_option_selector(mode, name))).is_some()
+    };
+    assert!(listed(&mut visual, Mode::Light, "Paper"));
+    assert!(!listed(&mut visual, Mode::Light, "Night"));
+}
+
+#[gpui::test]
+async fn an_appearance_pick_saves_only_its_slot_and_shows_the_theme_when_its_mode_applies(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Light;
+    let (view, mut visual) = open_with_themes(cx, config, [paper(), night()]);
+    open_settings_at(&mut visual, Section::Appearance);
+
+    pick_theme(&mut visual, Mode::Light, "Paper");
+
+    assert_eq!(active_theme_name(&mut visual), "Paper");
+    let saved = saved_config().appearance;
+    assert_eq!(
+        (
+            saved.theme_mode,
+            saved.light_theme.as_str(),
+            saved.dark_theme.as_str()
+        ),
+        (ThemeMode::Light, "Paper", "Dark")
+    );
+
+    pick_theme(&mut visual, Mode::Dark, "Night");
+
+    assert_eq!(active_theme_name(&mut visual), "Paper");
+    let saved = saved_config().appearance;
+    assert_eq!(
+        (saved.light_theme.as_str(), saved.dark_theme.as_str()),
+        ("Paper", "Night")
+    );
+    let chosen = settings_modal(&view, &visual).read_with(&visual, |settings, cx| {
+        settings.chosen_theme(Mode::Dark, cx)
+    });
+    assert_eq!(chosen.as_deref(), Some("Night"));
 }
 
 fn open_with_saved_auth(

@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 
-use adamantine_core::text::error_chain;
 use thiserror::Error;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::Value;
@@ -86,9 +85,13 @@ enum Unreachable {
 }
 
 impl Unreachable {
-    /// The reason to show the user: this error with its sources.
+    /// The reason to show the user: this error and the zbus error under it. Only one level,
+    /// because zbus's own `Display` already includes the error it wraps.
     fn reason(&self) -> String {
-        error_chain(self)
+        match std::error::Error::source(self) {
+            Some(zbus_error) => format!("{self}: {zbus_error}"),
+            None => self.to_string(),
+        }
     }
 }
 
@@ -290,6 +293,19 @@ mod tests {
                 reason: "no polkit authority answered: org.freedesktop.PolicyKit1 is not running"
                     .to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn an_unreachable_system_bus_names_its_io_error_once() {
+        let bus_error = zbus::Error::InputOutput(std::sync::Arc::new(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        )));
+        let expected = format!("the system bus cannot be reached: {bus_error}");
+
+        assert_eq!(
+            Availability::from(Unreachable::SystemBus(bus_error)),
+            Availability::Unavailable { reason: expected }
         );
     }
 }

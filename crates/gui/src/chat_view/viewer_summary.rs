@@ -98,11 +98,14 @@ fn open_reader(connection: &ChatConnection) -> Result<Option<FileSummarizer>, St
 }
 
 /// The state of `target`. A file that is in no Session has none.
-fn read_state(reader: &FileSummarizer, target: Option<&SummaryTarget>) -> SummaryState {
+async fn read_state(reader: &FileSummarizer, target: Option<&SummaryTarget>) -> SummaryState {
     let Some(target) = target else {
         return SummaryState::NotYet;
     };
-    match reader.progress(&target.session_id, &target.file.content_hash) {
+    match reader
+        .progress(&target.session_id, &target.file.content_hash)
+        .await
+    {
         Ok(SummaryProgress::Absent) => SummaryState::NotYet,
         Ok(SummaryProgress::InProgress) => SummaryState::Summarizing,
         Ok(SummaryProgress::Done(summary)) => SummaryState::Done(summary),
@@ -120,7 +123,7 @@ pub(super) async fn follow(
     states: UnboundedSender<SummaryState>,
 ) {
     let opened = tokio::task::spawn_blocking(move || open_reader(&connection)).await;
-    let mut reader = match opened {
+    let reader = match opened {
         Ok(Ok(Some(reader))) => reader,
         Ok(Ok(None)) => {
             states.send(SummaryState::Absent).ok();
@@ -136,20 +139,7 @@ pub(super) async fn follow(
         }
     };
     loop {
-        let (reading, read_target) = (reader, target.clone());
-        let read = tokio::task::spawn_blocking(move || {
-            let state = read_state(&reading, read_target.as_ref());
-            (reading, state)
-        })
-        .await;
-        let (returned, state) = match read {
-            Ok(read) => read,
-            Err(error) => {
-                states.send(SummaryState::Failed(error_chain(&error))).ok();
-                return;
-            }
-        };
-        reader = returned;
+        let state = read_state(&reader, target.as_ref()).await;
         let settled = state != SummaryState::Summarizing;
         if states.send(state).is_err() || settled {
             return;

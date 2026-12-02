@@ -455,6 +455,12 @@ impl Database {
         sessions::append_node(&mut self.conn, session_id, node)
     }
 
+    /// Stores `nodes` in order, each a child of the node before it, and makes the last the
+    /// session head, all or nothing.
+    pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
+        sessions::append_nodes(&mut self.conn, session_id, nodes)
+    }
+
     /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
     /// the children move under it, it becomes the branch the parent follows, and it follows the
     /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when

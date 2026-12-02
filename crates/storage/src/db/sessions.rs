@@ -1089,30 +1089,42 @@ pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> R
 /// [`DbError::MessageIdTaken`] when another writer stored a message under `node.id` since the
 /// caller read the session, so the message stored there is never overwritten.
 pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
+    append_nodes(conn, session_id, std::slice::from_ref(node))
+}
+
+/// Stores `nodes` in order, each a child of the node before it (the first a child of a stored
+/// node), makes each the preferred child of its parent, and makes the last the session head, as
+/// one transaction so that a failure in any step stores none of them. Errors with
+/// [`DbError::MessageIdTaken`] when a message is already stored under the id of any of them.
+pub fn append_nodes(conn: &mut Connection, session_id: &str, nodes: &[Node]) -> Result<()> {
     let tx = begin_write(conn)?;
-    let taken: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND id = ?2)",
-            params![session_id, node.id as i64],
-            |row| row.get(0),
-        )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to check whether message {} exists", node.id),
-            source,
-        })?;
-    if taken {
-        return Err(DbError::MessageIdTaken {
-            session_id: session_id.to_owned(),
-            node_id: node.id,
-        });
+    for node in nodes {
+        let taken: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND id = ?2)",
+                params![session_id, node.id as i64],
+                |row| row.get(0),
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to check whether message {} exists", node.id),
+                source,
+            })?;
+        if taken {
+            return Err(DbError::MessageIdTaken {
+                session_id: session_id.to_owned(),
+                node_id: node.id,
+            });
+        }
+        insert_message(&tx, session_id, node)?;
+        if let Some(parent) = node.parent {
+            update_preferred_child(&tx, session_id, parent, node.id)?;
+        }
     }
-    insert_message(&tx, session_id, node)?;
-    if let Some(parent) = node.parent {
-        update_preferred_child(&tx, session_id, parent, node.id)?;
+    if let Some(last) = nodes.last() {
+        update_head(&tx, session_id, Some(last.id))?;
     }
-    update_head(&tx, session_id, Some(node.id))?;
     tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit append_node".to_owned(),
+        context: "failed to commit append_nodes".to_owned(),
         source,
     })
 }
@@ -1607,6 +1619,61 @@ mod tests {
                 &error,
                 DbError::MessageIdTaken { session_id, node_id: 1 } if session_id == "sess-append"
             ),
+            "{error:?}"
+        );
+        let loaded = load_session(&conn, "sess-append").unwrap();
+        assert_eq!(loaded.tree.node_count(), 2);
+        assert_eq!(loaded.tree.head(), Some(1));
+        assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
+    }
+
+    #[test]
+    fn append_nodes_stores_a_chain_whose_last_node_is_the_head() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let file = Node {
+            id: 2,
+            parent: Some(1),
+            children: Vec::new(),
+            message: Message::new(Role::System, "a file".to_owned()),
+        };
+        let question = Node {
+            id: 3,
+            parent: Some(2),
+            children: Vec::new(),
+            message: Message::new(Role::User, "About the file".to_owned()),
+        };
+
+        append_nodes(&mut conn, "sess-append", &[file, question]).unwrap();
+
+        let loaded = load_session(&conn, "sess-append").unwrap();
+        assert_eq!(loaded.tree.head(), Some(3));
+        assert_eq!(loaded.tree.node(1).unwrap().children, vec![2]);
+        assert_eq!(loaded.tree.node(2).unwrap().children, vec![3]);
+        assert_eq!(loaded.tree.current_branch_ids(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn append_nodes_refused_part_way_stores_none_of_the_chain() {
+        let mut conn = setup_db();
+        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let file = Node {
+            id: 2,
+            parent: Some(1),
+            children: Vec::new(),
+            message: Message::new(Role::System, "a file".to_owned()),
+        };
+        let taken = Node {
+            id: 1,
+            parent: Some(2),
+            children: Vec::new(),
+            message: Message::new(Role::User, "About the file".to_owned()),
+        };
+
+        let error = append_nodes(&mut conn, "sess-append", &[file, taken]).unwrap_err();
+
+        assert!(
+            matches!(error, DbError::MessageIdTaken { node_id: 1, .. }),
             "{error:?}"
         );
         let loaded = load_session(&conn, "sess-append").unwrap();

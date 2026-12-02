@@ -7,21 +7,23 @@ use std::time::{Duration, Instant};
 use adamantine_app::sessions_store::{self};
 use adamantine_core::config::{Config, MessagesConfig};
 use adamantine_core::preset::OFF_REASONING_PRESET_ID;
-use adamantine_core::regex_rules::Target as RuleTarget;
+use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    body_selector, copy_selector, previous_selector, raw_selector, raw_toggle_selector,
-    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
-    thought_chevron_selector,
+    body_selector, copy_selector, display_rules_badge_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    thought_brain_selector, thought_chevron_selector,
 };
 use adamantine_gui::composer_chips::{PERSONA_CHIP_SELECTOR, persona_option_selector};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::Database;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, point, px, size,
+};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -269,6 +271,70 @@ async fn a_display_rule_stored_while_the_app_runs_shows_from_the_next_turn(
 }
 
 const RAW_REPLY: &str = "# Title\n\n- first\n- second  \n\n  indented *line*  \n";
+
+#[gpui::test]
+async fn the_display_rule_badge_names_the_rules_and_toggles_raw_text(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_showing_with_rules(
+        cx,
+        &server,
+        Config::default(),
+        &[(Role::User, "Show me"), (Role::Assistant, "# Colour chart")],
+        &[
+            RegexRule {
+                name: "Spelling".to_owned(),
+                ..display_rule("Colour", "Color", RuleTarget::Assistant)
+            },
+            RegexRule {
+                name: "Chart title".to_owned(),
+                ..display_rule("chart", "guide", RuleTarget::Assistant)
+            },
+        ],
+    );
+    let badge = leak(display_rules_badge_selector(1));
+    let label = "Changed by display rules: Spelling, Chart title";
+    assert_eq!(
+        rendered(&mut visual, leak(display_rules_badge_selector(0))),
+        None
+    );
+    assert_eq!(rendered(&mut visual, label), None);
+    let badge_bounds = bounds_of(&mut visual, badge);
+    let [_, _, timestamp] = header_bounds(&mut visual, 1);
+    assert!(badge_bounds.left() >= timestamp.right());
+    assert!(badge_bounds.top() < body_text_bounds(&mut visual, 1).top());
+    hover(&mut visual, badge);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, label).is_some());
+
+    click(&mut visual, badge);
+    assert_eq!(
+        raw_text(&view, &visual, 1).as_deref(),
+        Some("# Colour chart")
+    );
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+    assert_eq!(raw_text(&view, &visual, 1), None);
+    assert_eq!(
+        rendered_text(&view, &visual, 1)
+            .as_deref()
+            .map(str::trim_end),
+        Some("Color guide")
+    );
+    keys(&mut visual, "space");
+    visual.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").expect("Space is a keystroke"),
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        raw_text(&view, &visual, 1).as_deref(),
+        Some("# Colour chart")
+    );
+}
 
 #[gpui::test]
 async fn the_raw_toggle_shows_the_exact_stored_text_and_toggling_back_restores_the_rendered_view(
@@ -1017,11 +1083,14 @@ async fn a_streaming_reply_is_shown_the_way_it_will_be_once_stored(cx: &mut Test
     });
     visual.run_until_parked();
     let streaming = chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx));
+    let badge = leak(display_rules_badge_selector(1));
+    assert_eq!(rendered(&mut visual, badge), None);
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
 
     let settled = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
+    assert!(rendered(&mut visual, badge).is_some());
     assert_eq!(settled.reasoning, None);
     assert_eq!(settled.text, "Done.");
     assert_eq!(streaming.as_deref().map(str::trim_end), Some("Done."));

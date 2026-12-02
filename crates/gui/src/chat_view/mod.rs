@@ -165,6 +165,11 @@ pub fn timestamp_selector(index: usize) -> String {
     format!("chat-message-{index}-timestamp")
 }
 
+/// Names the display rule badge in the header of message row `index`.
+pub fn display_rules_badge_selector(index: usize) -> String {
+    format!("chat-message-{index}-display-rules")
+}
+
 /// The action row of message row `index`, rendered under this name only while it is visible.
 pub fn shown_actions_selector(index: usize) -> String {
     format!("chat-shown-actions-{index}")
@@ -205,6 +210,7 @@ pub struct ChatMessage {
     /// The text as shown and copied: the stored text with the display rules applied and the
     /// character and persona names filled in, without the thinking that is shown apart.
     pub text: String,
+    matched_display_rules: Vec<String>,
     /// The model's thinking, shown above the text and collapsible.
     pub reasoning: Option<String>,
     /// How long the thinking took, when that was recorded.
@@ -234,6 +240,7 @@ impl ChatMessage {
             sent_at: sent_label(&now_iso8601()),
             stored_text: stored.to_owned(),
             text: shown.text,
+            matched_display_rules: shown.matched_display_rules,
             reasoning: shown.reasoning,
             thought_seconds: None,
             sibling_index: 0,
@@ -275,6 +282,7 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 speaker: node.message.speaker.clone(),
                 sent_at: sent_label(&node.message.timestamp),
                 text: shown.text,
+                matched_display_rules: shown.matched_display_rules,
                 reasoning: shown.reasoning,
                 thought_seconds: node.message.thought_seconds,
                 stored_text: node.message.content.clone(),

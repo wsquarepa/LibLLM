@@ -11,16 +11,18 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit_assets::IconName;
 
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
     MessageHeader, RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR,
-    author_selector, body_selector, header_portrait_selector, message_selector, raw_selector,
-    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    author_selector, body_selector, display_rules_badge_selector, header_portrait_selector,
+    message_selector, raw_selector, reasoning_body_selector, reasoning_toggle_selector,
+    thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -85,9 +87,15 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
         ))
 }
 
-/// The name with the timestamp beside it. The user's own header is the mirror image, ending at
-/// the right.
-fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div {
+/// The name with the timestamp and indicators beside it. The user's own header is the mirror
+/// image, ending at the right.
+fn header_line(
+    index: usize,
+    role: Role,
+    header: MessageHeader,
+    badge: Option<gpui::Stateful<Div>>,
+    cx: &App,
+) -> Div {
     let MessageHeader { name, sent_at, .. } = header;
     h_flex()
         .items_baseline()
@@ -111,6 +119,7 @@ fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div
                     .child(sent_at),
             )
         })
+        .when_some(badge, |line, badge| line.child(badge))
 }
 
 /// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
@@ -256,7 +265,13 @@ impl ChatView {
                         v_flex()
                             .gap(COLUMN_GAP)
                             .when_some(header, |content, header| {
-                                content.child(header_line(index, role, header, cx))
+                                content.child(header_line(
+                                    index,
+                                    role,
+                                    header,
+                                    self.display_rules_badge(index, cx),
+                                    cx,
+                                ))
                             })
                             .children(parts),
                     )
@@ -269,6 +284,44 @@ impl ChatView {
                             .when(mirrored, |actions| actions.justify_end()),
                     ),
             )
+    }
+
+    fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let message = self.messages().get(index)?;
+        message.node_id?;
+        if message.matched_display_rules.is_empty() {
+            return None;
+        }
+
+        let label = SharedString::from(format!(
+            "Changed by display rules: {}",
+            message.matched_display_rules.join(", ")
+        ));
+        let raw = self.raw_state(index).is_some();
+        let button = Button::new(("chat-display-rules", index))
+            .icon(IconName::Regex)
+            .ghost()
+            .xsmall()
+            .accessibility_label(label.clone())
+            .selected(raw)
+            .toggled(raw)
+            .on_click(cx.listener(move |view, _, window, cx| view.toggle_raw(index, window, cx)));
+        Some(
+            div()
+                .id(("chat-display-rules-tooltip", index))
+                .flex_shrink_0()
+                .debug_selector(|| display_rules_badge_selector(index))
+                .tooltip(move |window, cx| {
+                    let label = label.clone();
+                    Tooltip::element(move |_, _| {
+                        div()
+                            .debug_selector(|| label.to_string())
+                            .child(label.clone())
+                    })
+                    .build(window, cx)
+                })
+                .child(button),
+        )
     }
 
     pub(super) fn stored_row(

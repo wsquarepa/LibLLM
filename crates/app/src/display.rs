@@ -9,8 +9,9 @@
 //! stored. A file snapshot is never touched by a rule.
 
 use adamantine_core::config::Config;
+use adamantine_core::files::is_snapshot;
 use adamantine_core::preset::ReasoningPreset;
-use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, Target, compile_rules};
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
@@ -49,14 +50,42 @@ impl DisplaySettings {
     /// A thinking block that never closed (a reply stopped mid-thought) is shown as the reply,
     /// as 3.x showed it, so it is not hidden behind a toggle.
     pub fn shown(&self, role: Role, raw: &str, names: Option<&RoleNames>) -> ShownMessage {
+        ShownMessage {
+            matched_display_rules: self.matched_display_rules(role, raw),
+            ..self.render(role, raw, names)
+        }
+    }
+
+    fn matched_display_rules(&self, role: Role, raw: &str) -> Vec<String> {
+        if self.rules.is_empty() || (role == Role::System && is_snapshot(raw)) {
+            return Vec::new();
+        }
+        let target = Target::from_role(role);
+        self.rules
+            .iter()
+            .filter(|compiled| {
+                compiled.rule.scopes.contains(&Scope::Display)
+                    && compiled.rule.targets.contains(&target)
+                    && compiled.re.is_match(raw)
+            })
+            .map(|compiled| compiled.rule.name.clone())
+            .collect()
+    }
+
+    fn render(&self, role: Role, raw: &str, names: Option<&RoleNames>) -> ShownMessage {
         let ruled = regex_rules::apply(&self.rules, Scope::Display, role, raw);
-        let named = names.map_or_else(|| ruled.clone().into_owned(), |names| names.fill(&ruled));
-        match role {
+        let named = match names {
+            Some(names) => names.fill(&ruled),
+            None => ruled.into_owned(),
+        };
+        let (reasoning, text) = match role {
             Role::Assistant => split_reasoning(named, self.reasoning.as_ref()),
-            Role::User | Role::System | Role::Summary => ShownMessage {
-                reasoning: None,
-                text: named,
-            },
+            Role::User | Role::System | Role::Summary => (None, named),
+        };
+        ShownMessage {
+            reasoning,
+            text,
+            matched_display_rules: Vec::new(),
         }
     }
 
@@ -89,7 +118,7 @@ impl DisplaySettings {
             Role::Assistant,
             tagged.as_deref().unwrap_or(reply),
         );
-        self.shown(Role::Assistant, &received, names)
+        self.render(Role::Assistant, &received, names)
     }
 }
 
@@ -100,6 +129,9 @@ pub struct ShownMessage {
     pub reasoning: Option<String>,
     /// The message itself, without the thinking.
     pub text: String,
+    /// Names of display rules matching the stored text, before replacements, in rule list order.
+    /// Empty for a streaming reply.
+    pub matched_display_rules: Vec<String>,
 }
 
 /// The session's visible branch as the chat shows it, in order, with `names` (see
@@ -117,25 +149,19 @@ pub fn shown_branch(
         .collect()
 }
 
-fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> ShownMessage {
+fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> (Option<String>, String) {
     let split = split_first_think_block(&content, preset);
     let Some(thought) = split.thought else {
-        return ShownMessage {
-            reasoning: None,
-            text: content,
-        };
+        return (None, content);
     };
     if !split.closed {
-        return ShownMessage {
-            reasoning: None,
-            text: thought.trim_start().to_owned(),
-        };
+        return (None, thought.trim_start().to_owned());
     }
     let thought = thought.trim();
-    ShownMessage {
-        reasoning: (!thought.is_empty()).then(|| thought.to_owned()),
-        text: split.after.trim_start().to_owned(),
-    }
+    (
+        (!thought.is_empty()).then(|| thought.to_owned()),
+        split.after.trim_start().to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -208,6 +234,36 @@ mod tests {
         let display = DisplaySettings::new(&[display_rule("a", "b", Target::Assistant)], None);
 
         assert_eq!(shown(&session_with(Role::User, "a"), &display).text, "a");
+    }
+
+    #[test]
+    fn reports_display_rules_matching_the_stored_text_in_list_order() {
+        let display = DisplaySettings::new(
+            &[
+                RegexRule {
+                    name: "Zulu".to_owned(),
+                    ..display_rule("colour", "color", Target::Assistant)
+                },
+                RegexRule {
+                    name: "Disabled".to_owned(),
+                    enabled: false,
+                    ..display_rule("colour", "wrong", Target::Assistant)
+                },
+                display_rule("(", "wrong", Target::Assistant),
+                display_rule("colour", "wrong", Target::User),
+                receive_rule("colour", "wrong"),
+                display_rule("color", "COLOR", Target::Assistant),
+                RegexRule {
+                    name: "Alpha".to_owned(),
+                    ..display_rule("colour", "wrong", Target::Assistant)
+                },
+            ],
+            None,
+        );
+
+        let message = shown(&session_with(Role::Assistant, "the colour"), &display);
+        assert_eq!(message.text, "the COLOR");
+        assert_eq!(message.matched_display_rules, ["Zulu", "Alpha"]);
     }
 
     /// 3.x ran display rules on the stored text and filled the names afterwards, so a rule sees
@@ -309,12 +365,13 @@ mod tests {
 
         let streaming = display.shown_draft(None, "\nplan\n", "\n\nDone.");
 
-        assert_eq!(
-            streaming,
-            stored_view(&display, "<think>\nplan\n</think>\n\nDone.")
-        );
+        let stored = stored_view(&display, "<think>\nplan\n</think>\n\nDone.");
+        assert_eq!(streaming.reasoning, stored.reasoning);
+        assert_eq!(streaming.text, stored.text);
         assert_eq!(streaming.reasoning, None);
         assert_eq!(streaming.text, "Done.");
+        assert!(streaming.matched_display_rules.is_empty());
+        assert_eq!(stored.matched_display_rules, ["test"]);
     }
 
     #[test]
@@ -369,7 +426,9 @@ mod tests {
         let display =
             DisplaySettings::new(&[display_rule("colour", "color", Target::System)], None);
 
-        assert_eq!(display.shown(Role::System, &snapshot, None).text, snapshot);
+        let message = display.shown(Role::System, &snapshot, None);
+        assert_eq!(message.text, snapshot);
+        assert!(message.matched_display_rules.is_empty());
         assert_eq!(
             display.shown(Role::System, "the colour", None).text,
             "the color"

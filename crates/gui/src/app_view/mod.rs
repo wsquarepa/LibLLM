@@ -62,6 +62,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 pub use self::backend::{BackendState, ModelStatus};
@@ -263,6 +264,8 @@ pub struct AppView {
     deleted_row: Option<String>,
     /// How many changes to the sessions are being stored.
     session_writes: usize,
+    /// Told when `session_writes` next falls to zero.
+    writes_settled: Vec<oneshot::Sender<()>>,
     /// The latest change to the sessions, which the next one and every request wait for.
     last_session_write: Option<PendingWrite>,
     /// Whether a fork is being stored.
@@ -484,6 +487,7 @@ impl AppView {
             roles_reading: None,
             deleted_row: None,
             session_writes: 0,
+            writes_settled: Vec::new(),
             last_session_write: None,
             forking: false,
             creating_chat: false,

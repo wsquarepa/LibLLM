@@ -405,6 +405,11 @@ impl AppView {
                         failed(view, format!("{error:#}"), cx);
                     }
                 }
+                if view.session_writes == 0 {
+                    for settled in view.writes_settled.drain(..) {
+                        settled.send(()).ok();
+                    }
+                }
             })
             .ok();
         })

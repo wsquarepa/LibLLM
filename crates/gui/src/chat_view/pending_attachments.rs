@@ -4,6 +4,9 @@
 //! never becomes an entry, and its refusal is kept to be shown instead. The per-message cap is
 //! decided in the order the files were attached, whichever is read first.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
 use adamantine_core::text::format_size;
@@ -81,7 +84,9 @@ pub(super) struct PendingAttachments {
     entries: Vec<PendingEntry>,
     /// Why files were refused since the last attach began, shown in the attachment area.
     refusals: Vec<SharedString>,
-    next_id: u64,
+    /// The last id given, shared with every list set aside from this one, so no two entries of
+    /// either ever have the same id.
+    last_id: Rc<Cell<u64>>,
 }
 
 impl PendingAttachments {
@@ -95,8 +100,9 @@ impl PendingAttachments {
 
     /// An id no entry has had.
     pub(super) fn new_id(&mut self) -> EntryId {
-        self.next_id += 1;
-        EntryId(self.next_id)
+        let id = self.last_id.get() + 1;
+        self.last_id.set(id);
+        EntryId(id)
     }
 
     /// Adds a thumbnail for the file `name` being read by `read`, after the others.
@@ -195,12 +201,13 @@ impl PendingAttachments {
     }
 
     /// Takes every entry and the refusals away, files still being read included, to be put back
-    /// later with [`Self::put_back`]. The ids given from now on stay apart from theirs.
+    /// later with [`Self::put_back`]. Both lists give their ids from one counter, so no id given
+    /// by either is ever given by the other.
     pub(super) fn set_aside(&mut self) -> Self {
         Self {
             entries: std::mem::take(&mut self.entries),
             refusals: std::mem::take(&mut self.refusals),
-            next_id: self.next_id,
+            last_id: Rc::clone(&self.last_id),
         }
     }
 
@@ -209,7 +216,6 @@ impl PendingAttachments {
     pub(super) fn put_back(&mut self, aside: Self) {
         self.entries = aside.entries;
         self.refusals = aside.refusals;
-        self.next_id = self.next_id.max(aside.next_id);
     }
 
     /// Shows `refusal` with the others.
@@ -267,5 +273,22 @@ impl PendingAttachments {
             EntryState::Read(attachment) => Some(attachment),
             EntryState::Reading { .. } | EntryState::Waiting(_) => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PendingAttachments;
+
+    #[test]
+    fn a_list_set_aside_and_the_one_it_left_never_give_the_same_id() {
+        let mut live = PendingAttachments::default();
+        live.new_id();
+        let mut aside = live.set_aside();
+        let ids = [aside.new_id(), live.new_id(), aside.new_id()];
+        live.put_back(aside);
+        let after = live.new_id();
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        assert!(!ids.contains(&after), "{ids:?} {after:?}");
     }
 }

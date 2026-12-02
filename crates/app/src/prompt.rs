@@ -5,6 +5,7 @@ use adamantine_core::author_note::{AuthorNote, inject_author_notes};
 use adamantine_core::character::CharacterCard;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
 use adamantine_core::files::{is_snapshot, rewrite_user_message};
+use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
@@ -79,13 +80,22 @@ impl RoleNames {
     /// character, whose messages have no names to fill. A card or persona that no longer exists
     /// is named by its slug or as the unnamed user; one that cannot be read is the error.
     pub fn of(session: &Session, db: Option<&Database>) -> Result<Option<Self>, DbError> {
+        match session.character {
+            Some(_) => Self::with_user(session, db, persona_name(session, db)?),
+            None => Ok(None),
+        }
+    }
+
+    /// As [`Self::of`], with `user` already known as the name that fills `{{user}}`.
+    fn with_user(
+        session: &Session,
+        db: Option<&Database>,
+        user: String,
+    ) -> Result<Option<Self>, DbError> {
         let Some(stored) = session.character.as_deref() else {
             return Ok(None);
         };
-        Ok(Some(Self::new(
-            character_display_name(stored, db)?,
-            persona_name(session, db)?,
-        )))
+        Ok(Some(Self::new(character_display_name(stored, db)?, user)))
     }
 
     pub fn fill(&self, text: &str) -> String {
@@ -95,10 +105,16 @@ impl RoleNames {
 
 /// The name of the session's persona, or the unnamed user's when it has none.
 pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<String, DbError> {
-    Ok(load_active_persona(session, db)?
-        .map(|persona| persona.name)
+    Ok(user_name(load_active_persona(session, db)?.as_ref()))
+}
+
+/// The name of `persona`, or the unnamed user's for none or one without a name.
+fn user_name(persona: Option<&PersonaFile>) -> String {
+    persona
+        .map(|persona| persona.name.as_str())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| role_name(Role::User).to_owned()))
+        .unwrap_or(role_name(Role::User))
+        .to_owned()
 }
 
 /// The session's visible branch with `{{char}}` and `{{user}}` filled in from its current
@@ -272,12 +288,13 @@ impl TurnPrompt {
         system: &SystemSources<'_>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
-        let names = RoleNames::of(session, db)?;
+        let persona = load_active_persona(session, db)?;
+        let user_name = user_name(persona.as_ref());
+        let names = RoleNames::with_user(session, db, user_name.clone())?;
         let lore_character = match &names {
             Some(names) => Some(names.character.clone()),
             None => session.characters.first().map(|c| c.slug.clone()),
         };
-        let persona = load_active_persona(session, db)?;
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
@@ -300,7 +317,7 @@ impl TurnPrompt {
                 .collect(),
             system_prompt,
             lore_character,
-            user_name: persona_name(session, db)?,
+            user_name,
             names,
             worldbooks: load_runtime_worldbooks(&enabled, db)?,
             card_note: load_active_card_author_note(session, db)?,

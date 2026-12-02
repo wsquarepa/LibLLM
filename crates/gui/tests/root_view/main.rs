@@ -30,3 +30,4 @@ mod support;
 mod update_notice;
 mod verify;
 mod window;
+mod world_books;

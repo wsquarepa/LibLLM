@@ -1,0 +1,218 @@
+//! Operations on the World book library: listing with counts, renaming, duplicating, attaching a
+//! book to every chat, and deleting a book from everywhere.
+//!
+//! A book is attached to every chat by its UUID in the `config.toml` `worldbooks` list
+//! (ADR-0027). That list may still hold 3.x names until the config rewrite after the World book
+//! migration succeeds, so an entry counts as naming a book by [`configured_worldbook_id`].
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use adamantine_config::ConfigError;
+use adamantine_core::text::folded_name;
+use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id};
+use adamantine_storage::DbError;
+use adamantine_storage::db::{Database, WorldBookListing};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::prompt::global_worldbook_ids;
+
+/// A stored World book as the Library describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldBookSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub entries: usize,
+    /// How many of the entries are enabled.
+    pub enabled: usize,
+    /// How many sessions attach the book themselves.
+    pub chats: usize,
+    /// Whether the configuration attaches the book to every chat.
+    pub global: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum WorldBookError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+}
+
+/// Why [`delete`] failed. With [`DeleteError::Config`] the book is already gone.
+#[derive(Debug, Error)]
+pub enum DeleteError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error(
+        "the world book was deleted, but config.toml still lists it as attached to every chat, \
+         where it is skipped"
+    )]
+    Config(#[source] ConfigError),
+}
+
+fn summarize(
+    db: &Database,
+    listing: WorldBookListing,
+    global: &[Uuid],
+) -> Result<WorldBookSummary, DbError> {
+    let book = db.get_worldbook(listing.id)?;
+    Ok(WorldBookSummary {
+        id: listing.id,
+        name: listing.name,
+        entries: book.entries.len(),
+        enabled: book.entries.iter().filter(|entry| entry.enabled).count(),
+        chats: db.count_sessions_with_worldbook(listing.id)?,
+        global: global.contains(&listing.id),
+    })
+}
+
+/// Every stored World book in name order, each marked global when the config at `config_path`
+/// attaches it to every chat. Errors when the books cannot be read or the config cannot be read
+/// or parsed.
+pub fn list(db: &Database, config_path: &Path) -> Result<Vec<WorldBookSummary>, WorldBookError> {
+    let config = adamantine_config::load_at(config_path)?;
+    let global = global_worldbook_ids(&config.worldbooks, db)?;
+    let summaries = db
+        .list_worldbooks()?
+        .into_iter()
+        .map(|listing| summarize(db, listing, &global))
+        .collect::<Result<_, _>>()?;
+    Ok(summaries)
+}
+
+/// The World book `id` as [`list`] describes it. Errors with [`DbError::WorldbookNotFound`] when
+/// there is none.
+pub fn summary(
+    db: &Database,
+    config_path: &Path,
+    id: Uuid,
+) -> Result<WorldBookSummary, WorldBookError> {
+    list(db, config_path)?
+        .into_iter()
+        .find(|summary| summary.id == id)
+        .ok_or(WorldBookError::Database(DbError::WorldbookNotFound { id }))
+}
+
+/// Renames the World book `id`, keeping every attachment, which refers to its UUID. Errors with
+/// [`DbError::WorldbookNameInUse`] when another book has the name in any capitalisation, and
+/// with [`DbError::BlankWorldbookName`] for a blank name.
+pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<(), DbError> {
+    db.rename_worldbook(id, name)
+}
+
+/// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
+/// folded name is not in `taken`.
+fn copy_name(source: &str, taken: &HashSet<String>) -> String {
+    let mut candidate = format!("{source} (copy)");
+    let mut number = 1_u64;
+    while taken.contains(&folded_name(&candidate)) {
+        number += 1;
+        candidate = format!("{source} (copy {number})");
+    }
+    candidate
+}
+
+/// Stores a copy of the World book `id` under a new UUID, with its entries and the first copy
+/// name no book has in any capitalisation, attached to nothing. Returns the copy's UUID.
+pub fn duplicate(db: &Database, id: Uuid) -> Result<Uuid, DbError> {
+    let source = db.get_worldbook(id)?;
+    let taken: HashSet<String> = db
+        .list_worldbooks()?
+        .iter()
+        .map(|listing| folded_name(&listing.name))
+        .collect();
+    db.insert_worldbook(&WorldBook {
+        name: copy_name(&source.name, &taken),
+        entries: source.entries,
+    })
+}
+
+fn stored_ids(db: &Database) -> Result<HashSet<Uuid>, DbError> {
+    Ok(db
+        .list_worldbooks()?
+        .into_iter()
+        .map(|listing| listing.id)
+        .collect())
+}
+
+/// `entries` with the World book `id` listed when `global` and not listed otherwise, or `None`
+/// when that is already so. An entry lists it when it resolves to it among `stored`.
+fn with_global(
+    entries: &[String],
+    stored: &HashSet<Uuid>,
+    id: Uuid,
+    global: bool,
+) -> Option<Vec<String>> {
+    let names_it = |entry: &String| configured_worldbook_id(entry, stored) == Some(id);
+    match (entries.iter().any(names_it), global) {
+        (false, true) => Some(entries.iter().cloned().chain([id.to_string()]).collect()),
+        (true, false) => Some(
+            entries
+                .iter()
+                .filter(|entry| !names_it(entry))
+                .cloned()
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Lists the World book `id` in, or removes it from, the `worldbooks` of the config at
+/// `config_path`, which is written atomically and only when it changes.
+fn write_global(
+    config_path: &Path,
+    stored: &HashSet<Uuid>,
+    id: Uuid,
+    global: bool,
+) -> Result<(), ConfigError> {
+    let mut config = adamantine_config::load_at(config_path)?;
+    let Some(worldbooks) = with_global(&config.worldbooks, stored, id, global) else {
+        return Ok(());
+    };
+    config.worldbooks = worldbooks;
+    adamantine_config::save_at(config_path, &config)
+}
+
+/// Attaches the World book `id` to every chat, or stops attaching it, through the config at
+/// `config_path`. A session's own attachment to the book is left as it is. Errors when the books
+/// cannot be listed, or the config cannot be read, parsed or written.
+pub fn set_global(
+    db: &Database,
+    config_path: &Path,
+    id: Uuid,
+    global: bool,
+) -> Result<(), WorldBookError> {
+    let stored = stored_ids(db)?;
+    write_global(config_path, &stored, id, global)?;
+    tracing::info!(%id, global, "worldbook.set_global");
+    Ok(())
+}
+
+/// Deletes the World book `id` everywhere: its row, the session attachments that cascade with
+/// it, and its entry in the `worldbooks` of the config at `config_path`. Errors with
+/// [`DeleteError::Config`] when the config cannot be read, parsed or written after the row is
+/// gone; a turn then skips the entry with a warning.
+pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteError> {
+    let stored = stored_ids(db)?;
+    db.delete_worldbook(id)?;
+    write_global(config_path, &stored, id, false).map_err(DeleteError::Config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_takes_the_first_copy_name_free_in_any_capitalisation() {
+        let taken = |names: &[&str]| names.iter().map(|name| folded_name(name)).collect();
+
+        assert_eq!(copy_name("Lore", &taken(&[])), "Lore (copy)");
+        assert_eq!(
+            copy_name("Lore", &taken(&["LORE (COPY)", "lore (copy 2)"])),
+            "Lore (copy 3)"
+        );
+        assert_eq!(copy_name("Lore", &taken(&["Lore (copy 2)"])), "Lore (copy)");
+    }
+}

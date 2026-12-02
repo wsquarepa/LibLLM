@@ -256,7 +256,9 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
     save_at(&config_path(), cfg)
 }
 
-fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
+/// Serializes and atomically writes the config to `path`, with the same comment-keeping merge
+/// and errors as [`save`].
+pub fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
     let serialize_start = Instant::now();
     let serialized = toml::to_string_pretty(cfg).map_err(ConfigError::Serialize)?;
     let toml_str = match std::fs::read_to_string(path) {

@@ -60,6 +60,14 @@ pub(crate) fn asked(cx: &App, title: &'static str, body: &SharedString) {
     });
 }
 
+/// Records why the work a question started failed, as the question's dialog shows it.
+pub(crate) fn asked_and_failed(cx: &App, title: &'static str, body: &SharedString) {
+    observe(cx, || FeedbackText::Report {
+        title,
+        body: body.clone(),
+    });
+}
+
 pub(crate) fn configure(cx: &mut App) {
     let settings = &mut Theme::global_mut(cx).notification;
     settings.placement = Anchor::TopRight;

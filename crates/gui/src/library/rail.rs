@@ -23,7 +23,10 @@ const ENTRY_PADDING_Y: Pixels = px(7.);
 
 /// The rail's groups and their kinds, top to bottom.
 const GROUPS: [(&str, &[Kind]); 2] = [
-    ("SESSION CONTENT", &[Kind::Character, Kind::Persona]),
+    (
+        "SESSION CONTENT",
+        &[Kind::Character, Kind::Persona, Kind::WorldBook],
+    ),
     ("GENERATION", &[Kind::SamplingPreset]),
 ];
 

@@ -165,6 +165,9 @@ impl AppView {
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
                 }
+                LibraryEvent::WorldBook(request) => {
+                    view.library_world_book_request(library, request, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
@@ -202,6 +205,7 @@ impl AppView {
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
         self.show_library_presets(&library, edit, window, cx);
+        self.show_library_world_books(&library, window, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

@@ -135,8 +135,13 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     assert!(card_labels(&view, &visual).is_empty());
 
     keys(&mut visual, "down");
+    assert!(
+        rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some(),
+        "no world books are stored"
+    );
+    keys(&mut visual, "down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
-    keys(&mut visual, "down up up");
+    keys(&mut visual, "down up up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
@@ -208,9 +213,19 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 
     assert_eq!(
         rail_labels(&view, &visual),
-        ["Characters, 2", "Personas, 1", "Sampling presets, 1"]
+        [
+            "Characters, 2",
+            "Personas, 1",
+            "World books, 0",
+            "Sampling presets, 1"
+        ]
     );
-    for kind in [Kind::Character, Kind::Persona, Kind::SamplingPreset] {
+    for kind in [
+        Kind::Character,
+        Kind::Persona,
+        Kind::WorldBook,
+        Kind::SamplingPreset,
+    ] {
         let entry = bounds_of(&mut visual, leak(rail_selector(kind)));
         let count = bounds_of(&mut visual, leak(rail_count_selector(kind)));
         assert!(entry.contains(&count.center()), "{kind:?}");
@@ -221,12 +236,12 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 
     show_presets(&mut visual);
     click(&mut visual, PRESET_DUPLICATE_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
+    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 2");
 
     // The cursor is on the copy.
     click(&mut visual, PRESET_DELETE_SELECTOR);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 1");
+    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 1");
 }
 
 #[gpui::test]

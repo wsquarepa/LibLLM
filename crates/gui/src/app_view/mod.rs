@@ -29,6 +29,7 @@ mod updates;
 mod verify;
 mod window_geometry;
 mod worker;
+mod world_books;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -70,6 +71,7 @@ use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
 use self::sessions::{OpenSession, Opening, SessionsReading};
 pub(crate) use self::settings::ReturnFocus;
+use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
@@ -234,6 +236,11 @@ pub struct AppView {
     sampling_chip_session: Option<String>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
+    /// The change to the World books, or the question about one, that is under way.
+    world_book_work: Option<WorldBookWork>,
+    /// The latest reading of the Library's World books. Replacing it drops what it would still
+    /// have shown.
+    library_world_books_reading: Option<Task<()>>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
@@ -399,6 +406,8 @@ impl AppView {
             library_presets_reading: None,
             sampling_chip_session: None,
             pending_preset_editor: None,
+            world_book_work: None,
+            library_world_books_reading: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,

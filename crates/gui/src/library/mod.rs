@@ -13,8 +13,11 @@ mod importing;
 mod preset_detail;
 mod preset_list;
 mod rail;
+mod row_list;
 mod sampling_editor;
 mod toolbar;
+mod world_book_detail;
+mod world_book_list;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,6 +54,12 @@ pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
     EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
+pub use self::world_book_detail::{
+    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
+    WORLD_BOOK_NOTE_SELECTOR,
+};
+use self::world_book_list::WorldBookList;
+pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
@@ -114,6 +123,7 @@ actions!(
 pub enum Kind {
     Character,
     Persona,
+    WorldBook,
     SamplingPreset,
 }
 
@@ -129,6 +139,7 @@ impl Kind {
         match self {
             Self::Character => "Characters",
             Self::Persona => "Personas",
+            Self::WorldBook => "World books",
             Self::SamplingPreset => "Sampling presets",
         }
     }
@@ -137,6 +148,7 @@ impl Kind {
         match self {
             Self::Character => "character",
             Self::Persona => "persona",
+            Self::WorldBook => "world-book",
             Self::SamplingPreset => "sampling-preset",
         }
     }
@@ -145,6 +157,7 @@ impl Kind {
         match self {
             Self::Character => "No characters",
             Self::Persona => "No personas",
+            Self::WorldBook => "No world books",
             Self::SamplingPreset => "No sampling presets",
         }
     }
@@ -153,6 +166,7 @@ impl Kind {
         match self {
             Self::Character => "Filter characters",
             Self::Persona => "Filter personas",
+            Self::WorldBook => "Filter world books",
             Self::SamplingPreset => "Filter sampling presets",
         }
     }
@@ -161,7 +175,7 @@ impl Kind {
         match self {
             Self::Character => Some(CardKind::Character),
             Self::Persona => Some(CardKind::Persona),
-            Self::SamplingPreset => None,
+            Self::WorldBook | Self::SamplingPreset => None,
         }
     }
 }
@@ -238,6 +252,7 @@ pub(crate) enum LibraryEvent {
     /// [`Library::cancel_picture_change`].
     ChangePicture(PictureTarget),
     SamplingPreset(PresetRequest),
+    WorldBook(WorldBookRequest),
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
@@ -264,6 +279,25 @@ pub(crate) enum PresetRequest {
     Delete(Uuid),
 }
 
+/// A change to the stored World books that the user asked for.
+pub(crate) enum WorldBookRequest {
+    /// Answered by [`Library::finish_world_book_rename`] or
+    /// [`Library::fail_world_book_rename`].
+    Rename {
+        id: Uuid,
+        name: String,
+    },
+    Duplicate(Uuid),
+    /// Attach the book to every chat, or stop. A failure is answered by
+    /// [`Library::fail_world_book_switch`].
+    SetGlobal {
+        id: Uuid,
+        global: bool,
+    },
+    /// Delete the book once the user confirms it.
+    Delete(Uuid),
+}
+
 struct PictureFailure {
     target: PictureTarget,
     message: SharedString,
@@ -284,6 +318,7 @@ pub struct Library {
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
     presets: PresetList,
+    world_books: WorldBookList,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -333,6 +368,7 @@ impl Library {
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
+            world_books: WorldBookList::new(cx),
             editor: None,
             import: None,
             held_import: None,
@@ -378,6 +414,7 @@ impl Library {
         match kind {
             Kind::Character => Some(entries()?.characters.len()),
             Kind::Persona => Some(entries()?.personas.len()),
+            Kind::WorldBook => self.world_books.count(),
             Kind::SamplingPreset => self.presets.count(),
         }
     }
@@ -477,10 +514,18 @@ impl Library {
 
     /// Lists what the filter keeps, with the cursor on the first of them.
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        if self.kind == Kind::SamplingPreset {
-            let query = self.filter.read(cx).value().to_string();
-            self.filter_presets(query, cx);
-            return;
+        let query = self.filter.read(cx).value().to_string();
+        match self.kind {
+            Kind::SamplingPreset => {
+                self.filter_presets(query, cx);
+                return;
+            }
+            Kind::WorldBook => {
+                self.world_books.filter(query, cx);
+                cx.notify();
+                return;
+            }
+            Kind::Character | Kind::Persona => {}
         }
         self.set_cursor(None, cx);
         let kept = matching_positions(self.all_cards(), &self.filter.read(cx).value());
@@ -496,6 +541,7 @@ impl Library {
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
         self.presets.settle(cx);
+        self.world_books.settle(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
@@ -515,11 +561,27 @@ impl Library {
         cx.notify();
     }
 
-    /// The focus of what the kind's entries are shown in: the card grid, or the preset list.
+    /// The focus of what the kind's entries are shown in: the card grid, or the kind's row list.
     fn items_focus(&self) -> &FocusHandle {
-        match self.kind.cards() {
-            Some(_) => self.grid.focus(),
-            None => &self.presets.focus,
+        match self.kind {
+            Kind::Character | Kind::Persona => self.grid.focus(),
+            Kind::WorldBook => &self.world_books.focus,
+            Kind::SamplingPreset => &self.presets.focus,
+        }
+    }
+
+    /// Closes a row menu whose object is no longer listed, and gives its list the focus the menu
+    /// had. Runs on every change of the Library, before the rows are drawn.
+    fn close_orphaned_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presets.menu_orphaned(cx) {
+            self.presets.row_menu.update(cx, |menu, cx| menu.close(cx));
+            window.focus(&self.presets.focus, cx);
+        }
+        if self.world_books.menu_orphaned(cx) {
+            self.world_books
+                .row_menu
+                .update(cx, |menu, cx| menu.close(cx));
+            window.focus(&self.world_books.focus, cx);
         }
     }
 
@@ -642,6 +704,9 @@ impl Library {
                     layout,
                     cx,
                 )),
+                None if self.kind == Kind::WorldBook => {
+                    items.child(self.world_book_list(width, layout, cx))
+                }
                 None => items.child(self.preset_list(width, layout, cx)),
             })
             .into_any_element()
@@ -649,11 +714,12 @@ impl Library {
 
     /// The detail panel in `layout`, empty without anything at the cursor.
     fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
-        let parts = match self.kind.cards() {
-            Some(_) => self
+        let parts = match self.kind {
+            Kind::Character | Kind::Persona => self
                 .card_detail(layout, window, cx)
                 .map(|details| vec![details.into_any_element()]),
-            None => self.preset_detail(layout, cx).map(Vec::from),
+            Kind::WorldBook => self.world_book_detail(layout, cx).map(Vec::from),
+            Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
@@ -683,7 +749,7 @@ impl CardGridHost for Library {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
                 Kind::Persona => entries.personas.as_slice(),
-                Kind::SamplingPreset => &[],
+                Kind::WorldBook | Kind::SamplingPreset => &[],
             }),
             Err(error) => Err(error.as_str()),
         })
@@ -781,6 +847,7 @@ impl Render for Library {
                 }),
             )
             .map(|library| self.on_preset_keys(library, cx))
+            .map(|library| self.on_world_book_keys(library, cx))
             .relative()
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
@@ -793,6 +860,7 @@ impl Render for Library {
                 }
             }))
             .child(self.presets.row_menu.clone())
+            .child(self.world_books.row_menu.clone())
             .child(content)
             .children(overlay)
     }

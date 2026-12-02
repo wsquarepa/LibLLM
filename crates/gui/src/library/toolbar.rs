@@ -17,8 +17,8 @@ const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
 
 impl Library {
-    /// New, for a kind the Library can create. Characters and Personas have no editor here, so
-    /// they have none until the Library gains one.
+    /// New, for a kind the Library can create. Characters, Personas and World books have no
+    /// editor here, so they have none until the Library gains one.
     fn new_button(&self, selector: &'static str, cx: &Context<Self>) -> Option<Div> {
         match self.kind {
             Kind::SamplingPreset => Some(marked(
@@ -27,7 +27,7 @@ impl Library {
                     .primary()
                     .on_click(cx.listener(|library, _, window, cx| library.new_preset(window, cx))),
             )),
-            Kind::Character | Kind::Persona => None,
+            Kind::Character | Kind::Persona | Kind::WorldBook => None,
         }
     }
 

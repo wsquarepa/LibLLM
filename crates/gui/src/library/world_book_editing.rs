@@ -28,7 +28,7 @@ impl Library {
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,
     /// or the first. Finishing leads where `arrival` says: back to the list, or out of the
-    /// Library.
+    /// Library. Returns whether the editor opened, which it does not while another is open.
     pub(crate) fn open_world_book_editor(
         &mut self,
         draft: WorldBookDraft,
@@ -36,9 +36,9 @@ impl Library {
         entry: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.editor.is_some() {
-            return;
+            return false;
         }
         self.switch_kind(Kind::WorldBook, window, cx);
         self.world_books.settle(cx);
@@ -52,6 +52,7 @@ impl Library {
             window,
             cx,
         );
+        true
     }
 
     /// Records that the draft was stored under `id`, and leaves for where the save was headed.

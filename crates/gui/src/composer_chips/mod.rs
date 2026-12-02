@@ -75,6 +75,8 @@ const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
+const NO_SYSTEM_PROMPT: &str = "No system prompt";
+const NO_SAMPLING_PRESET: &str = "No sampling preset";
 const WORLD_BOOKS_UNLISTED: &str = "The world books cannot be listed";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
@@ -183,16 +185,6 @@ impl ChipKind {
         }
     }
 
-    fn nothing_chosen(self) -> &'static str {
-        match self {
-            Self::Character => "No character",
-            Self::Persona => "No persona",
-            Self::Sampling => "No sampling preset",
-            Self::WorldBooks => "No world books",
-            Self::Prompt => "No system prompt",
-        }
-    }
-
     /// The sampling presets and system prompts are few enough to go without a filter.
     fn filter_placeholder(self) -> Option<&'static str> {
         match self {
@@ -212,6 +204,14 @@ enum RoleKind {
 }
 
 impl RoleKind {
+    /// The chip's label when the session goes without one.
+    fn nothing_chosen(self) -> &'static str {
+        match self {
+            Self::Character => "No character",
+            Self::Persona => "No persona",
+        }
+    }
+
     fn option_selector(self, slug: Option<&str>) -> String {
         match self {
             Self::Character => character_option_selector(slug),
@@ -452,11 +452,11 @@ impl ComposerChips {
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
                 return match &self.prompt {
-                    PromptState::Loading if self.chosen.is_none() => kind.nothing_chosen().into(),
+                    PromptState::Loading if self.chosen.is_none() => NO_SYSTEM_PROMPT.into(),
                     PromptState::Loading => PROMPTS_LOADING.into(),
-                    PromptState::Failed => kind.nothing_chosen().into(),
+                    PromptState::Failed => NO_SYSTEM_PROMPT.into(),
                     PromptState::Loaded { choices, .. } => self.linked_prompt().map_or_else(
-                        || kind.nothing_chosen().into(),
+                        || NO_SYSTEM_PROMPT.into(),
                         |prompt| note::chip_label(&prompt.name, &choices.note).into(),
                     ),
                 };
@@ -466,12 +466,12 @@ impl ComposerChips {
                 .as_ref()
                 .and_then(SamplingChoices::active_preset)
                 .map_or_else(
-                    || kind.nothing_chosen().into(),
+                    || NO_SAMPLING_PRESET.into(),
                     |preset| preset.name.clone().into(),
                 );
         };
         match self.chosen.as_ref().and_then(|chosen| chosen.slug(role)) {
-            None => kind.nothing_chosen().into(),
+            None => role.nothing_chosen().into(),
             Some(slug) => self
                 .choices(role)
                 .into_iter()

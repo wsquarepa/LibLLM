@@ -165,18 +165,6 @@ pub fn global_worldbook_ids(entries: &[String], db: &Database) -> Result<Vec<Uui
     Ok(ids)
 }
 
-/// The World books that apply to `session`: the `global` ones followed by the session's own,
-/// each once.
-fn applying_worldbook_ids(session: &Session, global: &[Uuid]) -> Vec<Uuid> {
-    let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + session.worldbooks.len());
-    for &id in global.iter().chain(&session.worldbooks) {
-        if !applying.contains(&id) {
-            applying.push(id);
-        }
-    }
-    applying
-}
-
 /// A World book that applies to a turn: its UUID and the book as stored, which name its Active
 /// entries in the app, and its scan-ready form.
 pub struct LoadedWorldBook {
@@ -399,7 +387,7 @@ impl TurnPrompt {
             Some(names) => block_text.map(|text| names.fill(&text)),
             None => block_text,
         };
-        let applying = applying_worldbook_ids(session, global_worldbooks);
+        let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
         let worldbooks = load_runtime_worldbooks(&applying, db)?;
         Ok(Self {
             messages: context
@@ -1082,20 +1070,5 @@ mod tests {
             ]
         );
         assert!(!rendered.text.contains("Off-LORE"), "{}", rendered.text);
-    }
-
-    #[test]
-    fn global_books_apply_first_and_each_book_applies_once() {
-        let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        let session = Session {
-            worldbooks: vec![own, shared],
-            ..Session::default()
-        };
-
-        assert_eq!(
-            applying_worldbook_ids(&session, &[global, shared]),
-            [global, shared, own]
-        );
-        assert_eq!(applying_worldbook_ids(&session, &[]), [own, shared]);
     }
 }

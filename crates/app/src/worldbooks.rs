@@ -119,10 +119,23 @@ pub struct SessionBook {
 }
 
 impl SessionBook {
-    /// Whether the book applies to the Session's turns.
+    /// Whether the book applies to the Session's turns: whether [`applying_ids`] holds it.
     pub fn applies(&self) -> bool {
         self.global || self.attached
     }
+}
+
+/// The World books that apply to a Session's turns, in the order their entries are scanned: the
+/// `global` ones, which the configuration attaches to every chat, then the Session's own
+/// `attached` ones, each once. A book applies when either list holds it.
+pub(crate) fn applying_ids(global: &[Uuid], attached: &[Uuid]) -> Vec<Uuid> {
+    let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + attached.len());
+    for &id in global.iter().chain(attached) {
+        if !applying.contains(&id) {
+            applying.push(id);
+        }
+    }
+    applying
 }
 
 /// Every stored World book in name order, with whether it is global (from the config at
@@ -356,6 +369,8 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -489,6 +504,11 @@ mod tests {
             .map(|b| b.id)
             .collect();
         assert_eq!(applying, [global, own]);
+        assert_eq!(
+            BTreeSet::from_iter(applying_ids(&[global], &[own, global])),
+            BTreeSet::from_iter(applying.iter().copied()),
+            "a turn applies the books the chip checks"
+        );
         assert!(
             books
                 .iter()
@@ -518,5 +538,16 @@ mod tests {
             "Lore (copy 3)"
         );
         assert_eq!(copy_name("Lore", &taken(&["Lore (copy 2)"])), "Lore (copy)");
+    }
+
+    #[test]
+    fn global_books_apply_first_and_each_book_applies_once() {
+        let [shared, own, global] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+
+        assert_eq!(
+            applying_ids(&[global, shared], &[own, shared]),
+            [global, shared, own]
+        );
+        assert_eq!(applying_ids(&[], &[own, shared]), [own, shared]);
     }
 }

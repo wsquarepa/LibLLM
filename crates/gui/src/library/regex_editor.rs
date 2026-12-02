@@ -61,18 +61,14 @@ pub fn regex_target_selector(target: Target) -> &'static str {
     }
 }
 
-const SCOPES: [Scope; 4] = [
-    Scope::Display,
-    Scope::PromptSend,
-    Scope::PromptRecv,
-    Scope::Export,
-];
-const TARGETS: [Target; 4] = [
-    Target::User,
-    Target::Assistant,
-    Target::System,
-    Target::Summary,
-];
+/// Puts `item` in `set` or takes it out, as its checkbox now reads.
+fn toggle<T: Ord>(set: &mut BTreeSet<T>, item: T, on: bool) {
+    if on {
+        set.insert(item);
+    } else {
+        set.remove(&item);
+    }
+}
 
 /// What a save stores. `id` is `None` for a rule that does not exist yet. The default is an
 /// unnamed new rule that is on and applies to what the chat displays of the assistant.
@@ -314,23 +310,11 @@ impl RegexEditor {
         cx.notify();
     }
 
-    fn toggle_scope(&mut self, scope: Scope, on: bool, cx: &mut Context<Self>) {
-        if on {
-            self.scopes.insert(scope);
-        } else {
-            self.scopes.remove(&scope);
-        }
-        self.clear_error(cx);
-        cx.notify();
-    }
-
-    fn toggle_target(&mut self, target: Target, on: bool, cx: &mut Context<Self>) {
-        if on {
-            self.targets.insert(target);
-        } else {
-            self.targets.remove(&target);
-        }
-        self.clear_error(cx);
+    /// Applies a checkbox's `change` to the form, which a refused save's message no longer
+    /// describes.
+    fn change_option(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
+        change(self);
+        self.error = None;
         cx.notify();
     }
 
@@ -366,7 +350,7 @@ impl RegexEditor {
             .when_some(self.pattern_error().map(str::to_owned), |column, error| {
                 column.child(
                     div()
-                        .id("regex-editor-pattern-error")
+                        .id(REGEX_EDITOR_PATTERN_ERROR_SELECTOR)
                         .debug_selector(|| REGEX_EDITOR_PATTERN_ERROR_SELECTOR.to_owned())
                         .role(Role::Alert)
                         .text_size(SUPPORTING_SIZE)
@@ -381,13 +365,13 @@ impl RegexEditor {
     fn scope_row(&self, cx: &Context<Self>) -> impl IntoElement {
         option_row(
             "Scopes",
-            SCOPES.map(|scope| {
+            Scope::ALL.map(|scope| {
                 option_box(
                     regex_scope_selector(scope),
                     scope_label(scope),
                     self.scopes.contains(&scope),
-                    cx.listener(move |editor, on: &bool, _, cx| {
-                        editor.toggle_scope(scope, *on, cx)
+                    cx.listener(move |editor, &on: &bool, _, cx| {
+                        editor.change_option(|editor| toggle(&mut editor.scopes, scope, on), cx);
                     }),
                 )
             }),
@@ -397,13 +381,13 @@ impl RegexEditor {
     fn target_row(&self, cx: &Context<Self>) -> impl IntoElement {
         option_row(
             "Targets",
-            TARGETS.map(|target| {
+            Target::ALL.map(|target| {
                 option_box(
                     regex_target_selector(target),
                     target_label(target),
                     self.targets.contains(&target),
-                    cx.listener(move |editor, on: &bool, _, cx| {
-                        editor.toggle_target(target, *on, cx);
+                    cx.listener(move |editor, &on: &bool, _, cx| {
+                        editor.change_option(|editor| toggle(&mut editor.targets, target, on), cx);
                     }),
                 )
             }),
@@ -436,7 +420,7 @@ impl RegexEditor {
             )
             .child(
                 div()
-                    .id("regex-editor-preview")
+                    .id(REGEX_EDITOR_PREVIEW_SELECTOR)
                     .debug_selector(|| REGEX_EDITOR_PREVIEW_SELECTOR.to_owned())
                     .role(Role::Group)
                     .aria_label("Preview result")
@@ -504,10 +488,8 @@ impl Render for RegexEditor {
                         Checkbox::new(REGEX_EDITOR_ENABLED_SELECTOR)
                             .label("Enabled")
                             .checked(self.enabled)
-                            .on_click(cx.listener(|editor, on: &bool, _, cx| {
-                                editor.enabled = *on;
-                                editor.clear_error(cx);
-                                cx.notify();
+                            .on_click(cx.listener(|editor, &on: &bool, _, cx| {
+                                editor.change_option(|editor| editor.enabled = on, cx);
                             })),
                     ),
             )

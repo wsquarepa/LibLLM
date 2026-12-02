@@ -30,7 +30,20 @@ pub enum Target {
     Summary,
 }
 
+impl Scope {
+    /// Every scope, in pipeline order.
+    pub const ALL: [Self; 4] = [
+        Self::Display,
+        Self::PromptSend,
+        Self::PromptRecv,
+        Self::Export,
+    ];
+}
+
 impl Target {
+    /// Every target, in the order of a turn's roles.
+    pub const ALL: [Self; 4] = [Self::User, Self::Assistant, Self::System, Self::Summary];
+
     pub fn from_role(role: Role) -> Self {
         match role {
             Role::User => Self::User,

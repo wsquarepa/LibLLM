@@ -497,3 +497,54 @@ async fn with_attachments_disabled_at_text_is_neither_attached_nor_rewritten() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_is_attached_under_its_own_name_with_its_target_text() {
+    let fixture = Fixture::new(&[]);
+    let server = server(1).await;
+    let target = fixture.file("target.md", b"target-body");
+    std::os::unix::fs::symlink(&target, fixture.files.path().join("link.md")).unwrap();
+
+    let outcome = fixture.send(&server, "read @link.md", None).await;
+
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let prompt = &completion_prompts(&server).await[0];
+    assert!(
+        prompt.contains("<<<FILE link.md>>>\ntarget-body\n<<<END link.md>>>"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("target.md"), "{prompt}");
+    assert!(prompt.contains("read [link.md]"), "{prompt}");
+}
+
+#[tokio::test]
+async fn the_same_path_named_twice_is_attached_twice() {
+    let fixture = Fixture::new(&[]);
+    let server = server(1).await;
+    fixture.file("notes.md", b"notes-body");
+
+    let outcome = fixture
+        .send(&server, "compare @notes.md with @notes.md", None)
+        .await;
+
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let prompt = &completion_prompts(&server).await[0];
+    assert_eq!(
+        prompt
+            .matches("<<<FILE notes.md>>>\nnotes-body\n<<<END notes.md>>>")
+            .count(),
+        2,
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("compare [notes.md] with [notes.md]"),
+        "{prompt}"
+    );
+    let snapshots = fixture
+        .stored_messages()
+        .into_iter()
+        .filter(|(role, _)| *role == Role::System)
+        .count();
+    assert_eq!(snapshots, 2);
+}

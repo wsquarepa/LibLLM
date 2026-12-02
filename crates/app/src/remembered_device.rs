@@ -44,7 +44,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::data_dir::{self, DataDirError, MainDatabase, UnlockError};
-use crate::os_reauth::{OsAuthenticator, OsReauthError};
+use crate::os_reauth::{self, OsAuthenticator, OsReauthError};
 
 /// The service name every entry is stored under.
 pub const SERVICE: &str = "dev.wsquarepa.Adamantine";
@@ -104,13 +104,13 @@ pub enum RememberedDeviceError {
     #[error("cannot read the salt that binds the remembered device to the data directory")]
     Salt(#[source] Box<DataDirError>),
     /// The user dismissed the OS re-authentication prompt of a gated entry.
-    #[error("Remembered device not used: OS re-authentication was cancelled")]
+    #[error("Remembered device not used: {}", os_reauth::CANCELLED)]
     ReauthCancelled,
     /// The operating system refused the user's identity for a gated entry.
-    #[error("Remembered device not used: OS re-authentication was denied")]
+    #[error("Remembered device not used: {}", os_reauth::DENIED)]
     ReauthDenied,
     /// A gated entry's OS re-authentication cannot run here. The reason is shown to the user.
-    #[error("Remembered device not used: OS re-authentication is unavailable: {reason}")]
+    #[error("Remembered device not used: {}: {reason}", os_reauth::UNAVAILABLE)]
     ReauthUnavailable { reason: String },
     #[error(
         "cannot remember this device: the data directory path is {length} bytes, more than an entry can record"

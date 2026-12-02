@@ -9,16 +9,15 @@ pub mod shell;
 pub mod sql;
 
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_core::crypto::KeySet;
 use adamantine_storage::db::Database;
 use anyhow::Result;
 use zeroize::Zeroizing;
 
 use crate::cli::{Args, DbSubcommand};
-use crate::validation::{self, KeyUse};
+use crate::validation::{self, KeyUse, UnlockSources};
 
 /// Resolved context shared by all four db subcommands.
 pub struct DbContext {
@@ -28,14 +27,14 @@ pub struct DbContext {
     database: Option<Database>,
 }
 
-pub fn dispatch(
+pub(crate) fn dispatch(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
-    askpass_program: Option<&Path>,
+    sources: UnlockSources<'_>,
     command: &DbSubcommand,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let mut ctx = resolve_context(args, passkey, askpass_program, command)?;
+    let mut ctx = resolve_context(args, passkey, sources, command)?;
     match command {
         DbSubcommand::Sql {
             write,
@@ -60,7 +59,7 @@ pub(crate) fn is_read_only(command: &DbSubcommand) -> bool {
 fn resolve_context(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
-    askpass_program: Option<&Path>,
+    sources: UnlockSources<'_>,
     command: &DbSubcommand,
 ) -> Result<DbContext> {
     let data_dir = args
@@ -89,13 +88,7 @@ fn resolve_context(
         DbSubcommand::Sql { .. } | DbSubcommand::Shell { .. } => KeyUse::ReadDatabase,
         DbSubcommand::Dump { .. } | DbSubcommand::Import { .. } => KeyUse::KeysOnly,
     };
-    let resolved = validation::resolve_derived_key(
-        &OsCredentialStore,
-        &data_dir,
-        passkey,
-        askpass_program,
-        key_use,
-    )?;
+    let resolved = validation::resolve_derived_key(sources, &data_dir, passkey, key_use)?;
 
     Ok(DbContext {
         data_dir,

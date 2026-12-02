@@ -55,6 +55,7 @@ pub async fn check_and_run_migration(
         *passkey = Some(validation::read_passkey(
             PasskeyKind::Current,
             askpass_program,
+            crate::interactive::is_interactive(),
         )?);
     }
     let passkey = passkey.as_deref().map(String::as_str);

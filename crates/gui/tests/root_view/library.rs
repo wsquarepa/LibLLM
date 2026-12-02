@@ -1102,6 +1102,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     let row = system_prompt_row(created.id);
     click(&mut visual, row);
     keys(&mut visual, "f2");
+    assert!(rendered(&mut visual, PROMPT_USAGE).is_some());
     click(&mut visual, "system-prompt-editor-name");
     keys(
         &mut visual,
@@ -1130,6 +1131,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
 }
 
 const PROMPT_EDITOR: &str = "system-prompt-editor";
+const PROMPT_USAGE: &str = "system-prompt-editor-usage";
 const PROMPT_DELETE: &str = "library-system-prompt-delete";
 
 fn system_prompt_row(id: Uuid) -> &'static str {
@@ -1240,12 +1242,14 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / Assistant copy")
     );
+    assert!(rendered(&mut visual, PROMPT_USAGE).is_none());
     keys(&mut visual, "escape");
     keys(&mut visual, NEW_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / New system prompt")
     );
+    assert!(rendered(&mut visual, PROMPT_USAGE).is_none());
     click(&mut visual, "system-prompt-editor-body");
     type_text(&mut visual, "Keep this draft.");
     keys(

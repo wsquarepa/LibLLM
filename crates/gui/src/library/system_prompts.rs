@@ -11,8 +11,10 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::row_list::{RowList, menu_item, row_frame};
-use super::system_prompt_editor::{Draft, SystemPromptEditorStart};
-use super::{Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, name_matches};
+use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
+use super::{
+    Arrival, DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, name_matches, usage_label,
+};
 use crate::confirm;
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
@@ -34,8 +36,14 @@ pub(crate) enum SystemPromptRequest {
     Delete(Uuid),
 }
 
-pub(super) fn usage_label(count: usize) -> String {
-    format!("Used by {count} sessions")
+/// What a delete confirmation says: the prompt, and what happens to the sessions that link it.
+fn deletion_consequence(name: &str, sessions: usize) -> String {
+    let moved = match sessions {
+        0 => "",
+        1 => "; it moves to Assistant or Roleplay",
+        _ => "; they move to Assistant or Roleplay",
+    };
+    format!("Delete “{name}”? {}{moved}", usage_label(sessions))
 }
 
 pub(super) struct SystemPromptList {
@@ -102,20 +110,17 @@ impl SystemPromptList {
         }
     }
 
-    pub(super) fn editor_draft(
-        &self,
-        start: SystemPromptEditorStart,
-    ) -> Option<(Draft, bool, usize)> {
+    pub(super) fn editor_draft(&self, start: SystemPromptEditorStart) -> Option<EditorDraft> {
         let find = |id| self.entries().iter().find(|entry| entry.prompt.id == id);
         match start {
-            SystemPromptEditorStart::New => Some((Draft::default(), false, 0)),
+            SystemPromptEditorStart::New => Some(EditorDraft::unsaved(Draft::default())),
             SystemPromptEditorStart::Stored(id) => {
                 let entry = find(id)?;
-                Some((
-                    entry.prompt.clone().into(),
-                    entry.prompt.builtin,
-                    entry.usage,
-                ))
+                Some(EditorDraft {
+                    draft: entry.prompt.clone().into(),
+                    builtin: entry.prompt.builtin,
+                    usage: Some(entry.usage),
+                })
             }
             SystemPromptEditorStart::Duplicate(id) => {
                 let entry = find(id)?;
@@ -123,15 +128,11 @@ impl SystemPromptList {
                     &entry.prompt.name,
                     self.entries().iter().map(|entry| &entry.prompt),
                 );
-                Some((
-                    Draft {
-                        id: None,
-                        name,
-                        content: entry.prompt.content.clone(),
-                    },
-                    false,
-                    0,
-                ))
+                Some(EditorDraft::unsaved(Draft {
+                    id: None,
+                    name,
+                    content: entry.prompt.content.clone(),
+                }))
             }
         }
     }
@@ -248,11 +249,7 @@ impl Library {
         let library = cx.weak_entity();
         confirm::destructive(
             "Delete system prompt",
-            format!(
-                "Delete “{}”? {}; they move to Assistant or Roleplay",
-                entry.prompt.name,
-                usage_label(entry.usage)
-            ),
+            deletion_consequence(&entry.prompt.name, entry.usage),
             "Delete system prompt",
             window,
             cx,
@@ -453,5 +450,22 @@ impl Library {
             .into_any_element(),
             actions.into_any_element(),
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deletion_consequence;
+
+    #[test]
+    fn a_delete_confirmation_counts_the_sessions_and_says_where_they_move() {
+        assert_eq!(
+            [0, 1, 2].map(|count| deletion_consequence("Muse", count)),
+            [
+                "Delete “Muse”? Used by no sessions",
+                "Delete “Muse”? Used by 1 session; it moves to Assistant or Roleplay",
+                "Delete “Muse”? Used by 2 sessions; they move to Assistant or Roleplay",
+            ]
+        );
     }
 }

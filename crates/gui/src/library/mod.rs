@@ -217,6 +217,15 @@ pub fn rail_count_selector(kind: Kind) -> String {
     format!("library-rail-count-{}", kind.key())
 }
 
+/// How many sessions use a stored item, as a Library detail or a confirmation says it.
+pub(crate) fn usage_label(count: usize) -> String {
+    match count {
+        0 => "Used by no sessions".to_owned(),
+        1 => "Used by 1 session".to_owned(),
+        count => format!("Used by {count} sessions"),
+    }
+}
+
 fn chat_count_label(count: u32) -> String {
     match count {
         1 => "In 1 session".to_owned(),

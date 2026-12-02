@@ -17,16 +17,12 @@ use super::worker::read_database;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
-use crate::library::Arrival;
+use crate::library::{Arrival, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
 fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String {
-    let used = match sessions {
-        0 => "Used by no sessions".to_owned(),
-        1 => "Used by 1 session".to_owned(),
-        count => format!("Used by {count} sessions"),
-    };
+    let used = usage_label(sessions);
     format!(
         "Replace the {} \"{name}\" with the imported one? {used}. Every field is overwritten, \
          and a backup is taken before the import.",

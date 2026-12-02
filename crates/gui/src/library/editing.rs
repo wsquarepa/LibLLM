@@ -225,13 +225,13 @@ impl Library {
         if self.editor.is_some() || self.system_prompts.deleting {
             return false;
         }
-        let Some((draft, builtin, usage)) = self.system_prompts.editor_draft(start) else {
+        let Some(draft) = self.system_prompts.editor_draft(start) else {
             return false;
         };
         self.system_prompts
             .row_menu
             .update(cx, |menu, cx| menu.close(cx));
-        let form = cx.new(|cx| SystemPromptEditor::new(draft, builtin, usage, window, cx));
+        let form = cx.new(|cx| SystemPromptEditor::new(draft, window, cx));
         let subscription = cx.subscribe_in(&form, window, Self::editor_event);
         window.focus(&form.read(cx).initial_focus(cx), cx);
         self.editor = Some(OpenEditor {

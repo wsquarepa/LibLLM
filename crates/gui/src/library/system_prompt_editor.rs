@@ -12,12 +12,13 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::sampling_editor::EditorEvent;
-use super::system_prompts::usage_label;
+use super::usage_label;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
 const NAME: &str = "system-prompt-editor-name";
 const ERROR: &str = "system-prompt-editor-error";
+const USAGE: &str = "system-prompt-editor-usage";
 const BODY_SELECTORS: LongTextSelectors = LongTextSelectors {
     field: "system-prompt-editor-body",
     expand: "system-prompt-editor-expand",
@@ -41,12 +42,31 @@ pub(super) struct Draft {
     pub(super) content: String,
 }
 
+/// What an editor opens on: the draft, whether it is a built-in, and how many sessions link the
+/// stored prompt, `None` for a draft that is not stored yet.
+pub(super) struct EditorDraft {
+    pub(super) draft: Draft,
+    pub(super) builtin: bool,
+    pub(super) usage: Option<usize>,
+}
+
+impl EditorDraft {
+    /// A draft of a prompt that is not stored yet.
+    pub(super) fn unsaved(draft: Draft) -> Self {
+        Self {
+            draft,
+            builtin: false,
+            usage: None,
+        }
+    }
+}
+
 pub(super) struct SystemPromptEditor {
     original: Draft,
     name: Entity<InputState>,
     body: Entity<LongTextField>,
     builtin: bool,
-    usage: usize,
+    usage: Option<usize>,
     saving: bool,
     error: Option<SharedString>,
     _subscriptions: [Subscription; 2],
@@ -56,9 +76,11 @@ impl EventEmitter<EditorEvent> for SystemPromptEditor {}
 
 impl SystemPromptEditor {
     pub(super) fn new(
-        draft: Draft,
-        builtin: bool,
-        usage: usize,
+        EditorDraft {
+            draft,
+            builtin,
+            usage,
+        }: EditorDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -165,15 +187,18 @@ impl Render for SystemPromptEditor {
                                 .aria_label("Name")
                                 .readonly(self.builtin || self.saving),
                         ))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{} · changes apply from each one's next turn",
-                                    usage_label(self.usage)
-                                )),
-                        ),
+                        .when_some(self.usage, |field, usage| {
+                            field.child(
+                                div()
+                                    .debug_selector(|| USAGE.to_owned())
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · changes apply from each one's next turn",
+                                        usage_label(usage)
+                                    )),
+                            )
+                        }),
                 )
             })
             .when_some(self.error.clone(), |form, error| {

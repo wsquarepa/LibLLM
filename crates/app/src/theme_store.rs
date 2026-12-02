@@ -156,7 +156,7 @@ pub enum ThemeFileError {
     },
     #[error("the theme file {path} has `{THEMES_KEY}` {}, expected one theme object in an array", shown(.value.as_ref()))]
     NotThemeSet { path: PathBuf, value: Option<Value> },
-    #[error("the theme file {path} holds {count} themes in `{THEMES_KEY}`, not exactly one")]
+    #[error("the theme file {path} holds {count} themes in `{THEMES_KEY}`, not exactly one{}", split_hint(*.count))]
     ThemeCount { path: PathBuf, count: usize },
     #[error("the theme in {path} has `{NAME_KEY}` {}, not a non-empty string", shown(.value.as_ref()))]
     Name { path: PathBuf, value: Option<Value> },
@@ -204,6 +204,16 @@ impl ThemeFileError {
             Self::BuiltInName { theme } | Self::NameClash { theme, .. } => Some(&theme.name),
             _ => None,
         }
+    }
+}
+
+/// What a file of several themes is told to do: be imported, which splits it into one file per
+/// theme. A file of none has nothing to split.
+fn split_hint(count: usize) -> &'static str {
+    if count > 1 {
+        "; import it to split it into one file per theme"
+    } else {
+        ""
     }
 }
 

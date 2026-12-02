@@ -238,20 +238,78 @@ pub(super) fn check_colour(key: &str, value: &Value) -> Result<(), ThemeError> {
 }
 
 /// The error naming the first key of `resolved` whose value alone, beside its mode, does not fit
-/// the toolkit theme schema.
+/// the toolkit theme schema. A fault in the `highlight` block names the path inside it, such as
+/// `highlight.syntax.keyword.color`, and the value there in `raw`, the theme as its file holds
+/// it, wherever one entry of `raw`'s own block is at fault alone.
 fn setting_at_fault(resolved: &Map<String, Value>, raw: &Map<String, Value>) -> Option<ThemeError> {
     let mode = resolved.get(MODE_KEY).cloned().unwrap_or(Value::Null);
-    resolved.iter().find_map(|(key, value)| {
+    let rejects = |key: &str, value: &Value| {
         let mut alone = Map::new();
         alone.insert(MODE_KEY.to_owned(), mode.clone());
-        alone.insert(key.clone(), value.clone());
-        serde_json::from_value::<ThemeConfig>(Value::Object(alone))
-            .err()
-            .map(|source| ThemeError::Setting {
-                key: key.clone(),
-                value: raw.get(key).unwrap_or(value).clone(),
-                source,
-            })
+        alone.insert(key.to_owned(), value.clone());
+        serde_json::from_value::<ThemeConfig>(Value::Object(alone)).err()
+    };
+    resolved.iter().find_map(|(key, value)| {
+        let source = rejects(key, value)?;
+        if key == HIGHLIGHT_KEY
+            && let Ok(mode) = mode_of(resolved)
+            && let Some(fault) = highlight_entry_at_fault(mode, raw.get(key), &rejects)
+        {
+            return Some(fault);
+        }
+        Some(ThemeError::Setting {
+            key: key.clone(),
+            value: raw.get(key).unwrap_or(value).clone(),
+            source,
+        })
+    })
+}
+
+/// The error naming the first entry of `block`, a theme's own `highlight` block, that alone,
+/// laid over the toolkit default highlight style for `mode` as [`build`] lays it, gives a block
+/// `rejects` refuses. An entry is a value that is not an object, at any depth.
+fn highlight_entry_at_fault(
+    mode: ThemeMode,
+    block: Option<&Value>,
+    rejects: &dyn Fn(&str, &Value) -> Option<serde_json::Error>,
+) -> Option<ThemeError> {
+    let mut entries = Vec::new();
+    entries_of(block?, &mut Vec::new(), &mut entries);
+    let default = serde_json::to_value(&toolkit_highlight(mode).style).ok()?;
+    entries.into_iter().find_map(|(path, value)| {
+        let mut highlight = default.clone();
+        merge(&mut highlight, nested(&path, value.clone()));
+        let source = rejects(HIGHLIGHT_KEY, &highlight)?;
+        Some(ThemeError::Setting {
+            key: std::iter::once(HIGHLIGHT_KEY)
+                .chain(path.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("."),
+            value,
+            source,
+        })
+    })
+}
+
+/// Collects each entry of `value` that is not an object, at any depth, with the keys leading to
+/// it from `value`, which `path` holds the start of.
+fn entries_of(value: &Value, path: &mut Vec<String>, entries: &mut Vec<(Vec<String>, Value)>) {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                path.push(key.clone());
+                entries_of(value, path, entries);
+                path.pop();
+            }
+        }
+        value => entries.push((path.clone(), value.clone())),
+    }
+}
+
+/// `value` under the keys of `path`, each an object of one key inside the last.
+fn nested(path: &[String], value: Value) -> Value {
+    path.iter().rev().fold(value, |inner, key| {
+        Value::Object(Map::from_iter([(key.clone(), inner)]))
     })
 }
 

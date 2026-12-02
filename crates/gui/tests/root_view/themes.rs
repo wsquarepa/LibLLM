@@ -978,6 +978,13 @@ async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault
                     "highlight": {"syntax": {"keyword": {"color": "#zzz"}}}
                 })),
             ),
+            (
+                "pair.json",
+                theme_set(json!([
+                    {"name": "Morning", "mode": "light"},
+                    {"name": "Evening", "mode": "dark"}
+                ])),
+            ),
         ],
     );
 
@@ -993,8 +1000,13 @@ async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault
         ("unknown-key.json", "adamantine.extra", "#123456"),
         (
             "bad-highlight.json",
-            "highlight",
-            r##"{"syntax":{"keyword":{"color":"#zzz"}}}"##,
+            "`highlight.syntax.keyword.color`",
+            r##"is "#zzz""##,
+        ),
+        (
+            "pair.json",
+            "holds 2 themes",
+            "import it to split it into one file per theme",
         ),
     ] {
         assert!(

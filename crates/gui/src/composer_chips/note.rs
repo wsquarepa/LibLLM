@@ -91,7 +91,9 @@ impl NoteEditor {
             input
         });
         let text_events = cx.subscribe(&text, |chips, _, event: &LongTextEvent, cx| match event {
-            LongTextEvent::Blurred => chips.store_note(cx),
+            LongTextEvent::Blurred => {
+                chips.store_note(cx);
+            }
             LongTextEvent::Resized => cx.notify(),
             LongTextEvent::Edited => {}
         });
@@ -147,17 +149,20 @@ impl NoteEditor {
 }
 
 impl ComposerChips {
-    /// The note to store if the fields hold one the owner was not yet handed, which is reported as
-    /// [`ChipEvent::AuthorNote`].
-    pub(super) fn store_note(&mut self, cx: &mut Context<Self>) {
+    /// Reports the note the fields hold as [`ChipEvent::AuthorNote`] unless the owner was handed
+    /// it already, for the owner to store before it closes the window. Says whether it reported
+    /// one.
+    pub fn store_note(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut()) else {
-            return;
+            return false;
         };
         let note = editor.current(cx);
-        if note != editor.saved {
-            editor.saved = note.clone();
-            cx.emit(ChipEvent::AuthorNote(note));
+        if note == editor.saved {
+            return false;
         }
+        editor.saved = note.clone();
+        cx.emit(ChipEvent::AuthorNote(note));
+        true
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {

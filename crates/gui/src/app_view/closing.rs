@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::path::Path;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
@@ -6,6 +7,7 @@ use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
+use super::worker::run_blocking;
 use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
@@ -86,6 +88,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window);
+        // A note typed in the open Prompt menu is stored on blur or when the menu closes, and
+        // none of the ways out of the app moves focus first.
+        let note_handed_over = self
+            .composer_chips(cx)
+            .update(cx, |chips, cx| chips.store_note(cx));
         if let CloseRequest::Interactive(target) = request
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
@@ -119,6 +126,12 @@ impl AppView {
             CloseBackup::Running => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
                 true
+            }
+            CloseBackup::NotStarted | CloseBackup::Attempted
+                if self.session_writes > 0 || note_handed_over =>
+            {
+                self.finish_after_session_writes(request, window, cx);
+                false
             }
             CloseBackup::NotStarted | CloseBackup::Attempted => true,
         }
@@ -157,6 +170,39 @@ impl AppView {
         }
     }
 
+    /// Resolves once every session write asked for so far is stored.
+    fn session_writes_over(&self, cx: &App) -> impl Future<Output = ()> + use<> {
+        let last = self.last_session_write.clone();
+        let waiting = last.map(|last| {
+            run_blocking(cx, move || {
+                last.wait();
+                Ok::<_, std::convert::Infallible>(())
+            })
+        });
+        async move {
+            if let Some(waiting) = waiting {
+                // A worker that did not return has nothing left to wait for.
+                waiting.await.ok();
+            }
+        }
+    }
+
+    /// Finishes `request` once the session writes under way are stored, so that quitting never
+    /// drops what the user just changed.
+    fn finish_after_session_writes(
+        &mut self,
+        request: CloseRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let writes = self.session_writes_over(cx);
+        cx.spawn_in(window, async move |_, cx| {
+            writes.await;
+            cx.update(|window, cx| request.finish(window, cx)).ok();
+        })
+        .detach();
+    }
+
     /// Waits for any running data operation to end, then takes the close backup as a backup
     /// data operation of its own. A running Verify or Rebuild index is cancelled first, since
     /// either stops only where nothing partial is left (a rebuild already saving is waited
@@ -174,6 +220,11 @@ impl AppView {
         cx.notify();
         let operations = self.data_operations.clone();
         cx.spawn_in(window, async move |this, cx| {
+            // Read when the task runs, so that a write the close request itself asked for, which
+            // is only queued by now, is waited for too.
+            if let Ok(writes) = this.update(cx, |view, cx| view.session_writes_over(cx)) {
+                writes.await;
+            }
             let operation = operations.begin_when_free(DataOperation::Backup).await;
             this.update_in(cx, |view, window, cx| {
                 view.take_close_backup(request, operation, window, cx);

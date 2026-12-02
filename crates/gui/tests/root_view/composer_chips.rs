@@ -1972,3 +1972,20 @@ async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAp
     assert!(menu.top() >= px(0.), "{menu:?}");
     assert!(menu.bottom() <= chip.top(), "{menu:?} over {chip:?}");
 }
+
+#[gpui::test]
+async fn a_note_typed_when_the_window_is_closed_is_stored_before_the_window_goes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    assert_eq!(stored_note(&id).text, "");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}

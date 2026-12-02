@@ -2,7 +2,7 @@
 //! directories and what start-up reports once the database is open.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use adamantine_app::chat::system_clock;
@@ -71,31 +71,6 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
-}
-
-/// Writes an executable `/bin/sh` askpass program that runs `body` into `dir`.
-///
-/// A child process does the writing. Were this process to hold a writable descriptor to the
-/// script, a test forking on another thread would inherit it, and executing the script would
-/// fail with "Text file busy" until that fork had run its own program.
-#[cfg(unix)]
-fn askpass_script(dir: &Path, body: &str) -> PathBuf {
-    let program = dir.join("askpass");
-    let output = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
-            "sh",
-        ])
-        .arg(&program)
-        .arg(body)
-        .output()
-        .expect("the script writer runs");
-    assert!(
-        output.status.success(),
-        "askpass script is not written: {output:?}"
-    );
-    program
 }
 
 /// Opens an encrypted directory with an askpass program that runs the shell `body`.

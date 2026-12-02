@@ -564,6 +564,31 @@ pub(crate) fn seeded_startup(seeds: &[(&str, usize)]) -> (Startup, Vec<String>) 
     (launch::acquire(&Target::explicit(&dir)), ids)
 }
 
+/// Writes an executable `/bin/sh` askpass program that runs `body` into `dir`.
+///
+/// A child process does the writing. Were this process to hold a writable descriptor to the
+/// script, a test forking on another thread would inherit it, and executing the script would
+/// fail with "Text file busy" until that fork had run its own program.
+#[cfg(unix)]
+pub(crate) fn askpass_script(dir: &Path, body: &str) -> PathBuf {
+    let program = dir.join("askpass");
+    let output = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+            "sh",
+        ])
+        .arg(&program)
+        .arg(body)
+        .output()
+        .expect("the script writer runs");
+    assert!(
+        output.status.success(),
+        "askpass script is not written: {output:?}"
+    );
+    program
+}
+
 pub(crate) fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }

@@ -137,6 +137,43 @@ async fn a_denied_os_sign_in_shows_the_passkey_field_and_no_toast(cx: &mut TestA
     assert_eq!(toasts, 0);
 }
 
+/// Relaunches with a check that fails with `outcome` and an askpass program that prints the
+/// passkey, and checks that askpass opens the directory with no toast and the gate kept.
+#[cfg(unix)]
+fn askpass_after_failed_check(cx: &mut TestAppContext, outcome: OsReauthError) {
+    let store = in_memory_store();
+    remembered_with_gate(cx, &store, Gate::Gated);
+    let failing = Arc::new(ScriptedAuthenticator::failing(outcome));
+    let tools = tempfile::tempdir().expect("askpass dir");
+    let askpass = askpass_script(tools.path(), &format!("echo '{PASSKEY}'"));
+
+    let (_window, view, mut visual) =
+        relaunch_authenticating(cx, &store, shared(&failing), Some(askpass));
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    assert_eq!(failing.checks(), 1);
+    assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
+    assert_eq!(toast_count(&mut visual), 0);
+    assert_eq!(stored_gate(&store), Some(Gate::Gated), "the gate stays");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_cancelled_os_sign_in_falls_to_a_configured_askpass(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    askpass_after_failed_check(cx, OsReauthError::Cancelled);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_denied_os_sign_in_falls_to_a_configured_askpass(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    askpass_after_failed_check(cx, OsReauthError::Denied);
+}
+
 #[gpui::test]
 async fn an_unavailable_os_sign_in_shows_a_sticky_toast_after_unlocking_that_opens_settings(
     cx: &mut TestAppContext,
@@ -246,6 +283,10 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
 
     assert!(row_shown(&mut visual, Row::OsSignIn));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
+    assert!(
+        rendered(&mut visual, leak(format!("settings-note-{NO_AGENT}"))).is_some(),
+        "the reason is drawn in the row"
+    );
     assert_eq!(unavailable.checks(), 0, "a locked switch runs no check");
     assert_eq!(row(&view, &visual).gate, Gate::Ungated);
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
@@ -370,6 +411,43 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
         remembered_device::remembered_gate(store.as_ref(), &adamantine_config::data_dir())
             .expect("the entry reads"),
         Some(Gate::Ungated)
+    );
+}
+
+#[gpui::test]
+async fn a_store_that_refuses_turning_it_off_shows_why_inline_and_keeps_it_required(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let store = Arc::new(RefusingWrites::default());
+    let dyn_store: Arc<dyn CredentialStore> = store.clone();
+    let passing = Arc::new(ScriptedAuthenticator::passing());
+    let inputs = TestInputs {
+        askpass: None,
+        environment: Default::default(),
+        store: Some(dyn_store),
+        authenticator: shared(&passing),
+        policy_installer: None,
+    };
+    let (_window, view, mut visual) =
+        open_visual_authenticating(cx, Default::default(), encrypted_dir_startup(), inputs);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    open_data_and_security(&view, &mut visual);
+    toggle(&view, &mut visual);
+    assert_eq!(row(&view, &visual).gate, Gate::Gated);
+    store.refusing.store(true, Ordering::SeqCst);
+
+    toggle(&view, &mut visual);
+
+    let shown = row(&view, &visual);
+    assert_eq!(shown.gate, Gate::Gated, "the switch stays on");
+    let problem = shown.problem.expect("the failure is shown inline");
+    assert!(problem.contains("keychain locked"), "{problem}");
+    assert_eq!(
+        remembered_device::remembered_gate(store.as_ref(), &adamantine_config::data_dir())
+            .expect("the entry reads"),
+        Some(Gate::Gated)
     );
 }
 

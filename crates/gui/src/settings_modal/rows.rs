@@ -86,10 +86,13 @@ fn line(
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let text = text.into();
+    let selected = text.clone();
     div()
+        .debug_selector(move || format!("settings-note-{selected}"))
         .text_size(SECONDARY_SIZE)
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(text)
         .into_any_element()
 }
 

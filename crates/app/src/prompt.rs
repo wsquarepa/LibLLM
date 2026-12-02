@@ -1129,4 +1129,5 @@ mod tests {
         assert!(note < plan && plan < lore && lore < second, "{prompt}");
         assert!(prompt.contains("first [notes.md] @plan.md"), "{prompt}");
         assert!(prompt.contains("second @notes.md [plan.md]"), "{prompt}");
-    }}
+    }
+}

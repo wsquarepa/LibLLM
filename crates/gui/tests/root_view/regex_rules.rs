@@ -2,12 +2,13 @@
 //! deleted, created and edited with a preview, with the open chat showing each change at once.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use adamantine_app::regex_rules;
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FeedbackText};
+use adamantine_gui::app_view::{AppView, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
@@ -874,5 +875,77 @@ async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &m
     assert_eq!(
         stored_names(),
         ["american-spelling", "broken", "shout", "kept"]
+    );
+}
+
+fn open_chat_with_rules(
+    cx: &mut TestAppContext,
+    rules: &[RegexRule],
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, visual, _) = open_chat_configured_with_rules(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Hi")],
+        rules,
+    );
+    (view, visual)
+}
+
+#[gpui::test]
+async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let rules = [
+        rule("broken", "(unclosed", "", &[Scope::Display], true),
+        rule("also-broken", "[a-", "", &[Scope::Display], true),
+        rule("disabled-broken", "(x", "", &[Scope::Display], false),
+        rule("fine", "colour", "color", &[Scope::Display], true),
+    ];
+    let (view, mut visual) = open_chat_with_rules(cx, &rules);
+    allow_library_reads(&visual);
+
+    assert_toast_text(&feedback, "2 regex rules skipped");
+    assert_eq!(
+        feedback.borrow().len(),
+        1,
+        "the toast is raised once: {:?}",
+        feedback.borrow()
+    );
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.library().is_some())
+    });
+
+    assert_eq!(
+        rule_labels(&view, &visual),
+        [
+            "broken, on, Display · Assistant, invalid pattern",
+            "also-broken, on, Display · Assistant, invalid pattern",
+            "disabled-broken, off, Display · Assistant, invalid pattern",
+            "fine, on, Display · Assistant",
+        ]
+    );
+}
+
+#[gpui::test]
+async fn startup_says_nothing_when_every_enabled_rule_compiles(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let rules = [
+        rule("disabled-broken", "(x", "", &[Scope::Display], false),
+        rule("fine", "colour", "color", &[Scope::Display], true),
+    ];
+    let (_view, _visual) = open_chat_with_rules(cx, &rules);
+
+    assert!(
+        feedback.borrow().is_empty(),
+        "nothing is reported: {:?}",
+        feedback.borrow()
     );
 }

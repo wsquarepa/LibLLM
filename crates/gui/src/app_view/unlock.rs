@@ -216,6 +216,7 @@ impl AppView {
         self.reopen_remembered_session(cx);
         window.focus(&self.focus_handle, cx);
         self.report_skipped_imports(window, cx);
+        self.report_skipped_regex_rules(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(window, cx);
@@ -232,6 +233,22 @@ impl AppView {
         let unimported = std::mem::take(&mut self.unimported_regex_rules);
         if !unimported.is_empty() {
             feedback::regex_rules_not_imported(&unimported, window, cx);
+        }
+    }
+
+    /// Says how many enabled regex rules the open database holds whose patterns do not compile,
+    /// when any, as the database opens.
+    fn report_skipped_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(library)) = &self.session.library else {
+            return;
+        };
+        let skipped = library
+            .regex_rules
+            .iter()
+            .filter(|rule| rule.enabled && rule.pattern_error().is_some())
+            .count();
+        if skipped > 0 {
+            feedback::regex_rules_skipped(skipped, window, cx);
         }
     }
 

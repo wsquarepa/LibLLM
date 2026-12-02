@@ -6,22 +6,19 @@ use std::rc::Rc;
 
 use adamantine_core::regex_rules::{RegexRule, Scope, StoredRegexRule, Target};
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
+    App, Context, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Window, div,
+    prelude::*, px, size,
 };
-use gpui_component::menu::PopupMenuItem;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
 use uuid::Uuid;
 
+use super::row_list::{Row, RowList, menu_item};
 use super::{
     DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RegexRequest,
     ShowItemMenu, ToggleItem,
 };
-use crate::keyboard::{
-    CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
-};
-use crate::row_menu::RowMenu;
+use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
 use crate::theme;
 
 pub const REGEX_ERROR_SELECTOR: &str = "library-regex-error";
@@ -31,6 +28,11 @@ const ROW_HEIGHT: Pixels = px(52.);
 /// Names a rule's row so headless tests can find it.
 pub fn regex_rule_row_selector(id: Uuid) -> String {
     format!("library-regex-rule-{id}")
+}
+
+/// Names a rule's enabled switch so headless tests can find it.
+pub fn regex_rule_switch_selector(id: Uuid) -> String {
+    format!("library-regex-switch-{id}")
 }
 
 pub(super) fn scope_label(scope: Scope) -> &'static str {
@@ -69,7 +71,7 @@ pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
 }
 
 /// A stored rule, with whether its pattern compiles, worked out once as it is listed.
-struct ListedRule {
+pub(super) struct ListedRule {
     stored: StoredRegexRule,
     valid: bool,
 }
@@ -94,19 +96,18 @@ impl ListedRule {
     }
 }
 
+impl Row for ListedRule {
+    fn id(&self) -> Uuid {
+        self.stored.id
+    }
+
+    fn name(&self) -> &str {
+        &self.stored.rule.name
+    }
+}
+
 pub(super) struct RegexList {
-    /// `None` until the stored rules have been read.
-    listed: Option<Result<Vec<ListedRule>, String>>,
-    /// Positions in the listed rules of those the filter keeps.
-    filtered: Vec<usize>,
-    /// The selected row's position in `filtered`.
-    cursor: Option<usize>,
-    query: String,
-    pub(super) focus: FocusHandle,
-    scroll: VirtualListScrollHandle,
-    pub(super) row_menu: Entity<RowMenu>,
-    /// The rule the row menu was last opened for.
-    menu_row: Option<Uuid>,
+    pub(super) rows: RowList<ListedRule>,
     /// Why the last change to the rules was not stored.
     error: Option<SharedString>,
 }
@@ -114,102 +115,34 @@ pub(super) struct RegexList {
 impl RegexList {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            listed: None,
-            filtered: Vec::new(),
-            cursor: None,
-            query: String::new(),
-            focus: cx.focus_handle(),
-            scroll: VirtualListScrollHandle::new(),
-            row_menu: cx.new(|_| RowMenu::default()),
-            menu_row: None,
+            rows: RowList::new(cx),
             error: None,
         }
     }
 
-    fn all(&self) -> &[ListedRule] {
-        match &self.listed {
-            Some(Ok(rules)) => rules,
-            _ => &[],
-        }
-    }
-
-    /// How many rules are stored, once they have been read.
-    pub(super) fn count(&self) -> Option<usize> {
-        let rules = self.listed.as_ref()?.as_ref().ok()?;
-        Some(rules.len())
-    }
-
-    fn first(&self) -> Option<usize> {
-        (!self.filtered.is_empty()).then_some(0)
-    }
-
-    fn get(&self, id: Uuid) -> Option<&ListedRule> {
-        self.all().iter().find(|listed| listed.stored.id == id)
-    }
-
-    fn at(&self, position: usize) -> Option<&ListedRule> {
-        self.all().get(*self.filtered.get(position)?)
-    }
-
     pub(super) fn selected(&self) -> Option<&StoredRegexRule> {
-        self.at(self.cursor?).map(|listed| &listed.stored)
+        self.rows.selected().map(|listed| &listed.stored)
     }
 
     /// The rule's place in the order the rules run, counting from 1, whatever the filter hides.
     fn number_of(&self, id: Uuid) -> Option<usize> {
         let index = self
+            .rows
             .all()
             .iter()
-            .position(|listed| listed.stored.id == id)?;
+            .position(|listed| listed.id() == id)?;
         Some(index + 1)
     }
 
-    /// Closes the row menu.
+    /// Closes the row menu and dismisses why the last change failed, as the user moves on.
     pub(super) fn settle(&mut self, cx: &mut App) {
-        self.row_menu.update(cx, |menu, cx| menu.close(cx));
-    }
-
-    fn refilter(&mut self) {
-        let query = self.query.to_lowercase();
-        self.filtered = self
-            .all()
-            .iter()
-            .enumerate()
-            .filter(|(_, listed)| listed.stored.rule.name.to_lowercase().contains(&query))
-            .map(|(index, _)| index)
-            .collect();
-    }
-
-    fn position_of(&self, id: Uuid) -> Option<usize> {
-        (0..self.filtered.len()).find(|position| {
-            self.at(*position)
-                .is_some_and(|listed| listed.stored.id == id)
-        })
-    }
-
-    fn select(&mut self, position: Option<usize>) {
-        self.cursor = position;
-        if let Some(position) = position {
-            self.scroll
-                .scroll_to_item(position, ScrollStrategy::Nearest);
-        }
+        self.rows.close_menu(cx);
+        self.error = None;
     }
 
     fn set_enabled(&mut self, id: Uuid, enabled: bool) {
-        if let Some(Ok(rules)) = &mut self.listed
-            && let Some(listed) = rules.iter_mut().find(|listed| listed.stored.id == id)
-        {
+        if let Some(listed) = self.rows.get_mut(id) {
             listed.stored.rule.enabled = enabled;
-        }
-    }
-
-    /// The line the list shows instead of rows.
-    fn status(&self) -> Option<SharedString> {
-        match &self.listed {
-            None => Some("Loading the Library\u{2026}".into()),
-            Some(Err(error)) => Some(format!("The regex rules could not be read: {error}").into()),
-            Some(Ok(_)) if self.filtered.is_empty() => Some("No matches".into()),
-            Some(Ok(_)) => None,
         }
     }
 }
@@ -217,10 +150,7 @@ impl RegexList {
 impl Library {
     /// The accessible labels of the rows the Regex rules list shows, in order.
     pub fn regex_rule_labels(&self) -> Vec<String> {
-        (0..self.regex.filtered.len())
-            .filter_map(|position| self.regex.at(position))
-            .map(ListedRule::label)
-            .collect()
+        self.regex.rows.shown().map(ListedRule::label).collect()
     }
 
     pub fn selected_regex_rule(&self) -> Option<Uuid> {
@@ -239,30 +169,17 @@ impl Library {
         listed: anyhow::Result<Vec<StoredRegexRule>>,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.selected_regex_rule();
-        let previous_position = self.regex.cursor.unwrap_or(0);
-        self.regex.listed = Some(
+        self.regex.rows.relist(
             listed
                 .map(|rules| rules.into_iter().map(ListedRule::new).collect())
                 .map_err(|error| format!("{error:#}")),
         );
-        self.regex.refilter();
-        let position = selected.and_then(|id| self.regex.position_of(id));
-        self.regex.cursor = position.or_else(|| {
-            let last = self.regex.filtered.len().checked_sub(1)?;
-            if selected.is_some_and(|id| self.regex.get(id).is_none()) {
-                Some(previous_position.min(last))
-            } else {
-                Some(0)
-            }
-        });
         cx.notify();
     }
 
     /// Puts the cursor on the rule, or on the first row when the filter hides it.
     pub(crate) fn select_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let position = self.regex.position_of(id);
-        self.regex.select(position.or_else(|| self.regex.first()));
+        self.regex.rows.select_id(id);
         cx.notify();
     }
 
@@ -282,18 +199,13 @@ impl Library {
     }
 
     pub(super) fn filter_regex_rules(&mut self, query: String, cx: &mut Context<Self>) {
-        self.regex.settle(cx);
-        self.regex.query = query;
-        self.regex.refilter();
-        self.regex.cursor = self.regex.first();
-        self.regex.scroll.base_handle().set_offset(Point::default());
+        self.regex.rows.close_menu(cx);
+        self.regex.rows.filter(query);
         cx.notify();
     }
 
     fn move_regex_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
-        let count = self.regex.filtered.len();
-        if let Some(position) = cursor_index(self.regex.cursor, count, direction) {
-            self.regex.select(Some(position));
+        if self.regex.rows.step(direction) {
             cx.notify();
         }
     }
@@ -315,7 +227,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.select_regex_rule(id, cx);
-        window.focus(&self.regex.focus, cx);
+        window.focus(&self.regex.rows.focus, cx);
         self.open_regex_row(layout, window, cx);
     }
 
@@ -333,7 +245,7 @@ impl Library {
     }
 
     fn toggle_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if let Some(listed) = self.regex.get(id) {
+        if let Some(listed) = self.regex.rows.get(id) {
             let enabled = !listed.stored.rule.enabled;
             self.set_regex_rule_enabled(id, enabled, cx);
         }
@@ -344,7 +256,8 @@ impl Library {
     }
 
     pub(super) fn delete_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let (Some(number), Some(listed)) = (self.regex.number_of(id), self.regex.get(id)) else {
+        let (Some(number), Some(listed)) = (self.regex.number_of(id), self.regex.rows.get(id))
+        else {
             return;
         };
         let name = listed.stored.rule.name.clone();
@@ -358,52 +271,20 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.regex.settle(cx);
+        self.regex.rows.close_menu(cx);
         self.select_regex_rule(id, cx);
-        window.focus(&self.regex.focus, cx);
+        window.focus(&self.regex.rows.focus, cx);
         let library = cx.weak_entity();
-        let item = move |label: &'static str,
-                         run: fn(&mut Library, Uuid, &mut Context<Library>)| {
-            let library = library.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                library.update(cx, |library, cx| run(library, id, cx)).ok();
-            })
-        };
         let items = vec![
-            item("Duplicate", Library::duplicate_regex_rule),
-            item("Delete", Library::delete_regex_rule),
+            menu_item(&library, id, "Duplicate", |library, id, _, cx| {
+                library.duplicate_regex_rule(id, cx);
+            }),
+            menu_item(&library, id, "Delete", |library, id, _, cx| {
+                library.delete_regex_rule(id, cx);
+            }),
         ];
-        self.regex.menu_row = Some(id);
-        self.regex
-            .row_menu
-            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        self.regex.rows.open_menu(id, position, items, window, cx);
         cx.notify();
-    }
-
-    /// Closes the row menu of a rule that is no longer listed, and gives the list the focus the
-    /// menu had.
-    pub(super) fn close_orphaned_regex_menu(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let listed = self
-            .regex
-            .menu_row
-            .is_some_and(|id| self.regex.position_of(id).is_some());
-        if !listed && self.regex.row_menu.read(cx).is_open() {
-            self.regex.row_menu.update(cx, |menu, cx| menu.close(cx));
-            window.focus(&self.regex.focus, cx);
-        }
-    }
-
-    /// Where a menu opened by key goes: the top left corner of the row at `position`, or of the
-    /// part of it that is not scrolled out above the list.
-    fn regex_menu_position(&self, position: usize) -> Point<Pixels> {
-        let scroll = self.regex.scroll.base_handle();
-        let list = scroll.bounds();
-        let top = list.top() + scroll.offset().y + ROW_HEIGHT * position as f32;
-        point(list.left(), top.max(list.top()))
     }
 
     pub(super) fn regex_list(
@@ -412,11 +293,11 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = self.regex.filtered.len();
+        let count = self.regex.rows.shown_count();
         let list = v_flex()
             .id("library-regex-list")
             .key_context(LIBRARY_LIST_CONTEXT)
-            .track_focus(&self.regex.focus.clone().tab_stop(count > 0))
+            .track_focus(&self.regex.rows.focus.clone().tab_stop(count > 0))
             .role(Role::ListBox)
             .aria_label(self.kind.label())
             .w_full()
@@ -444,15 +325,29 @@ impl Library {
                 }
             }))
             .on_action(cx.listener(|library, _: &ShowItemMenu, window, cx| {
-                if let Some(position) = library.regex.cursor
+                if let Some(position) = library.regex.rows.cursor
                     && let Some(id) = library.selected_regex_rule()
                 {
-                    let at = library.regex_menu_position(position);
+                    let at = library.regex.rows.menu_position(position, |_| ROW_HEIGHT);
                     library.show_regex_menu(id, at, window, cx);
                 }
-            }))
-            .when_some(self.regex.error.clone(), |list, error| {
-                list.child(
+            }));
+        let list = match self.regex.rows.status("regex rules") {
+            Some(status) => list.child(
+                div()
+                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            ),
+            None => list.child(self.regex_rows(count, width, layout, cx)),
+        };
+        // The error stands above the list box rather than in it, which holds only rows.
+        v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .when_some(self.regex.error.clone(), |column, error| {
+                column.child(
                     div()
                         .id(REGEX_ERROR_SELECTOR)
                         .debug_selector(|| REGEX_ERROR_SELECTOR.to_owned())
@@ -462,31 +357,29 @@ impl Library {
                         .text_color(cx.theme().danger)
                         .child(error),
                 )
-            });
+            })
+            .child(list)
+    }
 
-        if let Some(status) = self.regex.status() {
-            return list.child(
-                div()
-                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            );
-        }
-
+    fn regex_rows(
+        &self,
+        count: usize,
+        width: Pixels,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let sizes = (0..count).map(|_| size(width, ROW_HEIGHT)).collect();
-        list.child(
-            v_virtual_list(
-                cx.entity(),
-                "library-regex-rows",
-                Rc::new(sizes),
-                move |library, visible, _, cx| {
-                    visible
-                        .filter_map(|position| library.regex_row(position, layout, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&self.regex.scroll),
+        v_virtual_list(
+            cx.entity(),
+            "library-regex-rows",
+            Rc::new(sizes),
+            move |library, visible, _, cx| {
+                visible
+                    .filter_map(|position| library.regex_row(position, layout, cx))
+                    .collect()
+            },
         )
+        .track_scroll(&self.regex.rows.scroll)
     }
 
     fn regex_row(
@@ -495,20 +388,25 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let listed = self.regex.at(position)?;
+        let listed = self.regex.rows.at(position)?;
         let rule = &listed.stored.rule;
         let id = listed.stored.id;
-        let selected = self.regex.cursor == Some(position);
+        let selected = self.regex.rows.cursor == Some(position);
         let selector = regex_rule_row_selector(id);
-        let switch = Switch::new(SharedString::from(format!("library-regex-switch-{id}")))
+        let switch_selector = regex_rule_switch_selector(id);
+        let switch = Switch::new(SharedString::from(switch_selector.clone()))
             .checked(rule.enabled)
             .tab_stop(false)
             .accessibility_label(format!("{} enabled", rule.name))
             .on_click(cx.listener(move |library, enabled: &bool, window, cx| {
+                // The row's own click would otherwise follow, which in the narrow layout leaves
+                // the list for the details.
+                cx.stop_propagation();
                 library.select_regex_rule(id, cx);
-                window.focus(&library.regex.focus, cx);
+                window.focus(&library.regex.rows.focus, cx);
                 library.set_regex_rule_enabled(id, *enabled, cx);
             }));
+        let switch = div().debug_selector(move || switch_selector).child(switch);
         let invalid = (!listed.valid).then(|| {
             div()
                 .flex_shrink_0()

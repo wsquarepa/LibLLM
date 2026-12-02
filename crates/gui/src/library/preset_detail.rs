@@ -29,7 +29,7 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> Option<[AnyElement; 2]> {
-        let preset = self.presets.selected()?;
+        let preset = self.presets.rows.selected()?;
         let id = preset.id;
         let is_default = id == DEFAULT_SAMPLING_PRESET_ID;
         let mut contents = Vec::new();

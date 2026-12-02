@@ -97,7 +97,7 @@ impl Library {
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preset) = self.presets.get(id).cloned() {
+        if let Some(preset) = self.presets.rows.get(id).cloned() {
             self.open_editor(preset.into(), Arrival::FromList, window, cx);
         }
     }
@@ -113,7 +113,7 @@ impl Library {
         self.switch_kind(Kind::SamplingPreset, window, cx);
         let draft = match start {
             EditorStart::Stored(id) => {
-                let Some(preset) = self.presets.get(id).cloned() else {
+                let Some(preset) = self.presets.rows.get(id).cloned() else {
                     return;
                 };
                 self.select_preset(id, cx);
@@ -272,15 +272,15 @@ impl Library {
         match leave {
             Leave::ToList => {
                 self.detail_view = false;
-                window.focus(&self.presets.focus, cx);
+                window.focus(&self.presets.rows.focus, cx);
             }
             Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
             Leave::CloseWindow(target) => {
-                window.focus(&self.presets.focus, cx);
+                window.focus(&self.presets.rows.focus, cx);
                 cx.emit(LibraryEvent::CloseWindow(target));
             }
             Leave::OpenSettings(section, return_focus) => {
-                window.focus(&self.presets.focus, cx);
+                window.focus(&self.presets.rows.focus, cx);
                 cx.emit(LibraryEvent::OpenSettings(section, return_focus));
             }
             Leave::Import => self.import_held(window, cx),

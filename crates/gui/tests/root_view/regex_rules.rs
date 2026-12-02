@@ -11,9 +11,10 @@ use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::library::{
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR,
-    IMPORT_SELECTOR, NEW_SELECTOR, REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR,
-    REGEX_ERROR_SELECTOR, regex_rule_row_selector,
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR, REGEX_DELETE_SELECTOR,
+    REGEX_DUPLICATE_SELECTOR, REGEX_ERROR_SELECTOR, rail_selector, regex_rule_row_selector,
+    regex_rule_switch_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use uuid::Uuid;
@@ -90,6 +91,15 @@ fn open_regex_rules(
     cx: &mut TestAppContext,
     rules: &[RegexRule],
 ) -> (Entity<AppView>, VisualTestContext, Vec<Uuid>) {
+    open_regex_rules_in(cx, rules, WIDE_WINDOW)
+}
+
+/// [`open_regex_rules`] in a window `width` wide.
+fn open_regex_rules_in(
+    cx: &mut TestAppContext,
+    rules: &[RegexRule],
+    width: f32,
+) -> (Entity<AppView>, VisualTestContext, Vec<Uuid>) {
     let (view, mut visual, _) = open_chat_configured_with_rules(
         cx,
         Config::default(),
@@ -97,7 +107,7 @@ fn open_regex_rules(
         &[(Role::User, "Hi"), (Role::Assistant, "The colour is red")],
         rules,
     );
-    visual.simulate_resize(size(px(WIDE_WINDOW), px(720.)));
+    visual.simulate_resize(size(px(width), px(720.)));
     allow_library_reads(&visual);
     submit(&mut visual, "/regex");
     (view, visual, stored_ids())
@@ -313,4 +323,35 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     click(&mut visual, rule_row(ids[1]));
     press(&mut visual, "space");
     assert_eq!(list_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn clicking_a_rules_switch_in_a_narrow_window_turns_it_off_and_stays_on_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules_in(cx, &three_rules(), NARROW_WINDOW);
+
+    click(&mut visual, leak(regex_rule_switch_selector(ids[0])));
+
+    assert!(!stored_rules()[0].2);
+    assert_eq!(shown_texts(&view, &visual), SHOWN_AS_STORED);
+    assert!(rendered(&mut visual, rule_row(ids[0])).is_some());
+    assert_eq!(rendered(&mut visual, LIBRARY_BACK_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn leaving_the_kind_dismisses_why_a_change_failed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    press(&mut visual, "space");
+    assert!(list_error(&view, &visual).is_some());
+
+    click(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
+    click(&mut visual, leak(rail_selector(Kind::RegexRule)));
+
+    assert_eq!(list_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, REGEX_ERROR_SELECTOR), None);
 }

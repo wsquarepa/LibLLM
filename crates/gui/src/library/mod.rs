@@ -15,6 +15,7 @@ mod preset_list;
 mod rail;
 mod regex_detail;
 mod regex_list;
+mod row_list;
 mod sampling_editor;
 mod toolbar;
 
@@ -50,7 +51,9 @@ use self::preset_list::PresetList;
 pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
 pub use self::regex_detail::{REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR};
 use self::regex_list::RegexList;
-pub use self::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_row_selector};
+pub use self::regex_list::{
+    REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
+};
 pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
@@ -348,8 +351,8 @@ impl Library {
             }
         });
         let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
-            library.close_orphaned_menu(window, cx);
-            library.close_orphaned_regex_menu(window, cx);
+            library.presets.rows.close_orphaned_menu(window, cx);
+            library.regex.rows.close_orphaned_menu(window, cx);
         });
         Self {
             entries: None,
@@ -411,8 +414,8 @@ impl Library {
         match kind {
             Kind::Character => Some(entries()?.characters.len()),
             Kind::Persona => Some(entries()?.personas.len()),
-            Kind::SamplingPreset => self.presets.count(),
-            Kind::RegexRule => self.regex.count(),
+            Kind::SamplingPreset => self.presets.rows.count(),
+            Kind::RegexRule => self.regex.rows.count(),
         }
     }
 
@@ -559,8 +562,8 @@ impl Library {
     fn items_focus(&self) -> &FocusHandle {
         match self.kind {
             Kind::Character | Kind::Persona => self.grid.focus(),
-            Kind::SamplingPreset => &self.presets.focus,
-            Kind::RegexRule => &self.regex.focus,
+            Kind::SamplingPreset => &self.presets.rows.focus,
+            Kind::RegexRule => &self.regex.rows.focus,
         }
     }
 
@@ -831,8 +834,8 @@ impl Render for Library {
                         .ok();
                 }
             }))
-            .child(self.presets.row_menu.clone())
-            .child(self.regex.row_menu.clone())
+            .child(self.presets.rows.row_menu.clone())
+            .child(self.regex.rows.row_menu.clone())
             .child(content)
             .children(overlay)
     }

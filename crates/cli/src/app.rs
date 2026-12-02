@@ -7,7 +7,6 @@ use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
     DataDirContents, validate_before_lock, validate_data_dir,
 };
-use adamantine_app::os_reauth;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
@@ -23,6 +22,7 @@ use crate::data_dir::open_database;
 use crate::edit;
 use crate::import;
 use crate::legacy_migration;
+use crate::os_reauth;
 use crate::recover;
 use crate::sessionless;
 use crate::update;
@@ -54,7 +54,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     let askpass_program = askpass::program_from_env();
     let askpass_program = askpass_program.as_deref();
-    let authenticator = os_reauth::for_this_platform();
+    let authenticator = os_reauth::for_admc();
     let sources =
         UnlockSources::of_this_process(&OsCredentialStore, authenticator.as_ref(), askpass_program);
     let mut passkey = validation::validate_passkey_argument(&mut args, passkey_source)
@@ -617,7 +617,7 @@ mod tests {
                 Some(Zeroizing::new("unused-test-passkey".into())),
                 UnlockSources::of_this_process(
                     &OsCredentialStore,
-                    &os_reauth::UnsupportedOsAuthenticator,
+                    &adamantine_app::os_reauth::UnsupportedOsAuthenticator,
                     None,
                 ),
             )

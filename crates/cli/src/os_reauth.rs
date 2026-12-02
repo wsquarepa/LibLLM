@@ -1,8 +1,26 @@
 //! The OS re-authentication `admc` runs for a gated remembered device (ADR-0026).
 
-use adamantine_app::os_reauth::{Availability, OsAuthenticator, OsReauthError};
+#[cfg(target_os = "linux")]
+mod pkttyagent;
+
+use std::sync::Arc;
+
+use adamantine_app::os_reauth::{self, Availability, OsAuthenticator, OsReauthError};
 
 const NO_TERMINAL_REASON: &str = "stdin is not a terminal";
+
+/// The OS check `admc` runs while stdin is a terminal: the platform's, with polkit's text agent
+/// started beside it on Linux so that a terminal or SSH login can answer.
+pub(crate) fn for_admc() -> Arc<dyn OsAuthenticator> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(pkttyagent::WithTextAgent(os_reauth::for_this_platform()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        os_reauth::for_this_platform()
+    }
+}
 
 /// The check of a run whose stdin is not a terminal: always unavailable, so a script never
 /// raises a desktop prompt or waits on one, and goes on to the next key source instead.

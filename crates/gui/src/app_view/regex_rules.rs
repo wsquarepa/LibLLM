@@ -326,7 +326,7 @@ impl AppView {
         }
         if self.library.as_ref() == Some(library) {
             library.update(cx, |library, cx| {
-                library.regex_change_failed(request, message, cx);
+                library.regex_change_failed(request, message, window, cx);
             });
         } else {
             feedback::failure("Could not change the regex rules", message, window, cx);

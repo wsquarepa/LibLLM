@@ -342,7 +342,7 @@ impl AppView {
         let moved = match self.move_renamed_theme_slots(draft) {
             Ok(moved) => moved,
             Err(error) => {
-                self.theme_save_failed(library, &draft.edit.name, error.into(), cx);
+                self.theme_save_failed(library, &draft.edit.name, error.into(), window, cx);
                 return;
             }
         };
@@ -473,8 +473,8 @@ impl AppView {
             tracing::info!(name = %name, error = %error_chain(&error), "theme.save");
             let library = library.clone();
             self.reload_themes_then(
-                Box::new(move |_, _, cx| {
-                    library.update(cx, Library::theme_file_changed);
+                Box::new(move |_, window, cx| {
+                    library.update(cx, |library, cx| library.theme_file_changed(window, cx));
                 }),
                 window,
                 cx,
@@ -484,7 +484,7 @@ impl AppView {
         if !rolled_back {
             self.reload_themes(window, cx);
         }
-        self.theme_save_failed(library, &name, error, cx);
+        self.theme_save_failed(library, &name, error, window, cx);
     }
 
     fn theme_save_failed(
@@ -492,11 +492,12 @@ impl AppView {
         library: &Entity<Library>,
         name: &str,
         error: ThemeSaveError,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         tracing::warn!(name = %name, error = %error_chain(&error), "theme.save");
         library.update(cx, |library, cx| {
-            library.draft_save_failed(error_chain(&error), cx);
+            library.draft_save_failed(error_chain(&error), window, cx);
         });
     }
 

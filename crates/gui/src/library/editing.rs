@@ -230,6 +230,10 @@ pub(super) struct OpenEditor {
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
     pub(super) after_save: Option<Leave>,
+    /// A way out asked for while a save that answers later was under way, taken once it ends:
+    /// in place of `after_save` when the save succeeds, through the unsaved-changes guard when
+    /// it fails.
+    held_leave: Option<Leave>,
     /// Whether the unsaved-changes guard is open.
     asking: bool,
     _subscription: Subscription,
@@ -486,6 +490,7 @@ impl Library {
             on_prompt_saved,
             arrival,
             after_save: None,
+            held_leave: None,
             asking: false,
             _subscription: subscription,
         });
@@ -532,7 +537,11 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.asking || editor.saving() {
+        if editor.saving() {
+            editor.held_leave = Some(leave);
+            return;
+        }
+        if editor.asking {
             return;
         }
         if !dirty {
@@ -629,12 +638,13 @@ impl Library {
         let Some(editor) = self.editor.as_mut().filter(|editor| editor.saving_prompt()) else {
             return;
         };
-        if let Some(then) = editor.after_save.take() {
-            let callback = editor.on_prompt_saved.take();
-            self.leave(then, window, cx);
-            if let Some(callback) = callback {
-                window.defer(cx, move |window, cx| callback(id, window, cx));
-            }
+        let callback = editor.on_prompt_saved.take();
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.leave(then, window, cx);
+        if let Some(callback) = callback {
+            window.defer(cx, move |window, cx| callback(id, window, cx));
         }
     }
 
@@ -675,27 +685,43 @@ impl Library {
             .is_some_and(|editor| editor.after_save.is_some())
     }
 
+    /// Ends the save under way, and returns where to go now that it succeeded: the way out asked
+    /// for while it ran, else where the save was headed.
     pub(super) fn finish_save(&mut self) -> Option<Leave> {
-        self.editor.as_mut()?.after_save.take()
+        let editor = self.editor.as_mut()?;
+        let then = editor.after_save.take()?;
+        Some(editor.held_leave.take().unwrap_or(then))
     }
 
     /// Says inside the open editor why its draft was not stored, and keeps it open.
-    pub(crate) fn draft_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.refuse_save(|form, cx| form.fail(message, cx), cx);
+    pub(crate) fn draft_save_failed(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refuse_save(|form, _, cx| form.fail(message, cx), window, cx);
     }
 
     /// Keeps the editor open, lets `show` say why its save was refused, and drops the import
-    /// the save held back.
+    /// the save held back. A way out asked for while the save ran is asked for again.
     pub(super) fn refuse_save(
         &mut self,
-        show: impl FnOnce(&EditorForm, &mut Context<Self>),
+        show: impl FnOnce(&EditorForm, &mut Window, &mut Context<Self>),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.editor.as_mut() {
+        let held = self.editor.as_mut().and_then(|editor| {
             editor.after_save = None;
-            show(&editor.form, cx);
+            show(&editor.form, window, cx);
+            editor.held_leave.take()
+        });
+        if held != Some(Leave::Import) {
+            self.forget_held_import();
         }
-        self.forget_held_import();
+        if let Some(leave) = held {
+            self.request_leave(leave, window, cx);
+        }
     }
 
     /// Drops the editor and its draft. Leaving the theme editor ends its preview.

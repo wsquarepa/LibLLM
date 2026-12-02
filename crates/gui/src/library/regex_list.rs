@@ -259,6 +259,7 @@ impl Library {
         &mut self,
         request: &RegexRequest,
         message: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
@@ -271,7 +272,7 @@ impl Library {
                     .update(cx, |order, cx| order.clear_status(cx));
             }
             RegexRequest::Save(_) if self.awaits_save() => {
-                return self.draft_save_failed(message, cx);
+                return self.draft_save_failed(message, window, cx);
             }
             RegexRequest::Save(_) => {}
             RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}

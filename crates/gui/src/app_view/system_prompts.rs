@@ -168,7 +168,7 @@ impl AppView {
             match request {
                 SystemPromptRequest::Save { .. } => {
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(message.to_owned(), cx)
+                        library.draft_save_failed(message.to_owned(), window, cx)
                     });
                 }
                 SystemPromptRequest::Delete(_) => {
@@ -293,7 +293,9 @@ fn show_written(
                 None => library.system_prompt_delete_finished(cx),
             }
         }
-        Err(error) if saving => library.draft_save_failed(error_chain(error.as_ref()), cx),
+        Err(error) if saving => {
+            library.draft_save_failed(error_chain(error.as_ref()), window, cx);
+        }
         Err(error) => {
             library.system_prompt_delete_finished(cx);
             let report = error_chain(error.as_ref());

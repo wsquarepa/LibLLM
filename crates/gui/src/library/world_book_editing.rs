@@ -77,12 +77,13 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.refuse_save(
-            |form, cx| match form {
+            |form, window, cx| match form {
                 EditorForm::WorldBook(form) => {
                     form.update(cx, |form, cx| form.fail_name(message, window, cx));
                 }
                 other => other.fail(message, cx),
             },
+            window,
             cx,
         );
     }

@@ -353,7 +353,7 @@ impl AppView {
                         if refuses_the_name(&error) {
                             library.world_book_name_refused(message, window, cx);
                         } else {
-                            library.draft_save_failed(message, cx);
+                            library.draft_save_failed(message, window, cx);
                         }
                     });
                 }

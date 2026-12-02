@@ -10,7 +10,7 @@ use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppabl
 use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
-use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::system_block::{SystemBlockInputs, render_system_block};
 use adamantine_core::template::apply_template_vars;
@@ -413,7 +413,7 @@ impl TurnPrompt {
             missing_worldbooks: worldbooks.missing,
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
-            rules: compile_rules(regex),
+            rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
             end: PromptEnd::NewReply,

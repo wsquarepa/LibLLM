@@ -10,7 +10,7 @@
 
 use adamantine_core::config::Config;
 use adamantine_core::preset::ReasoningPreset;
-use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
+use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope};
 use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
@@ -27,7 +27,7 @@ pub struct DisplaySettings {
 impl DisplaySettings {
     pub fn new(rules: &[RegexRule], reasoning: Option<ReasoningPreset>) -> Self {
         Self {
-            rules: compile_rules(rules),
+            rules: crate::regex_rules::compile(rules),
             reasoning,
         }
     }

@@ -75,7 +75,7 @@ pub fn commit(
                 };
                 written.map_err(|source| ImportError::ThemeStorage {
                     name: row.item.name().to_owned(),
-                    source,
+                    source: Box::new(source),
                 })
             }
             (_, true) => replace_by_name(db, &row.item),

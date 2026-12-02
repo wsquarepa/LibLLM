@@ -441,7 +441,7 @@ pub enum ImportError {
     ThemeStorage {
         name: String,
         #[source]
-        source: ThemeWriteError,
+        source: Box<ThemeWriteError>,
     },
 }
 

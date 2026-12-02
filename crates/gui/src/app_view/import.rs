@@ -1,10 +1,12 @@
 //! The import flow: where a file drop goes, Import… in the Library, the confirmation behind
 //! Replace, and the commit behind "Import N". The Import view shows it all in the Library.
 
+use std::future::Future;
 use std::path::PathBuf;
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
+use adamantine_app::theme_store::{ThemeStore, same_theme_name};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -13,7 +15,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 
-use super::worker::read_database;
+use super::worker::{read_database, run_blocking};
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
@@ -28,6 +30,30 @@ fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String 
          and a backup is taken before the import.",
         kind.to_string().to_lowercase()
     )
+}
+
+/// What the Replace confirmation says for a custom theme, which no session uses and no backup
+/// covers.
+fn theme_replace_consequence(name: &str) -> String {
+    format!(
+        "Replace the theme \"{name}\" with the imported one? Every colour and setting it has is \
+         overwritten, and backups do not cover themes."
+    )
+}
+
+/// The name the custom theme called `name`, ignoring case, is stored under in `themes`.
+fn stored_theme_name(themes: &ThemeStore, name: String) -> anyhow::Result<String> {
+    themes
+        .names()?
+        .into_iter()
+        .find(|stored| same_theme_name(stored, &name))
+        .ok_or_else(|| {
+            ImportError::ReplacedItemGone {
+                kind: ImportKind::Theme,
+                name,
+            }
+            .into()
+        })
 }
 
 /// How a commit ended.
@@ -225,8 +251,9 @@ impl AppView {
     }
 
     /// Asks before the item `id` of the Import view is set to Replace, naming the stored `kind`
-    /// named `name` it would overwrite and how many sessions use it, both read off the
-    /// foreground. Focus starts on Cancel, which leaves the item's choice as it was.
+    /// named `name` it would overwrite and, for a kind in the database, how many sessions use
+    /// it, both read off the foreground. Focus starts on Cancel, which leaves the item's choice as
+    /// it was.
     fn confirm_import_replace(
         &mut self,
         import: Entity<ImportView>,
@@ -236,6 +263,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == ImportKind::Theme {
+            let themes = self.theme_store.clone();
+            let reading = run_blocking(cx, move || {
+                stored_theme_name(&themes, name).map(|stored| theme_replace_consequence(&stored))
+            });
+            ask_import_replace(import, id, kind, reading, window, cx);
+            return;
+        }
         let Some(location) = self.database_location() else {
             return;
         };
@@ -243,32 +278,10 @@ impl AppView {
             let stored = import::find_by_name(db, kind, &name)?
                 .ok_or(ImportError::ReplacedItemGone { kind, name })?;
             let sessions = import::session_count(db, &stored)?;
-            Ok::<_, anyhow::Error>((stored.name().to_owned(), sessions))
+            tracing::info!(kind = %kind, sessions, "app_view.import_replace");
+            Ok::<_, anyhow::Error>(replace_consequence(kind, stored.name(), sessions))
         });
-        cx.spawn_in(window, async move |_, cx| {
-            let read = reading.await;
-            cx.update(|window, cx| match read {
-                Ok((stored, sessions)) => {
-                    tracing::info!(kind = %kind, sessions, "app_view.import_replace");
-                    confirm::destructive(
-                        "Replace item",
-                        replace_consequence(kind, &stored, sessions),
-                        "Replace",
-                        window,
-                        cx,
-                        move |window, cx| {
-                            import.update(cx, |import, cx| import.confirm_replace(id, window, cx));
-                        },
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.import_replace");
-                    feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        ask_import_replace(import, id, kind, reading, window, cx);
     }
 
     /// Stores the Import view's ready rows as the import data operation on a worker thread,
@@ -445,6 +458,41 @@ impl AppView {
             });
         }
     }
+}
+
+/// Asks the Replace confirmation whose consequence `reading` reads, and sets the item `id` of
+/// `import` to Replace once it is confirmed. A failed read is shown instead of the question.
+fn ask_import_replace(
+    import: Entity<ImportView>,
+    id: ItemId,
+    kind: ImportKind,
+    reading: impl Future<Output = anyhow::Result<String>> + 'static,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
+    cx.spawn_in(window, async move |_, cx| {
+        let read = reading.await;
+        cx.update(|window, cx| match read {
+            Ok(consequence) => {
+                confirm::destructive(
+                    "Replace item",
+                    consequence,
+                    "Replace",
+                    window,
+                    cx,
+                    move |window, cx| {
+                        import.update(cx, |import, cx| import.confirm_replace(id, window, cx));
+                    },
+                );
+            }
+            Err(error) => {
+                tracing::warn!(kind = %kind, error = %error_chain(error.as_ref()), "app_view.import_replace");
+                feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
+            }
+        })
+        .ok();
+    })
+    .detach();
 }
 
 #[cfg(test)]

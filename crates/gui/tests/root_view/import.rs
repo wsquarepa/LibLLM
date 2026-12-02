@@ -7,7 +7,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_app::theme_store::Mode;
-use adamantine_core::config::Config;
+use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
@@ -1217,4 +1217,192 @@ async fn a_theme_set_is_detected_ahead_of_the_character_card_detector(cx: &mut T
         )],
         "a theme set with a Character card field is still a theme set"
     );
+}
+
+/// Writes `theme`, a theme object's JSON, to the themes folder as `file`, a theme set of its own.
+fn write_theme_file(file: &str, theme: &str) {
+    let folder = adamantine_config::data_dir().join("themes");
+    std::fs::create_dir_all(&folder).expect("the themes folder is created");
+    std::fs::write(folder.join(file), theme_set(&[theme])).expect("the theme file is written");
+}
+
+#[gpui::test]
+async fn a_theme_named_after_a_built_in_is_renamed_or_skipped_but_never_replaces_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[
+        r##"{"name": "light", "mode": "light", "colors": {"background": "#fafafa"}}"##,
+        r##"{"name": "DARK", "mode": "dark"}"##,
+    ]);
+    let (_files, paths) = files_to_import(&[("built-ins.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    let shown: Vec<(&str, Option<CollisionChoice>)> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.collision))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("light (2)", Some(CollisionChoice::Rename)),
+            ("DARK (2)", Some(CollisionChoice::Rename)),
+        ]
+    );
+    assert!(
+        !offers_replace(&mut visual, 0, 0),
+        "a built-in theme is read-only"
+    );
+    pick(
+        &mut visual,
+        leak(collision_select_selector(0, 1)),
+        collision_option_selector(0, 1, CollisionChoice::Skip),
+    );
+
+    commit_import(&view, &mut visual);
+
+    let states: Vec<RowState> = import_rows(&view, &mut visual)
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert_eq!(states, [RowState::Imported, RowState::Skipped]);
+    let [(file, themes)] = &theme_files()[..] else {
+        panic!("one theme file is written: {:?}", theme_files());
+    };
+    assert_eq!(file, "light-2.json");
+    assert_eq!(themes[0]["name"], "light (2)");
+}
+
+#[gpui::test]
+async fn rename_stores_a_taken_theme_name_with_a_suffix_and_skip_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    write_theme_file("my-ocean.json", OCEAN_THEME);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[
+        r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#203040"}}"##,
+        r##"{"name": "OCEAN", "mode": "dark", "colors": {"background": "#304050"}}"##,
+    ]);
+    let (_files, paths) = files_to_import(&[("oceans.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    assert!(
+        offers_replace(&mut visual, 0, 0),
+        "a custom theme has the name"
+    );
+    pick(
+        &mut visual,
+        leak(collision_select_selector(0, 1)),
+        collision_option_selector(0, 1, CollisionChoice::Skip),
+    );
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+    assert_eq!(
+        theme_files(),
+        [
+            ("my-ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)]),
+            (
+                "ocean-2.json".to_owned(),
+                vec![theme_value(
+                    r##"{"name": "Ocean (2)", "mode": "dark", "colors": {"background": "#203040"}}"##
+                )]
+            ),
+        ]
+    );
+}
+
+const REPLACE_OCEAN_QUESTION: &str = "Replace the theme \"Ocean\" with the imported one? Every \
+     colour and setting it has is overwritten, and backups do not cover themes.";
+
+#[gpui::test]
+async fn replace_overwrites_a_custom_themes_file_keeping_its_name_and_shows_it_at_once_when_applied(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    write_theme_file("my-ocean.json", OCEAN_THEME);
+    let mut config = Config::default();
+    config.appearance.theme_mode = ThemeMode::Dark;
+    config.appearance.dark_theme = "Ocean".to_owned();
+    adamantine_config::save(&config).expect("config.toml is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    allow_library_reads(&visual);
+    assert_eq!(active_background(&mut visual), gpui::rgb(0x102030).into());
+    let deeper = r##"{"name": "ocean", "mode": "dark", "colors": {"background": "#405060"}}"##;
+    let set = theme_set(&[deeper]);
+    let (_files, paths) = files_to_import(&[("deeper.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let points_before = backup_point_count();
+
+    choose_replace(&mut visual, 0, 0);
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Replace item",
+            body: REPLACE_OCEAN_QUESTION.into(),
+        })
+    );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(
+        import_rows(&view, &mut visual)[0].collision,
+        Some(CollisionChoice::Replace)
+    );
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+    assert_eq!(
+        theme_files(),
+        [(
+            "my-ocean.json".to_owned(),
+            vec![theme_value(
+                r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#405060"}}"##
+            )]
+        )],
+        "the stored file is overwritten and keeps the stored name"
+    );
+    assert_eq!(
+        active_background(&mut visual),
+        gpui::rgb(0x405060).into(),
+        "the applied theme shows its new colours at once"
+    );
+    assert_eq!(
+        backup_point_count(),
+        points_before,
+        "backups do not cover themes"
+    );
+    let appearance = adamantine_config::load()
+        .expect("config.toml is readable")
+        .appearance;
+    assert_eq!(
+        (
+            appearance.light_theme.as_str(),
+            appearance.dark_theme.as_str()
+        ),
+        ("Light", "Ocean"),
+        "the config still names the theme"
+    );
+}
+
+fn active_background(visual: &mut VisualTestContext) -> gpui::Hsla {
+    visual.update(|_, cx| gpui_component::Theme::global(cx).colors.background)
 }

@@ -108,7 +108,12 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
              created_at TEXT NOT NULL,
              updated_at TEXT NOT NULL
          );
-         CREATE UNIQUE INDEX idx_system_prompts_name_folded ON system_prompts(name_folded);",
+         CREATE UNIQUE INDEX idx_system_prompts_name_folded ON system_prompts(name_folded);
+         CREATE TRIGGER keep_built_in_system_prompts BEFORE DELETE ON system_prompts
+         WHEN OLD.builtin
+         BEGIN
+             SELECT RAISE(ABORT, 'a built-in system prompt cannot be deleted');
+         END;",
     )
     .map_err(query_error("failed to rebuild the system prompt table"))?;
     for row in rows {
@@ -165,6 +170,7 @@ mod tests {
         insert_v17_prompt(&conn, "roleplay", "roleplay", "Stay in character.", false);
         insert_v17_prompt(&conn, "night-watch", "Night Watch", "Keep watch.", false);
         insert_v17_prompt(&conn, "muse", "Muse", "Be poetic.", false);
+        insert_v17_prompt(&conn, "old-builtin", " Old ", "Retired.", true);
 
         run_migrations(&conn).unwrap();
 
@@ -197,7 +203,39 @@ mod tests {
                     "Keep watch.",
                     false
                 ),
+                prompt(
+                    uuid!("03f68543-3893-511e-8e4f-423e4cb58d4a"),
+                    "Old",
+                    "Retired.",
+                    false
+                ),
             ]
         );
+    }
+
+    #[test]
+    fn the_database_refuses_to_delete_a_built_in() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let muse = uuid::Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO system_prompts
+                 (id, name, name_folded, content, builtin, created_at, updated_at)
+             VALUES (?1, 'Muse', 'muse', '', 0, 'now', 'now')",
+            [muse.to_string()],
+        )
+        .unwrap();
+        let delete = |id: uuid::Uuid| {
+            conn.execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
+        };
+
+        for built_in in [ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID] {
+            let error = delete(built_in).expect_err("a built-in is kept");
+            assert!(
+                error.to_string().contains("cannot be deleted"),
+                "{error}"
+            );
+        }
+        assert_eq!(delete(muse).unwrap(), 1);
     }
 }

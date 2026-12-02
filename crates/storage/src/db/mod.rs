@@ -41,7 +41,7 @@ pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
-pub use worldbooks::WorldBookListing;
+pub use worldbooks::{WorldBookCounts, WorldBookListing};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
 

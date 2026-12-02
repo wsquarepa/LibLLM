@@ -13,7 +13,7 @@ use adamantine_core::crypto::{CryptoError, write_atomic_shared};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, WorldBookListing};
+use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -71,38 +71,24 @@ pub enum DeleteError {
     Config(#[source] ConfigError),
 }
 
-/// The summary of the book `listing` names. This reads and parses the book's whole entry list to
-/// count its entries, and every list and chip refresh summarizes every book, so a library of
-/// many large books makes each refresh slower. Counting in one aggregate query over the stored
-/// JSON, returned with the listing, removes that cost.
-fn summarize(
-    db: &Database,
-    listing: WorldBookListing,
-    global: &[Uuid],
-) -> Result<WorldBookSummary, DbError> {
-    let book = db.get_worldbook(listing.id)?;
-    Ok(WorldBookSummary {
-        id: listing.id,
-        name: listing.name,
-        entries: book.entries.len(),
-        enabled: book.entries.iter().filter(|entry| entry.enabled).count(),
-        chats: db.count_sessions_with_worldbook(listing.id)?,
-        global: global.contains(&listing.id),
-    })
-}
-
 /// Every stored World book in name order, each marked global when the config at `config_path`
 /// attaches it to every chat. Errors when the books cannot be read or the config cannot be read
 /// or parsed.
 pub fn list(db: &Database, config_path: &Path) -> Result<Vec<WorldBookSummary>, WorldBookError> {
     let config = adamantine_config::load_at(config_path)?;
     let global = global_worldbook_ids(&config.worldbooks, db)?;
-    let summaries = db
-        .list_worldbooks()?
+    Ok(db
+        .list_worldbook_counts()?
         .into_iter()
-        .map(|listing| summarize(db, listing, &global))
-        .collect::<Result<_, _>>()?;
-    Ok(summaries)
+        .map(|counts| WorldBookSummary {
+            global: global.contains(&counts.id),
+            id: counts.id,
+            name: counts.name,
+            entries: counts.entries,
+            enabled: counts.enabled,
+            chats: counts.sessions,
+        })
+        .collect())
 }
 
 /// A stored World book as the composer's chip offers it to one Session.

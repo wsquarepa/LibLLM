@@ -322,6 +322,14 @@ pub(crate) fn draw_again(visual: &mut VisualTestContext) {
     visual.run_until_parked();
 }
 
+/// Draws the window, then runs what that frame left for the next one, as a Summary that records
+/// whether its text was cut does, and draws again.
+pub(crate) fn draw_next_frame(visual: &mut VisualTestContext) {
+    draw_again(visual);
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    draw_again(visual);
+}
+
 pub(crate) fn rendered(
     visual: &mut VisualTestContext,
     selector: &'static str,

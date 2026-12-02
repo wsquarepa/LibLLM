@@ -854,7 +854,7 @@ async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppC
             (Role::System, "Be terse."),
         ],
     );
-    draw_again(&mut visual);
+    draw_next_frame(&mut visual);
     let label = |visual: &VisualTestContext, index| {
         view.read_with(visual, |view, cx| view.chat().read(cx).row_label(index, cx))
     };
@@ -879,6 +879,32 @@ async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppC
         expanded.size.height > collapsed.size.height * 2.,
         "collapsed {collapsed:?}, expanded {expanded:?}"
     );
+}
+
+#[gpui::test]
+async fn a_summary_that_fits_in_two_lines_offers_no_toggle(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Old question"),
+            (Role::Summary, "They met."),
+            (Role::User, "New question"),
+            (Role::Summary, &"They met at the harbour. ".repeat(400)),
+            (Role::User, "Newer question"),
+        ],
+    );
+
+    draw_next_frame(&mut visual);
+
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_summary_cut(1)));
+    assert_eq!(
+        rendered(&mut visual, leak(summary_toggle_selector(1))),
+        None
+    );
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_summary_cut(3)));
+    assert!(rendered(&mut visual, leak(summary_toggle_selector(3))).is_some());
 }
 
 #[gpui::test]

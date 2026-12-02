@@ -674,6 +674,8 @@ pub struct ChatView {
     raw: HashMap<NodeId, Entity<TextareaState>>,
     /// The Summaries whose whole text is shown rather than its first lines.
     expanded_summaries: HashSet<NodeId>,
+    /// The Summaries whose first lines, as last drawn, leave some of their text out.
+    cut_summaries: HashSet<NodeId>,
     /// Why the last regeneration of each Summary failed, shown on its row until it is
     /// regenerated or edited, or another session is shown.
     summary_failures: HashMap<NodeId, SharedString>,
@@ -838,6 +840,7 @@ impl ChatView {
             drawn_status: None,
             raw: HashMap::new(),
             expanded_summaries: HashSet::new(),
+            cut_summaries: HashSet::new(),
             summary_failures: HashMap::new(),
             reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
@@ -1278,6 +1281,7 @@ impl ChatView {
             self.held_edit = None;
             self.raw.clear();
             self.expanded_summaries.clear();
+            self.cut_summaries.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));

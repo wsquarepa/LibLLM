@@ -1,10 +1,11 @@
 //! The Summary row, which stands in for the condensed messages above it, and the divider over
 //! those messages, which are no longer sent to the model.
 
-use adamantine_core::session::Role;
+use adamantine_core::session::{NodeId, Role};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Pixels, StatefulInteractiveElement as _, Styled as _, StyledText, TextLayout, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex};
@@ -145,7 +146,15 @@ impl ChatView {
             )
     }
 
-    /// The Summary text, cut to two lines until it is expanded, and its expand toggle.
+    /// Whether the Summary at row `index` was cut short when last drawn collapsed. Its toggle is
+    /// offered only then, or while it is expanded.
+    pub fn is_summary_cut(&self, index: usize) -> bool {
+        self.message_node(index)
+            .is_some_and(|node_id| self.cut_summaries.contains(&node_id))
+    }
+
+    /// The Summary text, cut to two lines until it is expanded, and its expand toggle when the
+    /// text does not fit in two lines.
     pub(super) fn summary_parts(
         &self,
         index: usize,
@@ -153,6 +162,8 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let expanded = self.is_summary_expanded(index);
+        let shown = StyledText::new(text.to_owned());
+        let layout = shown.layout().clone();
         let body = div()
             .debug_selector(|| body_selector(index))
             .text_size(MESSAGE_BODY_SIZE)
@@ -162,7 +173,16 @@ impl ChatView {
             .when(!expanded, |body| {
                 body.line_clamp(COLLAPSED_LINES).text_ellipsis()
             })
-            .child(text.to_owned());
+            .child(shown);
+        let mut parts = vec![body.into_any_element()];
+        if let Some(node_id) = self.message_node(index)
+            && !expanded
+        {
+            parts.push(self.cut_watch(node_id, text.to_owned(), layout, cx));
+        }
+        if !expanded && !self.is_summary_cut(index) {
+            return parts;
+        }
         let toggle_label = if expanded { "Show less" } else { "Show more" };
         let toggle = div()
             .self_start()
@@ -182,6 +202,45 @@ impl ChatView {
                             .child(toggle_label),
                     ),
             );
-        vec![body.into_any_element(), toggle.into_any_element()]
+        parts.push(toggle.into_any_element());
+        parts
+    }
+
+    /// An empty element that, once the collapsed Summary `node_id` is laid out, records whether
+    /// `layout` cut `text` short, and draws the view again when that changed. Layout is only
+    /// known while the frame is drawn, which no longer takes changes, so the record waits for the
+    /// next frame.
+    fn cut_watch(
+        &self,
+        node_id: NodeId,
+        text: String,
+        layout: TextLayout,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let was_cut = self.cut_summaries.contains(&node_id);
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                let cut = layout.text() != text;
+                if cut == was_cut {
+                    return;
+                }
+                window.on_next_frame(move |_, cx| {
+                    // Nothing to record once the view has gone.
+                    view.update(cx, |view, cx| {
+                        if cut {
+                            view.cut_summaries.insert(node_id);
+                        } else {
+                            view.cut_summaries.remove(&node_id);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .into_any_element()
     }
 }

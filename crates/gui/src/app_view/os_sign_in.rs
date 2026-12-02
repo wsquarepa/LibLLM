@@ -17,6 +17,9 @@ use crate::settings_modal::{OsSignIn, OsSignInActivity, OsSignInLock, PolkitInst
 use crate::tokio_bridge;
 
 const NOTHING_REMEMBERED: &str = "There is no remembered entry for this directory.";
+/// polkitd reloads its actions when it sees the new file, which can come after the install
+/// returns, so the action can still be missing when it is asked again at once.
+pub const POLKIT_NOT_RELOADED: &str = "The polkit action is installed, but polkit has not loaded it yet. Reopen Settings in a moment.";
 
 fn locked(reason: impl Into<String>) -> OsSignIn {
     OsSignIn {
@@ -86,11 +89,15 @@ fn read_row(read: anyhow::Result<(Option<Gate>, Availability, Option<bool>)>) ->
     }
 }
 
-/// What the row shows after an install started from `shown`: on success, what polkit now says;
-/// without `pkexec`, a lock pointing to the manual steps; on any other failure, the failure,
-/// with the install offered again.
+/// What the row shows after an install started from `shown`: on success, what polkit now says,
+/// with a note when it has not loaded the action yet; without `pkexec`, a lock pointing to the
+/// manual steps; on any other failure, the failure, with the install offered again.
 fn installed_row(shown: OsSignIn, installed: Result<Availability, PolicyInstallError>) -> OsSignIn {
     match installed {
+        Ok(availability @ Availability::PolkitActionMissing { .. }) => OsSignIn {
+            problem: Some(POLKIT_NOT_RELOADED.to_owned()),
+            ..available_row(shown.gate, availability, PolkitInstall::Offered)
+        },
         Ok(availability) => available_row(shown.gate, availability, PolkitInstall::Offered),
         Err(PolicyInstallError::NoPkexec) => {
             let reason = shown.lock.map(|lock| lock.reason).unwrap_or_default();

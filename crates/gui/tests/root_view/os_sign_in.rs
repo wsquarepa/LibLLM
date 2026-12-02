@@ -14,7 +14,7 @@ use adamantine_app::os_reauth::{
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore,
 };
-use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::app_view::{AppView, POLKIT_NOT_RELOADED, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
@@ -480,10 +480,12 @@ impl OsAuthenticator for UnregisteredAction {
 }
 
 /// An installer that stands in for `pkexec`: it can run while `pkexec_on_path` is set, each
-/// install waits for the test's answer, and a successful one registers the action.
+/// install waits for the test's answer, and a successful one registers the action unless
+/// `polkit_lags` is set, as when polkitd has not reloaded its actions yet.
 #[derive(Debug)]
 struct ScriptedInstaller {
     pkexec_on_path: bool,
+    polkit_lags: AtomicBool,
     action: Arc<UnregisteredAction>,
     answers: Mutex<Receiver<Result<(), PolicyInstallError>>>,
     installs: AtomicUsize,
@@ -508,7 +510,7 @@ impl PolicyInstaller for ScriptedInstaller {
             .expect("no install panicked")
             .recv()
             .expect("the test answers every install");
-        if answer.is_ok() {
+        if answer.is_ok() && !self.polkit_lags.load(Ordering::SeqCst) {
             self.action.registered.store(true, Ordering::SeqCst);
         }
         answer
@@ -538,6 +540,7 @@ fn install_setup(
     let (answer, answers) = mpsc::channel();
     let installer = Arc::new(ScriptedInstaller {
         pkexec_on_path,
+        polkit_lags: AtomicBool::new(false),
         action: action.clone(),
         answers: Mutex::new(answers),
         installs: AtomicUsize::new(0),
@@ -646,6 +649,37 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
     toggle(&setup.view, &mut setup.visual);
     assert_eq!(row(&setup.view, &setup.visual).gate, Gate::Gated);
     assert_eq!(stored_gate(&setup.store), Some(Gate::Gated));
+}
+
+#[gpui::test]
+async fn an_install_polkit_has_not_loaded_yet_says_to_reopen_settings(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered, true);
+    setup.installer.polkit_lags.store(true, Ordering::SeqCst);
+    start_install(&mut setup);
+
+    finish_install(&mut setup, Ok(()));
+
+    assert_eq!(
+        row(&setup.view, &setup.visual).problem.as_deref(),
+        Some(POLKIT_NOT_RELOADED)
+    );
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert_eq!(
+        locked_reason(&setup.view, &setup.visual).as_deref(),
+        Some(ACTION_MISSING)
+    );
+
+    setup
+        .installer
+        .action
+        .registered
+        .store(true, Ordering::SeqCst);
+    click(&mut setup.visual, CLOSE_SELECTOR);
+    open_data_and_security(&setup.view, &mut setup.visual);
+
+    assert_eq!(locked_reason(&setup.view, &setup.visual), None);
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
 }
 
 #[gpui::test]

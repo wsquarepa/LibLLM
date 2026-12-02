@@ -74,6 +74,7 @@ pub use self::feedback::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::hourly_backup::HourlyBackupTimer;
+pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
 use self::restore::PendingDiscard;

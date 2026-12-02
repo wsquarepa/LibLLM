@@ -162,7 +162,7 @@ pub enum WriteExportError {
 const EXPORT_FILE_MODE: u32 = 0o644;
 
 /// Writes `json` to `path`, replacing any file there all at once, so a failed write leaves the
-/// earlier file as it was. On Unix the file is readable by others ([`EXPORT_FILE_MODE`]), where
+/// earlier file as it was. On Unix the file is readable by others (mode 0644), where
 /// the atomic write alone would leave it private to the user.
 pub fn write_export(path: &Path, json: &str) -> Result<(), WriteExportError> {
     write_atomic(path, json.as_bytes()).map_err(|source| WriteExportError::Write {

@@ -14,7 +14,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::menu::{SECTION_PADDING, muted_line};
-use super::{ChipEvent, ComposerChips};
+use super::{ChipEvent, ComposerChips, PendingNote};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -69,7 +69,7 @@ pub(super) struct NoteEditor {
     /// already stored on blur stores nothing again.
     handed: AuthorNote,
     /// Set when storing `handed` failed, so that the next blur or close hands it over again.
-    retry: bool,
+    pub(super) retry: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -165,12 +165,24 @@ impl ComposerChips {
         }
         editor.handed = note.clone();
         editor.retry = false;
-        Some((editor.session_id.clone(), note))
+        let session_id = editor.session_id.clone();
+        self.pending_note = Some(PendingNote {
+            session_id: session_id.clone(),
+            note: note.clone(),
+            failed: false,
+        });
+        Some((session_id, note))
     }
 
     /// Records that `note`, handed over for the session `session_id`, was not stored, so that the
     /// next blur or close of a menu still editing it hands it over again.
     pub fn note_not_stored(&mut self, session_id: &str, note: &AuthorNote) {
+        if let Some(pending) = self.pending_note.as_mut()
+            && pending.session_id == session_id
+            && pending.note == *note
+        {
+            pending.failed = true;
+        }
         if let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut())
             && editor.session_id == session_id
             && editor.handed == *note
@@ -201,6 +213,12 @@ impl ComposerChips {
             .as_ref()
             .and_then(|menu| menu.note.as_ref())
             .is_some_and(|editor| editor.text_focus(cx).contains_focused(window, cx))
+    }
+
+    /// The text the open menu's note field holds.
+    pub fn note_text(&self, cx: &App) -> Option<String> {
+        let editor = self.menu.as_ref()?.note.as_ref()?;
+        Some(editor.text.read(cx).value(cx))
     }
 
     /// The text the open menu's depth field holds.

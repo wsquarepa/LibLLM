@@ -320,6 +320,15 @@ enum PromptState {
     Failed,
 }
 
+/// A note handed over to be stored that the Prompt chip's listing may not show yet, which a
+/// Prompt menu opened for its session starts from.
+struct PendingNote {
+    session_id: String,
+    note: AuthorNote,
+    /// Whether storing it failed, so that the menu hands it over again.
+    failed: bool,
+}
+
 /// The menu on screen.
 struct OpenMenu {
     kind: ChipKind,
@@ -349,6 +358,7 @@ pub struct ComposerChips {
     /// The open session's Active entries, in injection order.
     active: Vec<Activation>,
     prompt: PromptState,
+    pending_note: Option<PendingNote>,
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
@@ -375,6 +385,7 @@ impl ComposerChips {
             world_books: Some(Vec::new()),
             active: Vec::new(),
             prompt: PromptState::Loading,
+            pending_note: None,
             error: None,
             menu: None,
             chip_tops: Default::default(),
@@ -513,10 +524,17 @@ impl ComposerChips {
         cx: &mut Context<Self>,
     ) {
         self.prompt = match listed {
-            Ok(choices) => PromptState::Loaded {
-                session_id,
-                choices,
-            },
+            Ok(choices) => {
+                if self.pending_note.as_ref().is_some_and(|pending| {
+                    pending.session_id == session_id && pending.note == choices.note
+                }) {
+                    self.pending_note = None;
+                }
+                PromptState::Loaded {
+                    session_id,
+                    choices,
+                }
+            }
             Err(error) => {
                 self.error = Some(format!("{error:#}").into());
                 PromptState::Failed
@@ -660,12 +678,16 @@ impl ComposerChips {
                     session_id,
                     choices,
                 },
-            ) => Some(NoteEditor::new(
-                session_id.clone(),
-                &choices.note,
-                window,
-                cx,
-            )),
+            ) => {
+                let pending = self
+                    .pending_note
+                    .as_ref()
+                    .filter(|pending| pending.session_id == *session_id);
+                let note = pending.map_or(&choices.note, |pending| &pending.note);
+                let mut editor = NoteEditor::new(session_id.clone(), note, window, cx);
+                editor.retry = pending.is_some_and(|pending| pending.failed);
+                Some(editor)
+            }
             _ => None,
         };
         OpenMenu {

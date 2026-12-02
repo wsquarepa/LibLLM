@@ -2104,6 +2104,32 @@ async fn with_no_session_open_the_prompt_chip_says_there_is_no_prompt_not_that_o
 }
 
 #[gpui::test]
+async fn a_prompt_menu_reopened_while_its_note_is_stored_starts_from_that_note(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_eq!(open_menu(&view, &visual), None);
+    let chip = rendered(&mut visual, PROMPT_CHIP_SELECTOR).expect("the chip renders");
+    visual.simulate_click(chip.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let note = composer_chips(&view, &visual).read_with(&visual, |chips, cx| chips.note_text(cx));
+    assert_eq!(note.as_deref(), Some(NOTE_TEXT));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
 async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = startup_with_prompts();

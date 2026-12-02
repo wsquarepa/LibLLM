@@ -31,7 +31,7 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
-use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -2158,6 +2158,25 @@ async fn a_note_typed_when_the_window_is_closed_is_stored_before_the_window_goes
     assert!(!visual.simulate_close(), "the window waits for the backup");
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
+    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
+async fn a_note_typed_when_a_quit_signal_arrives_is_stored_before_the_window_goes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, std::ops::ControlFlow::Continue(()));
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
 }
 

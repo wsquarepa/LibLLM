@@ -650,9 +650,13 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     type_text(&mut visual, "ada");
     assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
 
-    keys(&mut visual, "tab right");
+    click(&mut visual, character_card(ADA_SLUG));
     press_enter(&mut visual);
     visual.run_until_parked();
+    assert!(
+        rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_some(),
+        "the narrow window shows the detail view on its own"
+    );
     visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     visual.run_until_parked();
     assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_some());

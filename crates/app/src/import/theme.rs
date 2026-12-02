@@ -55,7 +55,8 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportErr
         .collect()
 }
 
-/// The theme's `name`, or nothing when it has no name string.
+/// The theme's `name`, or an empty name when it has no name string, which the theme's own check
+/// refuses.
 pub(super) fn name(theme: &Map<String, Value>) -> &str {
     theme
         .get(NAME_KEY)

@@ -662,7 +662,15 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
 }
 
 /// Rejects an item whose trimmed name is empty, or whose name its adapter cannot store.
+///
+/// A theme is exempt: its name is checked with the rest of the theme on its own row
+/// ([`crate::theme_store::check_import`]), so a theme whose name is missing, empty or not a
+/// string is refused alone, naming the key and value, and never stops the other themes of its
+/// set.
 fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
+    if item.kind() == ImportKind::Theme {
+        return Ok(());
+    }
     let name = item.name();
     if name.trim().is_empty() {
         return Err(ImportError::EmptyName {

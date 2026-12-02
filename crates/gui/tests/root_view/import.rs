@@ -1463,3 +1463,79 @@ async fn a_theme_row_that_fails_validation_shows_why_and_is_not_written(cx: &mut
         [("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)])]
     );
 }
+
+#[gpui::test]
+async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_import(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[
+        r#"{"name": 5, "mode": "dark"}"#,
+        OCEAN_THEME,
+        r#"{"mode": "light"}"#,
+    ]);
+    let (_files, paths) = files_to_import(&[("unnamed.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+
+    let rows = import_rows(&view, &mut visual);
+    let reason = |row: &ImportRow| match &row.state {
+        RowState::Unreadable(reason) => reason.clone(),
+        state => panic!("{:?} is not refused: {state:?}", row.name),
+    };
+    let numbered = reason(&rows[0]);
+    assert!(
+        numbered.contains("`name` 5"),
+        "the reason names the key and value: {numbered}"
+    );
+    assert_eq!(
+        (rows[1].name.as_str(), &rows[1].state),
+        ("Ocean", &RowState::Ready)
+    );
+    let missing = reason(&rows[2]);
+    assert!(
+        missing.contains("`name` nothing"),
+        "the reason names the key and its absence: {missing}"
+    );
+    assert_eq!(ready_count(&view, &visual), 1);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+    assert_eq!(
+        theme_files(),
+        [("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)])]
+    );
+}
+
+#[gpui::test]
+async fn a_new_theme_whose_file_name_is_in_use_takes_the_next_free_one(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let deep = r##"{"name": "Deep", "mode": "dark", "colors": {"background": "#000010"}}"##;
+    write_theme_file("ocean.json", deep);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let set = theme_set(&[OCEAN_THEME]);
+    let (_files, paths) = files_to_import(&[("ocean.json", &set)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    assert_eq!(import_rows(&view, &mut visual)[0].collision, None);
+
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        theme_files(),
+        [
+            ("ocean-2.json".to_owned(), vec![theme_value(OCEAN_THEME)]),
+            ("ocean.json".to_owned(), vec![theme_value(deep)]),
+        ],
+        "the file of another theme is never taken"
+    );
+}

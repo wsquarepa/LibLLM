@@ -205,7 +205,7 @@ impl AppView {
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
         self.show_library_presets(&library, edit, window, cx);
-        self.show_library_regex_rules(&library, cx);
+        self.show_library_regex_rules(&library, window, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

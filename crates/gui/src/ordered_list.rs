@@ -153,6 +153,14 @@ impl OrderedList {
     }
 }
 
+impl OrderedList {
+    /// Withdraws the move announcement, for a move the host could not keep.
+    pub(crate) fn clear_status(&mut self, cx: &mut Context<Self>) {
+        self.status = SharedString::default();
+        cx.notify();
+    }
+}
+
 fn grip() -> gpui::Div {
     h_flex()
         .size(CONTROL_SIZE)

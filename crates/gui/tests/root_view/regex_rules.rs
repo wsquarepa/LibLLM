@@ -22,7 +22,7 @@ use adamantine_gui::library::{
     REGEX_ERROR_SELECTOR, rail_selector, regex_rule_row_selector, regex_rule_switch_selector,
     regex_scope_selector, regex_target_selector,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -436,9 +436,54 @@ async fn the_cursor_scrolls_into_view_in_a_list_longer_than_the_window(cx: &mut 
 }
 
 #[gpui::test]
+async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[0]));
+    let (release, holder) = hold_write_lock();
+
+    visual.simulate_keystrokes("alt-down alt-down");
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, _| view.regex_rules_busy()));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(stored_ids(), [ids[1], ids[2], ids[0]]);
+    assert!(rendered(&mut visual, "Moved to position 3 of 3").is_some());
+    assert_eq!(list_error(&view, &visual), None);
+    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+    assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
+}
+
+#[gpui::test]
 async fn a_failed_move_returns_the_rule_to_its_place_and_says_why_above_the_list(
     cx: &mut TestAppContext,
 ) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[1]));
+    let (release, holder) = hold_write_lock();
+    visual.simulate_keystrokes("space alt-up");
+    visual.run_until_parked();
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(stored_ids(), ids);
+    assert_eq!(
+        rule_labels(&view, &visual)[1],
+        "hue, off, Display · Assistant"
+    );
+    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(error.starts_with("Could not move the rule: "), "{error}");
+    assert!(rendered(&mut visual, REGEX_ERROR_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, "Moved to position 1 of 3"), None);
+}
+
+#[gpui::test]
+async fn a_failed_move_shows_the_rules_as_they_are_stored(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
     click(&mut visual, rule_row(ids[1]));
@@ -447,13 +492,33 @@ async fn a_failed_move_returns_the_rule_to_its_place_and_says_why_above_the_list
     press(&mut visual, "alt-up");
 
     assert_eq!(
-        rule_labels(&view, &visual)[1],
-        "hue, on, Display · Assistant"
+        rule_labels(&view, &visual),
+        [
+            "american-spelling, on, Display · Assistant",
+            "shout, off, Display, Prompt receive · Assistant",
+        ]
     );
-    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
     let error = list_error(&view, &visual).expect("the failure is shown");
     assert!(error.starts_with("Could not move the rule: "), "{error}");
-    assert!(rendered(&mut visual, REGEX_ERROR_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, "Moved to position 1 of 3"), None);
+    assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
+}
+
+#[gpui::test]
+async fn after_a_press_between_the_rows_the_keys_move_the_rule_at_the_cursor(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    let last = rendered(&mut visual, rule_row(ids[2])).expect("the row is drawn");
+    visual.simulate_click(
+        point(last.center().x, last.bottom() + px(40.)),
+        Modifiers::none(),
+    );
+
+    press(&mut visual, "alt-down");
+
+    assert_eq!(stored_ids(), [ids[1], ids[0], ids[2]]);
 }
 
 #[gpui::test]

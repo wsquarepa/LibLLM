@@ -64,7 +64,7 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
         }
         RegexRequest::Save(RegexDraft { id: None, rule }) => Some(regex_rules::create(db, rule)?),
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
-        RegexRequest::Move { id, to, .. } => {
+        RegexRequest::Move { id, to } => {
             regex_rules::move_to(db, *id, *to)?;
             None
         }
@@ -94,23 +94,42 @@ impl AppView {
     pub(super) fn show_library_regex_rules(
         &mut self,
         library: &Entity<Library>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(location) = self.database_location() else {
             library.update(cx, |library, cx| {
-                library.show_regex_rules(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+                library.show_regex_rules(Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
             });
             return;
         };
         let reading = read_database(cx, location, list_rules);
         let library = library.downgrade();
-        self.library_regex_reading = Some(cx.spawn(async move |this, cx| {
+        self.library_regex_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = reading.await;
-            this.update(cx, |view, cx| {
+            this.update_in(cx, |view, window, cx| {
                 library
-                    .update(cx, |library, cx| library.show_regex_rules(listed, cx))
+                    .update(cx, |library, cx| {
+                        library.show_regex_rules(listed, window, cx);
+                    })
                     .ok();
                 view.library_regex_reading = None;
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the stored rules again, off the foreground, and shows them in the Library and the
+    /// chat: after a move was not stored, the order the rules really have.
+    fn reread_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(location) = self.database_location() else {
+            return;
+        };
+        let reading = read_database(cx, location, list_rules);
+        self.library_regex_reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let listed = reading.await;
+            this.update_in(cx, |view, window, cx| {
+                view.regex_rules_changed(listed, window, cx);
             })
             .ok();
         }));
@@ -153,9 +172,10 @@ impl AppView {
     }
 
     /// Stores `request` off the foreground on a connection of its own, then lists the rules it
-    /// left in the Library and shows the chat with them. A request equal to the one running is
-    /// dropped, since the running one answers it; any other made meanwhile fails at once with
-    /// [`REGEX_WORK_BUSY`].
+    /// left in the Library and shows the chat with them. A move made while a move runs waits
+    /// for it, so that moves are stored one at a time in the order they were made. Otherwise a
+    /// request equal to the one running is dropped, since the running one answers it, and any
+    /// other made meanwhile fails at once with [`REGEX_WORK_BUSY`].
     fn store_regex_change(
         &mut self,
         library: Entity<Library>,
@@ -164,12 +184,29 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(running) = &self.regex_work {
-            if *running != request {
-                let busy = anyhow::Error::msg(REGEX_WORK_BUSY);
-                self.regex_change_failed(&library, &request, &busy, window, cx);
+            let moving = matches!(running, RegexRequest::Move { .. });
+            let answered = *running == request;
+            match request {
+                RegexRequest::Move { id, to } if moving => self.regex_moves.push_back((id, to)),
+                _ if answered => {}
+                _ => {
+                    let busy = anyhow::Error::msg(REGEX_WORK_BUSY);
+                    self.regex_change_failed(&library, &request, &busy, window, cx);
+                }
             }
             return;
         }
+        self.run_regex_change(library, request, window, cx);
+    }
+
+    /// Stores `request`, which nothing else is storing, as [`Self::store_regex_change`] says.
+    fn run_regex_change(
+        &mut self,
+        library: Entity<Library>,
+        request: RegexRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((path, key)) = self.database_location() else {
             let closed = anyhow::Error::msg(DATABASE_CLOSED);
             self.regex_change_failed(&library, &request, &closed, window, cx);
@@ -186,8 +223,20 @@ impl AppView {
             this.update_in(cx, |view, window, cx| {
                 view.regex_work = None;
                 match outcome {
+                    // The Library already shows the waiting moves, so the rules are listed once
+                    // the last is stored.
+                    Ok(_) if !view.regex_moves.is_empty() => {
+                        if let Some((id, to)) = view.regex_moves.pop_front() {
+                            view.run_regex_change(
+                                library,
+                                RegexRequest::Move { id, to },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     Ok(Stored { listed, select }) => {
-                        view.regex_rules_changed(listed, window, cx);
+                        view.regex_rules_changed(listed.map_err(Into::into), window, cx);
                         if let Some(id) = select {
                             library.update(cx, |library, cx| match request {
                                 RegexRequest::Save(_) => library.regex_rule_saved(id, window, cx),
@@ -204,7 +253,12 @@ impl AppView {
     }
 
     /// Shows the rules as a change left them in the Library and in the open chat.
-    fn regex_rules_changed(&mut self, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
+    fn regex_rules_changed(
+        &mut self,
+        listed: anyhow::Result<Vec<StoredRegexRule>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Ok(rules) = &listed {
             self.use_regex_rules(rules.iter().map(|stored| stored.rule.clone()).collect(), cx);
         }
@@ -212,13 +266,14 @@ impl AppView {
         self.library_regex_reading = None;
         if let Some(library) = self.library.clone() {
             library.update(cx, |library, cx| {
-                library.show_changed_regex_rules(listed.map_err(Into::into), window, cx);
+                library.show_regex_rules(listed, window, cx);
             });
         }
     }
 
     /// Says why `request` was not stored above the list of the Library that asked, or in a
-    /// toast once that Library has closed.
+    /// toast once that Library has closed. A move not stored drops the moves waiting after it,
+    /// which the Library shows on top of it, and the rules are read again.
     fn regex_change_failed(
         &mut self,
         library: &Entity<Library>,
@@ -229,6 +284,10 @@ impl AppView {
     ) {
         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.regex_rule_change");
         let message = failure_message(request, error);
+        if let RegexRequest::Move { .. } = request {
+            self.regex_moves.clear();
+            self.reread_regex_rules(window, cx);
+        }
         if self.library.as_ref() == Some(library) {
             library.update(cx, |library, cx| {
                 library.regex_change_failed(request, message, cx);
@@ -261,7 +320,7 @@ mod tests {
                 "Could not duplicate the rule: the disk is full",
             ),
             (
-                RegexRequest::Move { id, from: 1, to: 0 },
+                RegexRequest::Move { id, to: 0 },
                 "Could not move the rule: the disk is full",
             ),
             (

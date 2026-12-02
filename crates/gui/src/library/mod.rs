@@ -302,11 +302,10 @@ pub(crate) enum RegexRequest {
     /// stored, by [`Library::regex_change_failed`], which says why in the editor.
     Save(RegexDraft),
     Duplicate(Uuid),
-    /// Move the rule from `from` to `to` in the order the rules run, counting from 0, as the
-    /// list already shows it.
+    /// Move the rule to `to` in the order the rules run, counting from 0, as the list already
+    /// shows it.
     Move {
         id: Uuid,
-        from: usize,
         to: usize,
     },
     /// Delete the rule once the user confirms it. `number` is its place in the order the rules

@@ -204,11 +204,15 @@ impl Library {
 
     /// Shows the stored rules, or why they could not be read, and keeps the selection. If the
     /// selected rule was removed, the cursor stays at its former position, clamped to the list.
+    /// A focus in the list goes to the cursor's row, since the row it was on may be gone, or the
+    /// list held it while it had no rows.
     pub(crate) fn show_regex_rules(
         &mut self,
         listed: anyhow::Result<Vec<StoredRegexRule>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let held = self.regex.rows.focus.contains_focused(window, cx);
         let listed = listed.map(|rules| {
             rules
                 .into_iter()
@@ -225,22 +229,10 @@ impl Library {
         self.regex
             .rows
             .relist(listed.map_err(|error| format!("{error:#}")));
-        cx.notify();
-    }
-
-    /// [`Self::show_regex_rules`] for the rules a stored change left, keeping the focus on the
-    /// cursor's row if it was in the list, where the row it was on may be gone.
-    pub(crate) fn show_changed_regex_rules(
-        &mut self,
-        listed: anyhow::Result<Vec<StoredRegexRule>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let held = self.regex.rows.focus.contains_focused(window, cx);
-        self.show_regex_rules(listed, cx);
         if held {
             window.focus(self.regex.focus(), cx);
         }
+        cx.notify();
     }
 
     /// Puts the cursor on the rule, or on the first row when the filter hides it, taking the
@@ -261,7 +253,8 @@ impl Library {
     }
 
     /// Puts the rule's row back as it was before `request`, which was not stored, and says why
-    /// above the list.
+    /// above the list. A move is undone by reading the rules again, and its announcement is
+    /// withdrawn.
     pub(crate) fn regex_change_failed(
         &mut self,
         request: &RegexRequest,
@@ -272,9 +265,10 @@ impl Library {
             RegexRequest::SetEnabled { id, enabled } => {
                 self.regex.set_enabled(*id, !enabled);
             }
-            RegexRequest::Move { from, to, .. } => {
-                self.regex.rows.reorder(*to, *from);
-                self.regex.reveal_cursor();
+            RegexRequest::Move { .. } => {
+                self.regex
+                    .order
+                    .update(cx, |order, cx| order.clear_status(cx));
             }
             RegexRequest::Save(_) => return self.save_refused(message, cx),
             RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}
@@ -303,18 +297,26 @@ impl Library {
     }
 
     /// Puts the cursor on the row a press inside the list focused, such as one on its drag
-    /// handle, so that the keys act on the row that shows the focus.
-    fn follow_regex_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// handle, and keeps the focus on the cursor's row after a press between the rows, so that
+    /// the keys act on the row that shows the focus. Runs before the list would take the focus
+    /// itself for a press between the rows.
+    fn follow_regex_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self
             .regex
             .rows
             .all()
             .iter()
             .find_map(|listed| listed.focus.is_focused(window).then_some(listed.stored.id));
-        if let Some(id) = focused
-            && self.regex.rows.select_id(id)
-        {
-            cx.notify();
+        match focused {
+            Some(id) => {
+                if self.regex.rows.select_id(id) {
+                    cx.notify();
+                }
+            }
+            None => {
+                window.prevent_default();
+                window.focus(self.regex.focus(), cx);
+            }
         }
     }
 
@@ -327,7 +329,7 @@ impl Library {
         self.regex.rows.reorder(from, to);
         self.regex.rows.select_id(id);
         self.regex.reveal_cursor();
-        self.request_regex_change(RegexRequest::Move { id, from, to }, cx);
+        self.request_regex_change(RegexRequest::Move { id, to }, cx);
     }
 
     /// Enter on the list shows the details where they are not already on screen.

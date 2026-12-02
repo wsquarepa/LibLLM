@@ -31,6 +31,7 @@ mod verify;
 mod window_geometry;
 mod worker;
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -55,6 +56,7 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use uuid::Uuid;
 
 pub use self::backend::{BackendState, ModelStatus};
 pub(crate) use self::closing::CloseTarget;
@@ -233,6 +235,9 @@ pub struct AppView {
     preset_work: Option<PresetWork>,
     /// The change to the regex rules that is being stored.
     regex_work: Option<RegexRequest>,
+    /// The moves, as (rule, final index), the Library already shows and that wait for the
+    /// running move to be stored, in the order the user made them.
+    regex_moves: VecDeque<(Uuid, usize)>,
     /// The latest reading of the Library's regex rules. Replacing it drops what it would still
     /// have shown.
     library_regex_reading: Option<Task<()>>,
@@ -408,6 +413,7 @@ impl AppView {
             creating_chat: false,
             preset_work: None,
             regex_work: None,
+            regex_moves: VecDeque::new(),
             library_regex_reading: None,
             sampling_chip_reading: None,
             library_presets_reading: None,

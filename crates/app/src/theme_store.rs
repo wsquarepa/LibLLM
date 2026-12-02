@@ -39,6 +39,74 @@ pub enum Mode {
     Dark,
 }
 
+impl Mode {
+    /// The mode as a theme's `mode` key holds it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// What a save makes of a theme object: its name and mode, and each colour the editor changed.
+/// Every other key of the object is left as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeEdit {
+    pub name: String,
+    pub mode: Mode,
+    /// Each changed colour under `colors`, with its value exactly as typed, or `None` to remove
+    /// the key so the colour is derived.
+    pub colours: Vec<(String, Option<String>)>,
+}
+
+impl ThemeEdit {
+    /// Writes this edit into `theme`: sets its name and mode, sets or removes each changed
+    /// colour, and keeps every other key, and the order of the keys it keeps. A `colors` value
+    /// that is not an object holds no colour the toolkit reads, so it is replaced by one when a
+    /// colour is set or removed.
+    pub fn apply(&self, theme: &mut Map<String, Value>) {
+        theme.insert(NAME_KEY.to_owned(), Value::String(self.name.clone()));
+        theme.insert(MODE_KEY.to_owned(), Value::String(self.mode.as_str().to_owned()));
+        if self.colours.is_empty() {
+            return;
+        }
+        let colors = theme
+            .entry(COLORS_KEY)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !colors.is_object() {
+            *colors = Value::Object(Map::new());
+        }
+        let Value::Object(colors) = colors else {
+            unreachable!("`colors` was made an object above");
+        };
+        for (key, value) in &self.colours {
+            match value {
+                Some(value) => {
+                    colors.insert(key.clone(), Value::String(value.clone()));
+                }
+                None => {
+                    colors.shift_remove(key);
+                }
+            }
+        }
+    }
+}
+
+/// The name a copy of the theme called `source` starts with: the first of "`source` (copy)",
+/// "`source` (copy 2)" and so on that none of `taken` has, ignoring case as theme names are
+/// unique.
+pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: Vec<String> = taken.into_iter().map(theme_name_key).collect();
+    let mut candidate = format!("{source} (copy)");
+    let mut number = 1_u64;
+    while taken.contains(&theme_name_key(&candidate)) {
+        number += 1;
+        candidate = format!("{source} (copy {number})");
+    }
+    candidate
+}
+
 /// One custom theme as its file holds it, with a valid name and mode.
 #[derive(Debug)]
 pub struct StoredTheme {
@@ -322,11 +390,91 @@ impl ThemeStore {
         let first_path = self.dir.join(theme_file_name(&slug, 1));
         let contents = theme_set_json(named_theme(first_path, name, theme, &self.built_ins)?);
         fs::create_dir_all(&self.dir).map_err(|source| self.write_error(&self.dir, source))?;
+        self.persist_new(&slug, &contents, None)
+    }
+
+    /// Saves `edit` into the file of the custom theme called `stored`, ignoring case, and returns
+    /// the file's path. The theme object is read from the file as it is now and edited in place,
+    /// so every key `edit` does not name, including keys set by hand and unknown ones, is kept,
+    /// as is the rest of the theme set. An edit that changes nothing leaves the file untouched.
+    ///
+    /// A new name, even one differing only in case, renames the theme: its file is written whole
+    /// under a slug of the new name, as [`Self::insert`] names a file, and the old file is
+    /// removed only once the new one is on disk. Otherwise the file is replaced whole, by
+    /// renaming a file written beside it.
+    ///
+    /// Errors with [`ThemeWriteError::Missing`] when no theme file has the name `stored`, with
+    /// [`ThemeWriteError::NameTaken`] when the new name is another theme file's or a built-in's,
+    /// ignoring case, with [`ThemeWriteError::Invalid`] when the file is no longer a theme set of
+    /// one theme or the edited theme fails the store's checks, and otherwise when the folder
+    /// cannot be listed or a file cannot be written or removed.
+    pub fn save(&self, stored: &str, edit: &ThemeEdit) -> Result<PathBuf, ThemeWriteError> {
+        let named = self.named_files()?;
+        let (stored_name, path) = named
+            .iter()
+            .find(|(name, _)| same_theme_name(name, stored))
+            .cloned()
+            .ok_or_else(|| ThemeWriteError::Missing {
+                name: stored.to_owned(),
+            })?;
+        let renamed = edit.name != stored_name;
+        let taken = || {
+            self.built_ins
+                .iter()
+                .chain(named.iter().filter(|(_, other)| *other != path).map(|(name, _)| name))
+                .any(|taken| same_theme_name(taken, &edit.name))
+        };
+        if renamed && taken() {
+            return Err(ThemeWriteError::NameTaken {
+                name: edit.name.clone(),
+            });
+        }
+        let (mut set, theme) = read_theme_set(path.clone())?;
+        let mut edited = theme.clone();
+        edit.apply(&mut edited);
+        if edited == theme {
+            return Ok(path);
+        }
+        let checked = named_theme(path.clone(), &edit.name, edited, &self.built_ins)?;
+        set.insert(
+            THEMES_KEY.to_owned(),
+            Value::Array(vec![Value::Object(checked.theme)]),
+        );
+        let contents = pretty_json(set);
+        if !renamed {
+            self.staged(&contents)?
+                .persist(&path)
+                .map_err(|error| self.write_error(&path, error.error))?;
+            return Ok(path);
+        }
+        let new_path = self.persist_new(&theme_file_slug(&edit.name), &contents, Some(&path))?;
+        if new_path != path {
+            fs::remove_file(&path).map_err(|source| self.write_error(&path, source))?;
+        }
+        Ok(new_path)
+    }
+
+    /// Writes `contents` to the first free file named with `slug`, trying the names
+    /// [`theme_file_name`] gives in turn, and returns its path. `own` is the file the contents
+    /// replace, if any, which counts as free. The contents are written whole under a temporary
+    /// name first, and never take the place of another file.
+    fn persist_new(
+        &self,
+        slug: &str,
+        contents: &[u8],
+        own: Option<&Path>,
+    ) -> Result<PathBuf, ThemeWriteError> {
         let mut number = 1;
         loop {
-            let path = self.dir.join(theme_file_name(&slug, number));
-            match self.staged(&contents)?.persist_noclobber(&path) {
-                Ok(_) => return Ok(path),
+            let path = self.dir.join(theme_file_name(slug, number));
+            let staged = self.staged(contents)?;
+            let persisted = if own == Some(path.as_path()) {
+                staged.persist(&path).map(drop)
+            } else {
+                staged.persist_noclobber(&path).map(drop)
+            };
+            match persisted {
+                Ok(()) => return Ok(path),
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => number += 1,
                 Err(error) => return Err(self.write_error(&path, error.error)),
             }
@@ -439,11 +587,19 @@ fn check_file(path: PathBuf, built_ins: &[String]) -> CheckedFile {
 
 /// The one theme object of the theme set file at `path`.
 fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError> {
+    read_theme_set(path).map(|(_, theme)| theme)
+}
+
+/// The theme set file at `path`, without its `themes` array, and the one theme object that
+/// array holds.
+fn read_theme_set(
+    path: PathBuf,
+) -> Result<(Map<String, Value>, Map<String, Value>), ThemeFileError> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(source) => return Err(ThemeFileError::Read { path, source }),
     };
-    let set: Value = match serde_json::from_str(&text) {
+    let mut set: Value = match serde_json::from_str(&text) {
         Ok(set) => set,
         Err(source) => {
             let line = text
@@ -462,10 +618,16 @@ fn read_theme_object(path: PathBuf) -> Result<Map<String, Value>, ThemeFileError
             });
         }
     };
-    match only_theme(set) {
-        Ok(theme) => Ok(theme),
-        Err(OnlyTheme::NotThemeSet(value)) => Err(ThemeFileError::NotThemeSet { path, value }),
-        Err(OnlyTheme::Count(count)) => Err(ThemeFileError::ThemeCount { path, count }),
+    match (only_theme(&mut set), set) {
+        (Ok(theme), Value::Object(mut set)) => {
+            set.shift_remove(THEMES_KEY);
+            Ok((set, theme))
+        }
+        (Ok(_), _) => unreachable!("a value holding a `themes` array is an object"),
+        (Err(OnlyTheme::NotThemeSet(value)), _) => {
+            Err(ThemeFileError::NotThemeSet { path, value })
+        }
+        (Err(OnlyTheme::Count(count)), _) => Err(ThemeFileError::ThemeCount { path, count }),
     }
 }
 
@@ -535,8 +697,8 @@ enum OnlyTheme {
     Count(usize),
 }
 
-/// The one theme of the theme set `set`.
-fn only_theme(mut set: Value) -> Result<Map<String, Value>, OnlyTheme> {
+/// The one theme of the theme set `set`, taken out of its `themes` array.
+fn only_theme(set: &mut Value) -> Result<Map<String, Value>, OnlyTheme> {
     let themes = match set.get_mut(THEMES_KEY).map(Value::take) {
         Some(Value::Array(themes)) => themes,
         value => return Err(OnlyTheme::NotThemeSet(value)),
@@ -606,10 +768,6 @@ fn named_theme(
 }
 
 /// The theme set file that holds `theme` alone, named after it, pretty-printed for hand editing.
-#[expect(
-    clippy::expect_used,
-    reason = "a JSON value always serializes, since its object keys are strings"
-)]
 fn theme_set_json(theme: StoredTheme) -> Vec<u8> {
     let mut set = Map::new();
     set.insert(NAME_KEY.to_owned(), Value::String(theme.name));
@@ -617,6 +775,15 @@ fn theme_set_json(theme: StoredTheme) -> Vec<u8> {
         THEMES_KEY.to_owned(),
         Value::Array(vec![Value::Object(theme.theme)]),
     );
+    pretty_json(set)
+}
+
+/// The theme set `set`, pretty-printed for hand editing.
+#[expect(
+    clippy::expect_used,
+    reason = "a JSON value always serializes, since its object keys are strings"
+)]
+fn pretty_json(set: Map<String, Value>) -> Vec<u8> {
     let mut contents =
         serde_json::to_vec_pretty(&Value::Object(set)).expect("a JSON value serializes");
     contents.push(b'\n');

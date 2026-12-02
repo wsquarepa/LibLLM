@@ -15,7 +15,8 @@ adamantine-backup.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# The theme store edits theme files in place and keeps their keys in the order they were written.
+serde_json = { workspace = true, features = ["preserve_order"] }
 blake3.workspace = true
 chrono.workspace = true
 image.workspace = true

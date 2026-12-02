@@ -1,27 +1,12 @@
 //! The World books row list: a virtualized list in name order with a filter, a keyboard cursor,
 //! inline rename and a context menu per row.
 
-use std::rc::Rc;
-
 use adamantine_app::worldbooks::WorldBookSummary;
-use gpui::{
-    App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString,
-    Window, div, prelude::*, size,
-};
-use gpui_component::input::{Escape, Input};
-use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, v_flex, v_virtual_list};
+use gpui::{App, Context, Pixels, Window, prelude::*};
 use uuid::Uuid;
 
-use super::row_list::{ListedRow, RowList};
-use super::{
-    DeleteItem, DuplicateItem, EMPTY_SELECTOR, Kind, Layout, Library, LibraryEvent, OpenCard,
-    RenameItem, ShowItemMenu, WorldBookRequest,
-};
-use crate::keyboard::{
-    CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
-};
-use crate::theme;
+use super::row_list::{ListedRow, MenuEntry, RowKind, RowList};
+use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, WorldBookRequest};
 
 pub const WORLD_BOOK_RENAME_ERROR_SELECTOR: &str = "library-world-book-rename-error";
 
@@ -52,6 +37,35 @@ pub(super) fn entry_count(entries: usize) -> String {
 fn row_label(book: &WorldBookSummary) -> String {
     format!("{}, {}", book.name, entry_count(book.entries))
 }
+
+fn world_book_row_menu(_: Uuid) -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::new("Rename", Library::begin_world_book_rename),
+        MenuEntry::new("Duplicate", |library, id, _, cx| {
+            library.duplicate_world_book(id, cx);
+        }),
+        MenuEntry::new("Delete", |library, id, _, cx| {
+            library.delete_world_book(id, cx);
+        }),
+    ]
+}
+
+static WORLD_BOOK_ROWS: RowKind<WorldBookSummary> = RowKind {
+    list_id: "library-world-book-list",
+    rows_id: "library-world-book-rows",
+    stored: "world books",
+    rename_error_selector: WORLD_BOOK_RENAME_ERROR_SELECTOR,
+    rows: |library| &library.world_books,
+    rows_mut: |library| &mut library.world_books,
+    row_selector: world_book_row_selector,
+    row_label,
+    summary: |book| entry_count(book.entries),
+    open: Library::open_world_book_row,
+    clicked: |library, _, _, layout, window, cx| library.open_world_book_row(layout, window, cx),
+    rename: Library::begin_world_book_rename,
+    delete: |library, id, _, cx| library.delete_world_book(id, cx),
+    menu: world_book_row_menu,
+};
 
 impl Library {
     /// The accessible labels of the World book rows, in order: each book's name and entry count.
@@ -89,22 +103,8 @@ impl Library {
 
     /// Puts the cursor on the World book, or on the first row when the filter hides it.
     pub(crate) fn select_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let position = self.world_books.position_of(id);
-        self.world_books
-            .select(position.or_else(|| self.world_books.first()));
+        self.world_books.select_id(id);
         cx.notify();
-    }
-
-    fn move_world_book_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
-        if self.world_books.renaming.is_some() {
-            cx.propagate();
-            return;
-        }
-        let count = self.world_books.filtered.len();
-        if let Some(position) = cursor_index(self.world_books.cursor, count, direction) {
-            self.world_books.select(Some(position));
-            cx.notify();
-        }
     }
 
     /// Enter on the list, or a click in the narrow layout: the details, where they are not
@@ -118,27 +118,6 @@ impl Library {
             window.focus(&self.back_focus, cx);
             cx.notify();
         }
-    }
-
-    fn click_world_book(
-        &mut self,
-        id: Uuid,
-        layout: Layout,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .world_books
-            .renaming
-            .as_ref()
-            .is_some_and(|renaming| renaming.id == id)
-        {
-            return;
-        }
-        self.world_books.renaming = None;
-        self.select_world_book(id, cx);
-        window.focus(&self.world_books.focus, cx);
-        self.open_world_book_row(layout, window, cx);
     }
 
     fn begin_world_book_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,9 +141,7 @@ impl Library {
 
     /// Ends a World book rename the application accepted, or one the user cancelled.
     pub(crate) fn finish_world_book_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.world_books.end_rename(window, cx) {
-            cx.notify();
-        }
+        self.end_row_rename(&WORLD_BOOK_ROWS, window, cx);
     }
 
     pub(crate) fn fail_world_book_rename(&mut self, message: String, cx: &mut Context<Self>) {
@@ -181,193 +158,13 @@ impl Library {
         cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Delete(id)));
     }
 
-    fn show_world_book_menu(
-        &mut self,
-        id: Uuid,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.world_books.settle(cx);
-        self.select_world_book(id, cx);
-        window.focus(&self.world_books.focus, cx);
-        let library = cx.weak_entity();
-        let item =
-            move |label: &'static str,
-                  run: fn(&mut Library, Uuid, &mut Window, &mut Context<Library>)| {
-                let library = library.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    library
-                        .update(cx, |library, cx| run(library, id, window, cx))
-                        .ok();
-                })
-            };
-        let items = vec![
-            item("Rename", Library::begin_world_book_rename),
-            item("Duplicate", |library, id, _, cx| {
-                library.duplicate_world_book(id, cx);
-            }),
-            item("Delete", |library, id, _, cx| {
-                library.delete_world_book(id, cx);
-            }),
-        ];
-        self.world_books.menu_row = Some(id);
-        self.world_books
-            .row_menu
-            .update(cx, |menu, cx| menu.open(position, items, window, cx));
-        cx.notify();
-    }
-
     pub(super) fn world_book_list(
         &self,
         width: Pixels,
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = self.world_books.filtered.len();
-        let list = v_flex()
-            .id("library-world-book-list")
-            .key_context(LIBRARY_LIST_CONTEXT)
-            .track_focus(&self.world_books.focus.clone().tab_stop(count > 0))
-            .role(Role::ListBox)
-            .aria_label(self.kind.label())
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|library, _: &PreviousItem, _, cx| {
-                library.move_world_book_cursor(CursorDirection::Previous, cx);
-            }))
-            .on_action(cx.listener(|library, _: &NextItem, _, cx| {
-                library.move_world_book_cursor(CursorDirection::Next, cx);
-            }))
-            .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
-                library.open_world_book_row(layout, window, cx);
-            }))
-            .on_action(cx.listener(|library, _: &RenameItem, window, cx| {
-                if let Some(id) = library.selected_world_book() {
-                    library.begin_world_book_rename(id, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &DeleteItem, _, cx| {
-                if let Some(id) = library.selected_world_book() {
-                    library.delete_world_book(id, cx);
-                }
-            }))
-            .on_action(cx.listener(|library, _: &ShowItemMenu, window, cx| {
-                if let Some(position) = library.world_books.cursor
-                    && let Some(id) = library.selected_world_book()
-                {
-                    let at = library.world_books.menu_position(position);
-                    library.show_world_book_menu(id, at, window, cx);
-                }
-            }));
-
-        if let Some(status) = self.world_books.status("world books") {
-            return list.child(
-                div()
-                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            );
-        }
-
-        let sizes = (0..count)
-            .map(|position| size(width, self.world_books.row_height(position)))
-            .collect();
-        list.child(
-            v_virtual_list(
-                cx.entity(),
-                "library-world-book-rows",
-                Rc::new(sizes),
-                move |library, visible, _, cx| {
-                    visible
-                        .filter_map(|position| library.world_book_row(position, layout, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&self.world_books.scroll),
-        )
-    }
-
-    fn world_book_row(
-        &self,
-        position: usize,
-        layout: Layout,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let book = self.world_books.at(position)?;
-        let id = book.id;
-        let selected = self.world_books.cursor == Some(position);
-        let renaming = self
-            .world_books
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.id == id);
-        let selector = world_book_row_selector(id);
-        let name = match renaming {
-            Some(renaming) => div()
-                .capture_action(cx.listener(|library, _: &Escape, window, cx| {
-                    library.finish_world_book_rename(window, cx);
-                    cx.stop_propagation();
-                }))
-                .child(Input::new(&renaming.input).aria_label("New name"))
-                .into_any_element(),
-            None => div().truncate().child(book.name.clone()).into_any_element(),
-        };
-        let error = renaming.and_then(|renaming| renaming.error.clone());
-        Some(
-            v_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(Role::ListBoxOption)
-                .aria_label(row_label(book))
-                .aria_selected(selected)
-                .w_full()
-                .h(self.world_books.row_height(position))
-                .px_2()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .map(|row| theme::focus_ring(row, selected, cx))
-                .when(selected, |row| row.bg(cx.theme().accent))
-                .hover(|row| row.bg(cx.theme().accent))
-                .child(name)
-                .when(renaming.is_none(), |row| {
-                    row.child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(entry_count(book.entries)),
-                    )
-                })
-                .when_some(error, |row, error| {
-                    row.child(
-                        div()
-                            .id("library-world-book-rename-error")
-                            .debug_selector(|| WORLD_BOOK_RENAME_ERROR_SELECTOR.to_owned())
-                            .role(Role::Alert)
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(error),
-                    )
-                })
-                .on_click(cx.listener(move |library, _: &ClickEvent, window, cx| {
-                    library.click_world_book(id, layout, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |library, event: &MouseDownEvent, window, cx| {
-                        // The list would otherwise take the focus back from the menu, as it
-                        // does on any press inside it.
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        library.show_world_book_menu(id, event.position, window, cx);
-                    }),
-                ),
-        )
+        self.row_list(&WORLD_BOOK_ROWS, width, layout, cx)
     }
 
     /// Runs the list's own keys that work from anywhere in the Library, such as its filter.

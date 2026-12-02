@@ -1,16 +1,25 @@
-//! What a Library kind shown as a row list holds: the stored objects in name order, the rows the
-//! filter keeps, the keyboard cursor, the row being renamed and the row menu.
+//! A Library kind shown as a row list: what it holds (the stored objects in name order, the rows
+//! the filter keeps, the keyboard cursor, the row being renamed and the row menu), and the list,
+//! its rows and their keys and menu, drawn the same way for every such kind.
+
+use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Point, ScrollStrategy,
-    SharedString, Subscription, Window, point, px,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
+    Pixels, Point, Role, ScrollStrategy, SharedString, Stateful, Subscription, Window, div, point,
+    prelude::*, px, size,
 };
-use gpui_component::VirtualListScrollHandle;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::menu::PopupMenuItem;
+use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
 use uuid::Uuid;
 
-use super::Library;
+use super::{DeleteItem, EMPTY_SELECTOR, Layout, Library, OpenCard, RenameItem, ShowItemMenu};
+use crate::keyboard::{
+    CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
+};
 use crate::row_menu::RowMenu;
+use crate::theme;
 
 const ROW_HEIGHT: Pixels = px(52.);
 /// A row being renamed makes room for why the new name was refused.
@@ -77,7 +86,7 @@ impl<T: ListedRow> RowList<T> {
     }
 
     /// Where the cursor starts: on the first row the filter keeps.
-    pub(super) fn first(&self) -> Option<usize> {
+    fn first(&self) -> Option<usize> {
         (!self.filtered.is_empty()).then_some(0)
     }
 
@@ -85,7 +94,7 @@ impl<T: ListedRow> RowList<T> {
         self.all().iter().find(|row| row.id() == id)
     }
 
-    pub(super) fn at(&self, position: usize) -> Option<&T> {
+    fn at(&self, position: usize) -> Option<&T> {
         self.all().get(*self.filtered.get(position)?)
     }
 
@@ -116,9 +125,14 @@ impl<T: ListedRow> RowList<T> {
             .collect();
     }
 
-    pub(super) fn position_of(&self, id: Uuid) -> Option<usize> {
+    fn position_of(&self, id: Uuid) -> Option<usize> {
         (0..self.filtered.len())
             .find(|position| self.at(*position).is_some_and(|row| row.id() == id))
+    }
+
+    /// Puts the cursor on the row `id`, or on the first row when the filter hides it.
+    pub(super) fn select_id(&mut self, id: Uuid) {
+        self.select(self.position_of(id).or_else(|| self.first()));
     }
 
     pub(super) fn select(&mut self, position: Option<usize>) {
@@ -159,7 +173,7 @@ impl<T: ListedRow> RowList<T> {
         self.scroll.base_handle().set_offset(Point::default());
     }
 
-    pub(super) fn row_height(&self, position: usize) -> Pixels {
+    fn row_height(&self, position: usize) -> Pixels {
         let refused = self.renaming.as_ref().is_some_and(|renaming| {
             renaming.error.is_some() && self.at(position).is_some_and(|row| row.id() == renaming.id)
         });
@@ -211,7 +225,7 @@ impl<T: ListedRow> RowList<T> {
             }
         });
         self.settle(cx);
-        self.select(self.position_of(id).or_else(|| self.first()));
+        self.select_id(id);
         self.renaming = Some(Renaming {
             id,
             input,
@@ -229,7 +243,7 @@ impl<T: ListedRow> RowList<T> {
 
     /// Ends the rename, accepted or cancelled, giving the list the focus back. Returns whether
     /// one was under way.
-    pub(super) fn end_rename(&mut self, window: &mut Window, cx: &mut App) -> bool {
+    fn end_rename(&mut self, window: &mut Window, cx: &mut App) -> bool {
         if self.renaming.take().is_some() {
             window.focus(&self.focus, cx);
             return true;
@@ -263,7 +277,7 @@ impl<T: ListedRow> RowList<T> {
 
     /// Where a menu opened by key goes: the top left corner of the row at `position`, or of the
     /// part of it that is not scrolled out above the list.
-    pub(super) fn menu_position(&self, position: usize) -> Point<Pixels> {
+    fn menu_position(&self, position: usize) -> Point<Pixels> {
         let scroll = self.scroll.base_handle();
         let list = scroll.bounds();
         let above = (0..position)
@@ -271,5 +285,294 @@ impl<T: ListedRow> RowList<T> {
             .fold(px(0.), |total, height| total + height);
         let top = list.top() + scroll.offset().y + above;
         point(list.left(), top.max(list.top()))
+    }
+}
+
+/// What a Library action on a row does, given the row's object.
+pub(super) type RowAction = fn(&mut Library, Uuid, &mut Window, &mut Context<Library>);
+
+/// One entry of a row's context menu.
+pub(super) struct MenuEntry {
+    pub(super) label: &'static str,
+    pub(super) run: RowAction,
+    pub(super) disabled: bool,
+}
+
+impl MenuEntry {
+    pub(super) fn new(label: &'static str, run: RowAction) -> Self {
+        Self {
+            label,
+            run,
+            disabled: false,
+        }
+    }
+}
+
+/// How one kind's row list is drawn and what its keys, clicks and menu do.
+pub(super) struct RowKind<T: 'static> {
+    pub(super) list_id: &'static str,
+    pub(super) rows_id: &'static str,
+    /// What the kind stores, as in "The sampling presets could not be read".
+    pub(super) stored: &'static str,
+    pub(super) rename_error_selector: &'static str,
+    pub(super) rows: fn(&Library) -> &RowList<T>,
+    pub(super) rows_mut: fn(&mut Library) -> &mut RowList<T>,
+    pub(super) row_selector: fn(Uuid) -> String,
+    pub(super) row_label: fn(&T) -> String,
+    /// The muted line under the name.
+    pub(super) summary: fn(&T) -> String,
+    /// Enter on the list.
+    pub(super) open: fn(&mut Library, Layout, &mut Window, &mut Context<Library>),
+    /// What a click with this click count does after it selected the row.
+    pub(super) clicked: fn(&mut Library, Uuid, usize, Layout, &mut Window, &mut Context<Library>),
+    pub(super) rename: RowAction,
+    pub(super) delete: RowAction,
+    /// The row's context menu, top to bottom.
+    pub(super) menu: fn(Uuid) -> Vec<MenuEntry>,
+}
+
+impl Library {
+    /// Ends the rename in `kind`'s list, accepted or cancelled, giving the list the focus back.
+    pub(super) fn end_row_rename<T: ListedRow>(
+        &mut self,
+        kind: &'static RowKind<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (kind.rows_mut)(self).end_rename(window, cx) {
+            cx.notify();
+        }
+    }
+
+    fn move_row_cursor<T: ListedRow>(
+        &mut self,
+        kind: &'static RowKind<T>,
+        direction: CursorDirection,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = (kind.rows_mut)(self);
+        if rows.renaming.is_some() {
+            cx.propagate();
+            return;
+        }
+        if let Some(position) = cursor_index(rows.cursor, rows.filtered.len(), direction) {
+            rows.select(Some(position));
+            cx.notify();
+        }
+    }
+
+    fn click_row<T: ListedRow>(
+        &mut self,
+        kind: &'static RowKind<T>,
+        id: Uuid,
+        click_count: usize,
+        layout: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = (kind.rows_mut)(self);
+        if rows
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+        {
+            return;
+        }
+        rows.renaming = None;
+        rows.select_id(id);
+        window.focus(&rows.focus, cx);
+        cx.notify();
+        (kind.clicked)(self, id, click_count, layout, window, cx);
+    }
+
+    pub(super) fn show_row_menu<T: ListedRow>(
+        &mut self,
+        kind: &'static RowKind<T>,
+        id: Uuid,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = cx.weak_entity();
+        let items = (kind.menu)(id)
+            .into_iter()
+            .map(|entry| {
+                let library = library.clone();
+                let run = entry.run;
+                PopupMenuItem::new(entry.label)
+                    .disabled(entry.disabled)
+                    .on_click(move |_, window, cx| {
+                        library
+                            .update(cx, |library, cx| run(library, id, window, cx))
+                            .ok();
+                    })
+            })
+            .collect();
+        let rows = (kind.rows_mut)(self);
+        rows.settle(cx);
+        rows.select_id(id);
+        window.focus(&rows.focus, cx);
+        rows.menu_row = Some(id);
+        rows.row_menu
+            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        cx.notify();
+    }
+
+    /// `kind`'s list in a column `width` wide: its rows, or the line that stands for them.
+    pub(super) fn row_list<T: ListedRow>(
+        &self,
+        kind: &'static RowKind<T>,
+        width: Pixels,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let rows = (kind.rows)(self);
+        let count = rows.filtered.len();
+        let list = v_flex()
+            .id(kind.list_id)
+            .key_context(LIBRARY_LIST_CONTEXT)
+            .track_focus(&rows.focus.clone().tab_stop(count > 0))
+            .role(Role::ListBox)
+            .aria_label(self.kind.label())
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .map(|list| theme::focus_ring(list, false, cx))
+            .focus(|style| theme::focus_ring(style, true, cx))
+            .on_action(cx.listener(move |library, _: &PreviousItem, _, cx| {
+                library.move_row_cursor(kind, CursorDirection::Previous, cx);
+            }))
+            .on_action(cx.listener(move |library, _: &NextItem, _, cx| {
+                library.move_row_cursor(kind, CursorDirection::Next, cx);
+            }))
+            .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
+                (kind.open)(library, layout, window, cx);
+            }))
+            .on_action(cx.listener(move |library, _: &RenameItem, window, cx| {
+                if let Some(id) = (kind.rows)(library).selected().map(ListedRow::id) {
+                    (kind.rename)(library, id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |library, _: &DeleteItem, window, cx| {
+                if let Some(id) = (kind.rows)(library).selected().map(ListedRow::id) {
+                    (kind.delete)(library, id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |library, _: &ShowItemMenu, window, cx| {
+                let rows = (kind.rows)(library);
+                if let Some(position) = rows.cursor
+                    && let Some(id) = rows.selected().map(ListedRow::id)
+                {
+                    let at = rows.menu_position(position);
+                    library.show_row_menu(kind, id, at, window, cx);
+                }
+            }));
+
+        if let Some(status) = rows.status(kind.stored) {
+            return list.child(
+                div()
+                    .debug_selector(|| EMPTY_SELECTOR.to_owned())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            );
+        }
+
+        let sizes = (0..count)
+            .map(|position| size(width, rows.row_height(position)))
+            .collect();
+        list.child(
+            v_virtual_list(
+                cx.entity(),
+                kind.rows_id,
+                Rc::new(sizes),
+                move |library, visible, _, cx| {
+                    visible
+                        .filter_map(|position| library.list_row(kind, position, layout, cx))
+                        .collect()
+                },
+            )
+            .track_scroll(&rows.scroll),
+        )
+    }
+
+    fn list_row<T: ListedRow>(
+        &self,
+        kind: &'static RowKind<T>,
+        position: usize,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<gpui::Div>> {
+        let rows = (kind.rows)(self);
+        let object = rows.at(position)?;
+        let id = object.id();
+        let selected = rows.cursor == Some(position);
+        let renaming = rows.renaming.as_ref().filter(|renaming| renaming.id == id);
+        let selector = (kind.row_selector)(id);
+        let name = match renaming {
+            Some(renaming) => div()
+                .capture_action(cx.listener(move |library, _: &Escape, window, cx| {
+                    library.end_row_rename(kind, window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(Input::new(&renaming.input).aria_label("New name"))
+                .into_any_element(),
+            None => div()
+                .truncate()
+                .child(object.name().to_owned())
+                .into_any_element(),
+        };
+        let error = renaming.and_then(|renaming| renaming.error.clone());
+        let rename_error = kind.rename_error_selector;
+        Some(
+            v_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::ListBoxOption)
+                .aria_label((kind.row_label)(object))
+                .aria_selected(selected)
+                .w_full()
+                .h(rows.row_height(position))
+                .px_2()
+                .justify_center()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .map(|row| theme::focus_ring(row, selected, cx))
+                .when(selected, |row| row.bg(cx.theme().accent))
+                .hover(|row| row.bg(cx.theme().accent))
+                .child(name)
+                .when(renaming.is_none(), |row| {
+                    row.child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child((kind.summary)(object)),
+                    )
+                })
+                .when_some(error, |row, error| {
+                    row.child(
+                        div()
+                            .id(rename_error)
+                            .debug_selector(move || rename_error.to_owned())
+                            .role(Role::Alert)
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(error),
+                    )
+                })
+                .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
+                    library.click_row(kind, id, event.click_count(), layout, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |library, event: &MouseDownEvent, window, cx| {
+                        // The list would otherwise take the focus back from the menu, as it
+                        // does on any press inside it.
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        library.show_row_menu(kind, id, event.position, window, cx);
+                    }),
+                ),
+        )
     }
 }

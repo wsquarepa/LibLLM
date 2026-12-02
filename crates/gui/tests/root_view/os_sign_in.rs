@@ -374,3 +374,56 @@ async fn forgetting_the_device_removes_the_os_sign_in_row(cx: &mut TestAppContex
     assert!(!row_shown(&mut visual, Row::OsSignIn));
     assert!(!remembered_entry_exists(&store));
 }
+
+#[gpui::test]
+async fn an_unavailable_os_sign_in_still_shows_its_toast_after_remembering_again(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    remembered_with_gate(cx, &store, Gate::Gated);
+    let unavailable = unavailable();
+    let (_window, view, mut visual) =
+        relaunch_authenticating(cx, &store, shared(&unavailable), None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    unlock_remembering(&view, &mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    assert_eq!(stored_gate(&store), Some(Gate::Gated));
+    assert_eq!(toast_count(&mut visual), 1, "the toast stays");
+    assert_toast_text(
+        &feedback,
+        "OS re-authentication unavailable: no polkit agent",
+    );
+}
+
+#[gpui::test]
+async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let store = in_memory_store();
+    remembered_with_gate(cx, &store, Gate::Gated);
+    let unavailable = unavailable();
+    let (_window, view, mut visual) =
+        relaunch_authenticating(cx, &store, shared(&unavailable), None);
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_data_and_security(&view, &mut visual);
+    assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
+    assert!(row(&view, &visual).required);
+    let checks_at_launch = unavailable.checks();
+
+    toggle(&view, &mut visual);
+
+    assert!(!row(&view, &visual).required);
+    assert_eq!(row(&view, &visual).problem, None);
+    assert_eq!(stored_gate(&store), Some(Gate::Ungated));
+    assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
+
+    toggle(&view, &mut visual);
+
+    assert!(!row(&view, &visual).required, "turning it on stays locked");
+    assert_eq!(stored_gate(&store), Some(Gate::Ungated));
+    assert_eq!(unavailable.checks(), checks_at_launch, "no check ran");
+}

@@ -30,17 +30,39 @@ struct Unlocked {
     remembering: Remembering,
 }
 
-/// The sticky notice to show after unlocking about a remembered device that was not used. A
-/// cancelled or denied OS check gets none: the user answered it.
-fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<String> {
+/// Why a remembered device was not used, to say in a sticky notice after unlocking.
+pub(super) enum RememberedProblem {
+    /// The entry or the store could not be used. Remembering the device again replaces the
+    /// entry, so then there is nothing left to say.
+    Entry(String),
+    /// The gated entry's OS check cannot run here. Remembering again keeps the gate, so the
+    /// next launch meets the same problem and the notice is still due.
+    OsCheckUnavailable(String),
+}
+
+impl RememberedProblem {
+    fn into_message(self) -> String {
+        match self {
+            Self::Entry(message) | Self::OsCheckUnavailable(message) => message,
+        }
+    }
+}
+
+/// The notice about a remembered device that was not used. A cancelled or denied OS check gets
+/// none: the user answered it.
+fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<RememberedProblem> {
     errors.iter().find_map(|error| match error {
         AutomaticUnlockError::Remembered(
             RememberedDeviceError::ReauthCancelled | RememberedDeviceError::ReauthDenied,
         ) => None,
         AutomaticUnlockError::Remembered(RememberedDeviceError::ReauthUnavailable { reason }) => {
-            Some(format!("OS re-authentication unavailable: {reason}"))
+            Some(RememberedProblem::OsCheckUnavailable(format!(
+                "OS re-authentication unavailable: {reason}"
+            )))
         }
-        AutomaticUnlockError::Remembered(error) => Some(error_chain(error)),
+        AutomaticUnlockError::Remembered(error) => {
+            Some(RememberedProblem::Entry(error_chain(error)))
+        }
         _ => None,
     })
 }
@@ -105,8 +127,8 @@ impl AppView {
             }
             DataDirState::Encrypted => {
                 let store = &self.process.credential_store;
-                self.remembered_device_problem =
-                    (self.remember_device && store.is_none()).then(|| NO_STORE.to_owned());
+                self.remembered_device_problem = (self.remember_device && store.is_none())
+                    .then(|| RememberedProblem::Entry(NO_STORE.to_owned()));
                 let authenticator = &self.process.authenticator;
                 let sources = passkey_sources::key_sources(
                     store.clone().map(|store| (store, authenticator.clone())),
@@ -354,7 +376,7 @@ impl AppView {
     fn finish_unlock(
         &mut self,
         screen: &Entity<UnlockScreen>,
-        outcome: impl Future<Output = (anyhow::Result<Unlocked>, Option<String>)> + 'static,
+        outcome: impl Future<Output = (anyhow::Result<Unlocked>, Option<RememberedProblem>)> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -408,7 +430,7 @@ impl AppView {
         match remembering {
             Remembering::NotAsked => {
                 if let Some(problem) = remembered_problem {
-                    feedback::remembered_device_problem(problem, window, cx);
+                    feedback::remembered_device_problem(problem.into_message(), window, cx);
                 }
             }
             Remembering::Failed(error) => {
@@ -420,7 +442,13 @@ impl AppView {
                 );
             }
             Remembering::Stored => match remembered_device::set_enabled(true) {
-                Ok(()) => self.remember_device = true,
+                Ok(()) => {
+                    self.remember_device = true;
+                    if let Some(RememberedProblem::OsCheckUnavailable(message)) = remembered_problem
+                    {
+                        feedback::remembered_device_problem(message, window, cx);
+                    }
+                }
                 Err(error) => self.take_back_remembered_keys(error, window, cx),
             },
         }

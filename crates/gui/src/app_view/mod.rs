@@ -185,7 +185,7 @@ pub struct AppView {
     probe: Option<Task<()>>,
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
-    remembered_device_problem: Option<String>,
+    remembered_device_problem: Option<unlock::RememberedProblem>,
     /// Preset files the import left on disk that the user has not been told about yet.
     rejected_presets: Vec<RejectedPresetFile>,
     library: Option<Entity<Library>>,

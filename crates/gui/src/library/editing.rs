@@ -374,9 +374,19 @@ impl Library {
 
     /// Keeps the editor open and says why its save was refused.
     pub(super) fn editor_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.refuse_save(|form, cx| form.fail(message, cx), cx);
+    }
+
+    /// Keeps the editor open, lets `show` say why its save was refused, and drops the import
+    /// the save held back.
+    pub(super) fn refuse_save(
+        &mut self,
+        show: impl FnOnce(&EditorForm, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         if let Some(editor) = self.editor.as_mut() {
             editor.after_save = None;
-            editor.form.fail(message, cx);
+            show(&editor.form, cx);
         }
         self.forget_held_import();
     }

@@ -28,6 +28,7 @@ use crate::ordered_list::{OrderedList, RowMoved};
 
 pub const WORLD_BOOK_EDITOR_NAME_SELECTOR: &str = "world-book-editor-name";
 pub const WORLD_BOOK_EDITOR_ERROR_SELECTOR: &str = "world-book-editor-error";
+pub const WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR: &str = "world-book-editor-name-error";
 pub const WORLD_BOOK_EDITOR_SAVE_SELECTOR: &str = "world-book-editor-save";
 pub const WORLD_BOOK_EDITOR_CANCEL_SELECTOR: &str = "world-book-editor-cancel";
 pub const ENTRY_FILTER_SELECTOR: &str = "world-book-entry-filter";
@@ -109,7 +110,10 @@ pub struct WorldBookEditor {
     selected: Option<usize>,
     form: EntryForm,
     expanded: bool,
+    /// Why the last save was refused, shown at the foot, unless it was the name.
     error: Option<SharedString>,
+    /// Why the last save refused the name, shown at the Name field.
+    name_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,6 +202,7 @@ impl WorldBookEditor {
             form,
             expanded: false,
             error: None,
+            name_error: None,
             _subscriptions: subscriptions,
         };
         editor.load_form(window, cx);
@@ -218,9 +223,14 @@ impl WorldBookEditor {
         self.name.read(cx).value().to_string()
     }
 
-    /// Why the last save was refused.
+    /// Why the last save was refused, unless it was the name.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Why the last save refused the name.
+    pub fn name_error(&self) -> Option<&str> {
+        self.name_error.as_deref()
     }
 
     /// The entries as the form holds them, in list order.
@@ -362,8 +372,21 @@ impl WorldBookEditor {
         cx.notify();
     }
 
+    /// Shows at the Name field why the name was refused, with the focus there to change it.
+    pub(super) fn fail_name(
+        &mut self,
+        message: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.name_error = Some(message.into());
+        self.name.update(cx, |name, cx| name.focus(window, cx));
+        cx.notify();
+    }
+
     fn clear_error(&mut self, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
+        let cleared = self.error.take().is_some() | self.name_error.take().is_some();
+        if cleared {
             cx.notify();
         }
     }

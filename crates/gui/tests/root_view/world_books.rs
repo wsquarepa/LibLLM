@@ -37,10 +37,10 @@ use adamantine_gui::library::{
     ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind, NEW_ENTRY_SELECTOR,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
     WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
-    WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
-    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
-    WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor,
-    entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
+    WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR,
+    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR,
+    WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
 use adamantine_storage::db::Database;
@@ -645,6 +645,12 @@ fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<St
     editor_value(view, visual, |editor, _| editor.error().map(str::to_owned))
 }
 
+fn name_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    editor_value(view, visual, |editor, _| {
+        editor.name_error().map(str::to_owned)
+    })
+}
+
 fn editor_part(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Option<EditorPart> {
     let editor = editor_of(view, visual);
     visual.update(|window, cx| editor.read(cx).focused_part(window, cx))
@@ -784,19 +790,30 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
 
     assert!(editor_open(&view, &visual));
     assert_eq!(
-        editor_error(&view, &visual).as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("a world book needs a name")
     );
-    assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert_eq!(
+        editor_error(&view, &visual),
+        None,
+        "the foot is left to other errors"
+    );
+    assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_ERROR_SELECTOR).is_none());
     assert_eq!(stored_book(atlas).name, "Atlas");
 
     replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "BETA");
-    assert_eq!(editor_error(&view, &visual), None, "typing dismisses it");
+    assert_eq!(name_error(&view, &visual), None, "typing dismisses it");
     click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
 
     assert_eq!(
-        editor_error(&view, &visual).as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("a world book named \"BETA\" already exists")
+    );
+    assert_eq!(
+        editor_part(&view, &mut visual),
+        Some(EditorPart::Name),
+        "the refusal takes the focus back to the name"
     );
     assert_eq!(stored_book(atlas).name, "Atlas");
 

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use adamantine_app::worldbooks::{self, WorldBookError, WorldBookExport, WorldBookSummary};
 use adamantine_core::text::error_chain;
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
@@ -29,6 +30,14 @@ pub(super) enum WorldBookWork {
     SetGlobal { id: Uuid, global: bool },
     AskDelete(Uuid),
     Delete(Uuid),
+}
+
+/// Whether a save failed on the book's name, which the editor shows at its Name field.
+fn refuses_the_name(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<DbError>(),
+        Some(DbError::WorldbookNameInUse { .. } | DbError::BlankWorldbookName)
+    )
 }
 
 /// The stored World books, or why they could not be listed.
@@ -339,8 +348,13 @@ impl AppView {
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_save");
+                    let message = format!("{error:#}");
                     library.update(cx, |library, cx| {
-                        library.world_book_save_failed(format!("{error:#}"), cx);
+                        if refuses_the_name(&error) {
+                            library.world_book_name_refused(message, window, cx);
+                        } else {
+                            library.world_book_save_failed(message, cx);
+                        }
                     });
                 }
             },

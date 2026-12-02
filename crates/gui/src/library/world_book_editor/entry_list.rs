@@ -1,13 +1,13 @@
 //! The entry column: the Name field, the filter, the ordered list of entries and "+ New entry".
 
-use gpui::{ElementId, Pixels, Window, div, prelude::*, px};
+use gpui::{ElementId, Pixels, Role, Window, div, prelude::*, px};
 use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR, WorldBookEditor,
-    entry_row_selector,
+    ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_SELECTOR, WorldBookEditor, entry_row_selector,
 };
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
@@ -154,11 +154,25 @@ impl WorldBookEditor {
             .h_full()
             .gap_2()
             .child(
-                v_flex().gap_1().child(div().text_sm().child("Name")).child(
-                    div()
-                        .debug_selector(|| WORLD_BOOK_EDITOR_NAME_SELECTOR.to_owned())
-                        .child(Input::new(&self.name).aria_label("Name")),
-                ),
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().child("Name"))
+                    .child(
+                        div()
+                            .debug_selector(|| WORLD_BOOK_EDITOR_NAME_SELECTOR.to_owned())
+                            .child(Input::new(&self.name).aria_label("Name")),
+                    )
+                    .when_some(self.name_error.clone(), |field, error| {
+                        field.child(
+                            div()
+                                .id(WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR)
+                                .debug_selector(|| WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR.to_owned())
+                                .role(Role::Alert)
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(error),
+                        )
+                    }),
             )
             .child(
                 after_form("world-book-entry-filter-group")

@@ -69,8 +69,8 @@ pub use self::world_book_editor::{
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
     WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
-    WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, WorldBookEditor,
-    entry_row_selector, key_chip_selector,
+    WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
+    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WorldBookEditor, entry_row_selector, key_chip_selector,
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};

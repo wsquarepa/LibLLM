@@ -73,4 +73,21 @@ impl Library {
     pub(crate) fn world_book_save_failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.editor_save_failed(message, cx);
     }
+
+    /// Keeps the editor open and says at its Name field why the name was refused.
+    pub(crate) fn world_book_name_refused(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refuse_save(
+            |form, cx| {
+                if let EditorForm::WorldBook(form) = form {
+                    form.update(cx, |form, cx| form.fail_name(message, window, cx));
+                }
+            },
+            cx,
+        );
+    }
 }

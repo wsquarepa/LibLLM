@@ -301,7 +301,7 @@ pub struct AppView {
     world_book_chip_reading: Option<Task<()>>,
     /// The session whose attached books the World books chip was last asked to show.
     world_book_chip_session: Option<String>,
-    /// The session that "+ New world book…" opened the editor for, which attaches the book that
+    /// The session that "+ New World book…" opened the editor for, which attaches the book that
     /// editor saves. Forgotten when the Library closes.
     world_book_for_chat: Option<String>,
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and

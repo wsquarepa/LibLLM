@@ -5,7 +5,7 @@ use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use uuid::Uuid;
 
-pub(crate) const NEW_BOOK_NAME: &str = "New world book";
+pub(crate) const NEW_BOOK_NAME: &str = "New World book";
 const NO_KEYS: &str = "No keys";
 
 /// What a save stores. `id` is `None` for a book that does not exist yet.
@@ -130,11 +130,11 @@ mod tests {
     fn a_new_book_is_named_after_the_first_free_number() {
         let name = |taken: &[&str]| WorldBookDraft::blank(taken.iter().copied()).name;
 
-        assert_eq!(name(&[]), "New world book");
-        assert_eq!(name(&["new WORLD book"]), "New world book 2");
+        assert_eq!(name(&[]), "New World book");
+        assert_eq!(name(&["new WORLD book"]), "New World book 2");
         assert_eq!(
-            name(&["New world book", "New world book 2", "New world book 4"]),
-            "New world book 3"
+            name(&["New World book", "New World book 2", "New World book 4"]),
+            "New World book 3"
         );
     }
 

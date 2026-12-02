@@ -71,7 +71,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          CREATE INDEX idx_session_worldbooks_worldbook ON session_worldbooks(worldbook_id);",
     )
     .map_err(|source| DbError::Query {
-        context: "failed to rebuild the world book tables keyed by UUID".to_owned(),
+        context: "failed to rebuild the World book tables keyed by UUID".to_owned(),
         source,
     })?;
 
@@ -92,7 +92,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             ],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to key the world book {:?} by UUID {id}", book.slug),
+            context: format!("failed to key the World book {:?} by UUID {id}", book.slug),
             source,
         })?;
         ids.insert(id);
@@ -158,7 +158,7 @@ fn attach(
             params![session_id, id.to_string()],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to attach world book {id} to session {session_id}"),
+            context: format!("failed to attach World book {id} to session {session_id}"),
             source,
         })?;
     }
@@ -176,7 +176,7 @@ fn read_rows<T>(
             .collect::<rusqlite::Result<_>>()
     };
     query().map_err(|source| DbError::Query {
-        context: format!("failed to read the 3.x world books: {sql}"),
+        context: format!("failed to read the 3.x World books: {sql}"),
         source,
     })
 }

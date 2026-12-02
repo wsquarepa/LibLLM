@@ -181,13 +181,13 @@ after the card's.
 
 ## Importing
 
-Drop character cards, world books, personas, system prompts or theme files anywhere on the window
+Drop character cards, World books, personas, system prompts or theme files anywhere on the window
 outside the composer, and the Library opens at the **Import view**. A drop on the composer
 attaches the files instead. **Import…** on the Library's Characters, Personas and System prompts
 lists opens the file dialog, and the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
-greeting count, a world book's entry count, or "Theme · Light" or "Theme · Dark". A theme file
+greeting count, a World book's entry count, or "Theme · Light" or "Theme · Dark". A theme file
 holding several themes shows one row per theme, and each is stored as a theme file of its own in
 the `themes/` folder. A theme that does not pass the checks of that folder, or an entry of the
 file that is not a theme at all, shows why on its row and is left out, while the other themes of

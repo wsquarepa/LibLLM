@@ -12,7 +12,7 @@ use crate::keyboard::CursorDirection;
 pub const WORLD_BOOK_RENAME_ERROR_SELECTOR: &str = "library-world-book-rename-error";
 
 /// What the list holds, as its status line names it.
-const WORLD_BOOKS: &str = "world books";
+const WORLD_BOOKS: &str = "World books";
 
 /// Names a World book's row so headless tests can find it.
 pub fn world_book_row_selector(id: Uuid) -> String {

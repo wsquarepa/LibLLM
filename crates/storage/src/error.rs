@@ -97,15 +97,15 @@ pub enum DbError {
     DeleteBuiltinSystemPrompt { id: Uuid },
 
     /// No World book has this UUID.
-    #[error("world book not found: {id}")]
+    #[error("World book not found: {id}")]
     WorldbookNotFound { id: Uuid },
 
     /// Another World book's name equals this one case-insensitively.
-    #[error("a world book named {name:?} already exists")]
+    #[error("a World book named {name:?} already exists")]
     WorldbookNameInUse { name: String },
 
     /// The name is empty or holds only whitespace.
-    #[error("a world book needs a name")]
+    #[error("a World book needs a name")]
     BlankWorldbookName,
 
     /// The database is not available for save (e.g. no db handle in current mode).

@@ -16,7 +16,7 @@ use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
 
 static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
     running: |view| &mut view.world_book_work,
-    busy: "Another change to the world books is under way. Try again once it ends.",
+    busy: "Another change to the World books is under way. Try again once it ends.",
 };
 
 /// A change to the World books, or a question about one, with what it was asked for.
@@ -63,7 +63,7 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
         (_, true) => format!(" Attached to {chats} and to every chat; it is removed from them."),
     };
     format!(
-        "Delete the world book \"{}\"?{reach} This cannot be undone.",
+        "Delete the World book \"{}\"?{reach} This cannot be undone.",
         book.name
     )
 }
@@ -71,7 +71,7 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
 fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
     tracing::error!(error = %error_chain(error.as_ref()), "app_view.world_book_export");
     feedback::failure(
-        "Could not export the world book",
+        "Could not export the World book",
         format!("{error:#}"),
         window,
         cx,
@@ -233,7 +233,7 @@ impl AppView {
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
                     feedback::failure(
-                        "Could not open the world book",
+                        "Could not open the World book",
                         format!("{error:#}"),
                         window,
                         cx,
@@ -320,7 +320,7 @@ impl AppView {
     ) {
         let library = library.clone();
         let stored = draft.clone();
-        // Only a book the chip's "+ New world book…" started is attached to a chat.
+        // Only a book the chip's "+ New World book…" started is attached to a chat.
         let attach_to = self
             .world_book_for_chat
             .clone()
@@ -385,7 +385,7 @@ impl AppView {
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_duplicate");
                     feedback::failure(
-                        "Could not duplicate the world book",
+                        "Could not duplicate the World book",
                         format!("{error:#}"),
                         window,
                         cx,
@@ -448,9 +448,9 @@ impl AppView {
                 Ok(consequence) => {
                     let this = cx.weak_entity();
                     confirm::destructive_reported(
-                        "Delete world book",
+                        "Delete World book",
                         consequence,
-                        "Delete world book",
+                        "Delete World book",
                         window,
                         cx,
                         move |reported, window, cx| {
@@ -464,7 +464,7 @@ impl AppView {
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_delete");
                     feedback::failure(
-                        "Could not delete the world book",
+                        "Could not delete the World book",
                         format!("{error:#}"),
                         window,
                         cx,
@@ -537,21 +537,21 @@ mod tests {
 
         assert_eq!(
             says(0, false),
-            "Delete the world book \"Lore\"? This cannot be undone."
+            "Delete the World book \"Lore\"? This cannot be undone."
         );
         assert_eq!(
             says(1, false),
-            "Delete the world book \"Lore\"? Attached to 1 chat; it is removed from it. \
+            "Delete the World book \"Lore\"? Attached to 1 chat; it is removed from it. \
              This cannot be undone."
         );
         assert_eq!(
             says(0, true),
-            "Delete the world book \"Lore\"? Attached to every chat; it is removed from them. \
+            "Delete the World book \"Lore\"? Attached to every chat; it is removed from them. \
              This cannot be undone."
         );
         assert_eq!(
             says(3, true),
-            "Delete the world book \"Lore\"? Attached to 3 chats and to every chat; it is \
+            "Delete the World book \"Lore\"? Attached to 3 chats and to every chat; it is \
              removed from them. This cannot be undone."
         );
     }

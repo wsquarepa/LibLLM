@@ -66,7 +66,7 @@ fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
     tracing::debug!(phase = "start", kind = "worldbook", "edit.run");
     let found = db
         .find_worldbook(name)?
-        .ok_or_else(|| anyhow::anyhow!("no world book is named {name:?}"))?;
+        .ok_or_else(|| anyhow::anyhow!("no World book is named {name:?}"))?;
     let book = db.get_worldbook(found.id)?;
     let edited = edit_in_editor(&found.id.to_string(), &serde_json::to_string_pretty(&book)?)?;
     let book: WorldBook = serde_json::from_str(&edited)

@@ -47,7 +47,7 @@ pub struct WorldBookExport {
 pub enum ExportError {
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("the world book could not be written as JSON")]
+    #[error("the World book could not be written as JSON")]
     Serialize(#[from] serde_json::Error),
 }
 
@@ -65,7 +65,7 @@ pub enum DeleteError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(
-        "the world book was deleted, but config.toml still lists it as attached to every chat, \
+        "the World book was deleted, but config.toml still lists it as attached to every chat, \
          where it is skipped"
     )]
     Config(#[source] ConfigError),

@@ -120,7 +120,7 @@ pub struct ServerReports {
 }
 
 /// Everything a [`ChatContext`] is built from but `config.toml` and the stored regex rules, which
-/// are read again for each turn, so a change to the presets the config chooses, its world books,
+/// are read again for each turn, so a change to the presets the config chooses, its World books,
 /// its context size or the rules applies from the next turn.
 #[derive(Clone)]
 pub struct ChatConnection {
@@ -1590,7 +1590,7 @@ pub(crate) mod tests {
                     case_sensitive: false,
                 }],
             })
-            .expect("world book is stored");
+            .expect("World book is stored");
 
         let prompt = prompt_sent(&store, &session_id, "Tell me about the dragon", |ctx| {
             ctx.worldbooks = vec![lore.to_string()];
@@ -1936,7 +1936,7 @@ pub(crate) mod tests {
                     keyed_entry("", "harbour", "HARBOUR-LORE"),
                 ],
             })
-            .expect("world book is stored");
+            .expect("World book is stored");
         let server =
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let mut ctx = context(&store, &api_url(&server));

@@ -351,7 +351,7 @@ fn a_rename_onto_a_taken_name_is_refused_and_leaves_both_books_unchanged() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
-        stderr.contains("a world book named \"ARDA\" already exists"),
+        stderr.contains("a World book named \"ARDA\" already exists"),
         "stderr: {stderr}"
     );
     let after = (

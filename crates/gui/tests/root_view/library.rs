@@ -143,7 +143,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     keys(&mut visual, "down");
     assert!(
         rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some(),
-        "no world books are stored"
+        "no World books are stored"
     );
     keys(&mut visual, "down down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);

@@ -344,7 +344,7 @@ enum PromptEnd {
 /// rendered again with fewer messages while it is fitted to the context.
 ///
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
-/// activated world book entries and the card's and session's author's notes placed at their
+/// activated World book entries and the card's and session's author's notes placed at their
 /// depths, the names filled in, the prompt-send regex rules applied, and, once
 /// [`Self::with_files`] allows it, `@` tokens that name a user message's own attachments
 /// rewritten.
@@ -373,7 +373,7 @@ impl TurnPrompt {
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
     /// The system block is rendered from `presets.context` and `system` with the session's
     /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
-    /// card, persona or world book the prompt names exists but cannot be read.
+    /// card, persona or World book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,

@@ -30,7 +30,7 @@ fn stored_name(name: &str) -> Result<&str> {
 
 fn entries_json(id: Uuid, entries: &[Entry]) -> Result<String> {
     serde_json::to_string(entries).map_err(|source| DbError::Json {
-        context: format!("failed to encode the entries of world book {id}"),
+        context: format!("failed to encode the entries of World book {id}"),
         source: source.into(),
     })
 }
@@ -42,7 +42,7 @@ fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &
         }
     } else {
         DbError::Query {
-            context: format!("failed to {operation} world book {id} named {name:?}"),
+            context: format!("failed to {operation} World book {id} named {name:?}"),
             source,
         }
     }
@@ -87,12 +87,12 @@ impl Database {
             )
             .optional()
             .map_err(|source| DbError::Query {
-                context: format!("failed to load world book {id}"),
+                context: format!("failed to load World book {id}"),
                 source,
             })?
             .ok_or(DbError::WorldbookNotFound { id })?;
         let entries = serde_json::from_str(&entries).map_err(|source| DbError::Json {
-            context: format!("failed to decode the entries of world book {id}"),
+            context: format!("failed to decode the entries of World book {id}"),
             source: source.into(),
         })?;
         Ok(WorldBook { name, entries })
@@ -114,7 +114,7 @@ impl Database {
             )
             .optional()
             .map_err(|source| DbError::Query {
-                context: format!("failed to look up the world book named {name:?}"),
+                context: format!("failed to look up the World book named {name:?}"),
                 source,
             })
     }
@@ -133,7 +133,7 @@ impl Database {
                 .collect::<rusqlite::Result<_>>()
         };
         query().map_err(|source| DbError::Query {
-            context: "failed to list world books".to_owned(),
+            context: "failed to list World books".to_owned(),
             source,
         })
     }
@@ -188,7 +188,7 @@ impl Database {
             .conn
             .execute("DELETE FROM worldbooks WHERE id = ?1", [id.to_string()])
             .map_err(|source| DbError::Query {
-                context: format!("failed to delete world book {id}"),
+                context: format!("failed to delete World book {id}"),
                 source,
             })?;
         tracing::debug!(%id, changed, "db.worldbook.delete");

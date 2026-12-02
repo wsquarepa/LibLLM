@@ -718,7 +718,7 @@ pub fn set_session_worldbook(
         };
         conn.execute(sql, params![id, worldbook.to_string()])
             .map_err(|source| DbError::Query {
-                context: "failed to set a session world book".to_owned(),
+                context: "failed to set a session World book".to_owned(),
                 source,
             })?;
         if attached && !load_session_worldbooks(conn, id)?.contains(&worldbook) {

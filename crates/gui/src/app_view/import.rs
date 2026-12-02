@@ -28,8 +28,17 @@ fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String 
     format!(
         "Replace the {} \"{name}\" with the imported one? {used}. Every field is overwritten, \
          and a backup is taken before the import.",
-        kind.to_string().to_lowercase()
+        kind_in_sentence(kind)
     )
+}
+
+/// `kind` as a sentence names it after its first word: lowercase, except "World book", which
+/// the glossary capitalises everywhere.
+fn kind_in_sentence(kind: ImportKind) -> String {
+    match kind {
+        ImportKind::WorldBook => kind.to_string(),
+        _ => kind.to_string().to_lowercase(),
+    }
 }
 
 /// What the Replace confirmation says for a custom theme, which no session uses and no backup
@@ -417,7 +426,7 @@ impl AppView {
         self.reload_themes(window, cx);
         self.publish_roles(cx);
         self.publish_world_book_chip(cx);
-        // A replaced persona or world book can be one the open chat's prompt reads.
+        // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         let library = self.library.clone();
         if let Some(library) = &library {
@@ -504,7 +513,7 @@ mod tests {
         let used = |sessions| replace_consequence(ImportKind::WorldBook, "Lore", sessions);
         assert_eq!(
             used(0),
-            "Replace the world book \"Lore\" with the imported one? Used by no sessions. Every \
+            "Replace the World book \"Lore\" with the imported one? Used by no sessions. Every \
              field is overwritten, and a backup is taken before the import."
         );
         assert!(used(1).contains("? Used by 1 session. "), "{}", used(1));

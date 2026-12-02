@@ -358,7 +358,7 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     assert!(rendered(&mut visual, WORLD_BOOK_RENAME_ERROR_SELECTOR).is_some());
     assert_eq!(
         rename_error(&view, &visual).as_deref(),
-        Some("a world book named \"BETA\" already exists")
+        Some("a World book named \"BETA\" already exists")
     );
     assert_eq!(stored_book(books.alpha).name, "Alpha");
     press(&mut visual, "escape");
@@ -420,8 +420,8 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
     assert_eq!(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
-            title: "Delete world book",
-            body: "Delete the world book \"Alpha\"? Attached to 3 chats and to every chat; it is \
+            title: "Delete World book",
+            body: "Delete the World book \"Alpha\"? Attached to 3 chats and to every chat; it is \
                    removed from them. This cannot be undone."
                 .into(),
         })
@@ -473,10 +473,10 @@ async fn a_configuration_left_unwritten_by_a_delete_is_reported_in_the_confirmat
         other => panic!("not a report: {other:?}"),
     });
     let (title, body) = reported.expect("the failure is reported");
-    assert_eq!(title, "Delete world book");
+    assert_eq!(title, "Delete World book");
     assert!(
         body.starts_with(
-            "the world book was deleted, but config.toml still lists it as attached to every \
+            "the World book was deleted, but config.toml still lists it as attached to every \
              chat, where it is skipped: failed to parse"
         ),
         "{body}"
@@ -619,7 +619,7 @@ fn editor_of(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<World
     library(view, visual).read_with(visual, |library, _| {
         library
             .world_book_editor()
-            .expect("the world book editor is open")
+            .expect("the World book editor is open")
             .clone()
     })
 }
@@ -795,7 +795,7 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     assert!(editor_open(&view, &visual));
     assert_eq!(
         name_error(&view, &visual).as_deref(),
-        Some("a world book needs a name")
+        Some("a World book needs a name")
     );
     assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR).is_some());
     assert_eq!(
@@ -812,7 +812,7 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
 
     assert_eq!(
         name_error(&view, &visual).as_deref(),
-        Some("a world book named \"BETA\" already exists")
+        Some("a World book named \"BETA\" already exists")
     );
     assert_eq!(
         editor_part(&view, &mut visual),
@@ -850,11 +850,11 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / World books / New world book")
+        Some("Library / World books / New World book")
     );
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| editor.name(cx)),
-        "New world book"
+        "New World book"
     );
     assert!(entry_labels(&view, &visual).is_empty());
     assert_eq!(stored_database().list_worldbooks().expect("books").len(), 3);
@@ -871,7 +871,7 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
 
     assert!(!editor_open(&view, &visual));
     let saved = stored_database()
-        .find_worldbook("new world book")
+        .find_worldbook("new World book")
         .expect("books are read")
         .expect("the draft is stored");
     assert_eq!(stored_book(saved.id).entries, [Entry::blank()]);
@@ -881,7 +881,7 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
 
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| editor.name(cx)),
-        "New world book 2",
+        "New World book 2",
         "the key works in the focused list"
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
@@ -1767,7 +1767,7 @@ async fn an_export_failure_is_reported_and_the_library_stays_usable(cx: &mut Tes
     assert_eq!(
         shown.borrow().first(),
         Some(&FeedbackText::Toast(
-            "Could not export the world book".into()
+            "Could not export the World book".into()
         ))
     );
     assert!(!view.read_with(&visual, |view, _| view.world_books_busy()));
@@ -2030,7 +2030,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
     click(&mut visual, WORLD_BOOK_NEW_SELECTOR);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / World books / New world book")
+        Some("Library / World books / New World book")
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
@@ -2130,7 +2130,7 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
     assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("The world books cannot be listed")
+        Some("The World books cannot be listed")
     );
     let error = chips_value(&view, &visual, |chips| chips.error().map(str::to_owned));
     assert!(
@@ -2213,13 +2213,13 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
 
-    // Three Edit buttons, then "New world book…".
+    // Three Edit buttons, then "New World book…".
     open_world_books_menu(&mut visual);
     press(&mut visual, "down tab tab tab tab");
     activate_focused_with_space(&mut visual);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / World books / New world book")
+        Some("Library / World books / New World book")
     );
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
 }

@@ -374,7 +374,7 @@ pub enum ImportError {
         source: image::ImageError,
     },
 
-    #[error("failed to read world book {path}")]
+    #[error("failed to read World book {path}")]
     WorldBook {
         path: PathBuf,
         #[source]

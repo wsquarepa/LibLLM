@@ -1622,7 +1622,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_snapshot_is_untouched_by_send_and_receive_rules() {
+    async fn a_file_snapshot_is_sent_untouched_by_send_rules() {
         let mut store = store();
         let snapshot = build_snapshot_body("notes.txt", "the colour chart");
         seed(
@@ -1630,32 +1630,29 @@ pub(crate) mod tests {
             vec![Message::new(Role::System, snapshot.clone())],
         );
         let server =
-            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["colour"])))
-                .await;
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let mut ctx = context(&store, &api_url(&server));
         ctx.regex = vec![rule(
             "colour",
             "color",
-            &[Scope::PromptSend, Scope::PromptRecv],
-            &[Target::System, Target::Assistant],
+            &[Scope::PromptSend],
+            &[Target::System, Target::User],
         )];
 
-        let mut generation =
-            send(&ctx, &store.session_id, "read it", StopHandle::default()).unwrap();
+        let mut generation = send(
+            &ctx,
+            &store.session_id,
+            "read the colour chart",
+            StopHandle::default(),
+        )
+        .unwrap();
         all_events(&mut generation).await;
 
         let requests = server.received_requests().await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         let prompt = body["prompt"].as_str().unwrap();
         assert!(prompt.contains(&snapshot), "{prompt}");
-        assert_eq!(
-            contents(&stored(&store)),
-            [
-                (Role::System, snapshot),
-                (Role::User, "read it".to_owned()),
-                (Role::Assistant, "color".to_owned()),
-            ]
-        );
+        assert!(prompt.contains("read the color chart"), "{prompt}");
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
-//! World books in the Library: the list, the details with the switch that attaches a book to
-//! every chat, and rename, duplicate and delete.
+//! World books: the Library's list, details and its switch that attaches a book to every chat,
+//! rename, duplicate, delete, import and export; the editor with its entry list and form; the
+//! composer's World books chip and its menu; and what attached books send with a turn.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -20,8 +21,10 @@ use adamantine_gui::composer_chips::{
     WORLD_BOOKS_CHIP_SELECTOR, active_entry_open_selector, world_book_all_chats_selector,
     world_book_edit_selector, world_book_option_selector,
 };
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR};
-use adamantine_gui::confirm::{UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR};
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_DISCARD_SELECTOR,
+    UNSAVED_SAVE_SELECTOR,
+};
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, RowState, collision_option_selector, collision_select_selector,
 };
@@ -387,6 +390,7 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     );
 }
 
+/// The books the session `session` attaches itself, in the order it attached them.
 fn attached_books(session: &str) -> Vec<Uuid> {
     sessions_store::open_session(&stored_database(), session)
         .expect("the session opens")
@@ -1790,14 +1794,6 @@ fn delete_stored_book(id: Uuid) {
         .expect("the book is deleted");
 }
 
-/// The books the session `id` attaches itself, in the order it attached them.
-fn attached_to(id: &str) -> Vec<Uuid> {
-    stored_database()
-        .load_session(id)
-        .expect("the session is stored")
-        .worldbooks
-}
-
 fn option(book: Uuid) -> &'static str {
     leak(world_book_option_selector(book))
 }
@@ -1828,7 +1824,7 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
     open_world_books_menu(&mut visual);
     click(&mut visual, option(books.alpha));
     assert_eq!(chip_count(&view, &visual), "1");
-    assert_eq!(attached_to(&books.without), [books.alpha]);
+    assert_eq!(attached_books(&books.without), [books.alpha]);
     assert_eq!(
         open_menu(&view, &visual),
         Some(ChipKind::WorldBooks),
@@ -1837,7 +1833,7 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
     click(&mut visual, option(books.beta));
     click(&mut visual, option(books.alpha));
     assert_eq!(chip_count(&view, &visual), "1");
-    assert_eq!(attached_to(&books.without), [books.beta]);
+    assert_eq!(attached_books(&books.without), [books.beta]);
     press(&mut visual, "escape");
     assert!(chip_focused(&view, &mut visual, ChipKind::WorldBooks));
     send_message(&view, &mut visual, "second");
@@ -1922,7 +1918,7 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
     }
 
     click(&mut visual, option(books.alpha));
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     assert_eq!(chip_count(&view, &visual), "1");
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::WorldBooks));
 
@@ -1953,7 +1949,7 @@ async fn a_chat_that_also_attaches_a_global_book_counts_it_once_and_keeps_its_ow
     click_row(&mut visual, &books.without);
     click_row(&mut visual, &books.with_alpha);
     assert_eq!(chip_count(&view, &visual), "2");
-    assert_eq!(attached_to(&books.with_alpha), [books.alpha, books.beta]);
+    assert_eq!(attached_books(&books.with_alpha), [books.alpha, books.beta]);
 }
 
 #[gpui::test]
@@ -1972,7 +1968,7 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
         Some("Library / World books / beta")
     );
     assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
 
@@ -1990,7 +1986,7 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
     click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
     assert_eq!(stored_book(books.beta).name, "Beta renamed");
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     open_world_books_menu(&mut visual);
     assert!(rendered(&mut visual, option(books.beta)).is_some());
 }
@@ -2019,7 +2015,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
         stored_database().list_worldbooks().expect("listed").len(),
         3
     );
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
 
     open_world_books_menu(&mut visual);
     click(&mut visual, WORLD_BOOK_NEW_SELECTOR);
@@ -2035,7 +2031,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
         .expect("books are searched")
         .expect("the new book is stored")
         .id;
-    assert_eq!(attached_to(&books.without), [harbour]);
+    assert_eq!(attached_books(&books.without), [harbour]);
     assert_eq!(chip_count(&view, &visual), "1");
     assert_eq!(
         stored_database().list_worldbooks().expect("listed").len(),
@@ -2047,7 +2043,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
     let row = rendered(&mut visual, option(harbour)).expect("the row renders");
     assert!(row.contains(&check.center()));
     assert_eq!(
-        attached_to(&books.with_alpha),
+        attached_books(&books.with_alpha),
         [books.alpha],
         "another chat is left alone"
     );
@@ -2065,31 +2061,34 @@ async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_charac
 
     press(&mut visual, "space");
     assert_eq!(
-        attached_to(&books.without),
+        attached_books(&books.without),
         Vec::<Uuid>::new(),
         "Space with nothing highlighted picks nothing"
     );
     press(&mut visual, "down");
     press(&mut visual, "space");
-    assert_eq!(attached_to(&books.without), [books.alpha]);
+    assert_eq!(attached_books(&books.without), [books.alpha]);
     assert_eq!(chip_count(&view, &visual), "1");
 
     type_into_focus(&mut visual, "coa");
     assert!(rendered(&mut visual, option(books.alpha)).is_none());
     press(&mut visual, "space");
     assert_eq!(
-        attached_to(&books.without),
+        attached_books(&books.without),
         [books.alpha],
         "Space typed into the filter"
     );
     press(&mut visual, "down");
     press(&mut visual, "space");
-    assert_eq!(attached_to(&books.without), [books.alpha, books.coastline]);
+    assert_eq!(
+        attached_books(&books.without),
+        [books.alpha, books.coastline]
+    );
     assert!(rendered(&mut visual, option(books.coastline)).is_some());
     assert_eq!(chip_count(&view, &visual), "2");
     press(&mut visual, "space");
     assert_eq!(
-        attached_to(&books.without),
+        attached_books(&books.without),
         [books.alpha],
         "the highlight is still there after a pick"
     );
@@ -2139,11 +2138,11 @@ async fn space_still_picks_a_row_after_a_row_was_clicked(cx: &mut TestAppContext
     open_world_books_menu(&mut visual);
 
     click(&mut visual, option(books.alpha));
-    assert_eq!(attached_to(&books.without), [books.alpha]);
+    assert_eq!(attached_books(&books.without), [books.alpha]);
     press(&mut visual, "space");
 
     assert_eq!(
-        attached_to(&books.without),
+        attached_books(&books.without),
         Vec::<Uuid>::new(),
         "Space toggles the clicked row again"
     );
@@ -2159,11 +2158,11 @@ async fn space_picks_a_row_clicked_while_the_filter_holds_text(cx: &mut TestAppC
     type_into_focus(&mut visual, "coa");
 
     click(&mut visual, option(books.coastline));
-    assert_eq!(attached_to(&books.without), [books.coastline]);
+    assert_eq!(attached_books(&books.without), [books.coastline]);
     press(&mut visual, "space");
 
     assert_eq!(
-        attached_to(&books.without),
+        attached_books(&books.without),
         Vec::<Uuid>::new(),
         "Space toggles the clicked row again"
     );
@@ -2187,7 +2186,7 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / beta")
     );
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_chat(&view, &mut visual));
 
@@ -2199,7 +2198,7 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / New world book")
     );
-    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
 }
 
 /// What each row of the open World books menu's "Active in last turn" section announces.

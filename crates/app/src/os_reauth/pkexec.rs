@@ -2,11 +2,11 @@
 //! polkit actions directory as root.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{self, Path};
 use std::process::{Command, Output};
 
 use tempfile::NamedTempFile;
@@ -20,13 +20,14 @@ const PKEXEC: &str = "pkexec";
 const INSTALL: &str = "/usr/bin/install";
 const DESTINATION: &str = "/usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy";
 
-/// Writes the embedded policy file to a private temporary file, which `pkexec` then copies as
-/// root.
-fn staged_policy() -> io::Result<NamedTempFile> {
+/// Writes the embedded policy file to a private temporary file in `directory`, which `pkexec`
+/// then copies as root. The file's path is absolute even when `directory` is relative (a
+/// relative `$TMPDIR`), because `pkexec` runs `install` from another working directory.
+fn staged_policy(directory: &Path) -> io::Result<NamedTempFile> {
     let mut staged = tempfile::Builder::new()
         .prefix("dev.wsquarepa.Adamantine.")
         .suffix(".policy")
-        .tempfile()?;
+        .tempfile_in(path::absolute(directory)?)?;
     staged.write_all(POLICY.as_bytes())?;
     staged.flush()?;
     Ok(staged)
@@ -42,6 +43,16 @@ fn install_command(source: &Path) -> Command {
         .arg(source)
         .arg(DESTINATION);
     command
+}
+
+/// The search path glibc's `execvp` uses when `PATH` is unset (`confstr(_CS_PATH)`), which is
+/// where spawning a bare `pkexec` then looks.
+const DEFAULT_SEARCH_PATH: &str = "/bin:/usr/bin";
+
+/// The directories a bare program name is looked up in: `path`, the value of `PATH`, or the
+/// default search path when it is unset.
+fn search_path(path: Option<OsString>) -> OsString {
+    path.unwrap_or_else(|| OsString::from(DEFAULT_SEARCH_PATH))
 }
 
 /// Any of the owner, group or other execute bits.
@@ -78,11 +89,11 @@ pub struct PkexecInstaller;
 
 impl PolicyInstaller for PkexecInstaller {
     fn can_run(&self) -> bool {
-        env::var_os("PATH").is_some_and(|search_path| on_path(&search_path, PKEXEC))
+        on_path(&search_path(env::var_os("PATH")), PKEXEC)
     }
 
     fn install(&self) -> Result<(), PolicyInstallError> {
-        let staged = staged_policy().map_err(PolicyInstallError::Stage)?;
+        let staged = staged_policy(&env::temp_dir()).map_err(PolicyInstallError::Stage)?;
         result_of(install_command(staged.path()).output())
     }
 }
@@ -94,10 +105,14 @@ mod tests {
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::ExitStatusExt as _;
-    use std::path::Path;
+    use std::path::{Component, Path, PathBuf};
     use std::process::{ExitStatus, Output};
 
-    use super::{PolicyInstallError, install_command, on_path, result_of};
+    use super::super::polkit::POLICY;
+    use super::{
+        DEFAULT_SEARCH_PATH, PolicyInstallError, install_command, on_path, result_of, search_path,
+        staged_policy,
+    };
 
     fn exited(code: i32, stderr: &str) -> io::Result<Output> {
         Ok(Output {
@@ -105,6 +120,37 @@ mod tests {
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
         })
+    }
+
+    /// `target` as a path relative to the working directory.
+    fn relative_to_working_directory(target: &Path) -> PathBuf {
+        let working = std::env::current_dir().expect("the working directory is known");
+        let mut relative: PathBuf = working
+            .components()
+            .skip(1)
+            .map(|_| Component::ParentDir)
+            .collect();
+        relative.push(target.strip_prefix("/").expect("the target is absolute"));
+        relative
+    }
+
+    #[test]
+    fn a_relative_temporary_directory_still_stages_the_policy_at_an_absolute_path() {
+        let directory = tempfile::tempdir().expect("a directory is made");
+        let relative = relative_to_working_directory(directory.path());
+        assert!(relative.is_relative());
+
+        let staged = staged_policy(&relative).expect("the policy is staged");
+
+        assert!(staged.path().is_absolute(), "{}", staged.path().display());
+        let written = fs::read_to_string(staged.path()).expect("the staged file reads");
+        assert_eq!(written, POLICY);
+    }
+
+    #[test]
+    fn an_unset_path_searches_the_default_directories_as_spawning_does() {
+        assert_eq!(search_path(None), DEFAULT_SEARCH_PATH);
+        assert_eq!(search_path(Some(OsString::from("/opt/bin"))), "/opt/bin");
     }
 
     #[test]

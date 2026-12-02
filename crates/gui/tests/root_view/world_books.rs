@@ -1991,6 +1991,25 @@ fn activate_focused_with_space(visual: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn space_still_picks_a_row_after_a_row_was_clicked(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    open_world_books_menu(&mut visual);
+
+    click(&mut visual, option(books.alpha));
+    assert_eq!(attached_to(&books.without), [books.alpha]);
+    press(&mut visual, "space");
+
+    assert_eq!(
+        attached_to(&books.without),
+        Vec::<Uuid>::new(),
+        "Space toggles the clicked row again"
+    );
+}
+
+#[gpui::test]
 async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
     cx: &mut TestAppContext,
 ) {

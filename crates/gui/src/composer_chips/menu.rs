@@ -241,10 +241,12 @@ impl ComposerChips {
         let plain_space =
             key_down.keystroke.key == "space" && !key_down.keystroke.modifiers.modified();
         let filter_is_empty = menu.state.query(cx).trim().is_empty();
-        let in_filter = menu.state.focus_handle(cx).is_focused(window);
+        // A click on a row leaves the focus on the menu frame, which keeps Space for the rows too.
+        let in_menu =
+            menu.state.focus.is_focused(window) || menu.state.focus_handle(cx).is_focused(window);
         if !menu.kind.multi_select()
             || !plain_space
-            || !in_filter
+            || !in_menu
             || !(filter_is_empty || menu.state.stepped)
         {
             return false;

@@ -1322,7 +1322,7 @@ async fn a_failed_regenerate_keeps_the_stored_summary_and_condensing_still_uses_
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = backend(&runtime, "Fine.");
+    let server = streaming_backend(&runtime, "Fine.");
     let crashed = ResponseTemplate::new(500).set_body_string("model crashed");
     file_summaries(&runtime, &server, crashed, None);
     summaries(&runtime, &server, summary_reply(), None);

@@ -1,12 +1,20 @@
 //! v18 keys system prompts by UUID, with a name unique ignoring case (ADR-0018), and seeds the
 //! built-ins Assistant and Roleplay at their fixed UUIDs.
+//!
+//! The 3.x file-to-database tool keyed prompts by raw file stem, so, as ADR-0018 records, two
+//! rows can share a folded name, one can take a built-in's name, and a name can be blank. A blank
+//! name becomes the prompt's old slug, trimmed, and a name whose folded form a built-in or an
+//! earlier row already has gets the first free " (2)", " (3)" suffix; the renames are counted in
+//! one warning.
+
+use std::collections::HashSet;
 
 use adamantine_core::session::now_iso8601;
 use adamantine_core::system_prompt::{
     ASSISTANT_SYSTEM_PROMPT_ID, ASSISTANT_SYSTEM_PROMPT_NAME, ROLEPLAY_SYSTEM_PROMPT_ID,
     ROLEPLAY_SYSTEM_PROMPT_NAME,
 };
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -40,22 +48,52 @@ struct PromptRow {
     updated_at: String,
 }
 
-/// The UUID, name and built-in flag of the prompt stored under `slug` as `name`. No two prompts
-/// get the same folded name: names equal ignoring case always had the same slug.
+/// The UUID, name and built-in flag of the prompt stored under `slug` as `name`: a built-in's own
+/// name, or the name trimmed, or the slug trimmed when that leaves nothing. Two prompts can still
+/// share a folded name here; [`make_names_distinct`] settles that.
 fn identity(slug: &str, name: &str) -> (Uuid, String, bool) {
     match BUILT_INS.iter().find(|(built_in, _, _)| *built_in == slug) {
         Some(&(_, id, built_in_name)) => (id, built_in_name.to_owned(), true),
-        None => (
-            migrated_id("system-prompt", slug),
-            name.trim().to_owned(),
-            false,
-        ),
+        None => {
+            let name = match name.trim() {
+                "" => slug.trim(),
+                trimmed => trimmed,
+            };
+            (migrated_id("system-prompt", slug), name.to_owned(), false)
+        }
     }
+}
+
+/// Gives each prompt in `rows` that is not a built-in, in order, the first " (2)", " (3)" suffix
+/// whose folded form no built-in and no earlier row has, when its own folded form is taken.
+/// Returns how many were suffixed.
+fn make_names_distinct(rows: &mut [PromptRow]) -> usize {
+    let mut taken: HashSet<String> = BUILT_INS
+        .iter()
+        .map(|(_, _, name)| folded_name(name))
+        .collect();
+    let mut renamed = 0;
+    for row in rows.iter_mut().filter(|row| !row.builtin) {
+        let base = &row.name;
+        let name = first_free_name(
+            base.clone(),
+            |number| format!("{base} ({number})"),
+            |name| taken.contains(&folded_name(name)),
+        );
+        taken.insert(folded_name(&name));
+        if name != *base {
+            renamed += 1;
+            row.name = name;
+        }
+    }
+    renamed
 }
 
 fn slug_keyed_rows(conn: &Connection) -> Result<Vec<PromptRow>> {
     let mut statement = conn
-        .prepare("SELECT slug, name, content, created_at, updated_at FROM system_prompts")
+        .prepare(
+            "SELECT slug, name, content, created_at, updated_at FROM system_prompts ORDER BY rowid",
+        )
         .map_err(query_error(
             "failed to prepare reading the slug-keyed system prompts",
         ))?;
@@ -97,6 +135,10 @@ fn missing_built_ins(rows: &[PromptRow]) -> Vec<PromptRow> {
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     let mut rows = slug_keyed_rows(conn)?;
     rows.extend(missing_built_ins(&rows));
+    let renamed = make_names_distinct(&mut rows);
+    if renamed > 0 {
+        tracing::warn!(renamed, "system_prompt_migration.names_suffixed");
+    }
     conn.execute_batch(
         "DROP TABLE system_prompts;
          CREATE TABLE system_prompts (
@@ -210,6 +252,51 @@ mod tests {
                     false
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn prompts_the_3x_migrate_tool_keyed_by_file_stem_get_distinct_names_that_are_never_blank() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 17);
+        // The 3.x `migrate` tool keyed prompts by their file stem, so two rows can share a name,
+        // take a built-in's name, or have a blank one.
+        insert_v17_prompt(&conn, "muse", "Muse", "From muse.prompt.", false);
+        insert_v17_prompt(&conn, "Muse", "muse", "From Muse.prompt.", false);
+        insert_v17_prompt(&conn, "muse-old", " MUSE ", "From muse-old.prompt.", false);
+        insert_v17_prompt(
+            &conn,
+            "my-assistant",
+            "assistant",
+            "From my-assistant.",
+            false,
+        );
+        insert_v17_prompt(
+            &conn,
+            " padded stem ",
+            "  ",
+            "From  padded stem .prompt.",
+            false,
+        );
+
+        run_migrations(&conn).unwrap();
+
+        let named: Vec<(String, String)> = prompts::list(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|prompt| !prompt.builtin)
+            .map(|prompt| (prompt.content, prompt.name))
+            .collect();
+        let expected = [
+            ("From my-assistant.", "assistant (2)"),
+            ("From muse.prompt.", "Muse"),
+            ("From Muse.prompt.", "muse (2)"),
+            ("From muse-old.prompt.", "MUSE (3)"),
+            ("From  padded stem .prompt.", "padded stem"),
+        ];
+        assert_eq!(
+            named,
+            expected.map(|(content, name)| (content.to_owned(), name.to_owned()))
         );
     }
 

@@ -10,6 +10,7 @@ use adamantine_core::text::format_size;
 use gpui::{FocusHandle, SharedString, Task};
 
 use super::composer::thousands_separated;
+use super::file_rows::AttachedFile;
 
 const SEPARATOR: &str = "\u{b7}";
 const READING: &str = "Reading\u{2026}";
@@ -41,6 +42,15 @@ pub(super) struct PendingEntry {
 }
 
 impl PendingEntry {
+    /// The file the thumbnail stands for as the viewer shows it, or `None` while it is being
+    /// read or waits to be decided, with no text to show yet.
+    pub(super) fn viewed(&self) -> Option<AttachedFile> {
+        match &self.state {
+            EntryState::Read(attachment) => Some(AttachedFile::of(attachment)),
+            EntryState::Reading { .. } | EntryState::Waiting(_) => None,
+        }
+    }
+
     /// What the thumbnail reads: the file's name, then its extracted size and token count, or
     /// that it is still being read.
     pub(super) fn label(&self) -> String {

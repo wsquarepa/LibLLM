@@ -26,7 +26,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
@@ -34,6 +34,11 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::oneshot;
 
 pub use self::attach::thumbnail_selector;
+use self::attachment_viewer::AttachmentViewer;
+pub use self::attachment_viewer::{
+    ATTACHMENT_VIEWER_COPY_SELECTOR, ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
+};
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
@@ -58,6 +63,7 @@ use crate::theme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod attach;
+mod attachment_viewer;
 mod command_drawer;
 mod composer;
 mod condensing;
@@ -688,6 +694,10 @@ pub struct ChatView {
     chips: Entity<ComposerChips>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
+    /// The focus of each file chip, by row and then chip.
+    chip_focus: Vec<Vec<FocusHandle>>,
+    /// The open attachment viewer, which is gone once its dialog is.
+    viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
     follow: AutoFollow,
     /// Whether the connection's tokenizer has failed to count since it was reported.
@@ -800,6 +810,8 @@ impl ChatView {
             chips: cx.new(ComposerChips::new),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
+            chip_focus: Vec::new(),
+            viewer: None,
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
             tokenizer_state: TokenizerState::default(),
@@ -1171,6 +1183,7 @@ impl ChatView {
             self.note = None;
             self.branch_target = None;
             self.message_focus.clear();
+            self.chip_focus.clear();
             self.editing = None;
             self.held_edit = None;
             self.raw.clear();
@@ -2172,6 +2185,7 @@ impl Render for ChatView {
         let row_count = self.row_count();
         self.message_focus
             .resize_with(row_count, || cx.focus_handle());
+        self.sync_chip_focus(cx);
         let rows: Vec<_> = self
             .messages()
             .iter()

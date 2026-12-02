@@ -92,7 +92,10 @@ token count under the composer includes them. A file that cannot be attached is 
 with the reason, and the draft is left as it is. Send waits until every file is read. Sending
 stores each file's text ahead of the message, which is stored as typed, so Retry and branches
 reuse that text even after the file changes or is deleted. In the chat, a message's files show as
-chips in its header. With `[files] enabled = false` in `config.toml`, none of these attach.
+chips in its header. Enter or a click on a thumbnail or a chip opens a viewer with the file's name,
+size, token count and the text exactly as the model received it, with Copy; Escape closes it and
+returns to the thumbnail or chip. A message's context menu lists its files under **Attachments**,
+each opening the same viewer. With `[files] enabled = false` in `config.toml`, none of these attach.
 
 ## Sidebar
 

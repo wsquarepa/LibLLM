@@ -16,16 +16,15 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::file_rows::{self, FILE_ROW_LABEL};
+use super::file_rows::FILE_ROW_LABEL;
 use super::summary_row::UNSENT_OPACITY;
 use super::{
-    AttachedFile, CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR,
-    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
-    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MessageHeader, RETRY_SELECTOR, RowBody,
-    SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
-    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
-    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
-    timestamp_selector,
+    CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
+    MessageHeader, RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR,
+    author_selector, body_selector, header_portrait_selector, message_selector, raw_selector,
+    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -96,7 +95,7 @@ fn header_line(
     index: usize,
     role: Role,
     header: MessageHeader,
-    files: &[AttachedFile],
+    chips: Option<Div>,
     cx: &App,
 ) -> Div {
     let MessageHeader { name, sent_at, .. } = header;
@@ -122,9 +121,7 @@ fn header_line(
                     .child(sent_at),
             )
         })
-        .when(!files.is_empty(), |line| {
-            line.child(file_rows::chips(index, files, cx))
-        })
+        .when_some(chips, |line, chips| line.child(chips))
 }
 
 /// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
@@ -245,6 +242,7 @@ impl ChatView {
         let header = (role != Role::Summary && !file_row)
             .then(|| self.message_header(index, cx))
             .flatten();
+        let chips = (!files.is_empty()).then(|| self.file_chips(index, files, cx));
         let mirrored = role == Role::User;
         h_flex()
             .id(("chat-message", index))
@@ -298,7 +296,7 @@ impl ChatView {
                         v_flex()
                             .gap(COLUMN_GAP)
                             .when_some(header, |content, header| {
-                                content.child(header_line(index, role, header, files, cx))
+                                content.child(header_line(index, role, header, chips, cx))
                             })
                             .children(parts),
                     )

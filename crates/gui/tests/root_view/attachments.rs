@@ -8,11 +8,12 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView};
 use adamantine_gui::chat_view::{
-    ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, AttachedFile, RETRY_SELECTOR,
-    attachment_chip_selector, author_selector, body_selector,
+    ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR, AttachedFile,
+    RETRY_SELECTOR, ViewedAttachment, attachment_chip_selector, author_selector, body_selector,
+    thumbnail_selector,
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{body_string_contains, method, path};
@@ -663,4 +664,231 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
         ["fast.md \u{b7} 4 B \u{b7} 7 tokens"]
     );
     assert_eq!(send_unavailable(&view, &visual), None);
+}
+
+/// The attachment the open viewer shows, if one is open.
+fn viewed(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<ViewedAttachment> {
+    chat_value(view, visual, |chat, cx| chat.viewed_attachment(cx))
+}
+
+fn chip_focused(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    row: usize,
+    chip: usize,
+) -> bool {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| chat.read(cx).chip_focused(row, chip, window))
+}
+
+/// Opens a chat on a server that counts words, whose rows are the user message "About notes"
+/// with the file `notes.md` stored as `text` ahead of it, once the chat counts with that server.
+fn open_chat_with_stored_file(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    text: &str,
+) -> (Entity<AppView>, VisualTestContext, wiremock::MockServer) {
+    let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    mount_replies(runtime, &server, &["Read it."]);
+    cx.executor().allow_parking();
+    let snapshot = build_snapshot_body("notes.md", text);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(Role::System, &snapshot), (Role::User, "About notes")],
+    );
+    let expected = format!(
+        "{} / 8,192 tokens",
+        BASE_TOKENS + text.matches(COUNTED_WORD).count()
+    );
+    wait_for_strip(&view, &mut visual, |strip| strip == expected);
+    (view, visual, server)
+}
+
+#[gpui::test]
+async fn enter_on_a_focused_thumbnail_opens_the_viewer_and_escape_returns_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "# zebra\n**zebra**")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .all(|label| label.ends_with("tokens"))
+            && !thumbnails(&view, visual).is_empty()
+    });
+
+    focus_composer(&mut visual);
+    press(&mut visual, "tab");
+    assert!(thumbnail_focused(&view, &mut visual, 0));
+    activate_focused(&mut visual);
+
+    let shown = viewed(&view, &visual).expect("Enter opens the viewer");
+    assert_eq!(shown.name, "notes.md");
+    assert_eq!(shown.details, "17 B \u{b7} 9 tokens");
+    assert_eq!(
+        shown.text, "# zebra\n**zebra**",
+        "the text is shown as extracted, not rendered"
+    );
+    press(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual), "Escape closes the viewer");
+    assert!(
+        thumbnail_focused(&view, &mut visual, 0),
+        "the focus returns to the thumbnail"
+    );
+}
+
+#[gpui::test]
+async fn a_click_on_a_thumbnail_opens_the_viewer(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .all(|label| label.ends_with("tokens"))
+            && !thumbnails(&view, visual).is_empty()
+    });
+
+    click(&mut visual, leak(thumbnail_selector(0)));
+
+    assert_eq!(
+        viewed(&view, &visual).map(|viewed| viewed.name).as_deref(),
+        Some("notes.md")
+    );
+}
+
+#[gpui::test]
+async fn a_stored_chip_opens_the_viewer_with_a_token_count_and_gives_the_focus_back(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, "zebra zebra");
+
+    focus_message(&mut visual, 0);
+    press(&mut visual, "tab");
+    assert!(
+        chip_focused(&view, &mut visual, 0, 0),
+        "Tab reaches the chip"
+    );
+    activate_focused(&mut visual);
+
+    wait_until(&mut visual, |visual| {
+        viewed(&view, visual).is_some_and(|viewed| viewed.details.ends_with("tokens"))
+    });
+    let shown = viewed(&view, &visual).expect("the viewer is open");
+    assert_eq!(shown.name, "notes.md");
+    assert_eq!(shown.details, "11 B \u{b7} 9 tokens");
+    assert_eq!(shown.text, "zebra zebra");
+    press(&mut visual, "escape");
+    assert!(
+        chip_focused(&view, &mut visual, 0, 0),
+        "the focus returns to the chip"
+    );
+
+    click(&mut visual, leak(attachment_chip_selector(0, 0)));
+    assert!(viewed(&view, &visual).is_some(), "a click opens it too");
+}
+
+#[gpui::test]
+async fn the_message_menu_lists_its_files_under_attachments_and_each_opens_the_viewer(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, "zebra zebra");
+
+    focus_message(&mut visual, 0);
+    press(&mut visual, "shift-f10");
+    // A user message's entries are Copy, Edit, Fork and Raw, then its files.
+    choose_from_menu(&mut visual, 5);
+
+    assert_eq!(
+        viewed(&view, &visual).map(|viewed| viewed.name).as_deref(),
+        Some("notes.md")
+    );
+    press(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual), "Escape closes the viewer");
+    press(&mut visual, "shift-f10");
+    assert!(
+        menu_is_open(&mut visual),
+        "the focus is back on the message"
+    );
+}
+
+#[gpui::test]
+async fn copy_puts_the_whole_extracted_text_on_the_clipboard(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let text = "zebra line\n".repeat(40);
+    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, &text);
+
+    click(&mut visual, leak(attachment_chip_selector(0, 0)));
+    click(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR);
+
+    assert_eq!(
+        visual.read_from_clipboard().and_then(|item| item.text()),
+        Some(text)
+    );
+    assert!(
+        viewed(&view, &visual).is_some(),
+        "Copy leaves the viewer open"
+    );
+}
+
+#[gpui::test]
+async fn a_four_mebibyte_attachment_lays_out_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let line = "the quick brown fox jumps over the lazy dog\n";
+    let text = line.repeat(4 * 1024 * 1024 / line.len());
+    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, &text);
+
+    click(&mut visual, leak(attachment_chip_selector(0, 0)));
+    visual.run_until_parked();
+
+    let rows = viewed(&view, &visual)
+        .and_then(|viewed| viewed.shown_rows)
+        .expect("the viewer has laid out rows");
+    assert!(rows.start == 0 && rows.len() < 200, "{rows:?}");
+    press(&mut visual, "pagedown pagedown pagedown");
+    draw_again(&mut visual);
+    let after = viewed(&view, &visual)
+        .and_then(|viewed| viewed.shown_rows)
+        .expect("the viewer has laid out rows");
+    assert!(after.start > 0 && after.len() < 200, "{after:?}");
+}
+
+#[gpui::test]
+async fn the_remove_button_of_a_thumbnail_removes_it_without_opening_the_viewer(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .all(|label| label.ends_with("tokens"))
+            && !thumbnails(&view, visual).is_empty()
+    });
+
+    let thumbnail =
+        rendered(&mut visual, leak(thumbnail_selector(0))).expect("the thumbnail renders");
+    visual.simulate_click(
+        point(thumbnail.right() - px(14.), thumbnail.center().y),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+
+    assert!(thumbnails(&view, &visual).is_empty(), "the file is removed");
+    assert!(viewed(&view, &visual).is_none(), "the viewer stays shut");
 }

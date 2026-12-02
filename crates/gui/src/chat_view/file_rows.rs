@@ -3,18 +3,22 @@
 //! of file snapshots with no user message after it, which only an import can produce, is shown
 //! as a "File" row of chips.
 
+use std::sync::Arc;
+
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::{is_snapshot, snapshot_basename, snapshot_inner_text};
 use adamantine_core::session::Role;
 use adamantine_core::text::format_size;
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, Styled as _, div, px,
+    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{ChatMessage, ChatView};
+use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// What a "File" row is called, in its label line and to a screen reader.
@@ -37,6 +41,11 @@ pub struct AttachedFile {
     pub name: String,
     /// The bytes of the text its file snapshot stores.
     pub size: usize,
+    /// The text its file snapshot stores, which the attachment viewer shows.
+    pub text: Arc<str>,
+    /// The tokens of [`Self::text`] when they were counted as the file was attached. A file
+    /// read from a stored snapshot has none until the viewer counts it.
+    pub tokens: Option<usize>,
 }
 
 impl AttachedFile {
@@ -44,6 +53,8 @@ impl AttachedFile {
         Self {
             name: attachment.basename().to_owned(),
             size: attachment.byte_size(),
+            text: attachment.text().into(),
+            tokens: Some(attachment.tokens()),
         }
     }
 
@@ -53,9 +64,12 @@ impl AttachedFile {
         if role != Role::System || !is_snapshot(content) {
             return None;
         }
+        let text = snapshot_inner_text(content);
         Some(Self {
             name: snapshot_basename(content)?,
-            size: snapshot_inner_text(content).len(),
+            size: text.len(),
+            text: text.into(),
+            tokens: None,
         })
     }
 
@@ -111,29 +125,6 @@ fn file_row(last: ChatMessage, files: Vec<AttachedFile>) -> ChatMessage {
     }
 }
 
-/// The chips of `files` on row `index`, each its name and size.
-pub(super) fn chips(index: usize, files: &[AttachedFile], cx: &App) -> Div {
-    let theme = cx.theme();
-    h_flex()
-        .flex_wrap()
-        .gap(CHIP_GAP)
-        .children(files.iter().enumerate().map(|(chip, file)| {
-            h_flex()
-                .debug_selector(|| attachment_chip_selector(index, chip))
-                .h(CHIP_HEIGHT)
-                .max_w(CHIP_MAX_WIDTH)
-                .px(CHIP_PADDING_X)
-                .gap(CHIP_GAP)
-                .items_center()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .text_size(SECONDARY_SIZE)
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(IconName::FileText).with_size(CHIP_ICON_SIZE))
-                .child(div().min_w_0().truncate().child(file.label()))
-        }))
-}
-
 impl ChatMessage {
     /// Whether this is the "File" row of a run of file snapshots with no user message after it.
     pub fn is_file_row(&self) -> bool {
@@ -162,7 +153,125 @@ impl ChatView {
                 .font_semibold()
                 .child(FILE_ROW_LABEL)
                 .into_any_element(),
-            chips(index, files, cx).into_any_element(),
+            self.file_chips(index, files, cx).into_any_element(),
         ]
+    }
+}
+
+impl ChatView {
+    /// The chips of `files` on row `index`, each its name and size, and each a tab stop that
+    /// opens the attachment viewer on Enter, Space or a click.
+    pub(super) fn file_chips(
+        &self,
+        index: usize,
+        files: &[AttachedFile],
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        h_flex()
+            .flex_wrap()
+            .gap(CHIP_GAP)
+            .children(files.iter().enumerate().map(|(chip, file)| {
+                let label = SharedString::from(file.label());
+                let mut element = h_flex()
+                    .id(ElementId::from(SharedString::from(
+                        attachment_chip_selector(index, chip),
+                    )))
+                    .debug_selector(|| attachment_chip_selector(index, chip))
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .cursor_pointer();
+                if let Some(focus) = self.chip_focus.get(index).and_then(|row| row.get(chip)) {
+                    element = element.track_focus(focus);
+                }
+                theme::focus_ring(element, false, cx)
+                    .focus(|style| theme::focus_ring(style, true, cx))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_chip(index, chip, window, cx);
+                    }))
+                    .h(CHIP_HEIGHT)
+                    .max_w(CHIP_MAX_WIDTH)
+                    .px(CHIP_PADDING_X)
+                    .gap(CHIP_GAP)
+                    .items_center()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(IconName::FileText).with_size(CHIP_ICON_SIZE))
+                    .child(div().min_w_0().truncate().child(label))
+            }))
+    }
+
+    /// Gives every chip of every row its own focus handle, which a chip keeps while its row
+    /// keeps its place in the list.
+    pub(super) fn sync_chip_focus(&mut self, cx: &mut Context<Self>) {
+        let counts: Vec<usize> = self
+            .messages()
+            .iter()
+            .map(|message| message.attachments.len())
+            .collect();
+        self.chip_focus.resize_with(counts.len(), Vec::new);
+        for (handles, count) in self.chip_focus.iter_mut().zip(counts) {
+            handles.resize_with(count, || cx.focus_handle().tab_stop(true));
+        }
+    }
+
+    /// Whether chip `chip` of row `index` has the keyboard focus.
+    pub fn chip_focused(&self, index: usize, chip: usize, window: &Window) -> bool {
+        self.chip_focus
+            .get(index)
+            .and_then(|row| row.get(chip))
+            .is_some_and(|focus| focus.is_focused(window))
+    }
+
+    /// Opens the viewer on chip `chip` of row `index`, and gives the focus back to the chip.
+    fn open_chip(
+        &mut self,
+        index: usize,
+        chip: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self
+            .messages()
+            .get(index)
+            .and_then(|message| message.attachments.get(chip))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(focus) = self
+            .chip_focus
+            .get(index)
+            .and_then(|row| row.get(chip))
+            .cloned()
+        else {
+            return;
+        };
+        self.open_attachment_viewer(file, &focus, window, cx);
+    }
+
+    /// Opens the viewer on file `chip` of row `index` from the row's context menu, and gives
+    /// the focus back to the row.
+    pub(super) fn open_menu_attachment(
+        &mut self,
+        index: usize,
+        chip: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self
+            .messages()
+            .get(index)
+            .and_then(|message| message.attachments.get(chip))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(focus) = self.message_focus.get(index).cloned() else {
+            return;
+        };
+        self.open_attachment_viewer(file, &focus, window, cx);
     }
 }

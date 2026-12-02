@@ -164,7 +164,23 @@ fn offered_actions(row: RowKind<'_>, view: &ChatView) -> Vec<Offered> {
     actions
 }
 
+/// The group of the context menu that lists the files of a message.
+const ATTACHMENTS_LABEL: &str = "Attachments";
+
 impl ChatView {
+    /// The names of the files of row `index`, which its context menu lists under
+    /// "Attachments", one entry each. They have no button in the action row, because each
+    /// file's chip is its control there.
+    fn attachment_entries(&self, index: usize) -> Vec<String> {
+        self.messages().get(index).map_or_else(Vec::new, |message| {
+            message
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect()
+        })
+    }
+
     /// The actions of row `index`. The row after the last message is the streaming reply, and
     /// there are none for a row that is neither.
     pub(super) fn message_actions(&self, index: usize) -> Vec<Offered> {
@@ -306,7 +322,7 @@ impl ChatView {
     ) {
         let view = cx.weak_entity();
         let raw_shown = self.raw_state(index).is_some();
-        let items = self
+        let mut items: Vec<PopupMenuItem> = self
             .message_actions(index)
             .into_iter()
             .map(|Offered { action, enabled }| {
@@ -323,6 +339,21 @@ impl ChatView {
                     })
             })
             .collect();
+        let files = self.attachment_entries(index);
+        if !files.is_empty() {
+            items.push(PopupMenuItem::separator());
+            items.push(PopupMenuItem::label(ATTACHMENTS_LABEL));
+            items.extend(files.into_iter().enumerate().map(|(chip, name)| {
+                let view = view.clone();
+                PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                    // A chat view that is gone has no file left to show.
+                    view.update(cx, |view, cx| {
+                        view.open_menu_attachment(index, chip, window, cx);
+                    })
+                    .ok();
+                })
+            }));
+        }
         self.row_menu
             .update(cx, |menu, cx| menu.open(position, items, window, cx));
     }

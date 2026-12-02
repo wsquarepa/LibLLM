@@ -28,7 +28,7 @@ use crate::tokio_bridge;
 const ATTACHMENTS_OFF: &str = "Attachments are turned off.";
 const DIALOG_PROMPT: &str = "Attach";
 /// Why a file cannot be counted while the chat has no server to count it with.
-const NOT_CONNECTED: &str = "the app is not connected to a server";
+pub(super) const NOT_CONNECTED: &str = "the app is not connected to a server";
 const AREA_PADDING_X: Pixels = px(12.);
 const AREA_GAP: Pixels = px(6.);
 const THUMBNAIL_HEIGHT: Pixels = px(28.);
@@ -206,6 +206,21 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Opens the viewer on thumbnail `id` once its file is read, and gives the focus back to
+    /// the thumbnail. A file still being read has no text to show yet.
+    fn open_thumbnail(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((file, focus)) = self
+            .attachments
+            .entries()
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| Some((entry.viewed()?, entry.focus.clone())))
+        else {
+            return;
+        };
+        self.open_attachment_viewer(file, &focus, window, cx);
+    }
+
     /// The paperclip at the start of the composer footer, while attachments are turned on.
     pub(super) fn attach_button(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.files.enabled.then(|| {
@@ -285,6 +300,10 @@ impl ChatView {
             .focus(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |view, _: &RemoveAttachment, window, cx| {
                 view.remove_attachment(id, window, cx);
+            }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.open_thumbnail(id, window, cx);
             }))
             .h(THUMBNAIL_HEIGHT)
             .max_w(THUMBNAIL_MAX_WIDTH)

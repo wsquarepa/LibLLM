@@ -32,6 +32,7 @@ pub mod remembered_device;
 pub mod sampling_parameters;
 pub mod sampling_presets;
 pub mod session_backup;
+pub mod session_prompt;
 pub mod sessions;
 pub mod sessions_store;
 pub mod settings;

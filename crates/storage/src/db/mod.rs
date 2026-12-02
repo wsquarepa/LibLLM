@@ -1,5 +1,6 @@
 //! SQLite/SQLCipher database layer with CRUD operations for all persistent entities.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -651,6 +652,12 @@ impl Database {
     /// The sessions that link the system prompt `id`.
     pub fn count_sessions_with_system_prompt(&self, id: Uuid) -> Result<usize> {
         session_usage::with_system_prompt(&self.conn, id)
+    }
+
+    /// The number of sessions linking each system prompt, in one query. A prompt no session
+    /// links has no entry.
+    pub fn count_sessions_by_system_prompt(&self) -> Result<HashMap<Uuid, usize>> {
+        session_usage::by_system_prompt(&self.conn)
     }
 
     pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {

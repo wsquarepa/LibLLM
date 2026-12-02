@@ -1062,7 +1062,9 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     click(&mut visual, "library-rail-system-prompt");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "system-prompt-editor-error").is_some());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "system-prompt-editor-error").is_some()
+    });
 
     click(&mut visual, "system-prompt-editor-name");
     type_text(&mut visual, "aSSIsTANT");

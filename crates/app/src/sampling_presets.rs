@@ -37,17 +37,23 @@ pub fn save(db: &Database, id: Uuid, name: &str, params: &SamplingParams) -> Res
     db.save_sampling_preset(id, name, params)
 }
 
-/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not in
+/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not
 /// `taken`.
-fn copy_name(source: &str, taken: &[&str]) -> String {
+pub(crate) fn first_free_copy_name(source: &str, taken: impl Fn(&str) -> bool) -> String {
     let base = format!("{source} copy");
     let mut candidate = base.clone();
     let mut number = 1_u64;
-    while taken.contains(&candidate.as_str()) {
+    while taken(&candidate) {
         number += 1;
         candidate = format!("{base} {number}");
     }
     candidate
+}
+
+/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not in
+/// `taken`.
+fn copy_name(source: &str, taken: &[&str]) -> String {
+    first_free_copy_name(source, |name| taken.contains(&name))
 }
 
 /// The name and parameters a copy of the preset starts with: a copy of its name that no preset

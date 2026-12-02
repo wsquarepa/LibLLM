@@ -1,6 +1,6 @@
 //! The System prompts Library rows, selection, and actions.
 
-use adamantine_core::system_prompt::SystemPrompt;
+use adamantine_app::system_prompts::{PromptEntry, copy_name};
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Pixels, Point,
     ScrollStrategy, Stateful, Window, div, prelude::*, px,
@@ -23,11 +23,6 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
 const ROW_HEIGHT: Pixels = px(36.);
-
-pub(crate) struct PromptEntry {
-    pub(crate) prompt: SystemPrompt,
-    pub(crate) usage: usize,
-}
 
 #[derive(Clone)]
 pub(crate) enum SystemPromptRequest {
@@ -124,22 +119,10 @@ impl SystemPromptList {
             }
             SystemPromptEditorStart::Duplicate(id) => {
                 let entry = find(id)?;
-                let original = &entry.prompt.name;
-                let base = format!("{original} copy");
-                let names = self.entries();
-                let used = |name: &str| {
-                    names.iter().any(|entry| {
-                        adamantine_core::text::folded_name(&entry.prompt.name)
-                            == adamantine_core::text::folded_name(name)
-                    })
-                };
-                let mut name = base.clone();
-                for suffix in 2.. {
-                    if !used(&name) {
-                        break;
-                    }
-                    name = format!("{base} {suffix}");
-                }
+                let name = copy_name(
+                    &entry.prompt.name,
+                    self.entries().iter().map(|entry| &entry.prompt),
+                );
                 Some((
                     Draft {
                         id: None,

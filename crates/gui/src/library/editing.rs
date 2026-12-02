@@ -348,14 +348,6 @@ impl Library {
             },
             Form::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
-                if draft.name.trim().is_empty() {
-                    editor.form.fail(
-                        adamantine_storage::error::DbError::BlankSystemPromptName.to_string(),
-                        cx,
-                    );
-                    self.forget_held_import();
-                    return;
-                }
                 form.update(cx, |form, cx| form.start_saving(cx));
                 LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
                     id: draft.id,

@@ -56,7 +56,7 @@ pub use self::sampling_editor::{
 };
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
-pub(crate) use self::system_prompts::{PromptEntry, SystemPromptRequest};
+pub(crate) use self::system_prompts::SystemPromptRequest;
 use crate::app_view::{CloseTarget, ReturnFocus};
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};

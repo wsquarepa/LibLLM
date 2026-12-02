@@ -1,6 +1,6 @@
 //! Database work behind the System prompts Library view.
 
-use adamantine_app::session_prompt;
+use adamantine_app::{session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -10,19 +10,7 @@ use uuid::Uuid;
 
 use super::worker::{read_database, run_blocking};
 use super::{AppView, feedback};
-use crate::library::{
-    Library, PromptEntry, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
-};
-
-fn list(db: &Database) -> Result<Vec<PromptEntry>, DbError> {
-    db.list_system_prompts()?
-        .into_iter()
-        .map(|prompt| {
-            let usage = db.count_sessions_with_system_prompt(prompt.id)?;
-            Ok(PromptEntry { prompt, usage })
-        })
-        .collect()
-}
+use crate::library::{Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved};
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
@@ -144,7 +132,7 @@ impl AppView {
         let Some(location) = self.database_location() else {
             return;
         };
-        let listing = read_database(cx, location, list);
+        let listing = read_database(cx, location, system_prompts::list);
         let library = library.downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let listed = listing.await;
@@ -202,24 +190,23 @@ impl AppView {
                     name,
                     content,
                 } => {
-                    db.update_system_prompt(id, &name, &content)?;
+                    system_prompts::save(&db, id, &name, &content)?;
                     Some(id)
                 }
                 SystemPromptRequest::Save {
                     id: None,
                     name,
                     content,
-                } => {
-                    let id = Uuid::new_v4();
-                    db.insert_system_prompt(id, &name, &content)?;
-                    Some(id)
-                }
+                } => Some(system_prompts::create(&db, &name, &content)?),
                 SystemPromptRequest::Delete(id) => {
-                    db.delete_system_prompt(id)?;
+                    system_prompts::delete(&db, id)?;
                     None
                 }
             };
-            Ok::<_, DbError>((saved, list(&db).map_err(anyhow::Error::from)))
+            Ok::<_, DbError>((
+                saved,
+                system_prompts::list(&db).map_err(anyhow::Error::from),
+            ))
         });
         let library = library.downgrade();
         cx.spawn_in(window, async move |_, cx| {

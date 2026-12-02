@@ -261,8 +261,7 @@ impl AppView {
         if !rejected.is_empty() {
             feedback::presets_not_imported(&rejected, window, cx);
         }
-        let unimported = std::mem::take(&mut self.unimported_regex_rules);
-        if !unimported.is_empty() {
+        for unimported in std::mem::take(&mut self.unimported_regex_rules) {
             feedback::regex_rules_not_imported(&unimported, window, cx);
         }
     }

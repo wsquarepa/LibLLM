@@ -357,6 +357,10 @@ longer a `config.toml` setting.
 
 The first 4.0 start imports the `[[regex]]` entries of a 3.x `config.toml`, in order and as
 written, then removes them from the file; if the file cannot be rewritten, the next start tries
-again. A `[[regex]]` table added to the file after that is removed without being imported, and each
-entry the database does not already hold is named: by `admc` on stderr, and by the desktop app in a
-notification that stays until dismissed.
+again. A `[[regex]]` table added to the file after that is removed without being imported. Before
+the file is rewritten, each entry the database does not already hold is written exactly as you
+wrote it to `regex-rules-not-imported-<UTC date and time>.toml` beside `config.toml` (a name that is
+taken gets `-2`, `-3` and so on), and is named: by `admc` on stderr, which also prints the file's
+path, and by the desktop app in a notification that stays until dismissed and offers Show in folder.
+If that file cannot be written, the table stays in `config.toml`, the failure is reported the same
+way, and the next start tries again.

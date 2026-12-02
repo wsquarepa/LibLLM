@@ -1273,6 +1273,43 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
 }
 
 #[tokio::test]
+async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_named_on_stderr() {
+    let data = tempfile::tempdir().unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(data.path()).unwrap());
+    let table = "# added late\n[[regex]]\nname = \"late\"\npattern = \"colour\"\n\
+                 replacement = \"color\"\n";
+    std::fs::write(data.path().join("config.toml"), table).unwrap();
+
+    let (stderr, _body) = send_one_message(plaintext_run(data.path())).await;
+
+    let saved: Vec<_> = std::fs::read_dir(data.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("regex-rules-not-imported-")
+        })
+        .collect();
+    let [file] = saved.as_slice() else {
+        panic!("expected one saved file, found {saved:?}; stderr: {stderr}");
+    };
+    assert_eq!(std::fs::read_to_string(file).unwrap(), table);
+    assert!(
+        stderr.contains(&format!(
+            "the removed [[regex]] entries are saved in {}",
+            file.display()
+        )),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(data.path().join("config.toml")).unwrap(),
+        ""
+    );
+}
+
+#[tokio::test]
 async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_authors_note() {
     let data = tempfile::tempdir().unwrap();
     let mut db = Database::open(&data.path().join("data.db"), None).unwrap();

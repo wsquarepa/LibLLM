@@ -453,6 +453,29 @@ pub fn legacy_regex_rules(
     )
 }
 
+/// The text of the 3.x `[[regex]]` entries of `document` whose zero-based position in the table
+/// `keep` accepts, each as the user wrote it, comments and formatting included. `None` when the
+/// document has no such table.
+pub fn legacy_regex_text(
+    document: &DocumentMut,
+    mut keep: impl FnMut(usize) -> bool,
+) -> Option<String> {
+    let mut table = document.get(LEGACY_REGEX_KEY)?.clone();
+    let mut position = 0;
+    let mut next = || {
+        position += 1;
+        keep(position - 1)
+    };
+    if let Some(tables) = table.as_array_of_tables_mut() {
+        tables.retain(|_| next());
+    } else if let Some(array) = table.as_array_mut() {
+        array.retain(|_| next());
+    }
+    let mut alone = DocumentMut::new();
+    alone.insert(LEGACY_REGEX_KEY, table);
+    Some(alone.to_string())
+}
+
 /// Replaces the string under `key` with what `replacement` returns for it, keeping the comments
 /// around the value. Returns whether it changed. A missing key, a value that is not a string, and
 /// a `None` from `replacement` all leave the document as it is.
@@ -569,6 +592,22 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             original.replace("= false", "= true")
         );
+    }
+
+    #[test]
+    fn legacy_regex_text_keeps_the_chosen_entries_as_written() {
+        let document: DocumentMut = "name = 'x'\n\n# first\n[[regex]]\nname = 'a'  # one\n\n\
+             # second\n[[regex]]\nname = 'b'\n\n[[regex]]\nname = 'c'\n"
+            .parse()
+            .unwrap();
+
+        let text = legacy_regex_text(&document, |position| position != 0).unwrap();
+
+        assert_eq!(
+            text,
+            "\n# second\n[[regex]]\nname = 'b'\n\n[[regex]]\nname = 'c'\n"
+        );
+        assert_eq!(legacy_regex_text(&DocumentMut::new(), |_| true), None);
     }
 
     #[test]

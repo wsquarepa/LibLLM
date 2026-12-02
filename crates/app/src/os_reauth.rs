@@ -1,9 +1,18 @@
 //! OS re-authentication: an operating-system identity check that a gated remembered device runs
 //! before its key set opens the data directory (ADR-0026). It is a UI gate, not encryption.
 //!
-//! Implementations: `PolkitAuthenticator` on Linux, [`UnsupportedOsAuthenticator`] for a build
-//! with no check for its platform and, for tests, [`ScriptedAuthenticator`].
+//! Implementations: `PolkitAuthenticator` on Linux, `LocalAuthenticationAuthenticator` on
+//! macOS, [`UnsupportedOsAuthenticator`] for a build with no check for its platform and, for
+//! tests, [`ScriptedAuthenticator`].
 
+#[cfg(any(target_os = "macos", test))]
+mod la_error;
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "the LocalAuthentication binding's methods are all unsafe fn"
+)]
+mod local_authentication;
 #[cfg(target_os = "linux")]
 mod pkexec;
 pub mod policy_install;
@@ -58,12 +67,14 @@ pub trait OsAuthenticator: Send + Sync + fmt::Debug {
     fn authenticate(&self) -> Result<(), OsReauthError>;
 }
 
-/// The check of this platform: polkit on Linux, and [`UnsupportedOsAuthenticator`] on a platform
-/// this build has no check for.
+/// The check of this platform: polkit on Linux, LocalAuthentication on macOS, and
+/// [`UnsupportedOsAuthenticator`] on a platform this build has no check for.
 pub fn for_this_platform() -> Arc<dyn OsAuthenticator> {
     #[cfg(target_os = "linux")]
     let authenticator = polkit::PolkitAuthenticator;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let authenticator = local_authentication::LocalAuthenticationAuthenticator;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let authenticator = UnsupportedOsAuthenticator;
     Arc::new(authenticator)
 }

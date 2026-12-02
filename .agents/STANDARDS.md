@@ -94,7 +94,7 @@ The root `Cargo.toml` is authoritative for:
 - `[workspace]` membership and resolver.
 - `[workspace.package]` shared version and edition.
 - `[workspace.dependencies]` shared dependency versions.
-- `[workspace.lints]` shared lint policy (`unsafe_code = "forbid"`,
+- `[workspace.lints]` shared lint policy (`unsafe_code = "deny"`,
   `unsafe_op_in_unsafe_fn = "deny"`, `clippy::allow_attributes = "deny"`,
   `clippy::unwrap_used = "warn"`, `clippy::expect_used = "warn"`).
 
@@ -398,11 +398,15 @@ diagnostic mode requires it.
 
 ## Unsafe Code
 
-Unsafe code is forbidden workspace-wide (`[workspace.lints.rust] unsafe_code =
-"forbid"`). Do not introduce it. If a future need is genuinely unavoidable, it
-requires loosening the workspace lint deliberately and isolating the unsafe
-code behind a safe, documented wrapper, which makes it a decision for a human
-maintainer and not something to do in passing.
+Unsafe code is denied workspace-wide (`[workspace.lints.rust] unsafe_code =
+"deny"`). Do not introduce it. The one sanctioned exception is
+`crates/app/src/os_reauth/local_authentication.rs`, the macOS
+LocalAuthentication shell: its binding (`objc2-local-authentication`) exposes
+only `unsafe fn`s, so the module declaration carries
+`#[expect(unsafe_code, reason = "...")]`, every `unsafe` block states its
+invariant in a `// SAFETY:` comment, and the module exposes only the safe
+`OsAuthenticator` trait. Any other unsafe code is a deliberate maintainer
+decision, isolated the same way, never something to do in passing.
 
 ## Formatting and Lints
 

@@ -16,8 +16,14 @@ use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
     Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
-    PictureRequest, PictureTarget,
+    PictureRequest, PictureTarget, SystemPromptEditorStart, SystemPromptSaved,
 };
+
+enum LibraryStart {
+    Browse,
+    Preset(EditorStart),
+    Prompt(SystemPromptEditorStart, SystemPromptSaved),
+}
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
@@ -118,7 +124,7 @@ impl AppView {
             Some(library) => library.update(cx, |library, cx| {
                 library.edit_preset_from_outside(start, window, cx);
             }),
-            None => self.open_library_editing(Some(start), window, cx),
+            None => self.open_library_editing(LibraryStart::Preset(start), window, cx),
         }
     }
 
@@ -133,13 +139,25 @@ impl AppView {
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library_editing(None, window, cx);
+        self.open_library_editing(LibraryStart::Browse, window, cx);
     }
 
-    /// Opens the Library, and the editor on `edit` once the sampling presets are listed.
+    /// Opens the Library directly at a system prompt draft. Saving passes its stored UUID to
+    /// `on_saved` after returning to the caller. Cancelling drops the callback.
+    pub fn open_system_prompt_editor(
+        &mut self,
+        start: SystemPromptEditorStart,
+        on_saved: SystemPromptSaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx);
+    }
+
+    /// Opens the Library, entering an editor once its objects are listed when requested.
     fn open_library_editing(
         &mut self,
-        edit: Option<EditorStart>,
+        start: LibraryStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -164,6 +182,9 @@ impl AppView {
                 }
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
+                }
+                LibraryEvent::SystemPrompt(request) => {
+                    view.library_system_prompt_request(library, request.clone(), window, cx);
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
@@ -201,7 +222,13 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        self.show_library_presets(&library, edit, window, cx);
+        let (preset, prompt) = match start {
+            LibraryStart::Browse => (None, None),
+            LibraryStart::Preset(start) => (Some(start), None),
+            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved))),
+        };
+        self.show_library_presets(&library, preset, window, cx);
+        self.show_library_system_prompts(&library, prompt, window, cx);
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
     }

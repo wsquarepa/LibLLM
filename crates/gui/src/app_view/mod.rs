@@ -24,6 +24,7 @@ mod row_operation;
 mod sampling_presets;
 mod sessions;
 mod settings;
+mod system_prompts;
 mod unlock;
 mod updates;
 mod verify;

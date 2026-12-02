@@ -1,9 +1,9 @@
 //! System prompt rows, keyed by UUID with a name unique ignoring case (ADR-0018).
 
 use adamantine_core::session::now_iso8601;
-use adamantine_core::system_prompt::SystemPrompt;
+use adamantine_core::system_prompt::{SystemPrompt, built_in_for};
 use adamantine_core::text::folded_name;
-use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, ffi, params};
 use uuid::Uuid;
 
 use super::{Database, is_constraint, read_uuid};
@@ -69,6 +69,20 @@ fn require_prompt(changed: usize, id: Uuid) -> Result<()> {
     Ok(())
 }
 
+fn load(conn: &Connection, id: Uuid) -> Result<SystemPrompt> {
+    conn.query_row(
+        &format!("{SELECT_PROMPT} WHERE id = ?1"),
+        [id.to_string()],
+        read_prompt,
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to load system prompt {id}"),
+        source,
+    })?
+    .ok_or(DbError::SystemPromptNotFound { id })
+}
+
 impl Database {
     /// Every system prompt, the built-ins first, then by name ignoring case.
     pub fn list_system_prompts(&self) -> Result<Vec<SystemPrompt>> {
@@ -77,18 +91,7 @@ impl Database {
 
     /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`.
     pub fn load_system_prompt(&self, id: Uuid) -> Result<SystemPrompt> {
-        self.conn
-            .query_row(
-                &format!("{SELECT_PROMPT} WHERE id = ?1"),
-                [id.to_string()],
-                read_prompt,
-            )
-            .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load system prompt {id}"),
-                source,
-            })?
-            .ok_or(DbError::SystemPromptNotFound { id })
+        load(&self.conn, id)
     }
 
     /// The prompt the session `session_id` links. Errors with [`DbError::SessionNotFound`] when
@@ -154,25 +157,50 @@ impl Database {
         require_prompt(changed, id)
     }
 
+    /// Moves linked sessions to their type's built-in and deletes the prompt in one transaction.
     /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`, and with
     /// [`DbError::DeleteBuiltinSystemPrompt`] when it is a built-in.
     pub fn delete_system_prompt(&self, id: Uuid) -> Result<()> {
-        if self.load_system_prompt(id)?.builtin {
+        let deletion_error = |source| DbError::Query {
+            context: format!("failed to delete system prompt {id}"),
+            source,
+        };
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(deletion_error)?;
+        if load(&transaction, id)?.builtin {
             return Err(DbError::DeleteBuiltinSystemPrompt { id });
         }
-        let changed = self
-            .conn
-            .execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
+        // A group has attachment rows and no legacy character mirror.
+        transaction
+            .execute(
+                "UPDATE sessions
+             SET system_prompt_id = CASE
+                 WHEN character IS NOT NULL OR EXISTS (
+                     SELECT 1 FROM session_characters WHERE session_id = sessions.id
+                 ) THEN ?2 ELSE ?3 END
+             WHERE system_prompt_id = ?1",
+                params![
+                    id.to_string(),
+                    built_in_for(true).to_string(),
+                    built_in_for(false).to_string(),
+                ],
+            )
             .map_err(|source| DbError::Query {
-                context: format!("failed to delete system prompt {id}"),
+                context: format!("failed to relink sessions using system prompt {id}"),
                 source,
             })?;
-        require_prompt(changed, id)
+        let changed = transaction
+            .execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
+            .map_err(deletion_error)?;
+        require_prompt(changed, id)?;
+        transaction.commit().map_err(deletion_error)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::group_chat::CharacterAttachment;
+    use adamantine_core::session::{Message, Role, Session};
     use adamantine_core::system_prompt::{
         ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt,
     };
@@ -180,6 +208,77 @@ mod tests {
 
     use crate::db::Database;
     use crate::error::DbError;
+
+    #[test]
+    fn deleting_a_linked_prompt_relinks_each_session_to_its_types_built_in() {
+        let (_dir, mut db) = database();
+        let id = Uuid::new_v4();
+        db.insert_system_prompt(id, "Mystery", "").unwrap();
+        let plain = Session::default();
+        let solo = Session {
+            character: Some("ada".to_owned()),
+            ..Session::default()
+        };
+        let cast = Session {
+            characters: vec![
+                CharacterAttachment::new("ada".to_owned()),
+                CharacterAttachment::new("bob".to_owned()),
+            ],
+            ..Session::default()
+        };
+        for (key, session) in [("plain", &plain), ("solo", &solo), ("cast", &cast)] {
+            db.insert_session(key, session).unwrap();
+            db.conn
+                .execute(
+                    "UPDATE sessions SET system_prompt_id = ?1 WHERE id = ?2",
+                    rusqlite::params![id.to_string(), key],
+                )
+                .unwrap();
+        }
+        db.insert_session("unrelated", &plain).unwrap();
+
+        assert_eq!(db.count_sessions_with_system_prompt(id).unwrap(), 3);
+        db.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse_prompt_delete BEFORE DELETE ON system_prompts
+                 BEGIN SELECT RAISE(ABORT, 'refused by test'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            db.delete_system_prompt(id),
+            Err(DbError::Query { .. })
+        ));
+        assert_eq!(db.count_sessions_with_system_prompt(id).unwrap(), 3);
+        assert_eq!(db.session_system_prompt("plain").unwrap().id, id);
+        db.conn
+            .execute_batch("DROP TRIGGER refuse_prompt_delete")
+            .unwrap();
+
+        db.delete_system_prompt(id).unwrap();
+        assert_eq!(db.count_sessions_with_system_prompt(id).unwrap(), 0);
+        assert_eq!(
+            db.count_sessions_with_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.count_sessions_with_system_prompt(ASSISTANT_SYSTEM_PROMPT_ID)
+                .unwrap(),
+            2
+        );
+        for (key, expected) in [
+            ("plain", ASSISTANT_SYSTEM_PROMPT_ID),
+            ("solo", ROLEPLAY_SYSTEM_PROMPT_ID),
+            ("cast", ROLEPLAY_SYSTEM_PROMPT_ID),
+            ("unrelated", ASSISTANT_SYSTEM_PROMPT_ID),
+        ] {
+            assert_eq!(db.session_system_prompt(key).unwrap().id, expected);
+        }
+        assert!(matches!(
+            db.load_system_prompt(id),
+            Err(DbError::SystemPromptNotFound { .. })
+        ));
+    }
 
     fn database() -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();
@@ -314,9 +413,6 @@ mod tests {
 
     #[test]
     fn a_new_session_links_its_types_built_in_and_keeps_the_link_when_saved_or_forked() {
-        use adamantine_core::group_chat::CharacterAttachment;
-        use adamantine_core::session::{Message, Role, Session};
-
         let (_dir, mut db) = database();
         let mut plain = Session::default();
         plain

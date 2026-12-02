@@ -1,15 +1,20 @@
 //! The Library: browsing, details, layout and pictures.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR};
+use adamantine_core::session::Session;
+use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::composer_chips::ChipKind;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
-use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
@@ -20,8 +25,8 @@ use adamantine_gui::library::{
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
-    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, card_selector,
-    rail_count_selector, rail_selector,
+    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+    SystemPromptEditorStart, card_selector, rail_count_selector, rail_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
@@ -29,6 +34,7 @@ use gpui::{
     size,
 };
 use gpui_component::Theme;
+use uuid::Uuid;
 
 use crate::support::*;
 
@@ -134,9 +140,9 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     );
     assert!(card_labels(&view, &visual).is_empty());
 
-    keys(&mut visual, "down");
+    keys(&mut visual, "down down");
     assert_eq!(preset_names(&view, &visual), ["Default"]);
-    keys(&mut visual, "down up up");
+    keys(&mut visual, "down up up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
@@ -187,13 +193,19 @@ async fn library_rail_keeps_every_kind_name_on_one_line(cx: &mut TestAppContext)
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    let heights = [Kind::Character, Kind::Persona, Kind::SamplingPreset].map(|kind| {
+    let heights = [
+        Kind::Character,
+        Kind::Persona,
+        Kind::SystemPrompt,
+        Kind::SamplingPreset,
+    ]
+    .map(|kind| {
         bounds_of(&mut visual, leak(rail_selector(kind)))
             .size
             .height
     });
 
-    assert_eq!(heights, [heights[0]; 3]);
+    assert_eq!(heights, [heights[0]; 4]);
 }
 
 fn rail_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -206,11 +218,24 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
+    wait_until(&mut visual, |visual| {
+        rail_labels(&view, visual)[2] == "System prompts, 2"
+    });
     assert_eq!(
         rail_labels(&view, &visual),
-        ["Characters, 2", "Personas, 1", "Sampling presets, 1"]
+        [
+            "Characters, 2",
+            "Personas, 1",
+            "System prompts, 2",
+            "Sampling presets, 1"
+        ]
     );
-    for kind in [Kind::Character, Kind::Persona, Kind::SamplingPreset] {
+    for kind in [
+        Kind::Character,
+        Kind::Persona,
+        Kind::SystemPrompt,
+        Kind::SamplingPreset,
+    ] {
         let entry = bounds_of(&mut visual, leak(rail_selector(kind)));
         let count = bounds_of(&mut visual, leak(rail_count_selector(kind)));
         assert!(entry.contains(&count.center()), "{kind:?}");
@@ -221,12 +246,12 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 
     show_presets(&mut visual);
     click(&mut visual, PRESET_DUPLICATE_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 2");
+    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 2");
 
     // The cursor is on the copy.
     click(&mut visual, PRESET_DELETE_SELECTOR);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert_eq!(rail_labels(&view, &visual)[2], "Sampling presets, 1");
+    assert_eq!(rail_labels(&view, &visual)[3], "Sampling presets, 1");
 }
 
 #[gpui::test]
@@ -1012,4 +1037,258 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
         rendered(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR).map(|button| button.top()),
         Some(top)
     );
+}
+
+#[gpui::test]
+async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    wait_until(&mut visual, |visual| {
+        rail_labels(&view, visual)[2] == "System prompts, 2"
+    });
+    click(&mut visual, "library-rail-system-prompt");
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(rendered(&mut visual, "system-prompt-editor-error").is_some());
+
+    click(&mut visual, "system-prompt-editor-name");
+    type_text(&mut visual, "aSSIsTANT");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "system-prompt-editor-error").is_some()
+    });
+
+    keys(
+        &mut visual,
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+    );
+    type_text(&mut visual, "Directions");
+    click(&mut visual, "system-prompt-editor-body");
+    type_text(&mut visual, "**Speak plainly.**");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "system-prompt-editor").is_none()
+    });
+    let created = stored_database()
+        .list_system_prompts()
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(created.name, "Directions");
+    assert_eq!(created.content, "**Speak plainly.**");
+
+    let mut db = stored_database();
+    db.insert_session("plain", &Session::default()).unwrap();
+    link_prompt_for_fixture(created.id);
+    let row = system_prompt_row(created.id);
+    click(&mut visual, row);
+    keys(&mut visual, "f2");
+    click(&mut visual, "system-prompt-editor-name");
+    keys(
+        &mut visual,
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+    );
+    type_text(&mut visual, "Directions revised");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "system-prompt-editor").is_none()
+    });
+    assert_eq!(
+        stored_database()
+            .load_system_prompt(created.id)
+            .unwrap()
+            .name,
+        "Directions revised"
+    );
+    assert_eq!(
+        stored_database().session_system_prompt("plain").unwrap().id,
+        created.id
+    );
+}
+
+const PROMPT_EDITOR: &str = "system-prompt-editor";
+const PROMPT_DELETE: &str = "library-system-prompt-delete";
+
+fn system_prompt_row(id: Uuid) -> &'static str {
+    leak(format!("library-system-prompt-{id}"))
+}
+
+#[expect(clippy::unwrap_used, reason = "test fixture must seed the prompt link")]
+fn link_prompt_for_fixture(id: Uuid) {
+    // Session creation only accepts built-in system prompts on this ticket's base.
+    let db = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db")).unwrap();
+    db.execute(
+        "UPDATE sessions SET system_prompt_id = ?1",
+        [id.to_string()],
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let id = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).unwrap().database;
+    db.insert_system_prompt(id, "Alpha", "**Talk.**").unwrap();
+    db.insert_system_prompt(other, "Zeta", "").unwrap();
+    db.insert_session("plain", &Session::default()).unwrap();
+    let group = Session {
+        characters: vec![
+            CharacterAttachment::new("ada".to_owned()),
+            CharacterAttachment::new("bob".to_owned()),
+        ],
+        ..Session::default()
+    };
+    db.insert_session("group", &group).unwrap();
+    link_prompt_for_fixture(id);
+    drop(db);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    wait_until(&mut visual, |visual| {
+        rail_labels(&view, visual)[2] == "System prompts, 4"
+    });
+    let order = [
+        ASSISTANT_SYSTEM_PROMPT_ID,
+        ROLEPLAY_SYSTEM_PROMPT_ID,
+        id,
+        other,
+    ]
+    .map(|id| bounds_of(&mut visual, system_prompt_row(id)).top());
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(rendered(&mut visual, PROMPT_DELETE).is_none());
+
+    keys(&mut visual, filter_shortcut());
+    type_text(&mut visual, "ALP");
+    assert!(rendered(&mut visual, system_prompt_row(other)).is_none());
+    click(&mut visual, system_prompt_row(id));
+    keys(&mut visual, "shift-f10");
+    assert!(rendered(&mut visual, "row-menu").is_some());
+    keys(&mut visual, "escape delete");
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Delete system prompt",
+            body: "Delete “Alpha”? Used by 2 sessions; they move to Assistant or Roleplay".into(),
+        })
+    );
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
+    assert!(stored_database().load_system_prompt(id).is_ok());
+
+    click(&mut visual, PROMPT_DELETE);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, system_prompt_row(id)).is_none()
+    });
+    let db = stored_database();
+    assert!(db.load_system_prompt(id).is_err());
+    assert_eq!(
+        db.session_system_prompt("plain").unwrap().id,
+        ASSISTANT_SYSTEM_PROMPT_ID
+    );
+    assert_eq!(
+        db.session_system_prompt("group").unwrap().id,
+        ROLEPLAY_SYSTEM_PROMPT_ID
+    );
+}
+
+#[gpui::test]
+async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_guard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let assistant = system_prompt_row(ASSISTANT_SYSTEM_PROMPT_ID);
+    wait_until(&mut visual, |visual| rendered(visual, assistant).is_some());
+    click(&mut visual, assistant);
+    keys(&mut visual, "f2");
+    assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
+    keys(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant copy")
+    );
+    keys(&mut visual, "escape");
+    keys(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / New system prompt")
+    );
+    click(&mut visual, "system-prompt-editor-body");
+    type_text(&mut visual, "Keep this draft.");
+    keys(
+        &mut visual,
+        if cfg!(target_os = "macos") {
+            "cmd-shift-e"
+        } else {
+            "ctrl-shift-e"
+        },
+    );
+    assert!(rendered(&mut visual, "system-prompt-editor-name").is_none());
+    keys(&mut visual, "escape");
+    assert!(rendered(&mut visual, "system-prompt-editor-name").is_some());
+    assert!(!guard_open(&mut visual));
+    keys(&mut visual, "escape");
+    assert!(guard_open(&mut visual));
+}
+
+#[gpui::test]
+async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    stored_database()
+        .update_system_prompt(ASSISTANT_SYSTEM_PROMPT_ID, "Assistant", "Stay **brief**.")
+        .unwrap();
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    allow_library_reads(&visual);
+    visual.run_until_parked();
+    let saved = Rc::new(Cell::new(None));
+    let result = saved.clone();
+    let caller = view.clone();
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_system_prompt_editor(
+                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+                Box::new(move |id, _, cx| {
+                    assert!(caller.read(cx).library().is_none());
+                    result.set(Some(id));
+                }),
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(&mut visual, |visual| {
+        rendered(visual, PROMPT_EDITOR).is_some()
+    });
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |_| saved.get().is_some());
+
+    let id = saved.get().unwrap();
+    let prompt = stored_database().load_system_prompt(id).unwrap();
+    assert_ne!(id, ASSISTANT_SYSTEM_PROMPT_ID);
+    assert_eq!(prompt.name, "Assistant copy");
+    assert_eq!(prompt.content, "Stay **brief**.");
 }

@@ -21,11 +21,17 @@ impl Library {
     /// they have none until the Library gains one.
     fn new_button(&self, selector: &'static str, cx: &Context<Self>) -> Option<Div> {
         match self.kind {
-            Kind::SamplingPreset => Some(marked(
+            Kind::SamplingPreset | Kind::SystemPrompt => Some(marked(
                 selector,
                 labelled_button(selector, Some(IconName::Plus), "New", None)
                     .primary()
-                    .on_click(cx.listener(|library, _, window, cx| library.new_preset(window, cx))),
+                    .on_click(cx.listener(|library, _, window, cx| {
+                        if library.kind == Kind::SystemPrompt {
+                            library.new_system_prompt(window, cx);
+                        } else {
+                            library.new_preset(window, cx);
+                        }
+                    })),
             )),
             Kind::Character | Kind::Persona => None,
         }

@@ -281,7 +281,7 @@ impl AppView {
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_save");
                     library.update(cx, |library, cx| {
-                        library.preset_save_failed(format!("{error:#}"), cx);
+                        library.draft_save_failed(format!("{error:#}"), cx);
                     });
                 }
             },

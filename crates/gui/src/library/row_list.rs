@@ -131,6 +131,24 @@ impl<T: Row> RowList<T> {
         });
     }
 
+    /// Moves the object at `from` in the stored order to `to`, keeping the cursor on the row it
+    /// was on. Does nothing unless both are positions in the stored order.
+    pub(super) fn reorder(&mut self, from: usize, to: usize) {
+        let selected = self.selected().map(T::id);
+        let Some(Ok(listed)) = &mut self.listed else {
+            return;
+        };
+        if from >= listed.len() || to >= listed.len() {
+            return;
+        }
+        let row = listed.remove(from);
+        listed.insert(to, row);
+        self.refilter();
+        if let Some(id) = selected {
+            self.cursor = self.position_of(id);
+        }
+    }
+
     /// Keeps the rows whose name holds `query`, ignoring case, with the cursor on the first.
     pub(super) fn filter(&mut self, query: String) {
         self.query = query;

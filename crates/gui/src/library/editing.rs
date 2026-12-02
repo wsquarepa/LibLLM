@@ -403,7 +403,7 @@ impl Library {
         let Some(then) = self.finish_save() else {
             return;
         };
-        self.select_regex_rule(id, cx);
+        self.select_regex_rule(id, window, cx);
         self.leave(then, window, cx);
     }
 

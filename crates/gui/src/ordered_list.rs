@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, CursorStyle, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Render,
-    Role, SharedString, Window, div, prelude::*,
+    Role, ScrollHandle, SharedString, Window, div, prelude::*,
 };
 use gpui_component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -48,14 +48,17 @@ impl Render for DragPreview {
 }
 
 impl OrderedList {
-    /// Wraps the host's row content and renders the move announcement. Each row needs a distinct
-    /// focus handle that follows it through moves. Supply all rows in order unless the filter
-    /// hides some. The host applies each emitted move by inserting the removed row at its final
-    /// index.
+    /// Wraps the host's row content in rows that scroll in `scroll`, whose items are the supplied
+    /// rows in order, and renders the move announcement below them. Each row needs a distinct
+    /// focus handle that follows it through moves; its tab stop is the host's to set, so a list
+    /// with a keyboard cursor can make only the cursor's row one. Supply all rows in order unless
+    /// the filter hides some. The host applies each emitted move by inserting the removed row at
+    /// its final index.
     pub(crate) fn render<E: IntoElement, R: IntoIterator<Item = (FocusHandle, E)>>(
         list: &Entity<Self>,
         rows: R,
         filtering: Filtering,
+        scroll: &ScrollHandle,
         cx: &App,
     ) -> impl IntoElement + use<E, R> {
         let rows: Vec<_> = rows.into_iter().collect();
@@ -71,7 +74,7 @@ impl OrderedList {
                 let row_id = ElementId::from(&focus);
                 let row = h_flex()
                     .id(row_id.clone())
-                    .track_focus(&focus.tab_stop(true))
+                    .track_focus(&focus)
                     .role(Role::ListItem)
                     .map(|row| theme::focus_ring(row, false, cx))
                     .focus_visible(|style| theme::focus_ring(style, true, cx));
@@ -127,12 +130,25 @@ impl OrderedList {
                 row.child(content)
             });
         let text = list.read(cx).status.clone();
-        let status = div().id("status").role(Role::Status);
-        #[cfg(test)]
-        let status = status.debug_selector(|| text.to_string());
+        let status = div()
+            .id("status")
+            .role(Role::Status)
+            .flex_shrink_0()
+            .debug_selector(|| text.to_string());
         v_flex()
             .id(("ordered-list", list_id))
-            .child(v_flex().id("rows").role(Role::List).children(items))
+            .flex_1()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .id("rows")
+                    .role(Role::List)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .children(items),
+            )
             .child(status.child(text))
     }
 }
@@ -194,6 +210,7 @@ mod tests {
     struct Host {
         list: Entity<OrderedList>,
         rows: Vec<(FocusHandle, &'static str)>,
+        scroll: ScrollHandle,
         filtering: Filtering,
         moves: Vec<RowMoved>,
         _moves: Subscription,
@@ -204,7 +221,7 @@ mod tests {
             let list = cx.new(|_| OrderedList::default());
             let rows: Vec<_> = ["First", "Second", "Third"]
                 .into_iter()
-                .map(|name| (cx.focus_handle(), name))
+                .map(|name| (cx.focus_handle().tab_stop(true), name))
                 .collect();
             window.focus(&rows[0].0, cx);
             let subscription = cx.subscribe(&list, |host, _, &RowMoved(from, to), cx| {
@@ -216,6 +233,7 @@ mod tests {
             Self {
                 list,
                 rows,
+                scroll: ScrollHandle::new(),
                 filtering,
                 moves: Vec::new(),
                 _moves: subscription,
@@ -235,7 +253,7 @@ mod tests {
                         div().debug_selector(|| name.to_string()).child(*name),
                     )
                 });
-            OrderedList::render(&self.list, rows, self.filtering, cx)
+            OrderedList::render(&self.list, rows, self.filtering, &self.scroll, cx)
         }
     }
 

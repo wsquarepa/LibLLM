@@ -302,6 +302,13 @@ pub(crate) enum RegexRequest {
     /// stored, by [`Library::regex_change_failed`], which says why in the editor.
     Save(RegexDraft),
     Duplicate(Uuid),
+    /// Move the rule from `from` to `to` in the order the rules run, counting from 0, as the
+    /// list already shows it.
+    Move {
+        id: Uuid,
+        from: usize,
+        to: usize,
+    },
     /// Delete the rule once the user confirms it. `number` is its place in the order the rules
     /// run, counting from 1, and `name` its name, as the list shows them.
     Delete {
@@ -581,7 +588,7 @@ impl Library {
         match self.kind {
             Kind::Character | Kind::Persona => self.grid.focus(),
             Kind::SamplingPreset => &self.presets.rows.focus,
-            Kind::RegexRule => &self.regex.rows.focus,
+            Kind::RegexRule => self.regex.focus(),
         }
     }
 
@@ -701,7 +708,7 @@ impl Library {
                     render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
                 })),
                 Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
-                Kind::RegexRule => items.child(self.regex_list(width, layout, cx)),
+                Kind::RegexRule => items.child(self.regex_list(layout, cx)),
             })
             .into_any_element()
     }

@@ -46,6 +46,7 @@ fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
         RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
         RegexRequest::Save(_) => "Could not save the rule",
         RegexRequest::Duplicate(_) => "Could not duplicate the rule",
+        RegexRequest::Move { .. } => "Could not move the rule",
         RegexRequest::Delete { .. } => "Could not delete the rule",
     };
     format!("{what}: {error:#}")
@@ -63,6 +64,10 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
         }
         RegexRequest::Save(RegexDraft { id: None, rule }) => Some(regex_rules::create(db, rule)?),
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
+        RegexRequest::Move { id, to, .. } => {
+            regex_rules::move_to(db, *id, *to)?;
+            None
+        }
         RegexRequest::Delete { id, .. } => {
             regex_rules::delete(db, *id)?;
             None
@@ -182,11 +187,11 @@ impl AppView {
                 view.regex_work = None;
                 match outcome {
                     Ok(Stored { listed, select }) => {
-                        view.regex_rules_changed(listed, cx);
+                        view.regex_rules_changed(listed, window, cx);
                         if let Some(id) = select {
                             library.update(cx, |library, cx| match request {
                                 RegexRequest::Save(_) => library.regex_rule_saved(id, window, cx),
-                                _ => library.select_regex_rule(id, cx),
+                                _ => library.select_regex_rule(id, window, cx),
                             });
                         }
                     }
@@ -199,7 +204,7 @@ impl AppView {
     }
 
     /// Shows the rules as a change left them in the Library and in the open chat.
-    fn regex_rules_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
+    fn regex_rules_changed(&mut self, listed: Listed, window: &mut Window, cx: &mut Context<Self>) {
         if let Ok(rules) = &listed {
             self.use_regex_rules(rules.iter().map(|stored| stored.rule.clone()).collect(), cx);
         }
@@ -207,7 +212,7 @@ impl AppView {
         self.library_regex_reading = None;
         if let Some(library) = self.library.clone() {
             library.update(cx, |library, cx| {
-                library.show_regex_rules(listed.map_err(Into::into), cx);
+                library.show_changed_regex_rules(listed.map_err(Into::into), window, cx);
             });
         }
     }
@@ -254,6 +259,10 @@ mod tests {
             (
                 RegexRequest::Duplicate(id),
                 "Could not duplicate the rule: the disk is full",
+            ),
+            (
+                RegexRequest::Move { id, from: 1, to: 0 },
+                "Could not move the rule: the disk is full",
             ),
             (
                 RegexRequest::Save(RegexDraft::default()),

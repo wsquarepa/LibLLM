@@ -304,6 +304,22 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
 }
 
 #[gpui::test]
+async fn after_deleting_the_focused_rule_the_keys_act_on_the_rule_that_took_its_place(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[1]));
+    press(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(stored_names(), ["american-spelling", "shout"]);
+
+    press(&mut visual, "space");
+
+    assert!(stored_rules()[1].2);
+}
+
+#[gpui::test]
 async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
@@ -360,6 +376,98 @@ async fn leaving_the_kind_dismisses_why_a_change_failed(cx: &mut TestAppContext)
 
     assert_eq!(list_error(&view, &visual), None);
     assert_eq!(rendered(&mut visual, REGEX_ERROR_SELECTOR), None);
+}
+
+/// A display rule that changes the assistant's spelling, one that then turns "color" into "hue",
+/// so that the chat shows "The hue is red" only while the spelling rule runs first, and a
+/// disabled rule.
+fn chained_rules() -> [RegexRule; 3] {
+    let [spelling, _, shout] = three_rules();
+    [
+        spelling,
+        rule("hue", "color", "hue", &[Scope::Display], true),
+        shout,
+    ]
+}
+
+const SHOWN_WITH_THE_CHAIN: [&str; 2] = ["Hi", "The hue is red"];
+
+#[gpui::test]
+async fn alt_up_moves_the_focused_rule_says_where_it_landed_and_the_chat_applies_the_new_order(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_CHAIN);
+    click(&mut visual, rule_row(ids[1]));
+
+    press(&mut visual, "alt-up");
+
+    assert_eq!(stored_ids(), [ids[1], ids[0], ids[2]]);
+    assert!(rendered(&mut visual, "Moved to position 1 of 3").is_some());
+    assert_eq!(
+        rule_labels(&view, &visual)[0],
+        "hue, on, Display · Assistant"
+    );
+    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
+
+    press(&mut visual, "alt-down");
+    press(&mut visual, "alt-down");
+
+    assert_eq!(stored_ids(), [ids[0], ids[2], ids[1]]);
+    assert!(rendered(&mut visual, "Moved to position 3 of 3").is_some());
+    assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_CHAIN);
+}
+
+#[gpui::test]
+async fn the_cursor_scrolls_into_view_in_a_list_longer_than_the_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let rules: Vec<_> = (0..30)
+        .map(|index| rule(&format!("rule-{index}"), "a", "b", &[Scope::Display], true))
+        .collect();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &rules);
+    click(&mut visual, rule_row(ids[0]));
+
+    press(&mut visual, &["down"; 29].join(" "));
+
+    let last = rendered(&mut visual, rule_row(ids[29])).expect("the row is drawn");
+    assert!(last.bottom() <= px(720.), "{last:?}");
+}
+
+#[gpui::test]
+async fn a_failed_move_returns_the_rule_to_its_place_and_says_why_above_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[1]));
+    regex_rules::delete(&stored_database(), ids[1]).expect("the rule is deleted behind the app");
+
+    press(&mut visual, "alt-up");
+
+    assert_eq!(
+        rule_labels(&view, &visual)[1],
+        "hue, on, Display · Assistant"
+    );
+    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(error.starts_with("Could not move the rule: "), "{error}");
+    assert!(rendered(&mut visual, REGEX_ERROR_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn rules_cannot_be_moved_while_the_filter_hides_some(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    type_into_focus(&mut visual, "s");
+    assert_eq!(rule_labels(&view, &visual).len(), 2);
+    click(&mut visual, rule_row(ids[0]));
+
+    press(&mut visual, "alt-down");
+
+    assert_eq!(stored_ids(), ids);
+    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
 }
 
 /// Selects the field's text, which is then replaced by what is typed. Unlike `type_into`, ends

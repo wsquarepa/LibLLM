@@ -1,16 +1,14 @@
 //! The Regex rules row list: the rules in the order they run, with a filter, a keyboard cursor,
-//! an enabled switch and a context menu per row, and above the rows why the last change to them
-//! was not stored.
-
-use std::rc::Rc;
+//! an enabled switch, a context menu and a drag handle per row, and above the rows why the last
+//! change to them was not stored.
 
 use adamantine_core::regex_rules::{RegexRule, Scope, StoredRegexRule, Target};
 use gpui::{
-    App, Context, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Window, div,
-    prelude::*, px, size,
+    App, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::row_list::{Row, RowList, menu_item};
@@ -19,6 +17,7 @@ use super::{
     ShowItemMenu, ToggleItem,
 };
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
+use crate::ordered_list::{Filtering, OrderedList, RowMoved};
 use crate::theme;
 
 pub const REGEX_ERROR_SELECTOR: &str = "library-regex-error";
@@ -70,16 +69,22 @@ pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
     format!("{scopes} · {targets}")
 }
 
-/// A stored rule, with whether its pattern compiles, worked out once as it is listed.
+/// A stored rule, with whether its pattern compiles, worked out once as it is listed, and the
+/// focus of its row, which stays with the rule as it is listed again or moved.
 pub(super) struct ListedRule {
     stored: StoredRegexRule,
     valid: bool,
+    focus: FocusHandle,
 }
 
 impl ListedRule {
-    fn new(stored: StoredRegexRule) -> Self {
+    fn new(stored: StoredRegexRule, focus: FocusHandle) -> Self {
         let valid = stored.rule.pattern_error().is_none();
-        Self { stored, valid }
+        Self {
+            stored,
+            valid,
+            focus,
+        }
     }
 
     /// What a screen reader says for the row: "shout, off, Display · Assistant", ending in
@@ -110,13 +115,44 @@ pub(super) struct RegexList {
     pub(super) rows: RowList<ListedRule>,
     /// Why the last change to the rules was not stored.
     error: Option<SharedString>,
+    order: Entity<OrderedList>,
+    _moves: Subscription,
 }
 
 impl RegexList {
-    pub(super) fn new(cx: &mut App) -> Self {
+    pub(super) fn new(cx: &mut Context<Library>) -> Self {
+        let order = cx.new(|_| OrderedList::default());
+        let moves = cx.subscribe(&order, |library, _, moved: &RowMoved, cx| {
+            library.move_regex_rule(*moved, cx);
+        });
         Self {
             rows: RowList::new(cx),
             error: None,
+            order,
+            _moves: moves,
+        }
+    }
+
+    /// What holds the focus while it is in the list: the cursor's row, or the list itself when
+    /// it shows no rows.
+    pub(super) fn focus(&self) -> &FocusHandle {
+        self.rows
+            .selected()
+            .map_or(&self.rows.focus, |listed| &listed.focus)
+    }
+
+    /// Rows move only while the filter shows every rule.
+    fn filtering(&self) -> Filtering {
+        if self.rows.count() == Some(self.rows.shown_count()) {
+            Filtering::ShowsAll
+        } else {
+            Filtering::HidesRows
+        }
+    }
+
+    fn reveal_cursor(&self) {
+        if let Some(position) = self.rows.cursor {
+            self.rows.scroll.base_handle().scroll_to_item(position);
         }
     }
 
@@ -173,17 +209,54 @@ impl Library {
         listed: anyhow::Result<Vec<StoredRegexRule>>,
         cx: &mut Context<Self>,
     ) {
-        self.regex.rows.relist(
-            listed
-                .map(|rules| rules.into_iter().map(ListedRule::new).collect())
-                .map_err(|error| format!("{error:#}")),
-        );
+        let listed = listed.map(|rules| {
+            rules
+                .into_iter()
+                .map(|stored| {
+                    let focus = self
+                        .regex
+                        .rows
+                        .get(stored.id)
+                        .map_or_else(|| cx.focus_handle(), |listed| listed.focus.clone());
+                    ListedRule::new(stored, focus)
+                })
+                .collect()
+        });
+        self.regex
+            .rows
+            .relist(listed.map_err(|error| format!("{error:#}")));
         cx.notify();
     }
 
-    /// Puts the cursor on the rule, or on the first row when the filter hides it.
-    pub(crate) fn select_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    /// [`Self::show_regex_rules`] for the rules a stored change left, keeping the focus on the
+    /// cursor's row if it was in the list, where the row it was on may be gone.
+    pub(crate) fn show_changed_regex_rules(
+        &mut self,
+        listed: anyhow::Result<Vec<StoredRegexRule>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self.regex.rows.focus.contains_focused(window, cx);
+        self.show_regex_rules(listed, cx);
+        if held {
+            window.focus(self.regex.focus(), cx);
+        }
+    }
+
+    /// Puts the cursor on the rule, or on the first row when the filter hides it, taking the
+    /// focus along if it was in the list.
+    pub(crate) fn select_regex_rule(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self.regex.rows.focus.contains_focused(window, cx);
         self.regex.rows.select_id(id);
+        self.regex.reveal_cursor();
+        if held {
+            window.focus(self.regex.focus(), cx);
+        }
         cx.notify();
     }
 
@@ -199,6 +272,10 @@ impl Library {
             RegexRequest::SetEnabled { id, enabled } => {
                 self.regex.set_enabled(*id, !enabled);
             }
+            RegexRequest::Move { from, to, .. } => {
+                self.regex.rows.reorder(*to, *from);
+                self.regex.reveal_cursor();
+            }
             RegexRequest::Save(_) => return self.save_refused(message, cx),
             RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}
         }
@@ -212,10 +289,45 @@ impl Library {
         cx.notify();
     }
 
-    fn move_regex_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
+    fn move_regex_cursor(
+        &mut self,
+        direction: CursorDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.regex.rows.step(direction).is_some() {
+            self.regex.reveal_cursor();
+            window.focus(self.regex.focus(), cx);
             cx.notify();
         }
+    }
+
+    /// Puts the cursor on the row a press inside the list focused, such as one on its drag
+    /// handle, so that the keys act on the row that shows the focus.
+    fn follow_regex_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let focused = self
+            .regex
+            .rows
+            .all()
+            .iter()
+            .find_map(|listed| listed.focus.is_focused(window).then_some(listed.stored.id));
+        if let Some(id) = focused
+            && self.regex.rows.select_id(id)
+        {
+            cx.notify();
+        }
+    }
+
+    /// Shows the rule at `from` moved to `to` at once, with the cursor on it, and asks for that
+    /// to be stored.
+    fn move_regex_rule(&mut self, RowMoved(from, to): RowMoved, cx: &mut Context<Self>) {
+        let Some(id) = self.regex.rows.all().get(from).map(Row::id) else {
+            return;
+        };
+        self.regex.rows.reorder(from, to);
+        self.regex.rows.select_id(id);
+        self.regex.reveal_cursor();
+        self.request_regex_change(RegexRequest::Move { id, from, to }, cx);
     }
 
     /// Enter on the list shows the details where they are not already on screen.
@@ -234,8 +346,8 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_regex_rule(id, cx);
-        window.focus(&self.regex.rows.focus, cx);
+        self.select_regex_rule(id, window, cx);
+        window.focus(self.regex.focus(), cx);
         self.open_regex_row(layout, window, cx);
     }
 
@@ -280,8 +392,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.regex.rows.close_menu(cx);
-        self.select_regex_rule(id, cx);
-        window.focus(&self.regex.rows.focus, cx);
+        self.select_regex_rule(id, window, cx);
+        window.focus(self.regex.focus(), cx);
         let library = cx.weak_entity();
         let items = vec![
             menu_item(&library, id, "Edit\u{2026}", |library, id, window, cx| {
@@ -300,27 +412,32 @@ impl Library {
 
     pub(super) fn regex_list(
         &self,
-        width: Pixels,
         layout: Layout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = self.regex.rows.shown_count();
+        // The rows, not the list, are its tab stops.
         let list = v_flex()
             .id("library-regex-list")
             .key_context(LIBRARY_LIST_CONTEXT)
-            .track_focus(&self.regex.rows.focus.clone().tab_stop(count > 0))
-            .role(Role::ListBox)
+            .track_focus(&self.regex.rows.focus)
+            .role(Role::Group)
             .aria_label(self.kind.label())
             .w_full()
             .flex_1()
             .min_h_0()
             .map(|list| theme::focus_ring(list, false, cx))
             .focus(|style| theme::focus_ring(style, true, cx))
-            .on_action(cx.listener(|library, _: &PreviousItem, _, cx| {
-                library.move_regex_cursor(CursorDirection::Previous, cx);
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|library, _: &MouseDownEvent, window, cx| {
+                    library.follow_regex_focus(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|library, _: &PreviousItem, window, cx| {
+                library.move_regex_cursor(CursorDirection::Previous, window, cx);
             }))
-            .on_action(cx.listener(|library, _: &NextItem, _, cx| {
-                library.move_regex_cursor(CursorDirection::Next, cx);
+            .on_action(cx.listener(|library, _: &NextItem, window, cx| {
+                library.move_regex_cursor(CursorDirection::Next, window, cx);
             }))
             .on_action(cx.listener(move |library, _: &OpenCard, window, cx| {
                 library.open_regex_row(layout, window, cx);
@@ -344,7 +461,12 @@ impl Library {
                 if let Some(position) = library.regex.rows.cursor
                     && let Some(id) = library.selected_regex_rule()
                 {
-                    let at = library.regex.rows.menu_position(position, |_| ROW_HEIGHT);
+                    let scroll = library.regex.rows.scroll.base_handle();
+                    let at = library.regex.rows.menu_position(position, |row| {
+                        scroll
+                            .bounds_for_item(row)
+                            .map_or(ROW_HEIGHT, |bounds| bounds.size.height)
+                    });
                     library.show_regex_menu(id, at, window, cx);
                 }
             }));
@@ -355,9 +477,9 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(status),
             ),
-            None => list.child(self.regex_rows(count, width, layout, cx)),
+            None => list.child(self.regex_rows(layout, cx)),
         };
-        // The error stands above the list box rather than in it, which holds only rows.
+        // The error stands above the list rather than in it, which holds only rows.
         v_flex()
             .w_full()
             .flex_1()
@@ -377,37 +499,36 @@ impl Library {
             .child(list)
     }
 
-    fn regex_rows(
-        &self,
-        count: usize,
-        width: Pixels,
-        layout: Layout,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let sizes = (0..count).map(|_| size(width, ROW_HEIGHT)).collect();
-        v_virtual_list(
-            cx.entity(),
-            "library-regex-rows",
-            Rc::new(sizes),
-            move |library, visible, _, cx| {
-                visible
-                    .filter_map(|position| library.regex_row(position, layout, cx))
-                    .collect()
-            },
+    fn regex_rows(&self, layout: Layout, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let rows: Vec<_> = self
+            .regex
+            .rows
+            .shown()
+            .enumerate()
+            .map(|(position, listed)| {
+                let selected = self.regex.rows.cursor == Some(position);
+                let focus = listed.focus.clone().tab_stop(selected);
+                (focus, self.regex_row(listed, selected, layout, cx))
+            })
+            .collect();
+        OrderedList::render(
+            &self.regex.order,
+            rows,
+            self.regex.filtering(),
+            self.regex.rows.scroll.base_handle(),
+            cx,
         )
-        .track_scroll(&self.regex.rows.scroll)
     }
 
     fn regex_row(
         &self,
-        position: usize,
+        listed: &ListedRule,
+        selected: bool,
         layout: Layout,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let listed = self.regex.rows.at(position)?;
+    ) -> impl IntoElement + use<> {
         let rule = &listed.stored.rule;
         let id = listed.stored.id;
-        let selected = self.regex.rows.cursor == Some(position);
         let selector = regex_rule_row_selector(id);
         let switch_selector = regex_rule_switch_selector(id);
         let switch = Switch::new(SharedString::from(switch_selector.clone()))
@@ -418,8 +539,8 @@ impl Library {
                 // The row's own click would otherwise follow, which in the narrow layout leaves
                 // the list for the details.
                 cx.stop_propagation();
-                library.select_regex_rule(id, cx);
-                window.focus(&library.regex.rows.focus, cx);
+                library.select_regex_rule(id, window, cx);
+                window.focus(library.regex.focus(), cx);
                 library.set_regex_rule_enabled(id, *enabled, cx);
             }));
         let switch = div().debug_selector(move || switch_selector).child(switch);
@@ -430,51 +551,48 @@ impl Library {
                 .text_color(cx.theme().danger)
                 .child("Invalid")
         });
-        Some(
-            h_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(Role::ListBoxOption)
-                .aria_label(listed.label())
-                .aria_selected(selected)
-                .w_full()
-                .h(ROW_HEIGHT)
-                .px_2()
-                .gap_3()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .map(|row| theme::focus_ring(row, selected, cx))
-                .when(selected, |row| row.bg(cx.theme().accent))
-                .hover(|row| row.bg(cx.theme().accent))
-                .child(switch)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(rule.name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(scopes_and_targets(rule)),
-                        ),
-                )
-                .children(invalid)
-                .on_click(cx.listener(move |library, _, window, cx| {
-                    library.click_regex_rule(id, layout, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |library, event: &MouseDownEvent, window, cx| {
-                        // The list would otherwise take the focus back from the menu, as it
-                        // does on any press inside it.
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        library.show_regex_menu(id, event.position, window, cx);
-                    }),
-                ),
-        )
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Group)
+            .aria_label(listed.label())
+            .flex_1()
+            .min_w_0()
+            .h(ROW_HEIGHT)
+            .px_2()
+            .gap_3()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(cx.theme().accent))
+            .hover(|row| row.bg(cx.theme().accent))
+            .child(switch)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(rule.name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(scopes_and_targets(rule)),
+                    ),
+            )
+            .children(invalid)
+            .on_click(cx.listener(move |library, _, window, cx| {
+                library.click_regex_rule(id, layout, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |library, event: &MouseDownEvent, window, cx| {
+                    // The list would otherwise take the focus back from the menu, as it
+                    // does on any press inside it.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    library.show_regex_menu(id, event.position, window, cx);
+                }),
+            )
     }
 }
 

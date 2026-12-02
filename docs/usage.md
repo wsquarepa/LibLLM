@@ -132,6 +132,21 @@ changes that are not saved asks whether to save, discard or keep editing, includ
 close the window. Deleting a preset moves the sessions that use it to Default, after a
 confirmation that says how many there are. Default cannot be deleted.
 
+## System Prompts
+
+Every session links one system prompt: the built-in Roleplay when it has a character and the
+built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer or with
+`/prompt` (also `/system`). The chip shows only its icon while the session links its type's
+built-in, and the prompt's name otherwise. A change applies from the next turn. **Edit** opens the
+linked prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose
+Save creates the prompt, links it to the session and returns to the chat, while Cancel links
+nothing. Adding or removing a character moves a session on the built-in to the other type's
+built-in and leaves any other prompt linked.
+
+A character's own system prompt replaces the linked prompt, or wraps it where it contains
+`{{original}}`. The menu then says "Overridden by" or "Extended by" that character's card, and a
+group chat says each speaker's card may override the prompt.
+
 ## Importing
 
 Drop character cards, world books, personas or system prompts anywhere on the window outside the

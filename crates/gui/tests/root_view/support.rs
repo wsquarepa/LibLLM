@@ -14,7 +14,7 @@ use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_pl
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
-use adamantine_app::os_reauth::{OsAuthenticator, UnsupportedOsAuthenticator};
+use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
@@ -244,6 +244,7 @@ pub(crate) fn open_app_authenticating(
         askpass,
         credential_store: store,
         authenticator,
+        prompt_owner: AppWindowSlot::default(),
         policy_installer,
         clock,
     };

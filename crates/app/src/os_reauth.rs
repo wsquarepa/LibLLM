@@ -2,8 +2,8 @@
 //! before its key set opens the data directory (ADR-0026). It is a UI gate, not encryption.
 //!
 //! Implementations: `PolkitAuthenticator` on Linux, `LocalAuthenticationAuthenticator` on
-//! macOS, [`UnsupportedOsAuthenticator`] for a build with no check for its platform and, for
-//! tests, [`ScriptedAuthenticator`].
+//! macOS, `WindowsHelloAuthenticator` on Windows, [`UnsupportedOsAuthenticator`] for a build with
+//! no check for its platform and, for tests, [`ScriptedAuthenticator`].
 
 #[cfg(any(target_os = "macos", test))]
 mod la_error;
@@ -18,10 +18,19 @@ mod pkexec;
 pub mod policy_install;
 #[cfg(target_os = "linux")]
 mod polkit;
+#[cfg(any(windows, test))]
+mod user_consent;
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "the Windows Hello interop and the console and window lookups are unsafe fn"
+)]
+mod windows_hello;
 
 use std::fmt;
-use std::sync::Arc;
+use std::num::NonZeroIsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
 
@@ -67,14 +76,56 @@ pub trait OsAuthenticator: Send + Sync + fmt::Debug {
     fn authenticate(&self) -> Result<(), OsReauthError>;
 }
 
-/// The check of this platform: polkit on Linux, LocalAuthentication on macOS, and
-/// [`UnsupportedOsAuthenticator`] on a platform this build has no check for.
-pub fn for_this_platform() -> Arc<dyn OsAuthenticator> {
+/// The window that owns the check's prompt. Only Windows Hello's prompt needs an owner; the
+/// other platforms' checks ignore it.
+#[derive(Clone, Debug)]
+pub enum PromptOwner {
+    /// The window of the terminal the process runs in: its console window, else the foreground
+    /// window. For `admc`.
+    Terminal,
+    /// The desktop app's window, recorded in the slot once it opens.
+    AppWindow(AppWindowSlot),
+}
+
+/// Where the desktop app records its window for [`PromptOwner::AppWindow`], once the window
+/// exists. Until then, and on a platform that never records one, a check that needs it reports
+/// itself unavailable rather than showing a prompt no window owns. Clones share the slot.
+#[derive(Clone, Debug, Default)]
+pub struct AppWindowSlot(Arc<OnceLock<NonZeroIsize>>);
+
+impl AppWindowSlot {
+    /// Records the window's Win32 handle (`HWND`). The app has one window for its whole run, so
+    /// a later call is ignored.
+    pub fn record_win32_handle(&self, hwnd: NonZeroIsize) {
+        let _already_recorded = self.0.set(hwnd);
+    }
+
+    /// The recorded Win32 handle, if the window has opened.
+    pub fn win32_handle(&self) -> Option<NonZeroIsize> {
+        self.0.get().copied()
+    }
+}
+
+/// The check of this platform: polkit on Linux, LocalAuthentication on macOS, Windows Hello with
+/// its prompt owned by `owner` on Windows, and [`UnsupportedOsAuthenticator`] on a platform this
+/// build has no check for.
+pub fn for_this_platform(
+    #[cfg_attr(
+        not(windows),
+        expect(
+            unused_variables,
+            reason = "only Windows Hello's prompt needs an owner window"
+        )
+    )]
+    owner: PromptOwner,
+) -> Arc<dyn OsAuthenticator> {
     #[cfg(target_os = "linux")]
     let authenticator = polkit::PolkitAuthenticator;
     #[cfg(target_os = "macos")]
     let authenticator = local_authentication::LocalAuthenticationAuthenticator;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    let authenticator = windows_hello::WindowsHelloAuthenticator::new(owner);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let authenticator = UnsupportedOsAuthenticator;
     Arc::new(authenticator)
 }

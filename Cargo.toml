@@ -7,7 +7,7 @@ version = "3.1.5"
 edition = "2024"
 
 [workspace.lints.rust]
-# `deny`, not `forbid`, so the macOS LocalAuthentication module alone can `#[expect]` it.
+# `deny`, not `forbid`, so the platform OS re-authentication shells alone can `#[expect]` it.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
@@ -56,6 +56,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "block2"] }
 pdf-extract = "0.10"
 rand = "0.10"
+raw-window-handle = "0.6"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["stream", "json", "rustls-no-provider", "charset", "http2", "system-proxy", "query"] }
 rpassword = "7"
@@ -84,6 +85,8 @@ unicode-normalization = "0.1"
 uuid = { version = "1.23.0", features = ["v4"] }
 walkdir = "2"
 widestring = "1"
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_Console", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
+windows-future = "0.3"
 wiremock = "0.6"
 zbus = "5.19"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

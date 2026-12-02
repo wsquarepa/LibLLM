@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use adamantine_app::chat::system_clock;
 use adamantine_app::data_dir::DataDirState;
+use adamantine_app::os_reauth::AppWindowSlot;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
@@ -704,6 +705,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 askpass: None,
                 credential_store: None,
                 authenticator: no_os_check(),
+                prompt_owner: AppWindowSlot::default(),
                 policy_installer: None,
                 clock: system_clock(),
             },

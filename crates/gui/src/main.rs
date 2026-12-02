@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use adamantine_app::askpass;
 use adamantine_app::chat::system_clock;
-use adamantine_app::os_reauth;
+use adamantine_app::os_reauth::{self, AppWindowSlot, PromptOwner};
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
@@ -37,11 +37,13 @@ fn main() -> ExitCode {
     }
     let environment = Environment::from_process();
     let update_check = UpdateCheck::for_this_build(&environment);
+    let prompt_owner = AppWindowSlot::default();
     let inputs = ProcessInputs {
         environment,
         askpass: askpass::program_from_env(),
         credential_store: Some(Arc::new(OsCredentialStore)),
-        authenticator: os_reauth::for_this_platform(),
+        authenticator: os_reauth::for_this_platform(PromptOwner::AppWindow(prompt_owner.clone())),
+        prompt_owner,
         policy_installer: os_reauth::policy_install::for_this_platform(),
         clock: system_clock(),
     };

@@ -39,6 +39,10 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-local-authentication.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-future.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
 adamantine-backup = { workspace = true, features = ["test-support"] }

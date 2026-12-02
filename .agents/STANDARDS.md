@@ -402,7 +402,9 @@ Unsafe code is denied workspace-wide (`[workspace.lints.rust] unsafe_code =
 "deny"`). Do not introduce it. The sanctioned exception is a platform OS
 re-authentication shell under `crates/app/src/os_reauth/` whose binding exposes
 only `unsafe fn`s (today `local_authentication.rs`, the macOS
-LocalAuthentication shell over `objc2-local-authentication`): its cfg-gated
+LocalAuthentication shell over `objc2-local-authentication`, and
+`windows_hello.rs`, the Windows Hello shell over the `windows` crate, whose
+window-owned interop and window lookups are `unsafe fn`s): its cfg-gated
 module declaration carries `#[expect(unsafe_code, reason = "...")]`, every
 `unsafe` block states its invariant in a `// SAFETY:` comment, the module
 exposes only an `OsAuthenticator` implementation, and the mapping of the OS's

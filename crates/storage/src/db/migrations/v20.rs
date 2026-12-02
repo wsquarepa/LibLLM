@@ -25,7 +25,7 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
     )
     .map_err(query_error("failed to create the regex rule table"))?;
     for (position, rule) in (0_i64..).zip(&inputs.regex_rules) {
-        regex_rules::insert(conn, Uuid::new_v4(), position, rule)?;
+        regex_rules::insert(conn, Uuid::new_v4(), Some(position), rule)?;
     }
     Ok(())
 }

@@ -2156,6 +2156,29 @@ async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_charac
 }
 
 #[gpui::test]
+async fn space_after_the_pointer_moved_the_highlight_types_into_a_filter_holding_text(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    open_world_books_menu(&mut visual);
+    type_into_focus(&mut visual, "a");
+    press(&mut visual, "down");
+
+    let row = rendered(&mut visual, option(books.coastline)).expect("the row renders");
+    visual.simulate_mouse_move(row.center(), None, Modifiers::none());
+    press(&mut visual, "space");
+
+    assert_eq!(
+        attached_books(&books.without),
+        Vec::<Uuid>::new(),
+        "Space typed into the filter"
+    );
+}
+
+#[gpui::test]
 async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();

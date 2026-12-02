@@ -16,7 +16,8 @@ use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action, section_heading,
+    Check, MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action,
+    section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::entry_name;
@@ -100,7 +101,11 @@ pub(super) fn rows(
             ));
             MenuRow {
                 info: info(book),
-                checked: book.applies(),
+                check: if book.global {
+                    Check::Fixed
+                } else {
+                    Check::when(book.applies())
+                },
                 boxed: true,
                 selector: world_book_option_selector(book.id),
                 content,

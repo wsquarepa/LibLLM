@@ -34,7 +34,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h
 use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
-use self::menu::{MenuRow, MenuState, MenuView, RowInfo};
+use self::menu::{Check, MenuRow, MenuState, MenuView, RowInfo};
 use self::note::{NoteEditor, NoteSection};
 pub use self::note::{
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR,
@@ -1154,7 +1154,7 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
         .map(|problem| format!("Unreadable: {problem}").into());
     MenuRow {
         info: choice.info(),
-        checked,
+        check: Check::when(checked),
         boxed: false,
         selector: kind.option_selector(choice.slug.as_deref()),
         content: vec![

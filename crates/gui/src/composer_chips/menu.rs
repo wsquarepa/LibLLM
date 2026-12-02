@@ -238,9 +238,11 @@ impl ComposerChips {
         }
     }
 
+    /// Moves the highlight to the row the pointer is on, which an arrow then no longer put there.
     fn highlight(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.as_mut() {
             menu.state.highlighted = Some(row);
+            menu.state.stepped = false;
             cx.notify();
         }
     }
@@ -298,10 +300,30 @@ impl ComposerChips {
     }
 }
 
+/// Whether a menu row is checked, and whether the menu can take its check off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Check {
+    Unchecked,
+    Checked,
+    /// Checked by something the menu cannot change, so its check is drawn muted.
+    Fixed,
+}
+
+impl Check {
+    /// [`Check::Checked`] when `checked`, else [`Check::Unchecked`].
+    pub(super) fn when(checked: bool) -> Self {
+        if checked {
+            Self::Checked
+        } else {
+            Self::Unchecked
+        }
+    }
+}
+
 /// One row of a menu as it is drawn.
 pub(super) struct MenuRow {
     pub(super) info: RowInfo,
-    pub(super) checked: bool,
+    pub(super) check: Check,
     /// Whether the check sits in a box, as the rows of a multi-select menu do.
     pub(super) boxed: bool,
     /// Names the row so headless tests can find it.
@@ -443,11 +465,17 @@ fn render_row(
     let theme = cx.theme();
     let MenuRow {
         info,
-        checked,
+        check,
         boxed,
         selector,
         content,
     } = row;
+    let checked = check != Check::Unchecked;
+    let check_colour = if check == Check::Fixed {
+        theme.muted_foreground
+    } else {
+        theme.foreground
+    };
     // At rest the fill marks the checked row, and it follows the highlight once there is one.
     let filled = highlighted.map_or(checked, |highlighted| highlighted == index);
     let hovering = chips.clone();
@@ -505,7 +533,7 @@ fn render_row(
                         .child(
                             Icon::new(IconName::Check)
                                 .size(ICON_SIZE)
-                                .text_color(theme.foreground),
+                                .text_color(check_colour),
                         )
                 }),
         )

@@ -168,16 +168,6 @@ impl FileSummarizer {
             .await
     }
 
-    /// The stored summary of `content_hash` in `session_id`, in whatever state it is, or `None`
-    /// when it has none. Blocks on the database, so async code calls it on a blocking thread.
-    /// Errors with [`FileSummaryError::Storage`] when it cannot be read.
-    pub fn stored(&self, session_id: &str, content_hash: &str) -> Result<Option<FileSummary>> {
-        let row = lock(&self.db)
-            .file_summary(session_id, content_hash)
-            .map_err(FileSummaryError::Storage)?;
-        Ok(row.map(summary_of))
-    }
-
     /// How the summary of `content_hash` in `session_id` stands, as [`SummaryProgress`] says.
     /// Blocks on the database, so async code calls it on a blocking thread. Errors with
     /// [`FileSummaryError::Storage`] when it cannot be read, or [`FileSummaryError::Timestamp`]
@@ -217,7 +207,7 @@ impl FileSummarizer {
     /// outcome: `done` with the summary, or `failed` with the reason when the request would not
     /// fit the context limit less the reply cap and a safety pad ([`TOO_LARGE_TO_SUMMARIZE`]),
     /// failed after two retries, or returned only whitespace. A file that has a stored summary,
-    /// in any state, is left as it is. Read the outcome with [`Self::stored`].
+    /// in any state, is left as it is. Read the outcome with [`Self::progress`].
     ///
     /// The request and its retries together take at most 60 seconds, after which the row is
     /// failed, so a `pending` row is always settled by its maker within that limit. Dropped

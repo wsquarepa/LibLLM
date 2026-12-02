@@ -10,6 +10,8 @@ pub use tree::{MessageTree, Node, NodeId};
 
 use serde::{Deserialize, Serialize};
 
+use crate::system_prompt::CharacterPresence;
+
 /// Controls whether and how a session is persisted to the database.
 #[derive(Clone)]
 pub enum SaveMode {
@@ -69,8 +71,12 @@ pub struct Session {
 
 impl Session {
     /// Whether it has a character, one or a cast, which makes Roleplay its default system prompt.
-    pub fn has_character(&self) -> bool {
-        self.character.is_some() || !self.characters.is_empty()
+    pub fn character_presence(&self) -> CharacterPresence {
+        if self.character.is_some() || !self.characters.is_empty() {
+            CharacterPresence::WithCharacter
+        } else {
+            CharacterPresence::WithoutCharacter
+        }
     }
 
     /// Whether this is a group chat, which it is from its second attached character.

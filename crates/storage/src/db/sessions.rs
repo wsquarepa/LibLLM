@@ -9,7 +9,7 @@ use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
-use adamantine_core::system_prompt::built_in_for;
+use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
 use adamantine_core::text::error_chain;
 
 type SessionRow = (
@@ -139,7 +139,7 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
 /// The system prompt a new row for `session` links: its type's built-in (ADR-0028). A stored
 /// session's link changes only through its own operations, never through a save.
 fn default_system_prompt(session: &Session) -> Uuid {
-    built_in_for(session.has_character())
+    built_in_for(session.character_presence())
 }
 
 /// Upsert the `sessions` row without deleting it.
@@ -1010,9 +1010,13 @@ pub fn set_session_character(
                     slug,
                     name,
                     id,
-                    built_in_for(true).to_string(),
-                    built_in_for(false).to_string(),
-                    built_in_for(slug.is_some()).to_string(),
+                    built_in_for(CharacterPresence::WithCharacter).to_string(),
+                    built_in_for(CharacterPresence::WithoutCharacter).to_string(),
+                    built_in_for(slug.map_or(
+                        CharacterPresence::WithoutCharacter,
+                        |_| CharacterPresence::WithCharacter,
+                    ))
+                    .to_string(),
                 ],
             )
             .map_err(|source| DbError::Query {

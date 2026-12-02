@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use adamantine_core::session::now_iso8601;
-use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, built_in_for};
+use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, CharacterPresence, built_in_for};
 use adamantine_core::text::folded_name;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
@@ -27,8 +27,12 @@ struct StoredSession {
 }
 
 impl StoredSession {
-    fn has_character(&self) -> bool {
-        self.character.is_some() || self.cast_size > 0
+    fn character_presence(&self) -> CharacterPresence {
+        if self.character.is_some() || self.cast_size > 0 {
+            CharacterPresence::WithCharacter
+        } else {
+            CharacterPresence::WithoutCharacter
+        }
     }
 
     /// Whether its character column names a stored card, as a slug or else as a card's name. A
@@ -79,11 +83,11 @@ fn plan(
         .map(|session| {
             let text = session.text.as_deref().unwrap_or("").trim();
             let id = if text.is_empty() {
-                built_in_for(session.has_character())
+                built_in_for(session.character_presence())
             } else if let Some((id, _)) = prompts.iter().find(|(_, body)| body.trim() == text) {
                 *id
             } else if session.has_card(cards) {
-                built_in_for(true)
+                built_in_for(CharacterPresence::WithCharacter)
             } else if let Some(prompt) = generated.iter().find(|prompt| prompt.content == text) {
                 prompt.id
             } else {

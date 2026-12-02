@@ -156,7 +156,7 @@ pub async fn send_one_shot(
         Some(db) => match stored_id {
             Some(id) => db.session_system_prompt(id)?.content,
             None => {
-                db.load_system_prompt(built_in_for(session.has_character()))?
+                db.load_system_prompt(built_in_for(session.character_presence()))?
                     .content
             }
         },

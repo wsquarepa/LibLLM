@@ -30,12 +30,19 @@ pub struct SystemPrompt {
     pub builtin: bool,
 }
 
-/// The built-in a session links by default (ADR-0028): Roleplay when it has a character, one or
-/// a cast, and Assistant otherwise.
-pub fn built_in_for(has_character: bool) -> Uuid {
-    if has_character {
-        ROLEPLAY_SYSTEM_PROMPT_ID
-    } else {
-        ASSISTANT_SYSTEM_PROMPT_ID
+/// Whether a session has a character, one or a cast, which decides the built-in system prompt it
+/// links by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterPresence {
+    WithCharacter,
+    WithoutCharacter,
+}
+
+/// The built-in a session links by default (ADR-0028): Roleplay with a character and Assistant
+/// without one.
+pub fn built_in_for(presence: CharacterPresence) -> Uuid {
+    match presence {
+        CharacterPresence::WithCharacter => ROLEPLAY_SYSTEM_PROMPT_ID,
+        CharacterPresence::WithoutCharacter => ASSISTANT_SYSTEM_PROMPT_ID,
     }
 }

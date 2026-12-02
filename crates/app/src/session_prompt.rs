@@ -112,7 +112,7 @@ pub fn choices_for_session(
     Ok(PromptChoices {
         prompts: db.list_system_prompts()?,
         linked: db.session_system_prompt(session_id)?.id,
-        built_in: built_in_for(session.has_character()),
+        built_in: built_in_for(session.character_presence()),
         card: card_slot(session.is_group(), card.as_ref()),
         note: db.session_author_note(session_id)?,
         card_note,

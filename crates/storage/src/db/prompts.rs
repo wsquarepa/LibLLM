@@ -1,7 +1,7 @@
 //! System prompt rows, keyed by UUID with a name unique ignoring case (ADR-0018).
 
 use adamantine_core::session::now_iso8601;
-use adamantine_core::system_prompt::{SystemPrompt, built_in_for};
+use adamantine_core::system_prompt::{CharacterPresence, SystemPrompt, built_in_for};
 use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, ffi, params};
 use uuid::Uuid;
@@ -212,8 +212,8 @@ impl Database {
              WHERE system_prompt_id = ?1",
                 params![
                     id.to_string(),
-                    built_in_for(true).to_string(),
-                    built_in_for(false).to_string(),
+                    built_in_for(CharacterPresence::WithCharacter).to_string(),
+                    built_in_for(CharacterPresence::WithoutCharacter).to_string(),
                 ],
             )
             .map_err(|source| DbError::Query {

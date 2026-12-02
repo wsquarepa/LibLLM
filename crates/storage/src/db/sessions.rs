@@ -931,8 +931,9 @@ pub struct CharacterBinding {
 }
 
 /// Binds the session to one character, or to none with `None`, in one transaction. The
-/// messages are not touched, so it is safe while a reply is being stored. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
+/// messages are not touched, so it is safe while a reply is being stored. A system prompt link
+/// equal to the old type's built-in moves to the new type's built-in in the same write, and any
+/// other link stays. Errors with [`DbError::SessionNotFound`] when no such session exists.
 pub fn set_session_character(
     conn: &mut Connection,
     id: &str,
@@ -946,8 +947,23 @@ pub fn set_session_character(
         };
         let affected = tx
             .execute(
-                "UPDATE sessions SET character = ?1, display_name = ?2 WHERE id = ?3",
-                params![slug, name, id],
+                "UPDATE sessions
+                 SET character = ?1, display_name = ?2,
+                     system_prompt_id = CASE
+                         WHEN system_prompt_id = CASE
+                             WHEN character IS NOT NULL OR EXISTS (
+                                 SELECT 1 FROM session_characters WHERE session_id = sessions.id
+                             ) THEN ?4 ELSE ?5 END
+                         THEN ?6 ELSE system_prompt_id END
+                 WHERE id = ?3",
+                params![
+                    slug,
+                    name,
+                    id,
+                    built_in_for(true).to_string(),
+                    built_in_for(false).to_string(),
+                    built_in_for(slug.is_some()).to_string(),
+                ],
             )
             .map_err(|source| DbError::Query {
                 context: "failed to set the session character".to_owned(),

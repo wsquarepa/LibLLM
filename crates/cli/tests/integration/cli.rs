@@ -1837,10 +1837,7 @@ async fn a_run_system_prompt_wins_over_the_card_and_preserves_the_linked_prompt(
     let linked = uuid::Uuid::new_v4();
     db.insert_system_prompt(linked, "Instructions", "Linked prompt.")
         .unwrap();
-    db.execute_batch(&format!(
-        "UPDATE sessions SET system_prompt_id = '{linked}' WHERE id = 'existing'"
-    ))
-    .unwrap();
+    db.set_session_system_prompt("existing", linked).unwrap();
     let stored_prompts = db.list_system_prompts().unwrap();
     drop(db);
 

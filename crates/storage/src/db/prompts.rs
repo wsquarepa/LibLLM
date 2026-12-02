@@ -116,6 +116,37 @@ impl Database {
             })
     }
 
+    /// Links the session `session_id` to the prompt `prompt_id`. Errors with
+    /// [`DbError::SessionNotFound`] when no session has that id and with
+    /// [`DbError::SystemPromptNotFound`] when no prompt has `prompt_id`, which leaves the link as
+    /// it was.
+    pub fn set_session_system_prompt(&self, session_id: &str, prompt_id: Uuid) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE sessions SET system_prompt_id = ?1 WHERE id = ?2",
+                params![prompt_id.to_string(), session_id],
+            )
+            .map_err(|source| {
+                if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                    DbError::SystemPromptNotFound { id: prompt_id }
+                } else {
+                    DbError::Query {
+                        context: format!(
+                            "failed to link session {session_id} to system prompt {prompt_id}"
+                        ),
+                        source,
+                    }
+                }
+            })?;
+        if changed == 0 {
+            return Err(DbError::SessionNotFound {
+                id: session_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Stores a prompt that is not a built-in under `id`, with `name` trimmed.
     ///
     /// Errors with [`DbError::BlankSystemPromptName`] when the trimmed name is empty, and with
@@ -207,6 +238,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::db::Database;
+    use crate::db::sessions::CharacterBinding;
     use crate::error::DbError;
 
     #[test]
@@ -278,6 +310,83 @@ mod tests {
             db.load_system_prompt(id),
             Err(DbError::SystemPromptNotFound { .. })
         ));
+    }
+
+    #[test]
+    fn linking_a_session_changes_only_its_prompt_and_refuses_what_is_missing() {
+        let (_dir, mut db) = database();
+        let muse = Uuid::new_v4();
+        db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
+        db.insert_session("chat", &Session::default()).unwrap();
+        db.insert_session("other", &Session::default()).unwrap();
+
+        db.set_session_system_prompt("chat", muse).unwrap();
+
+        assert_eq!(db.session_system_prompt("chat").unwrap().id, muse);
+        assert_eq!(
+            db.session_system_prompt("other").unwrap().id,
+            ASSISTANT_SYSTEM_PROMPT_ID
+        );
+        let absent = Uuid::new_v4();
+        assert!(matches!(
+            db.set_session_system_prompt("chat", absent),
+            Err(DbError::SystemPromptNotFound { id }) if id == absent
+        ));
+        assert_eq!(db.session_system_prompt("chat").unwrap().id, muse);
+        assert!(matches!(
+            db.set_session_system_prompt("nope", muse),
+            Err(DbError::SessionNotFound { id }) if id == "nope"
+        ));
+    }
+
+    #[test]
+    fn a_character_change_moves_a_built_in_link_to_the_new_types_built_in_and_leaves_others() {
+        let (_dir, mut db) = database();
+        let muse = Uuid::new_v4();
+        db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
+        let ada = CharacterBinding {
+            slug: "ada".to_owned(),
+            name: "Ada".to_owned(),
+        };
+        for key in ["built-in", "custom"] {
+            db.insert_session(key, &Session::default()).unwrap();
+        }
+        db.set_session_system_prompt("custom", muse).unwrap();
+
+        for key in ["built-in", "custom"] {
+            db.set_session_character(key, Some(&ada)).unwrap();
+        }
+        assert_eq!(
+            db.session_system_prompt("built-in").unwrap().id,
+            ROLEPLAY_SYSTEM_PROMPT_ID
+        );
+        assert_eq!(db.session_system_prompt("custom").unwrap().id, muse);
+
+        db.set_session_character("built-in", Some(&ada)).unwrap();
+        assert_eq!(
+            db.session_system_prompt("built-in").unwrap().id,
+            ROLEPLAY_SYSTEM_PROMPT_ID
+        );
+
+        for key in ["built-in", "custom"] {
+            db.set_session_character(key, None).unwrap();
+        }
+        assert_eq!(
+            db.session_system_prompt("built-in").unwrap().id,
+            ASSISTANT_SYSTEM_PROMPT_ID
+        );
+        assert_eq!(db.session_system_prompt("custom").unwrap().id, muse);
+
+        db.set_session_system_prompt("custom", ROLEPLAY_SYSTEM_PROMPT_ID)
+            .unwrap();
+        db.set_session_character("custom", Some(&ada)).unwrap();
+        db.set_session_system_prompt("custom", ASSISTANT_SYSTEM_PROMPT_ID)
+            .unwrap();
+        db.set_session_character("custom", None).unwrap();
+        assert_eq!(
+            db.session_system_prompt("custom").unwrap().id,
+            ASSISTANT_SYSTEM_PROMPT_ID
+        );
     }
 
     fn database() -> (tempfile::TempDir, Database) {

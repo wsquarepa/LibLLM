@@ -297,7 +297,7 @@ impl FileSummarizer {
                     return Ok(Regeneration::Stored);
                 }
                 return self
-                    .take_over(session_id, file)
+                    .take_over(session_id, file, &row)
                     .await
                     .map(|()| Regeneration::Stored);
             }
@@ -307,16 +307,32 @@ impl FileSummarizer {
         Ok(Regeneration::Stored)
     }
 
-    /// Deletes the abandoned `pending` row of `file` in `session_id` and summarizes the file as
-    /// [`Self::summarize`] does.
-    async fn take_over(&mut self, session_id: &str, file: &FileToSummarize) -> Result<()> {
-        let (session, hash) = (session_id.to_owned(), file.content_hash.clone());
-        self.query(move |connection| connection.db.delete_pending_file_summary(&session, &hash))
+    /// Deletes the `abandoned` row of `file` in `session_id`, as it was read, and summarizes the
+    /// file as [`Self::summarize`] does. When another summarizer took the row over first, the row
+    /// is theirs and is left to them.
+    async fn take_over(
+        &mut self,
+        session_id: &str,
+        file: &FileToSummarize,
+        abandoned: &FileSummaryRow,
+    ) -> Result<()> {
+        let (session, hash, updated_at) = (
+            session_id.to_owned(),
+            file.content_hash.clone(),
+            abandoned.updated_at.clone(),
+        );
+        let deleted = self
+            .query(move |connection| {
+                connection
+                    .db
+                    .delete_abandoned_file_summary(&session, &hash, &updated_at)
+            })
             .await?;
         tracing::info!(
             session_id,
             content_hash = %file.content_hash,
-            "files.summary.taken_over"
+            taken_over = deleted == 1,
+            "files.summary.take_over"
         );
         self.summarize(session_id, file).await
     }
@@ -342,11 +358,20 @@ impl FileSummarizer {
             }
             match self.row(session_id, &file.content_hash).await? {
                 None => self.summarize(session_id, file).await?,
-                Some(row) if row.status != FileSummaryStatus::Pending => {}
-                Some(row) if self.is_stale(&row)? => self.take_over(session_id, file).await?,
-                Some(_) => self.wait_or_fail(session_id, &file.content_hash).await?,
+                Some(row) if row.status == FileSummaryStatus::Pending && self.is_stale(&row)? => {
+                    self.take_over(session_id, file, &row).await?;
+                }
+                Some(_) => {}
             }
-            if let Some(row) = self.row(session_id, &file.content_hash).await? {
+            let mut row = self.row(session_id, &file.content_hash).await?;
+            if row
+                .as_ref()
+                .is_some_and(|row| row.status == FileSummaryStatus::Pending)
+            {
+                self.wait_or_fail(session_id, &file.content_hash).await?;
+                row = self.row(session_id, &file.content_hash).await?;
+            }
+            if let Some(row) = row {
                 ready.insert(file.content_hash.clone(), summary_of(row));
             }
         }
@@ -971,6 +996,45 @@ mod tests {
         let fresh = (FileSummaryStatus::Done, "fresh".to_owned());
         assert_eq!(stored(&store), Some(fresh));
         assert_eq!(ready[&notes().content_hash].summary, "fresh");
+    }
+
+    #[tokio::test]
+    async fn a_row_another_summarizer_took_over_first_is_left_to_it() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(&server, reply("duplicate")).await;
+        seed(&store, FileSummaryStatus::Pending, "");
+        backdate(&store);
+        let mut summarizer = summarizer(&store, &server);
+        summarizer.per_file_timeout = PER_FILE_TIMEOUT;
+        let hash = notes().content_hash;
+        let abandoned = store
+            .reader
+            .file_summary(&store.session_id, &hash)
+            .unwrap()
+            .expect("the abandoned row is read");
+        store
+            .reader
+            .delete_pending_file_summary(&store.session_id, &hash)
+            .unwrap();
+        seed(&store, FileSummaryStatus::Pending, "");
+
+        summarizer
+            .take_over(&store.session_id, &notes(), &abandoned)
+            .await
+            .expect("the row is left to the other summarizer");
+
+        assert_eq!(
+            stored(&store).map(|(status, _)| status),
+            Some(FileSummaryStatus::Pending)
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

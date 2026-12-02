@@ -458,6 +458,16 @@ impl Database {
         file_summaries::delete_pending(&self.conn, session_id, content_hash)
     }
 
+    /// As [`file_summaries::delete_abandoned`].
+    pub fn delete_abandoned_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        updated_at: &str,
+    ) -> Result<usize> {
+        file_summaries::delete_abandoned(&self.conn, session_id, content_hash, updated_at)
+    }
+
     /// As [`file_summaries::delete_settled`].
     pub fn delete_settled_file_summary(
         &self,

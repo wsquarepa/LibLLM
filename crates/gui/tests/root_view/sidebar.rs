@@ -360,7 +360,7 @@ async fn the_new_chat_button_opens_the_wizard_and_stores_nothing_yet(cx: &mut Te
     allow_library_reads(&visual);
     click(&mut visual, NEW_CHAT_SELECTOR);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     assert!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR).is_some());
     assert_eq!(stored_sessions().len(), 1);
 }
@@ -376,7 +376,7 @@ async fn with_no_sessions_the_list_offers_one_new_chat(cx: &mut TestAppContext) 
     allow_library_reads(&visual);
     click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
 
-    assert!(wizard_is_offered(&view, &visual));
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
 }
 
 #[gpui::test]
@@ -394,12 +394,9 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     // From the sidebar, Tab passes the collapse button, the search field and its two buttons.
     keys(&mut visual, PANE_FOCUS_KEYS[0]);
     keys(&mut visual, "tab tab tab tab tab");
+    // The fifth stop is the list's New session.
     activate_focused(&mut visual);
-    visual.run_until_parked();
-    assert!(
-        wizard_is_offered(&view, &visual),
-        "the fifth stop is the list's New session"
-    );
+    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
     });

@@ -12,12 +12,10 @@ use adamantine_app::import::{
     ItemResult, Resolution, StoredNames, Taken, commit, find_by_name, import_without_overwrite,
     insert, list_names, read_file, replace, resolve, session_count,
 };
-use adamantine_app::prompt::build_effective_system_prompt;
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_core::system_prompt::{ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt};
@@ -467,7 +465,6 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &ContextPreset::default(),
     )
     .unwrap();
 
@@ -914,7 +911,6 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
         &only_item(&write(&dir, "Lore.json", br#"{"entries": {}}"#), None),
     )
     .unwrap();
-    let template = ContextPreset::default();
     create_chat(
         &mut db,
         &NewChat {
@@ -922,7 +918,6 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .unwrap();
     create_chat(
@@ -932,7 +927,6 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
             persona: Some(dana.key()),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .unwrap();
     // A group chat led by Bob with Ada in its cast, and a book attached.
@@ -946,9 +940,8 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
         ..Session::default()
     };
     db.insert_session(&generate_session_id(), &group).unwrap();
-    // Without a prompt of its own, a chat with one character is given the Roleplay prompt and
-    // any other chat, a group chat included, the Assistant prompt. Ada's chats have none either,
-    // since the default template renders an empty prompt.
+    // A session links Roleplay when it has a character, a group chat included, and Assistant
+    // otherwise.
     let solo = Session {
         character: Some("bob".to_owned()),
         characters: vec![CharacterAttachment::new("bob")],
@@ -967,8 +960,8 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     assert_eq!(count(ImportKind::Persona, "Dana"), 1);
     assert_eq!(count(ImportKind::WorldBook, "Lore"), 1);
     assert_eq!(count(ImportKind::SystemPrompt, muse.name()), 0);
-    assert_eq!(count(ImportKind::SystemPrompt, "assistant"), 2);
-    assert_eq!(count(ImportKind::SystemPrompt, "roleplay"), 3);
+    assert_eq!(count(ImportKind::SystemPrompt, "assistant"), 1);
+    assert_eq!(count(ImportKind::SystemPrompt, "roleplay"), 4);
 }
 
 fn card_item(dir: &TempDir, file: &str, name: &str, description: &str) -> ImportItem {
@@ -1113,84 +1106,6 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
     };
     assert!(reason.contains("\"Ada\""), "{reason}");
     assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Bob"]);
-}
-
-/// The count `session_count` gives a built-in prompt is the number of sessions whose prompt
-/// `build_effective_system_prompt` builds from it, so the SQL rule cannot drift from the
-/// builder's.
-#[test]
-fn a_built_in_prompts_session_count_is_the_sessions_the_prompt_builder_gives_it() {
-    let (dir, mut db) = database();
-    store_card(&dir, &db, "bob.json", "Bob");
-    let mut built_in = Vec::new();
-    for (name, marker) in [
-        ("Roleplay", "the roleplay marker"),
-        ("Assistant", "the assistant marker"),
-    ] {
-        let stored = find_by_name(&db, ImportKind::SystemPrompt, name)
-            .unwrap()
-            .unwrap();
-        let file = write(&dir, &format!("{name}.txt"), marker.as_bytes());
-        replace(
-            &mut db,
-            &stored,
-            &only_item(&file, Some(ImportKind::SystemPrompt)),
-        )
-        .unwrap();
-        built_in.push((stored, marker));
-    }
-    let sessions = [
-        Session::default(),
-        Session {
-            system_prompt: Some(String::new()),
-            ..Session::default()
-        },
-        Session {
-            system_prompt: Some("its own".to_owned()),
-            ..Session::default()
-        },
-        Session {
-            character: Some("bob".to_owned()),
-            characters: vec![CharacterAttachment::new("bob")],
-            ..Session::default()
-        },
-        Session {
-            character: Some("bob".to_owned()),
-            characters: vec![CharacterAttachment::new("bob")],
-            system_prompt: Some("its own".to_owned()),
-            ..Session::default()
-        },
-        Session {
-            character: Some("bob".to_owned()),
-            characters: vec![
-                CharacterAttachment::new("bob"),
-                CharacterAttachment::new("ada"),
-            ],
-            ..Session::default()
-        },
-    ];
-    for session in &sessions {
-        db.insert_session(&generate_session_id(), session).unwrap();
-    }
-
-    let prompts: Vec<Option<String>> = db
-        .list_sessions()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            let session = open_session(&db, &entry.id).unwrap();
-            build_effective_system_prompt(&session, Some(&db)).unwrap()
-        })
-        .collect();
-    assert_eq!(prompts.len(), sessions.len());
-    for (stored, marker) in built_in {
-        let given = prompts
-            .iter()
-            .filter(|prompt| prompt.as_deref() == Some(marker))
-            .count();
-        assert!(given > 0, "{marker} is given to some session");
-        assert_eq!(session_count(&db, &stored).unwrap(), given, "{marker}");
-    }
 }
 
 #[test]

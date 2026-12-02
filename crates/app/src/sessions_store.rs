@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use adamantine_core::character::CharacterCard;
 use adamantine_core::group_chat::CharacterAttachment;
-use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -16,9 +15,7 @@ use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::characters::{
-    binding_for, character_picture_key, greeting, require_character, require_persona,
-};
+use crate::characters::{character_picture_key, greeting, require_character, require_persona};
 use crate::display::DisplaySettings;
 use crate::prompt::{RoleNames, persona_name};
 
@@ -348,39 +345,29 @@ pub struct NewChat<'a> {
     pub sampling_preset: Uuid,
 }
 
-/// Stores a one-character session linked to its sampling preset and returns its id.
-/// It takes the card's system prompt through `template`, starts from its greeting as written,
-/// and is listed under the card's name.
+/// Stores a one-character session linked to its sampling preset and to the Roleplay system
+/// prompt, and returns its id. It starts from the card's greeting as written and is listed under
+/// the card's name.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
 /// for an unknown slug, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
 /// Nothing is stored on any error.
-pub fn create_chat(
-    db: &mut Database,
-    chat: &NewChat<'_>,
-    template: &ContextPreset,
-) -> Result<String, SessionStoreError> {
+pub fn create_chat(db: &mut Database, chat: &NewChat<'_>) -> Result<String, SessionStoreError> {
     if let Some(slug) = chat.persona {
         require_persona(db, slug)?;
     }
     let card = require_character(db, chat.character)?;
-    let session = character_session(chat.character, &card, chat.persona, template);
+    let session = character_session(chat.character, &card, chat.persona);
     let id = generate_session_id();
     db.insert_session_linked(&id, &session, &card.name, chat.sampling_preset)?;
     Ok(id)
 }
 
-fn character_session(
-    slug: &str,
-    card: &CharacterCard,
-    persona: Option<&str>,
-    template: &ContextPreset,
-) -> Session {
+fn character_session(slug: &str, card: &CharacterCard, persona: Option<&str>) -> Session {
     let mut session = Session {
         character: Some(slug.to_owned()),
         characters: vec![CharacterAttachment::new(slug.to_owned())],
         persona: persona.map(str::to_owned),
-        system_prompt: Some(binding_for(slug, card, template).system_prompt),
         ..Session::default()
     };
     if let Some(greeting) = greeting(card) {
@@ -433,11 +420,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use adamantine_core::preset::{
-        DEEPSEEK_REASONING_PRESET_ID, builtin_context_presets, builtin_reasoning_presets,
-    };
+    use adamantine_core::preset::{DEEPSEEK_REASONING_PRESET_ID, builtin_reasoning_presets};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
     use adamantine_core::session::{Message, Role};
+    use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
     use chrono::{MappedLocalTime, NaiveDate, NaiveDateTime};
     use tracing::{Event, Level, Subscriber};
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -451,10 +437,6 @@ mod tests {
     /// Display settings with no rules and no reasoning preset.
     fn plain() -> DisplaySettings {
         DisplaySettings::new(&[], None)
-    }
-
-    fn template() -> ContextPreset {
-        builtin_context_presets().remove(0).preset
     }
 
     #[test]
@@ -475,7 +457,6 @@ mod tests {
                 persona: Some(&persona),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect("session is created");
 
@@ -501,11 +482,9 @@ mod tests {
         assert_eq!(shown, ["I am Ada Lovelace. Welcome, Charles!"]);
         assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
         assert_eq!(stored.persona.as_deref(), Some("charles"));
-        assert!(
-            stored
-                .system_prompt
-                .expect("a system prompt is stored")
-                .contains("A mathematician.")
+        assert_eq!(
+            db.session_system_prompt(&id).expect("the link is read").id,
+            ROLEPLAY_SYSTEM_PROMPT_ID
         );
         let listed = list_sessions(&db, &plain()).expect("listing works");
         assert_eq!(listed[0].name, "Ada Lovelace");
@@ -524,7 +503,6 @@ mod tests {
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect("session is created");
 
@@ -548,7 +526,6 @@ mod tests {
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect("session is created");
 
@@ -568,6 +545,10 @@ mod tests {
             list_sessions(&db, &plain()).expect("listing works")[0].name,
             "Assistant"
         );
+        assert_eq!(
+            db.session_system_prompt(&id).expect("the link is read").id,
+            ASSISTANT_SYSTEM_PROMPT_ID
+        );
     }
 
     #[test]
@@ -582,7 +563,6 @@ mod tests {
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect_err("an unknown card is refused");
         let persona = create_chat(
@@ -592,7 +572,6 @@ mod tests {
                 persona: Some("ghost"),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect_err("an unknown persona is refused");
 
@@ -621,7 +600,7 @@ mod tests {
             persona: Some(&persona),
             sampling_preset: preset,
         };
-        let id = create_chat(&mut db, &chat, &template()).expect("the chat is created");
+        let id = create_chat(&mut db, &chat).expect("the chat is created");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.character.as_deref(), Some("ada"));
@@ -649,7 +628,7 @@ mod tests {
             sampling_preset: Uuid::new_v4(),
         };
 
-        let error = create_chat(&mut db, &chat, &template()).expect_err("the preset is unknown");
+        let error = create_chat(&mut db, &chat).expect_err("the preset is unknown");
 
         assert!(
             matches!(

@@ -17,6 +17,7 @@ mod v15;
 mod v16;
 mod v17;
 mod v18;
+mod v19;
 mod v2;
 mod v3;
 mod v4;
@@ -34,7 +35,7 @@ use uuid::{Uuid, uuid};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v18::VERSION;
+pub const CURRENT_VERSION: i64 = v19::VERSION;
 
 /// The namespace of the UUIDs a migration mints for rows that existed before their kind was keyed
 /// by UUID (ADR-0018).
@@ -46,6 +47,10 @@ const APPLICATION_NAMESPACE: Uuid = uuid!("340fecf1-477f-419a-81eb-26945ab16a16"
 fn migrated_id(kind: &str, slug: &str) -> Uuid {
     Uuid::new_v5(&APPLICATION_NAMESPACE, format!("{kind}:{slug}").as_bytes())
 }
+
+/// The migrations that add a column referencing another table with a non-NULL default, which
+/// SQLite only allows with foreign keys off: see [`without_foreign_keys`].
+const REFERENCING_COLUMN_ADDED_IN: [i64; 2] = [v14::VERSION, v19::VERSION];
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -126,6 +131,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v16::VERSION, v16::migrate),
     (v17::VERSION, |conn, _| v17::migrate(conn)),
     (v18::VERSION, |conn, _| v18::migrate(conn)),
+    (v19::VERSION, |conn, _| v19::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -162,7 +168,7 @@ pub(super) fn run_migrations_with_inputs(
         for &(target, migrate) in MIGRATIONS {
             if version < target {
                 let apply = || apply_migration(conn, target, |conn| migrate(conn, inputs));
-                if target == v14::VERSION {
+                if REFERENCING_COLUMN_ADDED_IN.contains(&target) {
                     without_foreign_keys(conn, apply)?;
                 } else {
                     apply()?;

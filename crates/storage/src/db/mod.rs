@@ -38,7 +38,6 @@ pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
-pub use session_usage::CharacterPresence;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();
@@ -636,10 +635,9 @@ impl Database {
         session_usage::with_worldbook(&self.conn, slug)
     }
 
-    /// The sessions without a system prompt of their own, among those with or without a
-    /// character as `presence` says.
-    pub fn count_sessions_without_own_prompt(&self, presence: CharacterPresence) -> Result<usize> {
-        session_usage::without_own_prompt(&self.conn, presence)
+    /// The sessions that link the system prompt `id`.
+    pub fn count_sessions_with_system_prompt(&self, id: Uuid) -> Result<usize> {
+        session_usage::with_system_prompt(&self.conn, id)
     }
 
     pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {

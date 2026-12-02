@@ -9,6 +9,7 @@ use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
 };
 use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 use adamantine_storage::db::Database;
 use clap::Parser;
 use wiremock::matchers::{method, path};
@@ -1594,7 +1595,6 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
         },
     )
     .unwrap();
-    let presets = adamantine_app::presets::PresetLibrary::load(&db).unwrap();
     let session_id = adamantine_app::sessions_store::create_chat(
         &mut db,
         &NewChat {
@@ -1602,7 +1602,6 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
             persona: Some("charles-babbage"),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &presets.context(&Default::default()).preset,
     )
     .unwrap();
     drop(db);
@@ -1623,5 +1622,105 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
     assert!(
         !prompt.contains("{{char}}") && !prompt.contains("{{user}}"),
         "{prompt}"
+    );
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be observed"
+)]
+/// The prompt one `admc -m hello` run in the plaintext directory `data` sends, with `args`
+/// added, and the id of the session the run stored.
+async fn sent_prompt(data: &std::path::Path, args: &[&str]) -> (String, String) {
+    let mut command = plaintext_run(data);
+    command.args(args);
+    let (stderr, body) = send_one_message(command).await;
+    let session = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Session: "))
+        .unwrap_or_else(|| panic!("the run names its session: {stderr}"))
+        .to_owned();
+    (body["prompt"].as_str().unwrap().to_owned(), session)
+}
+
+#[tokio::test]
+async fn a_plain_session_without_a_persona_sends_its_linked_prompt_as_before() {
+    let data = tempfile::tempdir().unwrap();
+    let db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.update_system_prompt(ASSISTANT_SYSTEM_PROMPT_ID, "Assistant", "Be brief.")
+        .unwrap();
+    drop(db);
+
+    let (prompt, session) = sent_prompt(data.path(), &[]).await;
+
+    assert_eq!(prompt, "[INST]Be brief.\n\nhello[/INST]");
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(
+        db.session_system_prompt(&session).unwrap().id,
+        ASSISTANT_SYSTEM_PROMPT_ID
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_character_session_links_roleplay_and_renders_the_card_at_every_turn() {
+    let data = tempfile::tempdir().unwrap();
+    let db = Database::open(&data.path().join("data.db"), None).unwrap();
+    db.update_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID, "Roleplay", "Be vivid.")
+        .unwrap();
+    db.insert_character(
+        "ada",
+        &adamantine_core::character::CharacterCard {
+            name: "Ada".to_owned(),
+            description: "Counts numbers.".to_owned(),
+            system_prompt: "{{original}} Stay {{char}}.".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.insert_persona(
+        "charles",
+        &adamantine_core::persona::PersonaFile {
+            name: "Charles".to_owned(),
+            persona: "{{user}} builds engines.".to_owned(),
+        },
+    )
+    .unwrap();
+    drop(db);
+
+    let (first, session) = sent_prompt(data.path(), &["-c", "ada", "-p", "charles"]).await;
+    let editor = common::executable_script(
+        data.path(),
+        "editor",
+        r#"sed -e 's/Counts numbers/Writes programs/' -e 's/{{original}} Stay/Only/' "$1" > "$1.tmp" && mv "$1.tmp" "$1""#,
+    );
+    let edited = plaintext_run(data.path())
+        .args(["edit", "character", "ada"])
+        .env("EDITOR", &editor)
+        .output()
+        .unwrap();
+    assert!(
+        edited.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let (next, _) = sent_prompt(data.path(), &["--continue", &session]).await;
+
+    assert_eq!(
+        first,
+        "[INST]Be vivid. Stay Ada.\nYou are Ada.\nCounts numbers.\nCharles builds engines.\n\n\
+         hello[/INST]"
+    );
+    assert!(
+        next.starts_with(
+            "[INST]Only Ada.\nYou are Ada.\nWrites programs.\nCharles builds engines.\n\n\
+             hello[/INST]"
+        ),
+        "{next}"
+    );
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(
+        db.session_system_prompt(&session).unwrap().id,
+        ROLEPLAY_SYSTEM_PROMPT_ID
     );
 }

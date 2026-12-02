@@ -15,6 +15,7 @@ pub mod thought;
 // Content and personas
 pub mod character;
 pub mod persona;
+pub mod system_block;
 pub mod system_prompt;
 pub mod worldinfo;
 

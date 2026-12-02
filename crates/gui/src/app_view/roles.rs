@@ -153,19 +153,16 @@ impl AppView {
         }
     }
 
-    /// Stores the open session's new character or persona off the foreground, with the context
-    /// preset of the saved config for a character's greeting, then shows the session again.
+    /// Stores the open session's new character or persona off the foreground, then shows the
+    /// session again.
     fn set_session_role(&mut self, id: &str, change: RoleChange, cx: &mut Context<Self>) {
         let id = id.to_owned();
-        let config_path = adamantine_config::config_path();
         self.write_sessions(
             "set_role",
             move |db| -> anyhow::Result<()> {
                 match change {
                     RoleChange::Character(slug) => {
-                        let saved = adamantine_config::load_at(&config_path)?;
-                        let template = characters::context_preset(db, &saved)?;
-                        characters::set_session_character(db, &id, slug.as_deref(), &template)?;
+                        characters::set_session_character(db, &id, slug.as_deref())?;
                     }
                     RoleChange::Persona(slug) => {
                         characters::set_session_persona(db, &id, slug.as_deref())?;

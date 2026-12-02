@@ -272,7 +272,6 @@ async fn fresh_encrypted_session_schedules_after_unlock_save() {
             tree: adamantine_core::session::MessageTree::new(),
             model: None,
             template: None,
-            system_prompt: None,
             character: None,
             worldbooks: Vec::new(),
             persona: None,

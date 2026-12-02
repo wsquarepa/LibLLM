@@ -2,6 +2,7 @@
 //! overwritten.
 
 use rusqlite::{Connection, ToSql, types::Type};
+use uuid::Uuid;
 
 use crate::error::{DbError, Result};
 
@@ -50,23 +51,12 @@ pub fn with_worldbook(conn: &Connection, slug: &str) -> Result<usize> {
     )
 }
 
-/// Whether a session has a character, which decides the built-in system prompt it is given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CharacterPresence {
-    WithCharacter,
-    WithoutCharacter,
-}
-
-/// The sessions without a system prompt of their own, which are given a built-in one when a
-/// prompt is built, among those with or without a character as `presence` says. A session stores
-/// its prompt's text, never a link to a stored prompt.
-pub fn without_own_prompt(conn: &Connection, presence: CharacterPresence) -> Result<usize> {
-    let with_character = presence == CharacterPresence::WithCharacter;
+/// The sessions that link the system prompt `id`.
+pub fn with_system_prompt(conn: &Connection, id: Uuid) -> Result<usize> {
     count(
         conn,
-        "SELECT COUNT(*) FROM sessions
-         WHERE COALESCE(system_prompt, '') = '' AND (character IS NOT NULL) = ?1",
-        &[&with_character],
-        "failed to count the sessions without a system prompt",
+        "SELECT COUNT(*) FROM sessions WHERE system_prompt_id = ?1",
+        &[&id.to_string()],
+        "failed to count the sessions with a system prompt",
     )
 }

@@ -13,9 +13,9 @@ use adamantine_core::files::{
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
-use adamantine_core::preset::ContextPreset;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
+use adamantine_core::system_prompt::built_in_for;
 use adamantine_protocol::ApiError;
 use adamantine_protocol::redact::redact_error_text;
 use adamantine_protocol::summarize::check_file_fits;
@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use crate::characters::{CharacterImportError, import_character, read_character_card};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::TurnPrompt;
+use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, session_card};
 use crate::sampling_presets;
 use crate::settings::{Environment, effective_settings};
 
@@ -119,22 +119,15 @@ pub async fn send_one_shot(
     let instruct = &instruct.preset;
     let reasoning = &presets.reasoning(config).preset;
     apply_session_overrides(&mut session, config, &overrides);
+    let mut file_card = None;
     if !overrides.characters.is_empty() {
-        apply_characters(
-            &mut session,
-            db.as_deref(),
-            &overrides,
-            &presets.context(config).preset,
-        )?;
+        file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
         save_mode.set_id(generate_session_id());
     }
+    let stored_id = continue_session.filter(|id| save_mode.id() == Some(*id));
 
     let sampling = match db.as_deref() {
-        Some(db) => sampling_presets::resolve(
-            db,
-            continue_session.filter(|id| save_mode.id() == Some(*id)),
-            &overrides.sampling,
-        )?,
+        Some(db) => sampling_presets::resolve(db, stored_id, &overrides.sampling)?,
         None => sessionless_sampling
             .unwrap_or_default()
             .with_overrides(&overrides.sampling),
@@ -159,20 +152,37 @@ pub async fn send_one_shot(
         .tree
         .push(session.tree.head(), Message::new(Role::User, text));
 
-    let saved_prompt = session.system_prompt.clone();
-    if let Some(prompt) = overrides.system_prompt {
-        session.system_prompt = Some(prompt);
-    }
+    let linked_prompt = match db.as_deref() {
+        Some(db) => match stored_id {
+            Some(id) => db.session_system_prompt(id)?.content,
+            None => {
+                db.load_system_prompt(built_in_for(session.has_character()))?
+                    .content
+            }
+        },
+        None => String::new(),
+    };
+    let card = match db.as_deref() {
+        Some(db) => session_card(&session, Some(db))?,
+        None => file_card,
+    };
     let prompt = TurnPrompt::load(
         &session,
         db.as_deref(),
         &ContextManager::new(context_limit),
         &config.worldbooks,
         &config.regex,
-        instruct,
-        Some(reasoning),
+        &TurnPresets {
+            instruct,
+            reasoning: Some(reasoning),
+            context: &presets.context(config).preset,
+        },
+        &SystemSources {
+            linked_prompt: &linked_prompt,
+            card: card.as_ref(),
+            run_override: overrides.system_prompt.as_deref(),
+        },
     )?;
-    session.system_prompt = saved_prompt;
 
     let fitted = prompt.fitted(&counter, context_limit).await;
     let stops = instruct.stop_tokens();
@@ -214,12 +224,14 @@ fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &C
     }
 }
 
+/// Attaches the characters `overrides` names to `session`, with their greetings when it has no
+/// messages yet, and returns the card of a single character. Without a database a card can only
+/// come from a file, and the returned card is the only place it is kept.
 fn apply_characters(
     session: &mut Session,
     db: Option<&Database>,
     overrides: &CliOverrides,
-    context: &ContextPreset,
-) -> Result<(), OneShotError> {
+) -> Result<Option<CharacterCard>, OneShotError> {
     let cards = overrides
         .characters
         .iter()
@@ -246,20 +258,20 @@ fn apply_characters(
         .collect();
     session.chat_mode = overrides.chat_mode.unwrap_or_default();
     let single = cards.len() == 1;
-    if let [(slug, card)] = cards.as_slice() {
+    if let [(slug, _)] = cards.as_slice() {
         session.character = Some(slug.clone());
-        session.system_prompt = Some(character::build_system_prompt(card, Some(context)));
     }
     if session.tree.head().is_none() {
-        for (slug, card) in cards {
+        for (slug, card) in &cards {
             if !card.first_mes.is_empty() {
-                let mut greeting = Message::new(Role::Assistant, card.first_mes);
-                greeting.speaker = (!single).then_some(slug);
+                let mut greeting = Message::new(Role::Assistant, card.first_mes.clone());
+                greeting.speaker = (!single).then(|| slug.clone());
                 session.tree.push(session.tree.head(), greeting);
             }
         }
     }
-    Ok(())
+    let mut cards = cards.into_iter().map(|(_, card)| card);
+    Ok(if single { cards.next() } else { None })
 }
 
 fn resolve_character(

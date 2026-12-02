@@ -441,7 +441,8 @@ async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
     send_message(&view, &mut visual, "Hello there");
     let prompts = completion_prompts(&runtime, &server);
     assert!(
-        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        prompts[0].contains("\nAn inventor of engines.")
+            && !prompts[0].contains("The user's name is"),
         "{}",
         prompts[0]
     );
@@ -633,7 +634,8 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     send_message(&view, &mut visual, "How are you?");
     let prompts = completion_prompts(&runtime, &server);
     assert!(
-        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        prompts[0].contains("\nAn inventor of engines.")
+            && !prompts[0].contains("The user's name is"),
         "{}",
         prompts[0]
     );
@@ -662,7 +664,8 @@ async fn a_default_persona_chosen_for_a_blank_chat_reaches_the_prompt_once_a_cha
 
     let prompts = completion_prompts(&runtime, &server);
     assert!(
-        prompts[0].contains("The user's name is Charles. An inventor of engines."),
+        prompts[0].contains("\nAn inventor of engines.")
+            && !prompts[0].contains("The user's name is"),
         "{}",
         prompts[0]
     );

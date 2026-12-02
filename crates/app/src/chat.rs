@@ -16,7 +16,7 @@ use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
@@ -33,7 +33,7 @@ use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
 use crate::presets::PresetLibrary;
-use crate::prompt::TurnPrompt;
+use crate::prompt::{SystemSources, TurnPresets, TurnPrompt, session_card};
 use crate::sampling_presets;
 
 const EVENT_BUFFER: usize = 64;
@@ -62,6 +62,8 @@ pub struct ChatContext {
     pub client: ApiClient,
     pub instruct_preset: InstructPreset,
     pub reasoning_preset: Option<ReasoningPreset>,
+    /// The active Context preset, whose story string renders the system block.
+    pub context_preset: ContextPreset,
     pub sampling_overrides: SamplingOverrides,
     /// The world books the config enables for every session; a session's own are added to them.
     pub worldbooks: Vec<String>,
@@ -118,6 +120,7 @@ impl ChatConnection {
             client: self.client.clone(),
             instruct_preset: self.presets.instruct(config).preset.clone(),
             reasoning_preset: Some(self.presets.reasoning(config).preset.clone()),
+            context_preset: self.presets.context(config).preset.clone(),
             sampling_overrides: self.sampling_overrides.clone(),
             worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
@@ -450,26 +453,38 @@ pub fn next_prompt(
             .push(head, Message::new(Role::User, draft.to_owned()));
     }
     Ok(NextPrompt {
-        prompt: load_turn_prompt(ctx, &db, &session)?,
+        prompt: load_turn_prompt(ctx, &db, session_id, &session)?,
         token_counter: ctx.token_counter.clone(),
         context_limit: ctx.context_limit,
     })
 }
 
-/// The one way a turn's prompt is read, for sending it and for counting it.
+/// The one way a turn's prompt is read, for sending it and for counting it. `session` is the
+/// stored session `session_id`, possibly with a draft added.
 fn load_turn_prompt(
     ctx: &ChatContext,
     db: &Database,
+    session_id: &str,
     session: &Session,
 ) -> Result<TurnPrompt, DbError> {
+    let linked = db.session_system_prompt(session_id)?;
+    let card = session_card(session, Some(db))?;
     TurnPrompt::load(
         session,
         Some(db),
         &ContextManager::new(ctx.context_limit),
         &ctx.worldbooks,
         &ctx.regex,
-        &ctx.instruct_preset,
-        ctx.reasoning_preset.as_ref(),
+        &TurnPresets {
+            instruct: &ctx.instruct_preset,
+            reasoning: ctx.reasoning_preset.as_ref(),
+            context: &ctx.context_preset,
+        },
+        &SystemSources {
+            linked_prompt: &linked.content,
+            card: card.as_ref(),
+            run_override: None,
+        },
     )
 }
 
@@ -508,7 +523,7 @@ pub(crate) fn start_generation(
     target: ReplyTarget,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
-    let prompt = load_turn_prompt(ctx, &db, &session)?;
+    let prompt = load_turn_prompt(ctx, &db, session_id, &session)?;
     let (prompt_head, parent, original, prompt, reasoning) = match target {
         ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
         ReplyTarget::Continue {
@@ -944,6 +959,7 @@ pub(crate) mod tests {
             client: ApiClient::new(api_url, false, Auth::None),
             instruct_preset: InstructPreset::default(),
             reasoning_preset: None,
+            context_preset: builtin_context_presets().remove(0).preset,
             sampling_overrides: SamplingOverrides::default(),
             worldbooks: Vec::new(),
             regex: Vec::new(),
@@ -1160,7 +1176,6 @@ pub(crate) mod tests {
                 },
             )
             .expect("persona is stored");
-        let template = builtin_context_presets().remove(0).preset;
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
@@ -1168,7 +1183,6 @@ pub(crate) mod tests {
                 persona: Some("charles"),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template,
         )
         .expect("session is created");
         let server =
@@ -1191,7 +1205,7 @@ pub(crate) mod tests {
             "prompt: {prompt}"
         );
         assert!(
-            prompt.contains("The user's name is Charles. An inventor of engines."),
+            prompt.contains("\nAn inventor of engines.") && !prompt.contains("The user's name is"),
             "prompt: {prompt}"
         );
         assert!(prompt.contains("Good day, Charles."), "prompt: {prompt}");
@@ -1222,7 +1236,6 @@ pub(crate) mod tests {
                 )
                 .expect("persona is stored");
         }
-        let template = builtin_context_presets().remove(0).preset;
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
@@ -1230,7 +1243,6 @@ pub(crate) mod tests {
                 persona: Some("charles"),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template,
         )
         .expect("session is created");
         crate::characters::set_session_persona(&store.reader, &session_id, Some("babbage"))
@@ -1284,7 +1296,6 @@ pub(crate) mod tests {
             .reader
             .insert_character("ada-lovelace", card)
             .expect("card is stored");
-        let template = builtin_context_presets().remove(0).preset;
         sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
@@ -1292,7 +1303,6 @@ pub(crate) mod tests {
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template,
         )
         .expect("session is created")
     }
@@ -2152,7 +2162,7 @@ pub(crate) mod tests {
         ));
         // Sending trims nothing when the prompt cannot be counted.
         ctx.context_limit = 300;
-        let whole = load_turn_prompt(&ctx, &store.reader, &stored(&store))
+        let whole = load_turn_prompt(&ctx, &store.reader, &store.session_id, &stored(&store))
             .expect("the prompt loads")
             .render(0);
 

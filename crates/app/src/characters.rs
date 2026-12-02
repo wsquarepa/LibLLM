@@ -3,10 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_core::character::{CharacterCard, build_system_prompt, slugify};
-use adamantine_core::config::Config;
+use adamantine_core::character::{CharacterCard, slugify};
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::preset::ContextPreset;
 use adamantine_core::session::{Message, Role};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -17,7 +15,6 @@ pub use adamantine_storage::db::LibraryEntry;
 use crate::import::{ImportError, ImportItem, ImportKind, read_file};
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
-use crate::presets::PresetLibrary;
 use crate::sessions_store::{SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
@@ -232,14 +229,8 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
         .collect())
 }
 
-/// The context preset the config chooses, which shapes a character's system prompt. A choice
-/// that matches no preset gives the default one. Errors if the library cannot be read.
-pub fn context_preset(db: &Database, config: &Config) -> Result<ContextPreset, DbError> {
-    Ok(PresetLibrary::load(db)?.context(config).preset.clone())
-}
-
 /// Binds the stored session to the character with `slug`, or to none with `None`. The
-/// session's system prompt and listed name follow the card; its messages are left as they are.
+/// session's listed name follows the card; its messages are left as they are.
 ///
 /// Errors with [`SessionStoreError::NotFound`] for an unknown session,
 /// [`SessionStoreError::CharacterNotFound`] for an unknown card, and
@@ -248,7 +239,6 @@ pub fn set_session_character(
     db: &mut Database,
     session_id: &str,
     slug: Option<&str>,
-    template: &ContextPreset,
 ) -> Result<(), SessionStoreError> {
     if open_session(db, session_id)?.is_group() {
         return Err(SessionStoreError::GroupSession {
@@ -256,7 +246,7 @@ pub fn set_session_character(
         });
     }
     let binding = match slug {
-        Some(slug) => Some(binding_for(slug, &require_character(db, slug)?, template)),
+        Some(slug) => Some(binding_for(slug, &require_character(db, slug)?)),
         None => None,
     };
     db.set_session_character(session_id, binding.as_ref())?;
@@ -306,15 +296,10 @@ pub(crate) fn require_persona(db: &Database, slug: &str) -> Result<PersonaFile, 
     Ok(db.load_persona(slug)?)
 }
 
-pub(crate) fn binding_for(
-    slug: &str,
-    card: &CharacterCard,
-    template: &ContextPreset,
-) -> CharacterBinding {
+pub(crate) fn binding_for(slug: &str, card: &CharacterCard) -> CharacterBinding {
     CharacterBinding {
         slug: slug.to_owned(),
         name: card.name.clone(),
-        system_prompt: build_system_prompt(card, Some(template)),
     }
 }
 
@@ -334,7 +319,6 @@ pub(crate) mod tests {
 
     use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
-    use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::session::Session;
     use image::ImageFormat;
@@ -379,10 +363,6 @@ pub(crate) mod tests {
         )
         .expect("persona is stored");
         slug
-    }
-
-    fn template() -> ContextPreset {
-        builtin_context_presets().remove(0).preset
     }
 
     #[test]
@@ -436,7 +416,6 @@ pub(crate) mod tests {
                 persona: Some(&me),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect("a solo session is created");
         let group = sessions_store::create_session(&mut db).expect("session is created");
@@ -598,7 +577,6 @@ pub(crate) mod tests {
                 persona: Some(&first),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
-            &template(),
         )
         .expect("session is created");
 
@@ -621,7 +599,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn choosing_a_character_is_stored_with_its_prompt_and_name_and_keeps_the_messages() {
+    fn choosing_a_character_is_stored_with_its_name_and_keeps_the_messages() {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada Lovelace", "A mathematician.", "Hello!");
         let id = sessions_store::create_session(&mut db).expect("session is created");
@@ -632,14 +610,11 @@ pub(crate) mod tests {
         db.save_session(&id, &with_message)
             .expect("message is stored");
 
-        set_session_character(&mut db, &id, Some(&slug), &template()).expect("character is set");
+        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
         assert_eq!(stored.characters.len(), 1);
-        let prompt = stored.system_prompt.expect("a system prompt is stored");
-        assert!(prompt.contains("Ada Lovelace"), "{prompt}");
-        assert!(prompt.contains("A mathematician."), "{prompt}");
         assert_eq!(stored.tree.node_count(), 1);
         let listed = sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
             .expect("listing works");
@@ -652,14 +627,13 @@ pub(crate) mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "A mathematician.", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&slug), &template()).expect("character is set");
+        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
 
-        set_session_character(&mut db, &id, None, &template()).expect("character is cleared");
+        set_session_character(&mut db, &id, None).expect("character is cleared");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.character, None);
         assert!(stored.characters.is_empty());
-        assert_eq!(stored.system_prompt, None);
     }
 
     #[test]
@@ -667,9 +641,9 @@ pub(crate) mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "A mathematician.", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&slug), &template()).expect("character is set");
+        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
 
-        let error = set_session_character(&mut db, &id, Some("ghost"), &template())
+        let error = set_session_character(&mut db, &id, Some("ghost"))
             .expect_err("an unknown card is refused");
 
         assert!(matches!(error, SessionStoreError::CharacterNotFound { slug } if slug == "ghost"));
@@ -682,7 +656,7 @@ pub(crate) mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Ada", "", "");
 
-        let error = set_session_character(&mut db, "nope", Some(&slug), &template())
+        let error = set_session_character(&mut db, "nope", Some(&slug))
             .expect_err("an unknown session is refused");
         let persona_error =
             set_session_persona(&db, "nope", None).expect_err("an unknown session is refused");
@@ -705,8 +679,8 @@ pub(crate) mod tests {
         };
         db.save_session(&id, &group).expect("group is stored");
 
-        let error = set_session_character(&mut db, &id, Some(&slug), &template())
-            .expect_err("a group is refused");
+        let error =
+            set_session_character(&mut db, &id, Some(&slug)).expect_err("a group is refused");
 
         assert!(matches!(error, SessionStoreError::GroupSession { .. }));
         assert_eq!(open_session(&db, &id).expect("opens").characters.len(), 2);

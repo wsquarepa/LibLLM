@@ -780,7 +780,6 @@ fn library_startup_with_ada_in_three_chats() -> Startup {
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &adamantine_core::preset::ContextPreset::default(),
     )
     .expect("a session is created");
     startup
@@ -954,7 +953,6 @@ fn startup_with_ada_and_charles() -> Startup {
             persona: Some(CHARLES_SLUG),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &adamantine_core::preset::ContextPreset::default(),
     )
     .expect("a session is created");
     drop(db);

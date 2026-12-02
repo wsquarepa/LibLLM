@@ -29,3 +29,13 @@ pub struct SystemPrompt {
     pub content: String,
     pub builtin: bool,
 }
+
+/// The built-in a session links by default (ADR-0028): Roleplay when it has a character, one or
+/// a cast, and Assistant otherwise.
+pub fn built_in_for(has_character: bool) -> Uuid {
+    if has_character {
+        ROLEPLAY_SYSTEM_PROMPT_ID
+    } else {
+        ASSISTANT_SYSTEM_PROMPT_ID
+    }
+}

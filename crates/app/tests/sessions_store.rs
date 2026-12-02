@@ -311,7 +311,6 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     let mut session = Session {
         model: Some("test-model".to_owned()),
         template: Some("chatml".to_owned()),
-        system_prompt: Some("You are two dragons.".to_owned()),
         persona: Some("charles".to_owned()),
         worldbooks: vec!["dragons".to_owned(), "maps".to_owned()],
         scenario: Some("A cave.".to_owned()),
@@ -347,7 +346,6 @@ fn settings_of(session: &Session) -> String {
         tree: _,
         model,
         template,
-        system_prompt,
         character,
         worldbooks,
         persona,
@@ -361,7 +359,6 @@ fn settings_of(session: &Session) -> String {
         (
             model,
             template,
-            system_prompt,
             character,
             worldbooks,
             persona,
@@ -504,6 +501,9 @@ fn rewind_to_schema_v12(db_path: &std::path::Path, key: Option<&DerivedKey>) {
     connection
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 12;
+             DROP INDEX idx_sessions_system_prompt;
+             ALTER TABLE sessions DROP COLUMN system_prompt_id;
+             ALTER TABLE sessions ADD COLUMN system_prompt TEXT;
              DROP TABLE system_prompts;
              CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
                  content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL,

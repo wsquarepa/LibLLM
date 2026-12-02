@@ -51,8 +51,6 @@ pub struct Session {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub character: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -70,6 +68,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether it has a character, one or a cast, which makes Roleplay its default system prompt.
+    pub fn has_character(&self) -> bool {
+        self.character.is_some() || !self.characters.is_empty()
+    }
+
     /// Whether this is a group chat, which it is from its second attached character.
     pub fn is_group(&self) -> bool {
         self.characters.len() >= 2

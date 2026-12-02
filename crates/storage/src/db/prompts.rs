@@ -91,6 +91,28 @@ impl Database {
             .ok_or(DbError::SystemPromptNotFound { id })
     }
 
+    /// The prompt the session `session_id` links. Errors with [`DbError::SessionNotFound`] when
+    /// no session has that id.
+    pub fn session_system_prompt(&self, session_id: &str) -> Result<SystemPrompt> {
+        self.conn
+            .query_row(
+                &format!(
+                    "{SELECT_PROMPT}
+                     WHERE id = (SELECT system_prompt_id FROM sessions WHERE id = ?1)"
+                ),
+                [session_id],
+                read_prompt,
+            )
+            .optional()
+            .map_err(|source| DbError::Query {
+                context: format!("failed to load the system prompt of session {session_id}"),
+                source,
+            })?
+            .ok_or_else(|| DbError::SessionNotFound {
+                id: session_id.to_owned(),
+            })
+    }
+
     /// Stores a prompt that is not a built-in under `id`, with `name` trimmed.
     ///
     /// Errors with [`DbError::BlankSystemPromptName`] when the trimmed name is empty, and with
@@ -288,5 +310,51 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_new_session_links_its_types_built_in_and_keeps_the_link_when_saved_or_forked() {
+        use adamantine_core::group_chat::CharacterAttachment;
+        use adamantine_core::session::{Message, Role, Session};
+
+        let (_dir, mut db) = database();
+        let mut plain = Session::default();
+        plain
+            .tree
+            .push(None, Message::new(Role::User, "hi".to_owned()));
+        let solo = Session {
+            character: Some("ada".to_owned()),
+            ..Session::default()
+        };
+        let cast = Session {
+            characters: vec![
+                CharacterAttachment::new("ada".to_owned()),
+                CharacterAttachment::new("bob".to_owned()),
+            ],
+            ..Session::default()
+        };
+        db.insert_session("plain", &plain).unwrap();
+        db.insert_session("solo", &solo).unwrap();
+        db.insert_session("cast", &cast).unwrap();
+        db.save_session("saved-new", &solo).unwrap();
+        db.fork_session("plain", "fork", 0, |name| format!("{name} (fork)"))
+            .unwrap();
+        db.save_session("plain", &solo).unwrap();
+
+        let linked = |id: &str| db.session_system_prompt(id).unwrap().id;
+        assert_eq!(
+            ["plain", "solo", "cast", "saved-new", "fork"].map(linked),
+            [
+                ASSISTANT_SYSTEM_PROMPT_ID,
+                ROLEPLAY_SYSTEM_PROMPT_ID,
+                ROLEPLAY_SYSTEM_PROMPT_ID,
+                ROLEPLAY_SYSTEM_PROMPT_ID,
+                ASSISTANT_SYSTEM_PROMPT_ID,
+            ]
+        );
+        assert!(matches!(
+            db.session_system_prompt("nope"),
+            Err(DbError::SessionNotFound { id }) if id == "nope"
+        ));
     }
 }

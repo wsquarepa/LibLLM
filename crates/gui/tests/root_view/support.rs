@@ -2038,7 +2038,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
     import_card(&db, ANNOTATED_ADA_CARD);
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
-    let template = adamantine_core::preset::ContextPreset::default();
     let id = sessions_store::create_chat(
         &mut db,
         &NewChat {
@@ -2046,7 +2045,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .expect("a session is created");
     sessions_store::create_chat(
@@ -2056,7 +2054,6 @@ pub(crate) fn library_startup() -> (Startup, String) {
             persona: Some(CHARLES_SLUG),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &template,
     )
     .expect("a session is created");
     drop(db);

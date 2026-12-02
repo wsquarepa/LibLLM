@@ -226,63 +226,6 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
     Err(CharacterError::NoCharaChunk)
 }
 
-/// Assembles a system prompt from a character card's fields, optionally rendered through a context template.
-///
-/// Without a template, concatenates non-empty fields in a fixed order. With a template,
-/// renders the story string using `ContextVars` populated from the card.
-pub fn build_system_prompt(
-    card: &CharacterCard,
-    template: Option<&crate::preset::ContextPreset>,
-) -> String {
-    if let Some(tpl) = template {
-        let vars = crate::preset::ContextVars {
-            system: card.system_prompt.clone(),
-            description: if card.description.is_empty() {
-                String::new()
-            } else {
-                format!("You are {}.\n{}", card.name, card.description)
-            },
-            personality: card.personality.clone(),
-            scenario: card.scenario.clone(),
-            persona: String::new(),
-            wi_before: String::new(),
-            wi_after: String::new(),
-            mes_examples: card.mes_example.clone(),
-            characters_block: String::new(),
-            roster_block: String::new(),
-            active_speaker: String::new(),
-            other_speakers: String::new(),
-        };
-        return tpl.render_story_string(&vars);
-    }
-
-    let mut parts: Vec<String> = Vec::new();
-
-    if !card.system_prompt.is_empty() {
-        parts.push(card.system_prompt.clone());
-    }
-
-    parts.push(format!("You are {}.", card.name));
-
-    if !card.description.is_empty() {
-        parts.push(card.description.clone());
-    }
-
-    if !card.personality.is_empty() {
-        parts.push(format!("Personality: {}", card.personality));
-    }
-
-    if !card.scenario.is_empty() {
-        parts.push(format!("Scenario: {}", card.scenario));
-    }
-
-    if !card.mes_example.is_empty() {
-        parts.push(format!("Example dialogue:\n{}", card.mes_example));
-    }
-
-    parts.join("\n\n")
-}
-
 /// Converts a display name to a lowercase URL-safe slug (e.g. "Hello World" -> "hello-world").
 pub fn slugify(name: &str) -> String {
     name.to_lowercase()
@@ -298,22 +241,6 @@ pub fn slugify(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn full_character() -> CharacterCard {
-        CharacterCard {
-            name: "TestChar".to_string(),
-            description: "A test character for integration tests.".to_string(),
-            creator_notes: None,
-            personality: "Helpful and precise.".to_string(),
-            scenario: "In a testing environment.".to_string(),
-            first_mes: "Hello, I am TestChar.".to_string(),
-            mes_example: "<START>\n{{user}}: Hi\n{{char}}: Hello!".to_string(),
-            system_prompt: "You are TestChar.".to_string(),
-            post_history_instructions: "Stay in character.".to_string(),
-            alternate_greetings: vec!["Greetings!".to_string()],
-            author_note: None,
-        }
-    }
 
     #[test]
     fn v2_creator_notes_supply_about_separately_from_definition() {
@@ -380,25 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn build_system_prompt_without_template() {
-        let card = full_character();
-        let prompt = build_system_prompt(&card, None);
-
-        assert!(
-            prompt.contains(&card.description),
-            "prompt should contain description"
-        );
-        assert!(
-            prompt.contains(&card.personality),
-            "prompt should contain personality"
-        );
-        assert!(
-            prompt.contains(&card.scenario),
-            "prompt should contain scenario"
-        );
-    }
-
-    #[test]
     fn missing_fields_default() {
         let json = r#"{ "name": "Minimal", "description": "Just a desc" }"#;
         let card = parse_card_json(json).unwrap();
@@ -419,19 +327,6 @@ mod tests {
         let json = r#"{"name": "", "description": "x"}"#;
         let result = parse_card_json(json);
         assert!(result.is_err(), "empty name should return an error");
-    }
-
-    #[test]
-    fn build_system_prompt_with_template_preset() {
-        let card = full_character();
-        let preset = crate::preset::builtin_context_presets().remove(0).preset;
-        let result = build_system_prompt(&card, Some(&preset));
-
-        assert!(!result.is_empty(), "rendered prompt should not be empty");
-        assert!(
-            result.contains(&card.name) || result.contains(&card.description),
-            "rendered prompt should contain character info"
-        );
     }
 
     #[test]

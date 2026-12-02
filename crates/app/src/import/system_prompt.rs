@@ -8,7 +8,7 @@ use adamantine_core::system_prompt::{
 };
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
-use adamantine_storage::db::{CharacterPresence, Database};
+use adamantine_storage::db::Database;
 use uuid::Uuid;
 
 use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
@@ -77,20 +77,9 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
         .collect())
 }
 
-/// The sessions that are given the prompt when theirs is built. A session keeps a copy of its
-/// prompt's text, so only a built-in prompt is used, by the sessions without a prompt of their
-/// own: Roleplay by those with a character and Assistant by the rest, as
-/// `prompt::build_effective_system_prompt` picks them.
+/// The sessions that link the prompt.
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    match prompt_id(stored) {
-        ROLEPLAY_SYSTEM_PROMPT_ID => {
-            db.count_sessions_without_own_prompt(CharacterPresence::WithCharacter)
-        }
-        ASSISTANT_SYSTEM_PROMPT_ID => {
-            db.count_sessions_without_own_prompt(CharacterPresence::WithoutCharacter)
-        }
-        _ => Ok(0),
-    }
+    db.count_sessions_with_system_prompt(prompt_id(stored))
 }
 
 /// Stores the prompt under a new UUID.

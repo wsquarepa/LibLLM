@@ -61,6 +61,9 @@ fn rewind_to_schema_v11(db_path: &std::path::Path) {
         .expect("database opens")
         .execute_batch(
             "DELETE FROM schema_version WHERE version > 11; \
+             DROP INDEX idx_sessions_system_prompt; \
+             ALTER TABLE sessions DROP COLUMN system_prompt_id; \
+             ALTER TABLE sessions ADD COLUMN system_prompt TEXT; \
              DROP TABLE system_prompts; \
              CREATE TABLE system_prompts (slug TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
                  content TEXT NOT NULL, builtin INTEGER NOT NULL, created_at TEXT NOT NULL, \

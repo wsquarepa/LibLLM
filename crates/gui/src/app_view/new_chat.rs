@@ -30,18 +30,13 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     })
 }
 
-fn store_chat(
-    db: &mut Database,
-    saved: &Config,
-    chosen: &ChosenChat,
-) -> Result<String, SessionStoreError> {
-    let template = characters::context_preset(db, saved)?;
+fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionStoreError> {
     let chat = NewChat {
         character: &chosen.character,
         persona: chosen.persona.as_deref(),
         sampling_preset: chosen.sampling_preset,
     };
-    sessions_store::create_chat(db, &chat, &template)
+    sessions_store::create_chat(db, &chat)
 }
 
 impl AppView {
@@ -176,11 +171,9 @@ impl AppView {
         };
         self.creating_chat = true;
         let chosen = chosen.clone();
-        let config_path = adamantine_config::config_path();
         let storing = run_blocking(cx, move || -> anyhow::Result<_> {
-            let saved = adamantine_config::load_at(&config_path)?;
             let mut db = Database::open_current(&path, key.as_ref())?;
-            Ok(store_chat(&mut db, &saved, &chosen)?)
+            Ok(store_chat(&mut db, &chosen)?)
         });
         let wizard = wizard.clone();
         cx.spawn_in(window, async move |this, cx| {

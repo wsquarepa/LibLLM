@@ -118,7 +118,6 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
-        &adamantine_core::preset::ContextPreset::default(),
     )
     .unwrap();
     drop(db);

@@ -2,12 +2,13 @@
 //! chat turn's prompt fitted to the context.
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
+use adamantine_core::character::CharacterCard;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
 use adamantine_core::files::{is_snapshot, rewrite_user_message};
-use adamantine_core::preset::{InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope, compile_rules};
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
+use adamantine_core::system_block::{SystemBlockInputs, render_system_block};
 use adamantine_core::template::apply_template_vars;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{ActivatedEntry, RuntimeWorldBook};
@@ -19,88 +20,28 @@ use adamantine_storage::error::optional;
 use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
 
-/// Assembles the final system prompt from session, builtin defaults, and persona.
-///
-/// Falls back to the builtin assistant or roleplay prompt when the session has no explicit
-/// system prompt. Appends persona description when a character session has a persona set.
-/// Returns `None` when neither a base prompt nor a persona is available. A persona or card that
-/// does not exist is left out (the card's slug stands in for its name); one that exists but
-/// cannot be read is returned as the error. The builtin prompts are always stored, so failing to
-/// load one is an error too.
-#[expect(clippy::expect_used, reason = "has_persona is persona.is_some()")]
-pub fn build_effective_system_prompt(
+/// The session's character card: its character column looked up as a card's slug and, when no
+/// card has that slug, as a card's name. `None` for a session without a single character,
+/// without a database, or whose column matches no card. A card that exists but cannot be read is
+/// the error.
+pub fn session_card(
     session: &Session,
     db: Option<&Database>,
-) -> Result<Option<String>, DbError> {
-    let is_character = session.character.is_some();
-
-    let session_prompt = session.system_prompt.as_deref().unwrap_or("");
-
-    let builtin_id = if is_character {
-        ROLEPLAY_SYSTEM_PROMPT_ID
-    } else {
-        ASSISTANT_SYSTEM_PROMPT_ID
-    };
-    let resolved_default = match db {
-        Some(db) => Some(db.load_system_prompt(builtin_id)?.content),
-        None => None,
-    };
-    let config_default = resolved_default.as_deref().unwrap_or("");
-
-    let base = if session_prompt.is_empty() {
-        config_default
-    } else {
-        session_prompt
-    };
-
-    let persona = load_active_persona(session, db)?;
-
-    let has_persona = is_character && persona.is_some();
-
-    if base.is_empty() && !has_persona {
+) -> Result<Option<CharacterCard>, DbError> {
+    let (Some(character), Some(db)) = (session.character.as_deref(), db) else {
         return Ok(None);
+    };
+    if let Some(card) = optional(db.load_character(character))? {
+        return Ok(Some(card));
     }
-
-    let mut parts: Vec<String> = Vec::new();
-    if !base.is_empty() {
-        parts.push(base.to_owned());
+    match db
+        .list_characters()?
+        .into_iter()
+        .find(|(_, name)| name == character)
+    {
+        Some((slug, _)) => db.load_character(&slug).map(Some),
+        None => Ok(None),
     }
-    if has_persona {
-        let pf = persona
-            .as_ref()
-            .expect("persona is Some, guarded by has_persona which checks is_some()");
-        let name = if pf.name.is_empty() {
-            "the user"
-        } else {
-            &pf.name
-        };
-        let mut persona_line = format!("The user's name is {name}.");
-        if !pf.persona.is_empty() {
-            persona_line.push_str(&format!(" {}", pf.persona));
-        }
-        parts.push(persona_line);
-    }
-
-    let mut result = parts.join("\n\n");
-    if is_character {
-        let char_name = match session.character.as_deref() {
-            Some(stored) => character_display_name(stored, db)?,
-            None => String::new(),
-        };
-        let user_name = persona
-            .as_ref()
-            .and_then(|p| {
-                if p.name.is_empty() {
-                    None
-                } else {
-                    Some(p.name.as_str())
-                }
-            })
-            .unwrap_or(role_name(Role::User));
-        result = apply_template_vars(&result, &char_name, user_name);
-    }
-
-    Ok(Some(result))
 }
 
 /// The name on the card stored under `character`. A stored session keeps the card's slug there,
@@ -265,6 +206,26 @@ pub fn inject_loaded_worldbook_entries(
     result
 }
 
+/// The presets a turn's prompt is rendered with: the instruct preset frames it, the reasoning
+/// preset, if any, ends it, and the Context preset's story string is its system block.
+#[derive(Clone, Copy)]
+pub struct TurnPresets<'a> {
+    pub instruct: &'a InstructPreset,
+    pub reasoning: Option<&'a ReasoningPreset>,
+    pub context: &'a ContextPreset,
+}
+
+/// What a turn's system block is rendered from besides the session's Persona (ADR-0028).
+#[derive(Clone, Copy, Default)]
+pub struct SystemSources<'a> {
+    /// The body of the system prompt the session links.
+    pub linked_prompt: &'a str,
+    /// The session's character card, as [`session_card`] finds it.
+    pub card: Option<&'a CharacterCard>,
+    /// Replaces the system slot for one run, winning over the card.
+    pub run_override: Option<&'a str>,
+}
+
 enum PromptEnd {
     NewReply,
     ContinueReply,
@@ -298,22 +259,37 @@ pub struct TurnPrompt {
 impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `configured_worldbooks` are
     /// the world books the config enables for every session, and `regex` the config's rules.
-    /// Errors when a card, persona, world book or builtin prompt the prompt names exists but
-    /// cannot be read.
+    /// The system block is rendered from `presets.context` and `system` with the session's
+    /// Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
+    /// card, persona or world book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
         context: &ContextManager,
         configured_worldbooks: &[String],
         regex: &[RegexRule],
-        instruct_preset: &InstructPreset,
-        reasoning_preset: Option<&ReasoningPreset>,
+        presets: &TurnPresets<'_>,
+        system: &SystemSources<'_>,
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let names = RoleNames::of(session, db)?;
         let lore_character = match &names {
             Some(names) => Some(names.character.clone()),
             None => session.characters.first().map(|c| c.slug.clone()),
+        };
+        let persona = load_active_persona(session, db)?;
+        let block = render_system_block(
+            presets.context,
+            &SystemBlockInputs {
+                linked_prompt: system.linked_prompt,
+                card: system.card,
+                persona: persona.as_ref().map(|persona| persona.persona.as_str()),
+                run_override: system.run_override,
+            },
+        );
+        let system_prompt = match &names {
+            Some(names) => block.text.map(|text| names.fill(&text)),
+            None => block.text,
         };
         let enabled = enabled_worldbook_names(session, configured_worldbooks);
         Ok(Self {
@@ -322,7 +298,7 @@ impl TurnPrompt {
                 .into_iter()
                 .cloned()
                 .collect(),
-            system_prompt: build_effective_system_prompt(session, db)?,
+            system_prompt,
             lore_character,
             user_name: persona_name(session, db)?,
             names,
@@ -330,8 +306,8 @@ impl TurnPrompt {
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
             rules: compile_rules(regex),
-            instruct_preset: instruct_preset.clone(),
-            reasoning_preset: reasoning_preset.cloned(),
+            instruct_preset: presets.instruct.clone(),
+            reasoning_preset: presets.reasoning.cloned(),
             end: PromptEnd::NewReply,
         })
     }
@@ -561,6 +537,7 @@ mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Config;
+    use adamantine_core::preset::builtin_context_presets;
     use adamantine_storage::DbError;
 
     fn session_with_user_message(content: &str) -> Session {
@@ -598,27 +575,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn completion_prompt_renders_the_branch_with_the_effective_system_prompt() {
-        let mut session = session_with_user_message("hello there");
-        session.system_prompt = Some("Be brief.".to_owned());
-        let instruct = InstructPreset::default();
-
-        let prompt = TurnPrompt::load(
-            &session,
-            None,
-            &ContextManager::new(4096),
-            &[],
-            &[],
-            &instruct,
-            None,
-        )
-        .expect("prompt loads")
-        .render(0);
-
-        let branch: Vec<&Message> = session.tree.branch_path();
-        assert_eq!(prompt, instruct.render(&branch, Some("Be brief.")));
-        assert!(prompt.contains("hello there"));
+    fn default_context() -> ContextPreset {
+        builtin_context_presets().remove(0).preset
     }
 
     #[test]
@@ -637,8 +595,12 @@ mod tests {
             &ContextManager::new(4096),
             &[],
             &[],
-            &InstructPreset::default(),
-            Some(&reasoning),
+            &TurnPresets {
+                instruct: &InstructPreset::default(),
+                reasoning: Some(&reasoning),
+                context: &default_context(),
+            },
+            &SystemSources::default(),
         )
         .expect("prompt loads")
         .render(0);
@@ -742,8 +704,21 @@ mod tests {
             .expect("personas table is dropped");
         let session = character_session("ada", Some("charles"));
 
-        let error = build_effective_system_prompt(&session, Some(&db))
-            .expect_err("the unreadable persona is reported");
+        let error = TurnPrompt::load(
+            &session,
+            Some(&db),
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &TurnPresets {
+                instruct: &InstructPreset::default(),
+                reasoning: None,
+                context: &default_context(),
+            },
+            &SystemSources::default(),
+        )
+        .err()
+        .expect("the unreadable persona is reported");
 
         assert!(matches!(error, DbError::Query { .. }), "{error:?}");
     }

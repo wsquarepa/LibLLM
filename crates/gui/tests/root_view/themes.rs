@@ -2377,3 +2377,44 @@ async fn the_editors_own_saves_and_renames_never_show_the_notice(cx: &mut TestAp
     assert_eq!(file_notice(&view, &visual), None);
     assert!(rendered(&mut visual, THEME_FILE_NOTICE_SELECTOR).is_none());
 }
+
+#[gpui::test]
+async fn a_file_turned_invalid_shows_why_without_reload_and_save_writes_every_colour_the_form_shows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+
+    save_theme_file("paper.json", paper("not a colour"));
+
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+    let notice = file_notice(&view, &visual).expect("the notice shows");
+    assert!(
+        notice.starts_with("This theme's file changed on disk. It cannot be loaded: ")
+            && notice.contains("not a colour"),
+        "{notice}"
+    );
+    click(&mut visual, THEME_FILE_RELOAD_SELECTOR);
+    assert_eq!(
+        file_notice(&view, &visual),
+        Some(notice),
+        "Reload has nothing to load"
+    );
+
+    click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+    assert_eq!(file_notice(&view, &visual), None);
+    save_draft(&mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json"),
+        json!({ "name": "Paper", "mode": "light", "colors": { "background": "#123456" } }),
+        "the draft's background replaces the one that could not be read"
+    );
+    assert_eq!(shown_theme(&mut visual), "Paper");
+}

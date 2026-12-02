@@ -593,7 +593,7 @@ impl ThemeEditor {
 fn file_change_reason(on_disk: &ThemeFile) -> Option<SharedString> {
     match on_disk {
         ThemeFile::Theme { .. } => None,
-        ThemeFile::Invalid(reason) => Some(reason.clone()),
+        ThemeFile::Invalid(reason) => Some(format!("It cannot be loaded: {reason}").into()),
         ThemeFile::Deleted => Some(FILE_DELETED.into()),
     }
 }

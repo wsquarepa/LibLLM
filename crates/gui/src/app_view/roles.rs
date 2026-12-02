@@ -166,10 +166,10 @@ impl AppView {
             ChipEvent::NewSystemPrompt => {
                 self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
             }
+            ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             // A stand-in until the character editor exists: this opens the Library's Characters
             // view, not the card's own editor. Once v4-character-editor lands, open the editor of
             // the session's card instead.
-            ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             ChipEvent::EditCharacter => self.open_library(window, cx),
         }
     }

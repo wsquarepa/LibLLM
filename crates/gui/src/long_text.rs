@@ -104,8 +104,9 @@ impl LongTextField {
 
 impl Render for LongTextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Local counts estimate tokens without sending the text to the server. A model
-        // tokenizer running locally could provide exact counts.
+        // A deliberate estimate: the heuristic counts without a server round trip per edit. The
+        // composer's probed `TokenCounter` gives exact counts when the server exposes a tokenizer,
+        // and is the upgrade path if every long-text field should match the composer.
         let count = HeuristicTokenizer::standard().count(self.text.read(cx).value().as_str(), 0);
         let fills = self.expanded && self.expanded_height.is_none();
         let selectors = self.selectors;

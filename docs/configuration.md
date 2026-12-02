@@ -45,7 +45,7 @@ Important behavior:
 
 ```toml
 api_url = "http://localhost:5001/v1"
-worldbooks = ["fantasy-lore", "tech-terms"]
+worldbooks = ["0b9e4c2a-6f1d-4e8b-9a35-2c7d1f0e8b64"]
 tls_skip_verify = false
 
 [auth]
@@ -183,6 +183,20 @@ warning on stderr and the run continues from step 2.
 
 A run given `--data` for an encrypted directory has no saved session when no key is available
 without a prompt, so it starts at step 2.
+
+## World Books
+
+`worldbooks` lists the World books attached to every chat, each by its identity, a UUID. The
+Library's "Attach to every chat" switch on a World book adds it to the list or removes it, and
+deleting a book removes it too.
+
+```toml
+worldbooks = ["0b9e4c2a-6f1d-4e8b-9a35-2c7d1f0e8b64"]
+```
+
+Versions before 4.0 listed World books by name. The first start after the upgrade rewrites each
+name to the UUID of the book it names and drops a name that names no book. If the file cannot be
+rewritten, the names still apply and the next start tries again.
 
 ## Summarization
 

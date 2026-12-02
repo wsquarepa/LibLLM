@@ -6,10 +6,10 @@
 //! [`legacy_worldbook_id`] says. An attachment that names no book never injected, so it is
 //! dropped, and the drops are counted in one warning.
 //!
-//! ADR-0018 holds that equal names always gave equal slugs, but the 3.x file-to-database tool keyed
-//! books by raw file stem, so two rows can share a folded name, and a name can be blank. A blank
-//! name becomes the book's old slug, and a name whose folded form an earlier row already has
-//! gets the first free " (2)", " (3)" suffix; the renames are counted in one warning.
+//! The 3.x file-to-database tool keyed books by raw file stem, so, as ADR-0018 records for World
+//! books, two rows can share a folded name, and a name can be blank. A blank name becomes the
+//! book's old slug, and a name whose folded form an earlier row already has gets the first free
+//! " (2)", " (3)" suffix; the renames are counted in one warning.
 
 use std::collections::HashSet;
 

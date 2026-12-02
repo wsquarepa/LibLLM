@@ -63,7 +63,21 @@ impl Fixture {
     /// Sends `message` to `server` from the files directory, continuing `existing`, with
     /// `stdin` piped in when given.
     async fn send(&self, server: &MockServer, message: &str, stdin: Option<&[u8]>) -> Outcome {
+        self.send_from_home(server, message, stdin, None).await
+    }
+
+    /// [`Self::send`], with `HOME` set to `home` for `admc` when given.
+    async fn send_from_home(
+        &self,
+        server: &MockServer,
+        message: &str,
+        stdin: Option<&[u8]>,
+        home: Option<&Path>,
+    ) -> Outcome {
         let mut command = std::process::Command::new(common::client_bin());
+        if let Some(home) = home {
+            command.env("HOME", home);
+        }
         command
             .current_dir(self.files.path())
             .arg("-d")
@@ -388,6 +402,53 @@ async fn files_are_sent_as_snapshots_in_order_and_only_their_own_tokens_become_b
         ),
         "the message is stored as typed"
     );
+}
+
+#[tokio::test]
+async fn a_quoted_path_with_spaces_is_attached_and_sent_as_its_basename() {
+    let fixture = Fixture::new(&[]);
+    let server = server(1).await;
+    fixture.file("Lecture 29 notes.md", b"lecture-body");
+
+    let outcome = fixture
+        .send(&server, r#"summarise @"Lecture 29 notes.md" please"#, None)
+        .await;
+
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let prompt = &completion_prompts(&server).await[0];
+    assert!(
+        prompt.contains(
+            "<<<FILE Lecture 29 notes.md>>>\nlecture-body\n<<<END Lecture 29 notes.md>>>"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("summarise [Lecture 29 notes.md] please"),
+        "{prompt}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tilde_path_is_read_from_the_home_directory() {
+    let fixture = Fixture::new(&[]);
+    let server = server(1).await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("notes")).unwrap();
+    std::fs::write(home.path().join("notes/plan.md"), b"home-body").unwrap();
+    fixture.file("plan.md", b"working-directory-body");
+
+    let outcome = fixture
+        .send_from_home(&server, "read @~/notes/plan.md", None, Some(home.path()))
+        .await;
+
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let prompt = &completion_prompts(&server).await[0];
+    assert!(
+        prompt.contains("<<<FILE plan.md>>>\nhome-body\n<<<END plan.md>>>"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("read [plan.md]"), "{prompt}");
 }
 
 #[tokio::test]

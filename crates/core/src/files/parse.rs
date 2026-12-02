@@ -267,4 +267,40 @@ mod tests {
         assert_eq!(refs[1].path(), "b c.md");
         assert!(refs[1].is_quoted());
     }
+
+    #[test]
+    fn expand_path_resolves_a_relative_path_against_the_working_directory() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            expand_path("notes/plan.md", cwd),
+            PathBuf::from("/work/notes/plan.md")
+        );
+        assert_eq!(expand_path("./a.md", cwd), PathBuf::from("/work/./a.md"));
+        assert_eq!(
+            expand_path("Lecture 29 notes.pdf", cwd),
+            PathBuf::from("/work/Lecture 29 notes.pdf")
+        );
+        assert_eq!(
+            expand_path("~other/a.md", cwd),
+            PathBuf::from("/work/~other/a.md"),
+            "only the user's own home is expanded"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expand_path_keeps_an_absolute_path() {
+        assert_eq!(
+            expand_path("/etc/notes.md", Path::new("/work")),
+            PathBuf::from("/etc/notes.md")
+        );
+    }
+
+    #[test]
+    fn expand_path_expands_a_tilde_against_the_home_directory() {
+        let home = dirs::home_dir().expect("the test runs with a home directory");
+        let cwd = Path::new("/work");
+        assert_eq!(expand_path("~/notes/a.md", cwd), home.join("notes/a.md"));
+        assert_eq!(expand_path("~", cwd), home);
+    }
 }

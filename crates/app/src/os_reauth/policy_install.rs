@@ -19,7 +19,7 @@ pub enum PolicyInstallError {
     #[error("pkexec exited with {}: {stderr}", exit_description(*.code))]
     Failed { code: Option<i32>, stderr: String },
     /// The policy file could not be written for `pkexec`, or `pkexec` could not be started.
-    #[error("the policy file could not be handed to pkexec ({0})")]
+    #[error("the policy file could not be handed to pkexec")]
     Io(#[from] io::Error),
 }
 

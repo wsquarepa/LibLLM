@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         askpass: askpass::program_from_env(),
         credential_store: Some(Arc::new(OsCredentialStore)),
         authenticator: os_reauth::for_this_platform(),
+        policy_installer: os_reauth::policy_install::for_this_platform(),
         clock: system_clock(),
     };
     let failed = Rc::new(Cell::new(false));

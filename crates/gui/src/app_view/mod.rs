@@ -83,7 +83,7 @@ use crate::portrait::PortraitCache;
 use crate::restore_dialog::RestoreDialog;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::Settings;
-use crate::settings_modal::{Section, SettingsModal};
+use crate::settings_modal::{OsSignIn, Section, SettingsModal};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::single_instance::FocusAvailability;
 use crate::slash_commands::{self, Action};
@@ -203,6 +203,9 @@ pub struct AppView {
     /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
     /// the one before would still have shown.
     os_sign_in_work: Option<Task<()>>,
+    /// What the OS sign-in row showed last, kept so that a Settings opened while it is busy
+    /// shows the work still running.
+    os_sign_in: OsSignIn,
     /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
     unlock_attempt: u64,
     /// How many results arrived for attempts the user had given up on, which nothing else shows.
@@ -386,6 +389,7 @@ impl AppView {
             _new_chat_subscription: None,
             remember_device,
             os_sign_in_work: None,
+            os_sign_in: OsSignIn::default(),
             unlock_attempt: 0,
             dropped_unlock_results: 0,
             focus_handle,

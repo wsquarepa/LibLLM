@@ -13,6 +13,7 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
+use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
 use adamantine_app::sampling_parameters::Parameter;
@@ -197,7 +198,7 @@ pub(crate) fn open_app_configured(
     environment: Environment,
     store: Option<Arc<dyn CredentialStore>>,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
-    let inputs = (askpass, environment, store, no_os_check());
+    let inputs = (askpass, environment, store, no_os_check(), None);
     open_app_authenticating(cx, config, startup, update_check, inputs)
 }
 
@@ -207,13 +208,14 @@ pub(crate) fn no_os_check() -> Arc<dyn OsAuthenticator> {
     Arc::new(UnsupportedOsAuthenticator)
 }
 
-/// The process inputs a test supplies: askpass, the environment, the credential store and the
-/// OS authenticator.
+/// The process inputs a test supplies: askpass, the environment, the credential store, the OS
+/// authenticator and the polkit policy installer.
 pub(crate) type TestInputs = (
     Option<PathBuf>,
     Environment,
     Option<Arc<dyn CredentialStore>>,
     Arc<dyn OsAuthenticator>,
+    Option<Arc<dyn PolicyInstaller>>,
 );
 
 pub(crate) fn open_app_authenticating(
@@ -221,7 +223,7 @@ pub(crate) fn open_app_authenticating(
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
-    (askpass, environment, store, authenticator): TestInputs,
+    (askpass, environment, store, authenticator, policy_installer): TestInputs,
 ) -> (WindowHandle<Root>, Entity<AppView>) {
     cx.update(|cx| {
         if !cx.has_global::<GuiInitialised>() {
@@ -242,6 +244,7 @@ pub(crate) fn open_app_authenticating(
         askpass,
         credential_store: store,
         authenticator,
+        policy_installer,
         clock,
     };
     let window = cx
@@ -905,7 +908,13 @@ pub(crate) fn open_with_config(
     askpass: Option<PathBuf>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let store: Arc<dyn CredentialStore> = store.clone();
-    let inputs = (askpass, Environment::default(), Some(store), no_os_check());
+    let inputs = (
+        askpass,
+        Environment::default(),
+        Some(store),
+        no_os_check(),
+        None,
+    );
     open_visual_authenticating(cx, config, startup, inputs)
 }
 
@@ -936,9 +945,27 @@ pub(crate) fn relaunch_authenticating(
     authenticator: Arc<dyn OsAuthenticator>,
     askpass: Option<PathBuf>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
+    relaunch_with_inputs(cx, store, authenticator, askpass, None)
+}
+
+/// Launches the app again on the saved config with `store`, `authenticator`, `askpass` and
+/// `policy_installer`.
+pub(crate) fn relaunch_with_inputs(
+    cx: &mut TestAppContext,
+    store: &Arc<InMemoryCredentialStore>,
+    authenticator: Arc<dyn OsAuthenticator>,
+    askpass: Option<PathBuf>,
+    policy_installer: Option<Arc<dyn PolicyInstaller>>,
+) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
     let store: Arc<dyn CredentialStore> = store.clone();
-    let inputs = (askpass, Environment::default(), Some(store), authenticator);
+    let inputs = (
+        askpass,
+        Environment::default(),
+        Some(store),
+        authenticator,
+        policy_installer,
+    );
     open_visual_authenticating(cx, saved_config(), startup, inputs)
 }
 

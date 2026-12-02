@@ -1,21 +1,28 @@
-//! OS re-authentication ("OS sign-in"): the check a gated remembered device runs at launch, and
-//! the Settings row that turns it on and off. A scripted authenticator stands in for the OS.
+//! OS re-authentication ("OS sign-in"): the check a gated remembered device runs at launch, the
+//! Settings row that turns it on and off, and the install of a missing polkit action from that
+//! row. A scripted authenticator stands in for the OS, and a scripted installer for `pkexec`.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use adamantine_app::os_reauth::{OsAuthenticator, OsReauthError, ScriptedAuthenticator};
+use adamantine_app::os_reauth::policy_install::{PolicyInstallError, PolicyInstaller};
+use adamantine_app::os_reauth::{
+    Availability, OsAuthenticator, OsReauthError, ScriptedAuthenticator,
+};
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore,
 };
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
-    FORGET_DEVICE_SELECTOR, OS_SIGN_IN_PROBLEM_SELECTOR, OS_SIGN_IN_SELECTOR, OsSignIn, Row,
-    Section, settings_row_selector,
+    CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
+    OS_SIGN_IN_MANUAL_STEPS_SELECTOR, OS_SIGN_IN_PROBLEM_SELECTOR, OS_SIGN_IN_PROGRESS_SELECTOR,
+    OS_SIGN_IN_SELECTOR, OsSignIn, Row, Section, settings_row_selector,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui_component::Root;
 use zeroize::Zeroizing;
 
 use crate::support::*;
@@ -336,7 +343,13 @@ async fn a_store_that_refuses_the_rewrite_shows_why_inline_and_leaves_the_switch
     let store = Arc::new(RefusingWrites::default());
     let dyn_store: Arc<dyn CredentialStore> = store.clone();
     let passing = Arc::new(ScriptedAuthenticator::passing());
-    let inputs = (None, Default::default(), Some(dyn_store), shared(&passing));
+    let inputs = (
+        None,
+        Default::default(),
+        Some(dyn_store),
+        shared(&passing),
+        None,
+    );
     let (_window, view, mut visual) =
         open_visual_authenticating(cx, Default::default(), encrypted_dir_startup(), inputs);
     wait_until(&mut visual, |visual| is_idle(&view, visual));
@@ -426,4 +439,282 @@ async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &m
     assert!(!row(&view, &visual).required, "turning it on stays locked");
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(unavailable.checks(), checks_at_launch, "no check ran");
+}
+
+const ACTION_MISSING: &str = "the polkit action dev.wsquarepa.Adamantine.unlock is not installed";
+
+/// polkit without the action registered, until the scripted installer installs it.
+#[derive(Debug, Default)]
+struct UnregisteredAction {
+    registered: AtomicBool,
+}
+
+impl OsAuthenticator for UnregisteredAction {
+    fn mechanism(&self) -> &'static str {
+        "scripted"
+    }
+
+    fn availability(&self) -> Availability {
+        if self.registered.load(Ordering::SeqCst) {
+            Availability::Available
+        } else {
+            Availability::PolkitActionMissing {
+                reason: ACTION_MISSING.to_owned(),
+            }
+        }
+    }
+
+    fn authenticate(&self) -> Result<(), OsReauthError> {
+        if self.registered.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(OsReauthError::Unavailable {
+                reason: ACTION_MISSING.to_owned(),
+            })
+        }
+    }
+}
+
+/// An installer that stands in for `pkexec`: each install waits for the test's answer, and a
+/// successful one registers the action.
+#[derive(Debug)]
+struct ScriptedInstaller {
+    action: Arc<UnregisteredAction>,
+    answers: Mutex<Receiver<Result<(), PolicyInstallError>>>,
+    installs: AtomicUsize,
+}
+
+impl ScriptedInstaller {
+    fn installs(&self) -> usize {
+        self.installs.load(Ordering::SeqCst)
+    }
+}
+
+impl PolicyInstaller for ScriptedInstaller {
+    fn install(&self) -> Result<(), PolicyInstallError> {
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        let answer = self
+            .answers
+            .lock()
+            .expect("no install panicked")
+            .recv()
+            .expect("the test answers every install");
+        if answer.is_ok() {
+            self.action.registered.store(true, Ordering::SeqCst);
+        }
+        answer
+    }
+}
+
+/// The app relaunched on a remembered directory whose check reports `availability`'s
+/// authenticator, with Settings open at Data & security and a scripted installer.
+struct InstallSetup {
+    _window: WindowHandle<Root>,
+    view: Entity<AppView>,
+    visual: VisualTestContext,
+    store: Arc<InMemoryCredentialStore>,
+    installer: Arc<ScriptedInstaller>,
+    answer: Sender<Result<(), PolicyInstallError>>,
+}
+
+fn install_setup(
+    cx: &mut TestAppContext,
+    authenticator: impl FnOnce(&Arc<UnregisteredAction>) -> Arc<dyn OsAuthenticator>,
+) -> InstallSetup {
+    let store = in_memory_store();
+    remembered_with_gate(cx, &store, Gate::Ungated);
+    let action = Arc::new(UnregisteredAction::default());
+    let (answer, answers) = mpsc::channel();
+    let installer = Arc::new(ScriptedInstaller {
+        action: action.clone(),
+        answers: Mutex::new(answers),
+        installs: AtomicUsize::new(0),
+    });
+    let shared_installer: Arc<dyn PolicyInstaller> = installer.clone();
+    let (window, view, mut visual) = relaunch_with_inputs(
+        cx,
+        &store,
+        authenticator(&action),
+        None,
+        Some(shared_installer),
+    );
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    open_data_and_security(&view, &mut visual);
+    InstallSetup {
+        _window: window,
+        view,
+        visual,
+        store,
+        installer,
+        answer,
+    }
+}
+
+fn unregistered(action: &Arc<UnregisteredAction>) -> Arc<dyn OsAuthenticator> {
+    action.clone()
+}
+
+/// Clicks Install polkit action… and lets the install start.
+fn start_install(setup: &mut InstallSetup) {
+    click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
+    let installer = setup.installer.clone();
+    wait_until(&mut setup.visual, |_| installer.installs() == 1);
+}
+
+/// Answers the install in flight and waits for the row to show the outcome.
+fn finish_install(setup: &mut InstallSetup, answer: Result<(), PolicyInstallError>) {
+    setup.answer.send(answer).expect("the install waits");
+    let view = setup.view.clone();
+    wait_until(&mut setup.visual, |visual| !row(&view, visual).busy);
+}
+
+#[gpui::test]
+async fn a_missing_polkit_action_locks_the_row_and_offers_to_install_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let mut setup = install_setup(cx, unregistered);
+
+    assert_eq!(
+        locked_reason(&setup.view, &setup.visual).as_deref(),
+        Some(ACTION_MISSING)
+    );
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR).is_some());
+    assert_eq!(
+        setup.installer.installs(),
+        0,
+        "showing the row installs nothing"
+    );
+}
+
+#[gpui::test]
+async fn a_check_that_cannot_run_for_another_reason_offers_no_install(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let mut setup = install_setup(cx, |_| unavailable());
+
+    assert_eq!(
+        locked_reason(&setup.view, &setup.visual).as_deref(),
+        Some(NO_AGENT)
+    );
+    assert_eq!(
+        rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR),
+        None
+    );
+}
+
+#[gpui::test]
+async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered);
+
+    start_install(&mut setup);
+
+    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
+    click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
+    setup.visual.run_until_parked();
+    assert_eq!(
+        setup.installer.installs(),
+        1,
+        "a second install cannot start"
+    );
+
+    finish_install(&mut setup, Ok(()));
+
+    assert_eq!(locked_reason(&setup.view, &setup.visual), None);
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
+    assert_eq!(
+        rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR),
+        None
+    );
+    assert_eq!(
+        rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR),
+        None
+    );
+    toggle(&setup.view, &mut setup.visual);
+    assert!(row(&setup.view, &setup.visual).required);
+    assert_eq!(stored_gate(&setup.store), Some(Gate::Gated));
+}
+
+#[gpui::test]
+async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_again(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered);
+    start_install(&mut setup);
+
+    finish_install(
+        &mut setup,
+        Err(PolicyInstallError::Failed {
+            code: Some(126),
+            stderr: "Error executing command as another user: Not authorized".to_owned(),
+        }),
+    );
+
+    assert_eq!(
+        row(&setup.view, &setup.visual).problem.as_deref(),
+        Some(
+            "pkexec exited with status 126: Error executing command as another user: Not authorized"
+        )
+    );
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert_eq!(
+        locked_reason(&setup.view, &setup.visual).as_deref(),
+        Some(ACTION_MISSING)
+    );
+    assert_eq!(
+        rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR),
+        None
+    );
+
+    click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
+    let installer = setup.installer.clone();
+    wait_until(&mut setup.visual, |_| installer.installs() == 2);
+    finish_install(&mut setup, Ok(()));
+    assert_eq!(locked_reason(&setup.view, &setup.visual), None);
+}
+
+#[gpui::test]
+async fn without_pkexec_the_reason_points_to_the_manual_steps(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered);
+    start_install(&mut setup);
+
+    finish_install(&mut setup, Err(PolicyInstallError::NoPkexec));
+
+    let reason = locked_reason(&setup.view, &setup.visual).expect("the row stays locked");
+    assert!(reason.starts_with(ACTION_MISSING), "{reason}");
+    assert!(reason.contains("pkexec is not on PATH"), "{reason}");
+    assert!(reason.contains("manual steps"), "{reason}");
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_MANUAL_STEPS_SELECTOR).is_some());
+    assert_eq!(
+        rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR),
+        None
+    );
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
+}
+
+#[gpui::test]
+async fn settings_reopened_during_the_install_still_show_it_running(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut setup = install_setup(cx, unregistered);
+    start_install(&mut setup);
+
+    click(&mut setup.visual, CLOSE_SELECTOR);
+    open_settings_at(&mut setup.visual, Section::DataSecurity);
+
+    assert!(row(&setup.view, &setup.visual).busy);
+    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
+    click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
+    setup.visual.run_until_parked();
+    assert_eq!(
+        setup.installer.installs(),
+        1,
+        "a second install cannot start"
+    );
+
+    finish_install(&mut setup, Ok(()));
+
+    assert_eq!(locked_reason(&setup.view, &setup.visual), None);
 }

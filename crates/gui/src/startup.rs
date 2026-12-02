@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use adamantine_app::chat::Clock;
 use adamantine_app::os_reauth::OsAuthenticator;
+use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::update_check::UpdateCheck;
@@ -114,6 +115,9 @@ pub struct ProcessInputs {
     pub credential_store: Option<Arc<dyn CredentialStore>>,
     /// The OS re-authentication a gated remembered device runs before its keys are used.
     pub authenticator: Arc<dyn OsAuthenticator>,
+    /// What installs the polkit action when the check reports it missing; `None` where the
+    /// check needs no installed policy.
+    pub policy_installer: Option<Arc<dyn PolicyInstaller>>,
     /// What replies' thinking is timed by.
     pub clock: Clock,
 }

@@ -1,4 +1,4 @@
-//! Desktop appearance settings: the light/dark theme mode.
+//! Desktop appearance settings: the light/dark theme mode and the theme shown in each mode.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,13 +13,31 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// The names of the built-in themes, as their bundled theme files spell them.
+const BUILT_IN_LIGHT_THEME: &str = "Light";
+const BUILT_IN_DARK_THEME: &str = "Dark";
+
 /// Appearance settings, nested under `[appearance]` in config.toml.
 ///
-/// Defaults: `theme_mode` is `"system"`.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+/// Defaults: `theme_mode` is `"system"`, `light_theme` is `"Light"` and `dark_theme` is `"Dark"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     pub theme_mode: ThemeMode,
+    /// The name of the theme shown in light mode, matched case-insensitively.
+    pub light_theme: String,
+    /// The name of the theme shown in dark mode, matched case-insensitively.
+    pub dark_theme: String,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::default(),
+            light_theme: BUILT_IN_LIGHT_THEME.to_owned(),
+            dark_theme: BUILT_IN_DARK_THEME.to_owned(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -43,8 +61,8 @@ mod tests {
                 toml::from_str(&format!("theme_mode = \"{name}\"")).unwrap();
             assert_eq!(parsed.theme_mode, expected);
             assert_eq!(
-                toml::to_string(&parsed).unwrap().trim(),
-                format!("theme_mode = \"{name}\"")
+                toml::to_string(&parsed).unwrap().lines().next(),
+                Some(format!("theme_mode = \"{name}\"").as_str())
             );
         }
     }

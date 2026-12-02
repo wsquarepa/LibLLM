@@ -18,6 +18,8 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Go to the next step of the new-session wizard, or create the session on the last one | Ctrl+Enter | Cmd+Enter |
 | Pick the card at the cursor in the new-session wizard (a picked character is dropped) | Space / Enter | Space / Enter |
 | Open the command drawer (not while a dialog is open) | Ctrl+K | Cmd+K |
+| Attach files to the draft (not while a dialog is open) | Ctrl+O | Cmd+O |
+| Remove the focused attachment from the draft | Delete / Backspace | Delete / Backspace |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 | Activate a button, picker, toggle or message action | Enter / Space | Enter / Space |
 | Move the sidebar selection or focused-message cursor | Up / Down | Up / Down |
@@ -82,6 +84,15 @@ first opens the drawer, and the second, typed while the query is empty, closes i
 into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
+
+The paperclip at the start of the composer's footer, Ctrl/Cmd+O and `/attach` open the file
+dialog, where several text files or PDFs can be chosen. Each file is read straight away into a
+thumbnail under the draft, which shows its name, the size of its text and its token count; the
+token count under the composer includes them. A file that cannot be attached is refused there,
+with the reason, and the draft is left as it is. Send waits until every file is read. Sending
+stores each file's text ahead of the message, which is stored as typed, so Retry and branches
+reuse that text even after the file changes or is deleted. In the chat, a message's files show as
+chips in its header. With `[files] enabled = false` in `config.toml`, none of these attach.
 
 ## Sidebar
 

@@ -6,6 +6,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+mod attachments;
 mod backups;
 mod branching;
 mod chat;

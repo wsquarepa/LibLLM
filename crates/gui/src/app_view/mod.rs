@@ -95,6 +95,7 @@ actions!(
         ToggleSidebar,
         OpenSettings,
         OpenCommandDrawer,
+        AttachFiles,
         ForgetThisDevice
     ]
 );
@@ -116,6 +117,13 @@ pub const OPEN_COMMAND_DRAWER_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-k"
 } else {
     "ctrl-k"
+};
+
+/// Attaches files to the composer's draft through the platform's dialog (ADR-0011).
+pub const ATTACH_FILES_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-o"
+} else {
+    "ctrl-o"
 };
 
 /// Where the once-per-session look for a newer release stands.
@@ -322,6 +330,7 @@ impl AppView {
         chat.update(cx, |chat, cx| {
             chat.set_send_with_enter(config.composer.send_with_enter, cx);
             chat.set_show_thinking(config.messages.show_thinking, cx);
+            chat.set_attachments_enabled(config.files.enabled, cx);
         });
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
@@ -526,6 +535,9 @@ impl AppView {
             }
             Some(Action::Sidebar) => self.toggle_sidebar(cx),
             Some(Action::Composer) => self.focus_pane(Pane::Composer, window, cx),
+            Some(Action::Attach) => self
+                .chat
+                .update(cx, |chat, cx| chat.attach_files(window, cx)),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
             Some(Action::Quit) => self.close_window(CloseTarget::App, window, cx),
             None => {
@@ -542,6 +554,15 @@ impl AppView {
         }
         self.chat
             .update(cx, |chat, cx| chat.open_command_drawer(window, cx));
+    }
+
+    /// Opens the attach dialog for the composer of the main screen, unless a modal is open.
+    fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Main) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.chat
+            .update(cx, |chat, cx| chat.attach_files(window, cx));
     }
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -633,6 +654,9 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|view, _: &OpenCommandDrawer, window, cx| {
                 view.open_command_drawer(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &AttachFiles, window, cx| {
+                view.attach_files(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ForgetThisDevice, window, cx| {
                 view.forget_this_device(window, cx);

@@ -96,6 +96,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Focus the composer",
     },
     CommandInfo {
+        name: "/attach",
+        aliases: &[],
+        description: "Attach files to the message",
+    },
+    CommandInfo {
         name: "/export",
         aliases: &[],
         description: "Export current branch to file",

@@ -2330,10 +2330,11 @@ pub(crate) fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestCont
     visual.update(|window, cx| chat.read(cx).action_focused(window))
 }
 
-/// Tabs from the composer past the last chip, to whatever takes the focus after it.
+/// Tabs from the composer past the Attach button and the last chip, to whatever takes the focus
+/// after it.
 pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     focus_composer(visual);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(visual, "tab");
         if chip_focused(view, visual, ChipKind::Sampling) {
             press(visual, "tab");

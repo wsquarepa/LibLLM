@@ -16,6 +16,7 @@ use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, FilesConfig, SummarizationConfig};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::files::build_snapshot_body;
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
@@ -32,6 +33,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
+use crate::attachments::Attachment;
 use crate::presets::PresetLibrary;
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -284,19 +286,21 @@ pub struct Generation {
     pub prompt_head: NodeId,
 }
 
-/// Stores `user_text` as the next message of the session's visible branch and starts streaming
-/// the reply to it.
+/// Stores a file snapshot of each of `attachments`, in order, then `user_text` as it is, as the
+/// next messages of the session's visible branch, and starts streaming the reply to it. No file
+/// is read: each snapshot stores the text its attachment was read with.
 ///
-/// Storing is done before this returns. Must be called from within a tokio runtime, which also
-/// runs the stream. `stop` is supplied by the caller so that a stop requested while this call is
-/// still storing is not lost: a generation whose handle was already stopped ends as soon as it
-/// starts, with [`ChatEvent::Stopped`] and no reply. Errors with [`ChatError::EmptyMessage`] for a blank message,
-/// [`ChatError::SessionNotFound`] for an unknown session and [`ChatError::Storage`] when the
-/// database cannot be read or written.
+/// Storing is done before this returns, all or nothing. Must be called from within a tokio
+/// runtime, which also runs the stream. `stop` is supplied by the caller so that a stop requested
+/// while this call is still storing is not lost: a generation whose handle was already stopped
+/// ends as soon as it starts, with [`ChatEvent::Stopped`] and no reply. Errors with
+/// [`ChatError::EmptyMessage`] for a blank message, [`ChatError::SessionNotFound`] for an unknown
+/// session and [`ChatError::Storage`] when the database cannot be read or written.
 pub fn send(
     ctx: &ChatContext,
     session_id: &str,
     user_text: &str,
+    attachments: &[Attachment],
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
     if user_text.trim().is_empty() {
@@ -304,11 +308,21 @@ pub fn send(
     }
     let (mut db, mut session) = open_session(ctx, session_id)?;
     let head = session.tree.head();
-    let user_node = append_message(
+    let snapshots = attachments
+        .iter()
+        .map(|attachment| {
+            Message::new(
+                Role::System,
+                build_snapshot_body(attachment.basename(), attachment.text()),
+            )
+        })
+        .collect();
+    let user_node = append_messages(
         &mut db,
         session_id,
         &mut session,
         head,
+        snapshots,
         Message::new(Role::User, user_text.to_owned()),
     )?;
     start_generation(
@@ -584,15 +598,45 @@ pub(crate) fn append_message(
     parent: Option<NodeId>,
     message: Message,
 ) -> Result<NodeId, DbError> {
+    append_messages(db, session_id, session, parent, Vec::new(), message)
+}
+
+/// Pushes `preceding` under `parent`, each under the one before, then `message` under the last
+/// of them, and stores them all with their branch choices and `message` as the new head, all or
+/// nothing. Returns `message`'s id.
+pub(crate) fn append_messages(
+    db: &mut Database,
+    session_id: &str,
+    session: &mut Session,
+    parent: Option<NodeId>,
+    preceding: Vec<Message>,
+    message: Message,
+) -> Result<NodeId, DbError> {
+    let mut nodes = Vec::with_capacity(preceding.len() + 1);
+    let mut parent = parent;
+    for message in preceding {
+        parent = Some(push_node(session, &mut nodes, parent, message));
+    }
+    let id = push_node(session, &mut nodes, parent, message);
+    db.append_nodes(session_id, &nodes)?;
+    Ok(id)
+}
+
+/// Pushes `message` under `parent` in `session`'s tree and adds its node to `nodes`.
+fn push_node(
+    session: &mut Session,
+    nodes: &mut Vec<Node>,
+    parent: Option<NodeId>,
+    message: Message,
+) -> NodeId {
     let id = session.tree.push(parent, message.clone());
-    let node = Node {
+    nodes.push(Node {
         id,
         parent,
         children: Vec::new(),
         message,
-    };
-    db.append_node(session_id, &node)?;
-    Ok(id)
+    });
+    id
 }
 
 enum Outcome {
@@ -1107,6 +1151,7 @@ pub(crate) mod tests {
             &context(&store, &api_url(&server)),
             &store.session_id,
             "Hi there",
+            &[],
             StopHandle::default(),
         )
         .expect("generation starts");
@@ -1152,6 +1197,7 @@ pub(crate) mod tests {
             &ctx,
             &store.session_id,
             "first question",
+            &[],
             StopHandle::default(),
         )
         .expect("first starts");
@@ -1160,6 +1206,7 @@ pub(crate) mod tests {
             &ctx,
             &store.session_id,
             "second question",
+            &[],
             StopHandle::default(),
         )
         .expect("second starts");
@@ -1218,8 +1265,14 @@ pub(crate) mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let ctx = context(&store, &api_url(&server));
 
-        let mut generation =
-            send(&ctx, &session_id, "How are you?", StopHandle::default()).expect("send starts");
+        let mut generation = send(
+            &ctx,
+            &session_id,
+            "How are you?",
+            &[],
+            StopHandle::default(),
+        )
+        .expect("send starts");
         all_events(&mut generation).await;
 
         let requests = server
@@ -1283,7 +1336,7 @@ pub(crate) mod tests {
         let ctx = context(&store, &api_url(&server));
 
         let mut generation =
-            send(&ctx, &session_id, "Hi", StopHandle::default()).expect("send starts");
+            send(&ctx, &session_id, "Hi", &[], StopHandle::default()).expect("send starts");
         all_events(&mut generation).await;
 
         let requests = server
@@ -1310,7 +1363,7 @@ pub(crate) mod tests {
         let mut ctx = context(store, &api_url(&server));
         configure(&mut ctx);
         let mut generation =
-            send(&ctx, session_id, text, StopHandle::default()).expect("send starts");
+            send(&ctx, session_id, text, &[], StopHandle::default()).expect("send starts");
         all_events(&mut generation).await;
         let requests = server
             .received_requests()
@@ -1516,6 +1569,7 @@ pub(crate) mod tests {
             &context(&store, &url),
             &store.session_id,
             "Tell me more",
+            &[],
             stop.clone(),
         )
         .expect("generation starts");
@@ -1563,8 +1617,14 @@ pub(crate) mod tests {
         let stop = StopHandle::default();
         stop.stop();
 
-        let mut generation =
-            send(&context(&store, &url), &store.session_id, "Hello", stop).expect("send starts");
+        let mut generation = send(
+            &context(&store, &url),
+            &store.session_id,
+            "Hello",
+            &[],
+            stop,
+        )
+        .expect("send starts");
 
         assert_eq!(
             next_event(&mut generation).await,
@@ -1586,6 +1646,7 @@ pub(crate) mod tests {
             &context(&store, &url),
             &store.session_id,
             "Anyone there?",
+            &[],
             stop.clone(),
         )
         .expect("generation starts");
@@ -1611,6 +1672,7 @@ pub(crate) mod tests {
             &context(&store, &api_url(&server)),
             &store.session_id,
             "Hello",
+            &[],
             StopHandle::default(),
         )
         .expect("generation starts");
@@ -1650,6 +1712,7 @@ pub(crate) mod tests {
             &ctx,
             &store.session_id,
             "Are you there?",
+            &[],
             StopHandle::default(),
         )
         .expect("send starts");
@@ -1688,7 +1751,8 @@ pub(crate) mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&[]))).await;
         let ctx = context(&store, &api_url(&server));
 
-        let mut generation = send(&ctx, &store.session_id, "Hello", StopHandle::default()).unwrap();
+        let mut generation =
+            send(&ctx, &store.session_id, "Hello", &[], StopHandle::default()).unwrap();
 
         assert_eq!(all_events(&mut generation).await, [ChatEvent::EmptyReply]);
         let session = stored(&store);
@@ -1775,8 +1839,8 @@ pub(crate) mod tests {
             retry(&ctx, &store.session_id, StopHandle::default()),
             Err(ChatError::NothingToRetry)
         ));
-        let mut answered =
-            send(&ctx, &store.session_id, "Hello", StopHandle::default()).expect("send starts");
+        let mut answered = send(&ctx, &store.session_id, "Hello", &[], StopHandle::default())
+            .expect("send starts");
         all_events(&mut answered).await;
 
         assert!(matches!(
@@ -1824,6 +1888,7 @@ pub(crate) mod tests {
             &context(&store, &api_url(&server)),
             &store.session_id,
             "Hello",
+            &[],
             StopHandle::default(),
         )
         .expect("send waits for the lock instead of failing");
@@ -1848,6 +1913,7 @@ pub(crate) mod tests {
             &context(&store, &api_url(&failing)),
             &store.session_id,
             "Hello",
+            &[],
             StopHandle::default(),
         )
         .expect("send starts");
@@ -1890,6 +1956,7 @@ pub(crate) mod tests {
             &context(&store, &stalled_url),
             &store.session_id,
             "Hello",
+            &[],
             stop.clone(),
         )
         .expect("send starts");
@@ -1951,7 +2018,7 @@ pub(crate) mod tests {
         let stop = StopHandle::default();
         let ctx = context(&store, &stalled_url);
         let mut generation =
-            send(&ctx, &store.session_id, "Hello", stop.clone()).expect("send starts");
+            send(&ctx, &store.session_id, "Hello", &[], stop.clone()).expect("send starts");
         assert_eq!(
             next_event(&mut generation).await,
             Some(ChatEvent::Token("partial".to_owned()))
@@ -1998,6 +2065,7 @@ pub(crate) mod tests {
             &context(&store, &url),
             &store.session_id,
             "Hello",
+            &[],
             StopHandle::default(),
         )
         .expect("generation starts");
@@ -2032,7 +2100,7 @@ pub(crate) mod tests {
         .await;
         let mut ctx = context(&store, &api_url(&server));
         ctx.reasoning_preset = Some(deepseek());
-        let mut generation = send(&ctx, &store.session_id, "Why?", StopHandle::default())
+        let mut generation = send(&ctx, &store.session_id, "Why?", &[], StopHandle::default())
             .expect("generation starts");
 
         let events = all_events(&mut generation).await;
@@ -2072,7 +2140,7 @@ pub(crate) mod tests {
         .await;
         let mut ctx = context(&store, &api_url(&server));
         ctx.reasoning_preset = Some(deepseek());
-        let mut generation = send(&ctx, &store.session_id, "Why?", StopHandle::default())
+        let mut generation = send(&ctx, &store.session_id, "Why?", &[], StopHandle::default())
             .expect("generation starts");
 
         let events = all_events(&mut generation).await;
@@ -2098,8 +2166,8 @@ pub(crate) mod tests {
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["x"]))).await;
         let ctx = context(&store, &api_url(&server));
 
-        let blank = send(&ctx, &store.session_id, "  \n ", StopHandle::default());
-        let unknown = send(&ctx, "no-such-session", "Hello", StopHandle::default());
+        let blank = send(&ctx, &store.session_id, "  \n ", &[], StopHandle::default());
+        let unknown = send(&ctx, "no-such-session", "Hello", &[], StopHandle::default());
 
         assert!(matches!(blank, Err(ChatError::EmptyMessage)));
         assert!(matches!(

@@ -873,9 +873,14 @@ mod tests {
         let summarizing = summarizing_server("They traded fruit.").await;
         let mut ctx = condensing_context(&store, &chat_server);
         ctx.summarization.api_url = Some(api_url(&summarizing));
-        let mut generation =
-            crate::chat::send(&ctx, &store.session_id, "And then?", StopHandle::default())
-                .expect("the send starts");
+        let mut generation = crate::chat::send(
+            &ctx,
+            &store.session_id,
+            "And then?",
+            &[],
+            StopHandle::default(),
+        )
+        .expect("the send starts");
 
         let condensed = condensed(&store, &ctx).await;
         let events = all_events(&mut generation).await;

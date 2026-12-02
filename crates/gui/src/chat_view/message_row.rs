@@ -16,14 +16,16 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::file_rows::{self, FILE_ROW_LABEL};
 use super::summary_row::UNSENT_OPACITY;
 use super::{
-    CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR,
-    author_selector, body_selector, header_portrait_selector, message_selector, raw_selector,
-    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    AttachedFile, CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR,
+    DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR,
+    EDIT_SAVE_SELECTOR, EDITOR_SELECTOR, MessageHeader, RETRY_SELECTOR, RowBody,
+    SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
+    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
+    timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -88,9 +90,15 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
         ))
 }
 
-/// The name with the timestamp beside it. The user's own header is the mirror image, ending at
-/// the right.
-fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div {
+/// The name with the timestamp and the chips of `files` beside it. The user's own header is the
+/// mirror image, ending at the right.
+fn header_line(
+    index: usize,
+    role: Role,
+    header: MessageHeader,
+    files: &[AttachedFile],
+    cx: &App,
+) -> Div {
     let MessageHeader { name, sent_at, .. } = header;
     h_flex()
         .items_baseline()
@@ -113,6 +121,9 @@ fn header_line(index: usize, role: Role, header: MessageHeader, cx: &App) -> Div
                     .text_color(cx.theme().muted_foreground)
                     .child(sent_at),
             )
+        })
+        .when(!files.is_empty(), |line| {
+            line.child(file_rows::chips(index, files, cx))
         })
 }
 
@@ -199,10 +210,11 @@ fn announced(role: Role, header: Option<&MessageHeader>) -> Option<String> {
 }
 
 impl ChatView {
-    /// What a screen reader announces for row `index`: "Summary", "System message", or the
-    /// role and author of any other message.
+    /// What a screen reader announces for row `index`: "Summary", "File", "System message", or
+    /// the role and author of any other message.
     pub fn row_label(&self, index: usize, cx: &App) -> Option<String> {
         let role = match self.messages().get(index) {
+            Some(message) if message.is_file_row() => return Some(FILE_ROW_LABEL.to_owned()),
             Some(message) => message.role,
             None => Role::Assistant,
         };
@@ -224,8 +236,13 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let label = self.row_label(index, cx);
-        // A Summary names itself in its own label line and has no author.
-        let header = (role != Role::Summary)
+        let message = self.messages().get(index);
+        let file_row = message.is_some_and(ChatMessage::is_file_row);
+        let files = message
+            .filter(|_| !file_row)
+            .map_or(&[][..], |message| &message.attachments);
+        // A Summary and a "File" row name themselves in their own label line and have no author.
+        let header = (role != Role::Summary && !file_row)
             .then(|| self.message_header(index, cx))
             .flatten();
         let mirrored = role == Role::User;
@@ -281,7 +298,7 @@ impl ChatView {
                         v_flex()
                             .gap(COLUMN_GAP)
                             .when_some(header, |content, header| {
-                                content.child(header_line(index, role, header, cx))
+                                content.child(header_line(index, role, header, files, cx))
                             })
                             .children(parts),
                     )
@@ -363,6 +380,9 @@ impl ChatView {
                 ],
                 None if message.role == Role::Summary => {
                     self.summary_parts(index, &message.text, cx)
+                }
+                None if message.is_file_row() => {
+                    self.file_row_parts(index, &message.attachments, cx)
                 }
                 None => vec![
                     message_text(

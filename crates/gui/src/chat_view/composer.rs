@@ -62,6 +62,7 @@ const NO_SESSION_REASON: &str = "Open or start a session to send a message.";
 /// Why Send is disabled while the chat has no connection and nothing says why.
 const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
+const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
@@ -74,7 +75,7 @@ const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
 };
 
 /// `number` with a comma before every group of three digits but the first.
-fn thousands_separated(number: usize) -> String {
+pub(super) fn thousands_separated(number: usize) -> String {
     let digits = number.to_string();
     digits
         .chars()
@@ -119,14 +120,17 @@ fn writing_label(name: &str, seconds: u64) -> String {
 
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
-    /// tokens against [`NextPrompt::context_limit`], the limit that prompt is trimmed to,
-    /// which a server's report can only lower from the configured size. A prompt not yet
-    /// counted, as in a chat with no session or no connection, shows an ellipsis for its count
-    /// and no limit.
+    /// tokens, with those of each file attached to the draft added, against
+    /// [`NextPrompt::context_limit`], the limit that prompt is trimmed to, which a server's
+    /// report can only lower from the configured size. A prompt not yet counted, as in a chat
+    /// with no session or no connection, shows an ellipsis for its count and no limit.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens, self.context_limit)
+        let tokens = self
+            .prompt_tokens
+            .map(|tokens| tokens + self.attachments.tokens());
+        context_strip_label(tokens, self.context_limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -204,6 +208,8 @@ impl ChatView {
                     .clone()
                     .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
             )
+        } else if self.attachments.is_reading() {
+            Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {
             Some(EMPTY_DRAFT_REASON.into())
         } else {
@@ -266,6 +272,7 @@ impl ChatView {
                 }),
             )
             .child(self.composer_body(cx))
+            .children(self.attachment_area(cx))
             .child(self.composer_footer(cx))
     }
 
@@ -309,7 +316,7 @@ impl ChatView {
             )
     }
 
-    /// The chips, pushed to the right, and the round button after them.
+    /// The paperclip, the chips pushed to the right, and the round button after them.
     fn composer_footer(&self, cx: &mut Context<Self>) -> Div {
         let action = if self.generation.is_some() {
             self.stop_button(cx)
@@ -322,6 +329,7 @@ impl ChatView {
             .pb(FOOTER_PADDING)
             .gap(FOOTER_GAP)
             .items_center()
+            .children(self.attach_button(cx))
             .child(div().flex_1().min_w_0().child(self.chips.clone()))
             .child(action)
     }

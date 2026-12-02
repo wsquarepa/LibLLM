@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adamantine_app::attachments::Attachment;
 use adamantine_app::branches::{self, EditOutcome};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
@@ -31,11 +32,14 @@ use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::oneshot;
 
+pub use self::attach::thumbnail_selector;
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
 use self::condensing::ActiveCondensing;
+pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
@@ -51,12 +55,15 @@ use crate::row_menu::RowMenu;
 use crate::theme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
+mod attach;
 mod command_drawer;
 mod composer;
 mod condensing;
 mod dock;
+mod file_rows;
 mod message_actions;
 mod message_row;
+mod pending_attachments;
 mod pending_write;
 mod prompt_reads;
 mod summary_row;
@@ -81,6 +88,12 @@ pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";
 pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 /// Names the card that holds the composer's text and its footer.
 pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
+/// Names the paperclip that attaches files to the draft.
+pub const ATTACH_SELECTOR: &str = "chat-attach";
+/// Names the area of the composer card that holds the thumbnails and the refusals.
+pub const ATTACHMENTS_SELECTOR: &str = "chat-attachments";
+/// Names each refusal line of the attachment area.
+pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
 /// Names the "Stop (Esc)" text of that line.
@@ -224,6 +237,10 @@ pub struct ChatMessage {
     pub sibling_index: usize,
     /// How many messages share this one's parent, itself included.
     pub sibling_count: usize,
+    /// The files of the file snapshots right above a user message, in order. On a System
+    /// message they make it the "File" row of a run of file snapshots with no user message
+    /// after it; no other message has any.
+    pub attachments: Vec<AttachedFile>,
 }
 
 impl ChatMessage {
@@ -247,6 +264,7 @@ impl ChatMessage {
             thought_seconds: None,
             sibling_index: 0,
             sibling_count: 1,
+            attachments: Vec::new(),
         }
     }
 
@@ -257,14 +275,15 @@ impl ChatMessage {
     }
 }
 
-/// The messages of the session's visible branch, first to last, as the chat shows them. `shown`
-/// is that branch as [`adamantine_app::display::shown_branch`] renders it.
+/// The rows of the session's visible branch, first to last, as the chat shows them, with its
+/// file snapshots folded into the rows they belong to. `shown` is that branch as
+/// [`adamantine_app::display::shown_branch`] renders it.
 #[expect(
     clippy::expect_used,
     reason = "every id of the visible branch is a node of the tree it came from"
 )]
 pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<ChatMessage> {
-    session
+    let messages = session
         .tree
         .current_branch_ids()
         .iter()
@@ -289,9 +308,11 @@ pub fn visible_messages(session: &Session, shown: Vec<ShownMessage>) -> Vec<Chat
                 stored_text: node.message.content.clone(),
                 sibling_index,
                 sibling_count,
+                attachments: Vec::new(),
             }
         })
-        .collect()
+        .collect();
+    file_rows::fold_file_snapshots(messages)
 }
 
 /// The open session as the chat pane shows it.
@@ -408,8 +429,12 @@ fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
 /// What the user asked of the model or the stored branch.
 #[derive(Clone)]
 enum Request {
-    /// A new message, to be answered.
-    Send(String),
+    /// A new message, stored as typed after a file snapshot of each of its attachments, to be
+    /// answered.
+    Send {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     /// Another try at the answer to the last stored message, which is the user's.
     Retry,
     /// More text in the assistant reply at the head of the branch.
@@ -445,7 +470,7 @@ impl Request {
     /// [`condensing::plan`]: adamantine_app::condensing::plan
     fn condensing_target(&self) -> Option<(Option<NodeId>, String)> {
         match self {
-            Self::Send(text) => Some((None, text.clone())),
+            Self::Send { text, .. } => Some((None, text.clone())),
             Self::Retry | Self::Continue => Some((None, String::new())),
             Self::RetryReply(node_id) => Some((Some(*node_id), String::new())),
             Self::Edit {
@@ -463,7 +488,7 @@ impl Request {
         match self {
             Self::RetryReply(node_id) => Self::RetryReply(*node_id),
             Self::Continue => Self::Continue,
-            Self::Send(_) | Self::Retry | Self::Edit { .. } => Self::Retry,
+            Self::Send { .. } | Self::Retry | Self::Edit { .. } => Self::Retry,
         }
     }
 }
@@ -481,7 +506,9 @@ fn run_request(
     stop: StopHandle,
 ) -> anyhow::Result<Started> {
     Ok(match request {
-        Request::Send(text) => Started::Generating(chat::send(ctx, session_id, text, stop)?),
+        Request::Send { text, attachments } => {
+            Started::Generating(chat::send(ctx, session_id, text, attachments, stop)?)
+        }
         Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
         Request::Continue => Started::Generating(chat::continue_reply(ctx, session_id, stop)?),
         Request::RetryReply(node_id) => {
@@ -677,6 +704,10 @@ pub struct ChatView {
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
+    /// The files attached to the draft, which a send stores ahead of its text.
+    attachments: PendingAttachments,
+    /// Whether `[files] enabled` is on, which every attach path needs.
+    attachments_enabled: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -775,6 +806,8 @@ impl ChatView {
             session_write: None,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
+            attachments: PendingAttachments::default(),
+            attachments_enabled: true,
             _subscriptions: vec![subscription, rows_changed],
         }
     }
@@ -1241,18 +1274,21 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends `text`, which is stored as given, when a reply can be asked for.
+    /// Sends `text`, which is stored as given, when a reply can be asked for and no attached
+    /// file is still being read.
     fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation.is_some()
+            || self.attachments.is_reading()
             || self.awaiting_reload
             || self.shown.is_none()
             || self.connection.is_none()
         {
             return;
         }
+        let attachments = self.attachments.take();
         self.clear_composer(window, cx);
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
-        self.start(Request::Send(text), window, cx);
+        self.start(Request::Send { text, attachments }, window, cx);
     }
 
     /// Asks again for the last reply, or for the answer to the last message when it has none
@@ -1375,8 +1411,10 @@ impl ChatView {
                     self.draft = Some(original.stored_text);
                 }
             }
-            Request::Send(text) => {
-                let pending = ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+            Request::Send { text, attachments } => {
+                let mut pending =
+                    ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
             Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
@@ -1517,8 +1555,8 @@ impl ChatView {
 
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer, and an edit back to the editor, instead of being lost. While another message
-    /// is open in the editor, the edit waits for that one to be closed.
+    /// the composer with its attachments, and an edit back to the editor, instead of being lost.
+    /// While another message is open in the editor, the edit waits for that one to be closed.
     fn request_refused(
         &mut self,
         request: &Request,
@@ -1529,13 +1567,16 @@ impl ChatView {
         if let (Some(shown), Some(generation)) = (self.shown.as_mut(), self.generation.as_mut()) {
             shown.messages = std::mem::take(&mut generation.before);
         }
-        if let Request::Send(text) = request
-            && self.composer.read(cx).value().is_empty()
-        {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(text.clone(), window, cx)
-            });
-            self.draft_changed(cx);
+        if let Request::Send { text, attachments } = request {
+            if self.composer.read(cx).value().is_empty() {
+                self.composer.update(cx, |composer, cx| {
+                    composer.set_value(text.clone(), window, cx)
+                });
+                self.draft_changed(cx);
+            }
+            // Files attached meanwhile keep their place, so the sent ones are never dropped.
+            self.attachments
+                .push_read(attachments.clone(), || cx.focus_handle().tab_stop(true));
         }
         if let Request::Edit {
             node_id,

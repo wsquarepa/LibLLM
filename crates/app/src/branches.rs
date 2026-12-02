@@ -181,8 +181,8 @@ mod tests {
     }
 
     async fn say(ctx: &ChatContext, store: &Store, text: &str) -> NodeId {
-        let mut generation =
-            chat::send(ctx, &store.session_id, text, StopHandle::default()).expect("send starts");
+        let mut generation = chat::send(ctx, &store.session_id, text, &[], StopHandle::default())
+            .expect("send starts");
         match all_events(&mut generation).await.last() {
             Some(ChatEvent::Finished { node_id }) => *node_id,
             other => panic!("the reply did not finish: {other:?}"),

@@ -240,7 +240,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn the_chips_follow_the_composer_in_tab_order_and_choose_by_keyboard(
+async fn the_chips_follow_the_attach_button_in_tab_order_and_choose_by_keyboard(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -248,7 +248,7 @@ async fn the_chips_follow_the_composer_in_tab_order_and_choose_by_keyboard(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     focus_composer(&mut visual);
 
-    press(&mut visual, "tab");
+    press(&mut visual, "tab tab");
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
     activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
@@ -289,7 +289,7 @@ async fn the_chips_follow_the_composer_in_tab_order_and_choose_by_keyboard(
 
     press(&mut visual, "shift-tab");
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
-    press(&mut visual, "shift-tab");
+    press(&mut visual, "shift-tab shift-tab");
     assert!(composer_focused(&view, &mut visual));
 }
 
@@ -1006,7 +1006,7 @@ async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     );
     focus_composer(&mut visual);
 
-    press(&mut visual, "tab tab tab");
+    press(&mut visual, "tab tab tab tab");
     assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
     activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));

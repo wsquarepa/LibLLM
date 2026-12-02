@@ -18,6 +18,7 @@ gpui_kit_assets::icon_assets!(
         LibraryBig,
         LogOut,
         MessageSquare,
+        Paperclip,
         Pencil,
         Regex,
         RotateCcw,
@@ -121,6 +122,8 @@ mod tests {
         for icon in [
             IconName::Settings,
             IconName::Close,
+            IconName::Paperclip,
+            IconName::FileText,
             IconName::ArrowLeft,
             IconName::ChevronDown,
             IconName::ChevronUp,

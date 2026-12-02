@@ -18,6 +18,7 @@
 //! | `/config` | opens the settings |
 //! | `/sidebar` | shows or hides the sidebar |
 //! | `/composer` | focuses the composer |
+//! | `/attach` | opens the dialog that attaches files to the draft |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
 //! | everything else (`/system`, `/chat`, `/note`, `/worldbook`, `/export`, `/macro`, `/next`, `/regex`, `/report`) | says it is not available yet |
@@ -39,6 +40,7 @@ pub enum Action {
     Library,
     Sidebar,
     Composer,
+    Attach,
     Passkey,
     Quit,
 }
@@ -58,6 +60,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
         "/composer" => Some(Action::Composer),
+        "/attach" => Some(Action::Attach),
         "/passkey" => Some(Action::Passkey),
         "/quit" => Some(Action::Quit),
         _ => None,
@@ -100,6 +103,7 @@ pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
         "/passkey" => (IconName::KeyRound, SETTINGS),
         "/sidebar" => (IconName::PanelLeft, WINDOW),
         "/composer" => (IconName::TextCursorInput, WINDOW),
+        "/attach" => (IconName::Paperclip, "Attachments"),
         "/quit" => (IconName::LogOut, WINDOW),
         "/report" => (IconName::Bug, "Diagnostics"),
         _ => return None,

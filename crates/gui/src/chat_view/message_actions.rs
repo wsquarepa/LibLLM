@@ -118,6 +118,14 @@ fn offered_actions(row: RowKind<'_>, view: &ChatView) -> Vec<Offered> {
     let idle = view.generation.is_none();
     let connected = view.connection.is_some();
     let mut actions = Vec::new();
+    // A "File" row stands for its file snapshots, which have no text of their own to copy or
+    // edit; the branch can still be forked from it.
+    if message.is_file_row() {
+        if stored {
+            actions.push(offer(MessageAction::Fork, true));
+        }
+        return actions;
+    }
     if message.sibling_count > 1 {
         actions.push(offer(
             MessageAction::PreviousBranch,

@@ -507,7 +507,7 @@ fn rewrite_config_after_migrations(path: &Path, database: &Database) -> Vec<Rege
             unimported
         }
         Err(error) => {
-            tracing::warn!(error = %error_chain(&error), "preset_migration.config_rewrite_failed");
+            tracing::warn!(error = %error_chain(&error), "migration.config_rewrite_failed");
             Vec::new()
         }
     }

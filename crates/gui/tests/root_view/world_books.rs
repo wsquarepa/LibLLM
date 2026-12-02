@@ -42,7 +42,7 @@ use adamantine_gui::library::{
     world_book_row_selector,
 };
 use adamantine_storage::db::Database;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -1975,4 +1975,50 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
         error.is_some_and(|error| error.contains("config.toml")),
         "the footer says what could not be read"
     );
+}
+
+/// Presses and releases Space on the focused element, as a click on a button needs both.
+fn activate_focused_with_space(visual: &mut VisualTestContext) {
+    press(visual, "space");
+    visual.simulate_event(KeyUpEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::none(),
+            key: "space".to_owned(),
+            key_char: Some(" ".to_owned()),
+        },
+    });
+    settle_stored_work(visual);
+}
+
+#[gpui::test]
+async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+
+    // The books are Alpha, beta and Coastline, so the second Tab stop after the filter is the
+    // Edit button of beta, while the highlight is on Alpha.
+    open_world_books_menu(&mut visual);
+    press(&mut visual, "down tab tab");
+    activate_focused_with_space(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / beta")
+    );
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
+    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual));
+
+    // Three Edit buttons, then "New world book…".
+    open_world_books_menu(&mut visual);
+    press(&mut visual, "down tab tab tab tab");
+    activate_focused_with_space(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / World books / New world book")
+    );
+    assert_eq!(attached_to(&books.without), Vec::<Uuid>::new());
 }

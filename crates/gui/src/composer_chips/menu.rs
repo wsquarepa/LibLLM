@@ -5,7 +5,8 @@
 //! A multi-select menu (see [`super::ChipKind::multi_select`]) keeps its rows as checkboxes and stays
 //! open when one is picked. There Enter opens the highlighted row instead, and Space picks it.
 //! Space is also a character of the filter, so it picks only while the filter is empty or once
-//! an arrow has moved the highlight since the filter last changed.
+//! an arrow has moved the highlight since the filter last changed. A button of the menu that has
+//! the focus keeps Space.
 //!
 //! A row is addressed by its position among all of the menu's rows, filtered out or not.
 
@@ -225,8 +226,9 @@ impl ComposerChips {
         }
     }
 
-    /// Picks the highlighted row of a multi-select menu if `key_down` is a plain Space and the
-    /// filter does not need it. Returns whether the key was taken.
+    /// Picks the highlighted row of a multi-select menu if `key_down` is a plain Space, the
+    /// filter holds the keyboard focus and does not need it. Space on a focused button of the
+    /// menu is left to the button. Returns whether the key was taken.
     pub(super) fn space_pressed(
         &mut self,
         key_down: &gpui::KeyDownEvent,
@@ -239,7 +241,12 @@ impl ComposerChips {
         let plain_space =
             key_down.keystroke.key == "space" && !key_down.keystroke.modifiers.modified();
         let filter_is_empty = menu.state.query(cx).trim().is_empty();
-        if !menu.kind.multi_select() || !plain_space || !(filter_is_empty || menu.state.stepped) {
+        let in_filter = menu.state.focus_handle(cx).is_focused(window);
+        if !menu.kind.multi_select()
+            || !plain_space
+            || !in_filter
+            || !(filter_is_empty || menu.state.stepped)
+        {
             return false;
         }
         if let Some(row) = menu.state.highlighted {

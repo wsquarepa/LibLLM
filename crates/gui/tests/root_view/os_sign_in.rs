@@ -14,7 +14,10 @@ use adamantine_app::os_reauth::{
 use adamantine_app::remembered_device::{
     self, CredentialStore, CredentialStoreError, Gate, InMemoryCredentialStore,
 };
-use adamantine_gui::app_view::{AppView, POLKIT_NOT_RELOADED, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::app_view::{
+    AppView, FeedbackText, POLKIT_NOT_RELOADED, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+};
+use adamantine_gui::launch::{self, Target};
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
@@ -410,6 +413,76 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_after_remembering_again
         &feedback,
         "OS re-authentication unavailable: no polkit agent",
     );
+}
+
+#[gpui::test]
+async fn an_unavailable_os_sign_in_still_shows_its_toast_when_remembering_again_fails(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let store = Arc::new(RefusingWrites::default());
+    let dyn_store: Arc<dyn CredentialStore> = store.clone();
+    let passing = Arc::new(ScriptedAuthenticator::passing());
+    let (window, view, mut visual) = open_visual_authenticating(
+        cx,
+        Default::default(),
+        encrypted_dir_startup(),
+        TestInputs {
+            askpass: None,
+            environment: Default::default(),
+            store: Some(dyn_store.clone()),
+            authenticator: shared(&passing),
+            policy_installer: None,
+        },
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    unlock_remembering(&view, &mut visual);
+    let keys = view
+        .read_with(&visual, |view, _| view.keys().cloned())
+        .expect("the directory is unlocked");
+    remembered_device::remember_directory(
+        store.as_ref(),
+        &adamantine_config::data_dir(),
+        &keys,
+        Gate::Gated,
+    )
+    .expect("the entry is rewritten");
+    close_app(window, view, visual, cx);
+    store.refusing.store(true, Ordering::SeqCst);
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    let (_window, view, mut visual) = open_visual_authenticating(
+        cx,
+        saved_config(),
+        startup,
+        TestInputs {
+            askpass: None,
+            environment: Default::default(),
+            store: Some(dyn_store),
+            authenticator: shared(&unavailable()),
+            policy_installer: None,
+        },
+    );
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    unlock_remembering(&view, &mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    let shown = feedback.borrow();
+    assert!(
+        shown.contains(&FeedbackText::Toast(
+            "Could not remember this device".into()
+        )),
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown.last(),
+        Some(&FeedbackText::Toast(
+            "OS re-authentication unavailable: no polkit agent".into()
+        ))
+    );
+    drop(shown);
+    assert_eq!(toast_count(&mut visual), 2, "both toasts stay");
 }
 
 #[gpui::test]

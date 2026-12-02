@@ -1,31 +1,24 @@
-//! File-ingestion pipeline: tokenises `@<path>` references out of a chat
-//! message, resolves and classifies them, and produces the snapshot
-//! `Role::System` messages that get pushed alongside the user message.
-//!
-//! See the file-ingestion design spec for the full contract.
+//! File attachments: reading one file as an attachment or refusing it, the snapshot
+//! `Role::System` messages that store attachments above their user message (ADR-0030), and the
+//! `@<path>` tokens that name files in an `admc` message.
 
 use xxhash_rust::xxh3::xxh3_128;
 
+mod attach;
 mod classify;
 mod error;
 mod parse;
-mod resolve;
 mod rewrite;
 mod snapshot;
 mod summary;
 
-pub use classify::{Classified, classify};
-pub use error::{DelimiterKind, FileError};
-pub use parse::{FileReference, file_reference_ranges, unescape_at};
-pub use resolve::{
-    ResolvedFile, assemble_snapshot_messages, expand_path, resolve_all, resolve_all_resolved,
-    resolve_with_prepended, resolve_with_prepended_resolved, stdin_attachment,
+pub use attach::{
+    Attachment, AttachmentLimits, check_message_total, read_attachment, read_stdin_attachment,
 };
+pub use error::FileError;
+pub use parse::{FileReference, expand_path, file_reference_ranges};
 pub use rewrite::rewrite_user_message;
-pub use snapshot::{
-    build_snapshot_body, check_delimiter_collision, is_snapshot, snapshot_basename,
-    snapshot_inner_text,
-};
+pub use snapshot::{build_snapshot_body, is_snapshot, snapshot_basename, snapshot_inner_text};
 pub use summary::{
     FileSummary, FileSummaryLookup, FileSummaryStatus, FileToSummarize, NullFileSummaryLookup,
     ParseFileSummaryStatusError, ReadyEvent, ScopedFileSummaryLookup, SessionScopedLookup,
@@ -39,8 +32,7 @@ pub fn content_hash_hex(bytes: &[u8]) -> String {
     format!("{:032x}", xxh3_128(bytes))
 }
 
-/// Extract `FileToSummarize` inputs from a slice of freshly-resolved
-/// messages (the `Vec<Message>` returned by `resolve_all` / similar).
+/// Extract `FileToSummarize` inputs from the snapshot messages in `messages`.
 /// Non-snapshot messages are skipped.
 pub fn files_to_summarize_from_messages(
     messages: &[crate::session::Message],

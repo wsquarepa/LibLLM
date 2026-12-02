@@ -1,5 +1,7 @@
 //! Tokenise `@<path>` references at word boundaries.
 
+use std::path::{Path, PathBuf};
+
 /// Byte range of one `@<path>` token within the raw multi-line input,
 /// expressed as (`line`, `start`..`end`) where offsets index into the
 /// line returned by `raw.split('\n')`. `end` is exclusive and points one
@@ -112,17 +114,25 @@ fn is_empty_token(raw: &str) -> bool {
     false
 }
 
-/// Strip the leading backslash from every `\@` sequence in `text`,
-/// turning each into a literal `@`. Use after the tokeniser has
-/// decided which `@` tokens to act on. Escaped `@`s are emitted as
-/// plain characters here.
-///
-/// Simple global replace: `text.replace("\\@", "@")`. This does not
-/// implement a backslash escape ladder: `\\@` becomes `@`, not
-/// `\@` or `\\ + @`. A message that needs a literal `\` immediately
-/// before `@` must use a space or another character to separate them.
-pub fn unescape_at(text: &str) -> String {
-    text.replace("\\@", "@")
+/// Expands `~` and `~/...` against the home directory and joins a relative
+/// path onto `cwd`; absolute paths are returned unchanged.
+pub fn expand_path(raw: &str, cwd: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    if raw == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home;
+    }
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    }
 }
 
 #[cfg(test)]
@@ -192,13 +202,6 @@ mod tests {
         let refs = file_reference_ranges("read @~/notes/list.md");
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].path(), "~/notes/list.md");
-    }
-
-    #[test]
-    fn unescape_at_strips_backslash() {
-        assert_eq!(unescape_at("\\@literal"), "@literal");
-        assert_eq!(unescape_at("plain"), "plain");
-        assert_eq!(unescape_at("\\@a and \\@b"), "@a and @b");
     }
 
     #[test]

@@ -1,14 +1,15 @@
 //! A single turn whose messages are saved together after a successful reply.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{self, CharacterCard};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::files::{
-    FileError, ResolvedFile, assemble_snapshot_messages, resolve_with_prepended_resolved,
+    Attachment, AttachmentLimits, FileError, build_snapshot_body, check_message_total, expand_path,
+    file_reference_ranges, read_attachment, read_stdin_attachment,
 };
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
@@ -18,7 +19,6 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
 use adamantine_protocol::ApiError;
 use adamantine_protocol::redact::redact_error_text;
-use adamantine_protocol::summarize::check_file_fits;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, save_session_for_mode};
@@ -33,8 +33,9 @@ use crate::settings::{Environment, effective_settings};
 
 pub struct OneShotRequest<'a> {
     pub text: String,
-    /// Already-resolved attachments placed before any paths in the message, such as piped stdin.
-    pub attachments: Vec<ResolvedFile>,
+    /// Bytes piped to stdin. While attachments are enabled they are attached as `stdin`, ahead
+    /// of the files the message names, and the message gains a trailing `@stdin`.
+    pub stdin: Option<Vec<u8>>,
     pub working_dir: &'a Path,
     pub config: &'a Config,
     pub environment: &'a Environment,
@@ -83,8 +84,12 @@ pub enum OneShotError {
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
-/// The turn is saved in one transaction. Invalid inputs, request and writer failures, empty
-/// replies, and database errors leave the session's messages unchanged.
+/// The turn is saved in one transaction. Invalid inputs, a refused attachment, request and writer
+/// failures, empty replies, and database errors leave the session's messages unchanged.
+///
+/// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
+/// as attachments, in that order, and stored as file snapshots above the message; the first
+/// refusal fails the turn with [`OneShotError::Attachment`].
 pub async fn send_one_shot(
     request: OneShotRequest<'_>,
     db: Option<&mut Database>,
@@ -92,7 +97,7 @@ pub async fn send_one_shot(
 ) -> Result<SaveMode, OneShotError> {
     let OneShotRequest {
         text,
-        attachments,
+        stdin,
         working_dir,
         config,
         environment,
@@ -102,6 +107,11 @@ pub async fn send_one_shot(
         continue_session,
         mut save_mode,
     } = request;
+    let stdin = stdin.filter(|_| config.files.enabled);
+    let text = match stdin {
+        Some(_) => format!("{text} {STDIN_TOKEN}"),
+        None => text,
+    };
     if text.trim().is_empty() {
         return Err(OneShotError::EmptyMessage);
     }
@@ -141,19 +151,34 @@ pub async fn send_one_shot(
     };
     let settings = effective_settings(config, environment, &overrides);
     let client = settings.connection().build_client();
-    let files = resolve_with_prepended_resolved(attachments, &text, working_dir, &config.files)?;
     let context_limit = config.summarization.context_size;
-    let counter = if config.summarization.enabled && !files.is_empty() {
-        let counter = TokenCounter::new(client.clone()).await;
-        for file in &files {
-            check_file_fits(&counter, file, &config.files.summary_prompt, context_limit).await?;
-        }
-        counter
+    let paths = if config.files.enabled {
+        named_paths(&text, working_dir)
+    } else {
+        Vec::new()
+    };
+    let counter = if stdin.is_some() || !paths.is_empty() {
+        TokenCounter::new(client.clone()).await
     } else {
         super::estimating_token_counter()
     };
-    for snapshot in assemble_snapshot_messages(files, &config.files)? {
-        session.tree.push(session.tree.head(), snapshot);
+    let limits = AttachmentLimits {
+        per_file_bytes: config.files.per_file_bytes,
+        context_tokens: context_limit,
+    };
+    let attachments = read_attachments(
+        stdin,
+        &paths,
+        limits,
+        config.files.per_message_bytes,
+        &counter,
+    )
+    .await?;
+    for attachment in attachments {
+        let snapshot = build_snapshot_body(&attachment.basename, &attachment.text);
+        session
+            .tree
+            .push(session.tree.head(), Message::new(Role::System, snapshot));
     }
     session
         .tree
@@ -171,7 +196,8 @@ pub async fn send_one_shot(
         &config.regex,
         instruct,
         Some(reasoning),
-    )?;
+    )?
+    .with_files(&config.files);
     session.system_prompt = saved_prompt;
 
     let fitted = prompt.fitted(&counter, context_limit).await;
@@ -194,6 +220,43 @@ pub async fn send_one_shot(
     );
     save_session_for_mode(&save_mode, &session, db)?;
     Ok(save_mode)
+}
+
+/// The token a message gains when piped stdin is attached; it names the `stdin` attachment.
+const STDIN_TOKEN: &str = "@stdin";
+
+/// The files the `@<path>` tokens in `text` name, resolved against `working_dir`, in order.
+/// `@stdin` names piped stdin rather than a file.
+fn named_paths(text: &str, working_dir: &Path) -> Vec<PathBuf> {
+    file_reference_ranges(text)
+        .into_iter()
+        .filter(|reference| reference.raw != STDIN_TOKEN)
+        .map(|reference| expand_path(reference.path(), working_dir))
+        .collect()
+}
+
+/// `stdin` and the files at `paths` read as attachments, in that order, counted with `counter`.
+/// Fails at the first file refused, or at the first that takes the attachments' extracted text
+/// over `per_message_bytes`.
+async fn read_attachments(
+    stdin: Option<Vec<u8>>,
+    paths: &[PathBuf],
+    limits: AttachmentLimits,
+    per_message_bytes: usize,
+    counter: &TokenCounter,
+) -> Result<Vec<Attachment>, FileError> {
+    let count = async |text: &str| counter.count_authoritative(text).await;
+    let mut attachments = Vec::new();
+    if let Some(bytes) = stdin {
+        attachments.push(read_stdin_attachment(bytes, limits, count).await?);
+    }
+    for path in paths {
+        let total: usize = attachments.iter().map(Attachment::byte_size).sum();
+        let attachment = read_attachment(path, limits, count).await?;
+        check_message_total(total + attachment.byte_size(), per_message_bytes)?;
+        attachments.push(attachment);
+    }
+    Ok(attachments)
 }
 
 fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &CliOverrides) {

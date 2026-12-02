@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::Config;
+use adamantine_core::config::{Config, FilesConfig};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::{InstructPreset, ReasoningPreset};
@@ -67,6 +67,9 @@ pub struct ChatContext {
     pub worldbooks: Vec<String>,
     /// The config's regex rules. Those of the prompt-send scope rewrite the text sent.
     pub regex: Vec<RegexRule>,
+    /// The config's `[files]` settings, which decide whether `@` tokens that name a message's
+    /// own attachments are sent as `[basename]`.
+    pub files: FilesConfig,
     /// The most tokens a prompt may take. The oldest messages are left out until it fits.
     pub context_limit: usize,
     pub token_counter: TokenCounter,
@@ -121,6 +124,7 @@ impl ChatConnection {
             sampling_overrides: self.sampling_overrides.clone(),
             worldbooks: config.worldbooks.clone(),
             regex: config.regex.clone(),
+            files: config.files.clone(),
             context_limit: context_limit(
                 config.summarization.context_size,
                 self.server.context_size,
@@ -471,6 +475,7 @@ fn load_turn_prompt(
         &ctx.instruct_preset,
         ctx.reasoning_preset.as_ref(),
     )
+    .map(|prompt| prompt.with_files(&ctx.files))
 }
 
 pub(crate) fn open_session(
@@ -947,6 +952,7 @@ pub(crate) mod tests {
             sampling_overrides: SamplingOverrides::default(),
             worldbooks: Vec::new(),
             regex: Vec::new(),
+            files: FilesConfig::default(),
             context_limit: 8192,
             token_counter: estimating_token_counter(),
             clock: system_clock(),
@@ -2172,6 +2178,38 @@ pub(crate) mod tests {
             .await
             .expect("requests are recorded");
         assert_eq!(requests.len(), 1, "the failed tokenizer is left alone");
+    }
+
+    #[test]
+    fn the_desktop_sends_a_token_naming_an_attachment_as_its_basename_only_while_enabled() {
+        let mut store = store();
+        seed(
+            &mut store,
+            vec![
+                Message::new(
+                    Role::System,
+                    adamantine_core::files::build_snapshot_body("notes.md", "the notes"),
+                ),
+                Message::new(Role::User, "read @notes.md".to_owned()),
+            ],
+        );
+        let enabled = context(&store, "http://127.0.0.1:9/v1");
+        let disabled = ChatContext {
+            files: FilesConfig {
+                enabled: false,
+                ..FilesConfig::default()
+            },
+            ..enabled.clone()
+        };
+        let sent = |ctx: &ChatContext| {
+            next_prompt(ctx, &store.session_id, "")
+                .expect("the next prompt is read")
+                .prompt
+                .render(0)
+        };
+
+        assert!(sent(&enabled).contains("read [notes.md]"));
+        assert!(sent(&disabled).contains("read @notes.md"));
     }
 
     #[tokio::test]

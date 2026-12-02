@@ -3,6 +3,7 @@
 
 mod common;
 
+mod attachments;
 mod business_logic;
 mod cli;
 mod configuration;

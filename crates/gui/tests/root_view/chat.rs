@@ -1193,3 +1193,27 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     );
     assert_eq!(chat_error(&view, &visual), None);
 }
+
+#[gpui::test]
+async fn a_message_naming_a_path_with_nothing_attached_is_sent_as_typed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+
+    submit(&mut visual, "compare @some/path.md with mine");
+    wait_for_idle_chat(&view, &mut visual);
+
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("compare @some/path.md with mine"),
+        "{}",
+        prompts[0]
+    );
+    assert_eq!(
+        stored_messages(&id)[0],
+        (Role::User, "compare @some/path.md with mine".to_owned())
+    );
+}

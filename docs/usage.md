@@ -267,6 +267,8 @@ Summarize @notes/project-plan.md
 
 Adamantine Chat stores the attached snapshot with the message, so retries and branch changes keep using the same file content.
 
+The model sees `[project-plan.md]` in place of a token that names one of the message's attachments; any other `@` text, such as `email@example.com` or `\@name`, is sent exactly as typed. A file that cannot be attached (missing, unreadable, over a size limit, not text or a PDF, or longer than the context on its own) stops the send with a reason naming it, and nothing is stored.
+
 File size limits and summary behavior are configured in `[files]` and `[summarization]`. See [Configuration](configuration.md).
 
 ## Search

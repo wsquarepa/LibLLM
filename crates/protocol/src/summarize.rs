@@ -4,52 +4,9 @@ use std::time::Instant;
 
 use crate::client::ApiClient;
 use crate::error::Result as ApiResult;
-use crate::tokenizer::TokenCounter;
-use adamantine_core::files::{FileError, ResolvedFile};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role};
 use adamantine_core::text::error_chain;
-
-/// Matches `run_summary_task`'s `SamplingParams.max_tokens`: the reserved space for
-/// the response in the file-summary completion call.
-pub const MAX_SUMMARY_RESPONSE_TOKENS: usize = 512;
-
-/// Extra headroom to absorb per-flavor tokenizer quirks (BOS/EOS, chat-template wrapping).
-pub const SAFETY_PAD: usize = 32;
-
-/// Returns `Ok(())` if the resolved file can be summarized under `context_size` tokens.
-/// Returns `Err(FileError::TooLargeForSummary { .. })` if the file is too large to fit,
-/// or `Err(FileError::SummaryTokenize { .. })` if the tokenize call itself fails.
-///
-/// Tokenizes the exact prompt `run_summary_task` would send, so the check is
-/// self-consistent with the real call and cache-warms the counter.
-pub async fn check_file_fits(
-    counter: &TokenCounter,
-    file: &ResolvedFile,
-    instruction: &str,
-    context_size: usize,
-) -> std::result::Result<(), FileError> {
-    let prompt = format!(
-        "--- FILE ---\n{}\n--- END FILE ---\n\n{}\n\nSummary:",
-        file.body, instruction,
-    );
-    let prompt_tokens = counter
-        .count_authoritative(&prompt)
-        .await
-        .map_err(|source| FileError::SummaryTokenize {
-            path: file.canonical_path.clone(),
-            source: Box::new(source),
-        })?;
-    let limit = context_size.saturating_sub(MAX_SUMMARY_RESPONSE_TOKENS + SAFETY_PAD);
-    if prompt_tokens > limit {
-        return Err(FileError::TooLargeForSummary {
-            path: file.canonical_path.clone(),
-            tokens: prompt_tokens,
-            limit,
-        });
-    }
-    Ok(())
-}
 
 /// Stop tokens that terminate summary generation when the model starts hallucinating
 /// additional roleplay turns that mimic the conversation block's `User:`/`Assistant:` labels.
@@ -476,75 +433,5 @@ mod tests {
         let prompt =
             Summarizer::format_prompt(Some("   \n  "), "Summarize.", &refs, &NullFileSummaryLookup);
         assert!(!prompt.contains("Scenario:"));
-    }
-
-    fn heuristic_token_counter() -> crate::tokenizer::TokenCounter {
-        crate::tokenizer::TokenCounter::new_with_backend(
-            crate::tokenizer::TokenizerBackend::Heuristic(
-                crate::tokenizer::HeuristicTokenizer::standard(),
-            ),
-        )
-    }
-
-    fn small_file(body: &str) -> adamantine_core::files::ResolvedFile {
-        adamantine_core::files::ResolvedFile {
-            raw_token: "@notes.md".to_owned(),
-            canonical_path: std::path::PathBuf::from("/tmp/notes.md"),
-            basename: "notes.md".to_owned(),
-            body: body.to_owned(),
-            byte_size: body.len(),
-        }
-    }
-
-    #[tokio::test]
-    async fn check_file_fits_accepts_small_file() {
-        let counter = heuristic_token_counter();
-        let file = small_file("hello world");
-        let result = check_file_fits(&counter, &file, "Summarize this file.", 4096).await;
-        assert!(result.is_ok(), "expected small file to fit, got {result:?}");
-    }
-
-    #[tokio::test]
-    async fn check_file_fits_rejects_when_prompt_exceeds_limit() {
-        let counter = heuristic_token_counter();
-        let file = small_file(&"a".repeat(100_000));
-        let result = check_file_fits(&counter, &file, "Summarize this file.", 4096).await;
-        let err = result.expect_err("expected TooLargeForSummary");
-        match err {
-            adamantine_core::files::FileError::TooLargeForSummary { tokens, limit, .. } => {
-                assert!(
-                    tokens > limit,
-                    "tokens {tokens} should exceed limit {limit}"
-                );
-            }
-            other => panic!("expected TooLargeForSummary, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn check_file_fits_uses_instruction_length_dynamically() {
-        let counter = heuristic_token_counter();
-        let file = small_file(&"a".repeat(12_000));
-        let short = check_file_fits(&counter, &file, "Summarize.", 4096).await;
-        assert!(
-            short.is_err(),
-            "12k-char body must not fit in 4096-token context"
-        );
-
-        let ok = check_file_fits(&counter, &file, "Summarize.", 131_072).await;
-        assert!(ok.is_ok());
-    }
-
-    #[tokio::test]
-    async fn check_file_fits_rejects_when_context_size_below_response_reserve() {
-        let counter = heuristic_token_counter();
-        let file = small_file("tiny");
-        let result = check_file_fits(&counter, &file, "Summarize.", 100).await;
-        match result {
-            Err(adamantine_core::files::FileError::TooLargeForSummary { limit, .. }) => {
-                assert_eq!(limit, 0)
-            }
-            other => panic!("expected TooLargeForSummary with limit=0, got {other:?}"),
-        }
     }
 }

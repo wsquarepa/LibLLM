@@ -110,3 +110,12 @@ Per backend:
 - [ ] Linux, no Secret Service (for example a bare window manager): the unlock screen shows the unavailable note and typing the passkey works; the checkbox then reports it could not remember.
 - [ ] macOS, Keychain: the entry shows in Keychain Access under login. Deny the access prompt and confirm the unavailable note.
 - [ ] Windows, Credential Manager: the entry shows under Windows Credentials, Generic Credentials.
+
+### OS sign-in (Linux, a desktop session with a polkit agent)
+
+Use an unsigned release build with the polkit action installed (the AUR package, or the `sudo install` command in [Configuration](configuration.md#os-re-authentication)) and a remembered scratch directory.
+
+- [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row. Turning it on shows the desktop's polkit prompt with "Authentication is required to unlock Adamantine Chat"; cancelling it leaves the switch off with the reason beside it, and authenticating turns it on.
+- [ ] Relaunch: the app prompts through polkit before opening. Authenticating opens the layout; cancelling, or failing it, shows the passkey field with no notice, and the passkey still unlocks.
+- [ ] With a PAM module configured for polkit (fprintd or howdy), the prompt accepts the fingerprint or face.
+- [ ] Remove the action file and relaunch: the passkey field shows, and after unlocking a notice says "OS re-authentication unavailable: the polkit action dev.wsquarepa.Adamantine.unlock is not installed". The Settings row is locked with that reason.

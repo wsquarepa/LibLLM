@@ -292,6 +292,24 @@ remember_device = false   # true while this directory has a remembered device
 
 The desktop app sets `remember_device` to `true` after "Remember on this device" stores the key set in the system credential store, and back to `false` when you forget the device. If the store cannot be reached while forgetting, the setting is still turned off, and the app says that the entry may remain in the store under the service `dev.wsquarepa.Adamantine`, where you can remove it. The credential store is only consulted while it is `true`; with `false` neither `adamantine` nor `admc` touches it. Do not set it by hand: with no entry in the store, a `true` value shows "Remembered device not used: no remembered entry found".
 
+## OS re-authentication
+
+A remembered device can also require OS sign-in: turn on **Require OS sign-in to unlock** in Settings › Data & security, below the Remembered device row (the row appears only while this directory has a remembered device). Turning it on runs the check once, and it stays off if the check does not pass. Turning it off asks for nothing. The choice is recorded in the remembered entry itself, not in `config.toml`, so it goes away with the entry when you forget the device or change the passkey.
+
+**What it protects against.** Someone at your unlocked desk who opens Adamantine Chat: before the remembered key is used, the operating system asks who you are. The check runs only at launch, when the remembered key is about to open the data directory; once unlocked, the keys are in memory and the app does not ask again.
+
+**What it does not protect against.** It is a check in the app, not encryption. Any program you run can still read the remembered key from the system keyring and open the data directory without it. Forget the device if that matters to you.
+
+**Linux: polkit.** The app asks polkit for the action `dev.wsquarepa.Adamantine.unlock`, which requires you to authenticate as yourself (`auth_self`) every time, so your desktop's polkit agent prompts and your PAM configuration applies, including modules such as fprintd or howdy. The action must be installed in the system polkit actions directory; until it is, the Settings row is locked and says why, as it is when there is no polkit authority.
+
+- The AUR package `adamantine-chat` installs it to `/usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`.
+- The tarball ships `dev.wsquarepa.Adamantine.policy` beside `install.sh`, which installs only for your user and leaves it alone. Install it with `sudo install -Dm644 dev.wsquarepa.Adamantine.policy /usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`; uninstalling the app leaves it in place, and `sudo rm /usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy` removes it.
+- An administrator can change who may pass the check with a polkit rules file.
+
+macOS and Windows builds have no check yet, so the row is locked there with its reason.
+
+**When the check does not pass,** nothing is locked out and nothing is counted; the operating system applies its own limits. If you cancel the prompt or the operating system refuses you, the app goes on to the next way to unlock: the askpass program if `ADAMANTINE_ASKPASS` is set, then the passkey field. If the check cannot run (no polkit agent answered, no polkit authority, the action is not installed), it does the same and, once unlocked, shows a notice "OS re-authentication unavailable: ..." that opens Settings › Data & security. `admc` does not run the check: for a directory that requires it, the remembered device is not used and `admc` goes on to askpass or the passkey prompt.
+
 ## Macros
 
 ```toml

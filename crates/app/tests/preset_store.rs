@@ -8,12 +8,15 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::preset_store::{self, Origin, PresetDeleteError, PresetEntry, PresetSaveError};
+use adamantine_app::preset_store::{
+    self, NameTaken, Origin, PresetDeleteError, PresetEntry, PresetRestoreError, PresetSaveError,
+};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
     ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
     DEFAULT_INSTRUCT_PRESET_ID, Diagnostic, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID,
     RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
+    builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets,
 };
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -696,4 +699,159 @@ fn a_reasoning_preset_with_one_of_prefix_and_suffix_warns_that_nothing_will_be_r
 #[test]
 fn an_instruct_preset_has_nothing_to_diagnose() {
     assert_eq!(full_preset("Any").diagnostics(), []);
+}
+
+const TAKEN_MESSAGE: &str = "A preset named ChatML already exists; rename it first.";
+
+fn bundled_chatml() -> InstructPreset {
+    builtin_instruct_presets()
+        .into_iter()
+        .find(|built_in| built_in.id == CHATML_ID)
+        .unwrap()
+        .preset
+}
+
+#[test]
+fn restoring_an_edited_built_in_resets_its_name_and_content() {
+    let data = DataDir::new();
+    preset_store::save(&data.db, CHATML_ID, &full_preset("ChatML (mine)")).unwrap();
+    assert_eq!(data.entry(CHATML_ID).origin, Origin::EditedBuiltIn);
+
+    preset_store::restore::<InstructPreset>(&data.db, CHATML_ID).unwrap();
+
+    let restored = data.entry(CHATML_ID);
+    assert_eq!(restored.preset, bundled_chatml());
+    assert_eq!(restored.origin, Origin::BuiltIn);
+}
+
+#[test]
+fn a_restore_where_nothing_differs_from_the_bundled_copy_is_refused() {
+    let data = DataDir::new();
+    let created = data.create("Mine");
+
+    for id in [CHATML_ID, RAW_INSTRUCT_PRESET_ID, created] {
+        let result = preset_store::restore::<InstructPreset>(&data.db, id);
+
+        assert!(
+            matches!(result, Err(PresetRestoreError::NotEdited { .. })),
+            "{id}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn restoring_a_built_in_that_is_not_stored_is_not_found() {
+    let mut data = DataDir::new();
+    delete(&mut data, CHATML_ID).unwrap();
+
+    let result = preset_store::restore::<InstructPreset>(&data.db, CHATML_ID);
+
+    assert!(
+        matches!(
+            result,
+            Err(PresetRestoreError::Database(DbError::PresetNotFound { .. }))
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn restoring_is_refused_while_another_preset_holds_the_built_ins_name_in_any_case() {
+    let data = DataDir::new();
+    preset_store::save(&data.db, CHATML_ID, &full_preset("ChatML (mine)")).unwrap();
+    data.create("chatml");
+
+    let refusal = preset_store::restore::<InstructPreset>(&data.db, CHATML_ID).unwrap_err();
+
+    assert!(
+        matches!(&refusal, PresetRestoreError::NameTaken(NameTaken { name }) if name == "ChatML"),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.to_string(), TAKEN_MESSAGE);
+    assert_eq!(data.entry(CHATML_ID).preset, full_preset("ChatML (mine)"));
+}
+
+#[test]
+fn restoring_deleted_built_ins_re_inserts_each_at_its_fixed_identity() {
+    let mut data = DataDir::new();
+    delete(&mut data, CHATML_ID).unwrap();
+    assert!(!names(&data.entries()).contains(&"ChatML"));
+
+    let outcome = preset_store::restore_deleted::<InstructPreset>(&data.db).unwrap();
+
+    assert_eq!(outcome.restored, ["ChatML"]);
+    assert!(outcome.refused.is_empty());
+    let entry = data.entry(CHATML_ID);
+    assert_eq!(entry.preset, bundled_chatml());
+    assert_eq!(entry.origin, Origin::BuiltIn);
+}
+
+#[test]
+fn restoring_deleted_built_ins_restores_the_free_ones_and_reports_each_clash() {
+    let mut data = DataDir::new();
+    delete(&mut data, CHATML_ID).unwrap();
+    let alpaca = builtin_instruct_presets()
+        .into_iter()
+        .find(|built_in| built_in.preset.name == "Alpaca")
+        .unwrap();
+    delete(&mut data, alpaca.id).unwrap();
+    let squatter = data.create("chatml");
+
+    let outcome = preset_store::restore_deleted::<InstructPreset>(&data.db).unwrap();
+
+    assert_eq!(outcome.restored, ["Alpaca"]);
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(outcome.refused[0].to_string(), TAKEN_MESSAGE);
+    assert_eq!(data.entry(alpaca.id).preset, alpaca.preset);
+    assert_eq!(data.name(squatter), "chatml");
+    assert!(
+        preset_store::get::<InstructPreset>(&data.db, CHATML_ID).is_err(),
+        "the refused built-in stays missing"
+    );
+}
+
+#[test]
+fn restoring_deleted_built_ins_with_none_missing_changes_nothing() {
+    let data = DataDir::new();
+    preset_store::save(&data.db, CHATML_ID, &full_preset("ChatML (mine)")).unwrap();
+
+    let outcome = preset_store::restore_deleted::<InstructPreset>(&data.db).unwrap();
+
+    assert!(outcome.restored.is_empty());
+    assert!(outcome.refused.is_empty());
+    assert_eq!(data.name(CHATML_ID), "ChatML (mine)");
+}
+
+#[test]
+fn context_and_reasoning_built_ins_restore_like_instruct_ones() {
+    let mut data = DataDir::new();
+    preset_store::save(
+        &data.db,
+        DEFAULT_CONTEXT_PRESET_ID,
+        &story("Story", "{{description}}"),
+    )
+    .unwrap();
+    preset_store::restore::<ContextPreset>(&data.db, DEFAULT_CONTEXT_PRESET_ID).unwrap();
+    assert_eq!(
+        preset_store::get::<ContextPreset>(&data.db, DEFAULT_CONTEXT_PRESET_ID)
+            .unwrap()
+            .preset,
+        builtin_context_presets().remove(0).preset
+    );
+
+    let deepseek = builtin_reasoning_presets()
+        .into_iter()
+        .find(|built_in| built_in.id == DEEPSEEK_REASONING_PRESET_ID)
+        .unwrap();
+    let path = data.config_path();
+    preset_store::delete::<ReasoningPreset>(&mut data.db, &path, DEEPSEEK_REASONING_PRESET_ID)
+        .unwrap();
+    let outcome = preset_store::restore_deleted::<ReasoningPreset>(&data.db).unwrap();
+    assert_eq!(outcome.restored, ["DeepSeek"]);
+    assert_eq!(
+        preset_store::get::<ReasoningPreset>(&data.db, DEEPSEEK_REASONING_PRESET_ID)
+            .unwrap()
+            .preset,
+        deepseek.preset
+    );
 }

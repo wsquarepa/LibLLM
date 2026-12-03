@@ -88,6 +88,37 @@ pub enum PresetSaveError {
     },
 }
 
+/// Another preset of the kind already holds the built-in's name, so restoring it would give two
+/// presets one name.
+#[derive(Debug, Error)]
+#[error("A preset named {name} already exists; rename it first.")]
+pub struct NameTaken {
+    /// The built-in's bundled name.
+    pub name: String,
+}
+
+/// Why a built-in preset was not restored.
+#[derive(Debug, Error)]
+pub enum PresetRestoreError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error(transparent)]
+    NameTaken(#[from] NameTaken),
+    /// The preset is not a built-in, or is one that is as bundled, so there is nothing to put
+    /// back.
+    #[error("the {kind} preset {name} is not an edited built-in, so there is nothing to restore")]
+    NotEdited { kind: &'static str, name: String },
+}
+
+/// What restoring the deleted built-ins of a kind did.
+#[derive(Debug, Default)]
+pub struct DeletedRestore {
+    /// The names of the built-ins that were stored again.
+    pub restored: Vec<String>,
+    /// One per missing built-in whose name another preset holds, which stays missing.
+    pub refused: Vec<NameTaken>,
+}
+
 fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
     match built_ins.iter().find(|built_in| built_in.id == row.id) {
         None => Origin::Authored,
@@ -212,4 +243,56 @@ pub fn delete<T: GlobalPreset>(
         })
         .map_err(PresetDeleteError::Config)
     })
+}
+
+/// The result of a write of a built-in's bundled copy: a name another row holds is a refusal to
+/// report, not a failure.
+fn name_taken<R>(
+    result: Result<R>,
+) -> std::result::Result<std::result::Result<R, NameTaken>, DbError> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(DbError::PresetNameInUse { name, .. }) => Ok(Err(NameTaken { name })),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resets the name and content of built-in preset `id` to the bundled copy. Errors with
+/// [`PresetRestoreError::NotEdited`] for a preset that is not a built-in or is as bundled,
+/// [`PresetRestoreError::NameTaken`] when another preset of the kind has the bundled name in any
+/// case, or [`DbError::PresetNotFound`] for a built-in that is not stored (see
+/// [`restore_deleted`]).
+pub fn restore<T: GlobalPreset>(
+    db: &Database,
+    id: Uuid,
+) -> std::result::Result<(), PresetRestoreError> {
+    let stored = get::<T>(db, id)?;
+    let bundled = T::built_ins()
+        .into_iter()
+        .find(|built_in| built_in.id == id)
+        .filter(|built_in| built_in.preset != stored.preset)
+        .ok_or_else(|| PresetRestoreError::NotEdited {
+            kind: T::KIND,
+            name: stored.preset.name().to_owned(),
+        })?;
+    name_taken(db.save_preset(id, &bundled.preset))??;
+    Ok(())
+}
+
+/// Stores every built-in of the kind that is missing again at its fixed UUID, as bundled. A
+/// built-in whose name another preset holds in any case stays missing and is reported in
+/// [`DeletedRestore::refused`]; the others are still restored.
+pub fn restore_deleted<T: GlobalPreset>(db: &Database) -> Result<DeletedRestore> {
+    let stored: Vec<Uuid> = db.list_presets::<T>()?.iter().map(|row| row.id).collect();
+    let mut outcome = DeletedRestore::default();
+    for built_in in T::built_ins()
+        .into_iter()
+        .filter(|built_in| !stored.contains(&built_in.id))
+    {
+        match name_taken(db.insert_preset(built_in.id, &built_in.preset))? {
+            Ok(()) => outcome.restored.push(built_in.preset.name().to_owned()),
+            Err(taken) => outcome.refused.push(taken),
+        }
+    }
+    Ok(outcome)
 }

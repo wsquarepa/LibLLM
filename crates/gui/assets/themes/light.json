@@ -8,7 +8,20 @@
       "font.family": "Noto Sans",
       "font.size": 14,
       "radius": 6,
-      "radius.lg": 8
+      "radius.lg": 8,
+      "highlight": {
+        "syntax": {
+          "attribute": {
+            "color": "#876d2c"
+          },
+          "comment": {
+            "color": "#006edd"
+          },
+          "link_uri": {
+            "color": "#686f90"
+          }
+        }
+      }
     }
   ]
 }

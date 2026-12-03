@@ -572,3 +572,73 @@ pub(crate) fn focus_ring<E: Styled>(element: E, focused: bool, cx: &App) -> E {
         gpui::transparent_black()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Rgba, TestAppContext};
+    use gpui_component::Theme;
+
+    use super::{BuiltInThemes, Mode, install, load_built_ins};
+
+    #[gpui::test]
+    fn bundled_syntax_colours_meet_aa_contrast(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::theme::init(cx);
+            load_built_ins(cx).expect("the bundled themes build");
+
+            let mut failures = Vec::new();
+            for mode in [Mode::Light, Mode::Dark] {
+                let built_in = cx.global::<BuiltInThemes>().get(mode);
+                let name = built_in.name.clone();
+                let built = built_in.built.clone();
+                install(&built, cx);
+
+                let theme = Theme::global(cx);
+                let background = Rgba::from(theme.muted);
+                assert_eq!(background.a, 1.0, "{name}: muted must be opaque");
+                let syntax = serde_json::to_value(&theme.highlight_theme.style.syntax)
+                    .expect("the installed syntax styles serialize");
+                let syntax = syntax
+                    .as_object()
+                    .expect("syntax styles are keyed by token");
+                for (token, style) in syntax {
+                    let colour = &style["color"];
+                    if colour.is_null() {
+                        continue;
+                    }
+                    let foreground: Rgba =
+                        serde_json::from_value(colour.clone()).expect("valid syntax colour");
+                    let ratio = contrast_ratio(background.blend(foreground), background);
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{name} {token} {colour} over {background:?} has {ratio:.4}:1 contrast"
+                        ));
+                    }
+                }
+            }
+            assert!(
+                failures.is_empty(),
+                "Syntax colours below 4.5:1:\n{}",
+                failures.join("\n")
+            );
+        });
+    }
+
+    fn contrast_ratio(foreground: Rgba, background: Rgba) -> f64 {
+        let foreground = relative_luminance(foreground);
+        let background = relative_luminance(background);
+        (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+    }
+
+    fn relative_luminance(colour: Rgba) -> f64 {
+        let [r, g, b] = [colour.r, colour.g, colour.b].map(|channel| {
+            let channel = f64::from(channel);
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+}

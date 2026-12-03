@@ -726,10 +726,12 @@ async fn slash_sidebar_from_the_drawer_toggles_the_sidebar(cx: &mut TestAppConte
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
 
     run_from_drawer(&view, &mut visual, "sidebar");
+    settle_config_writes(&mut visual);
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
     assert!(saved_config().window.sidebar_collapsed);
 
     run_from_drawer(&view, &mut visual, "sidebar");
+    settle_config_writes(&mut visual);
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
     assert!(!saved_config().window.sidebar_collapsed);
     assert_eq!(composer_text(&view, &visual), "");

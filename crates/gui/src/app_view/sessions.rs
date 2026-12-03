@@ -368,7 +368,7 @@ impl AppView {
                 None
             }
         };
-        self.settings.flush();
+        self.save_settings(cx);
         self.publish_sessions(sessions, pictures, window, cx);
         if deleted_row_had_focus {
             window.focus(&sidebar_focus, cx);
@@ -427,11 +427,7 @@ impl AppView {
                         failed(view, format!("{error:#}"), cx);
                     }
                 }
-                if view.session_writes == 0 {
-                    for settled in view.writes_settled.drain(..) {
-                        settled.send(()).ok();
-                    }
-                }
+                view.report_writes_settled();
             })
             .ok();
         })

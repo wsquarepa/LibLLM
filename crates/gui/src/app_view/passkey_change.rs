@@ -112,6 +112,10 @@ impl AppView {
     /// the keys travel with the work and come back with its result, because
     /// the database is re-keyed in place and nothing else may use it meanwhile.
     fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_settings_writes(Self::change_passkey_with_saved_settings, window, cx);
+    }
+
+    fn change_passkey_with_saved_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.passkey_dialog.clone() else {
             return;
         };
@@ -123,7 +127,8 @@ impl AppView {
                 return;
             }
         };
-        // The backup taken first uses the retention settings `config.toml` holds now. They are
+        // The backup taken first uses the retention settings `config.toml` holds once the settings
+        // changes asked for before are written. They are
         // read before the entries are taken, so a config that cannot be read keeps what was typed.
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,

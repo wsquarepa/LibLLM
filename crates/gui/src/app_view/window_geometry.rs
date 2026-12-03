@@ -12,14 +12,16 @@ impl AppView {
         if self.record_geometry(window) {
             self.pending_geometry_save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(GEOMETRY_SAVE_DELAY).await;
-                this.update(cx, |view, _| view.settings.flush()).ok();
+                this.update(cx, |view, cx| view.save_settings(cx)).ok();
             }));
         }
     }
 
+    /// Saves the window geometry on this thread, for a close that may end the process before a
+    /// worker's save would land.
     pub(super) fn save_geometry_now(&mut self, window: &Window) {
         self.record_geometry(window);
-        self.settings.flush();
+        self.save_settings_now();
     }
 
     /// Copies the window's restored geometry into the settings. Maximised and fullscreen windows

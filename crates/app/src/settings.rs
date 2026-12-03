@@ -6,6 +6,8 @@
 //! each value's [`Source`], so a view can show a forced value read-only and say why.
 //! [`write_settings`] edits only the file, and refuses a value that something else overrides.
 
+use std::path::Path;
+
 use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
@@ -765,15 +767,16 @@ pub fn apply_changes(
     Ok(file)
 }
 
-/// Loads `config.toml`, applies `changes` and saves it atomically. Nothing is written when the
-/// file does not parse (saving would replace the user's file with defaults), when a change
-/// targets an overridden value, or when a value is invalid.
+/// Loads the config at `config_path`, applies `changes` and saves it atomically. Nothing is
+/// written when the file does not parse (saving would replace the user's file with defaults),
+/// when a change targets an overridden value, or when a value is invalid.
 pub fn write_settings(
+    config_path: &Path,
     env: &Environment,
     cli: &CliOverrides,
     changes: &[SettingChange],
 ) -> Result<(), SettingsWriteError> {
-    let mut config = adamantine_config::edit()?;
+    let mut config = adamantine_config::edit_at(config_path)?;
     let settings = effective_settings(&config, env, cli);
     *config = apply_changes(config.clone(), &settings, changes)?;
     config.save()?;
@@ -924,6 +927,7 @@ mod tests {
         adamantine_config::save(&cfg).unwrap();
 
         write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[
@@ -953,6 +957,7 @@ mod tests {
         adamantine_config::save(&bearer_config()).unwrap();
 
         write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[
@@ -977,6 +982,7 @@ mod tests {
         adamantine_config::save(&bearer_config()).unwrap();
 
         let error = write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[SettingChange::BasicUsername("ann".to_owned())],
@@ -1003,6 +1009,7 @@ mod tests {
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
 
         let error = write_settings(
+            &adamantine_config::config_path(),
             &env,
             &CliOverrides::default(),
             &[
@@ -1039,6 +1046,7 @@ mod tests {
         let reasoning = Uuid::new_v4();
 
         write_settings(
+            &adamantine_config::config_path(),
             &env,
             &CliOverrides::default(),
             &[
@@ -1069,6 +1077,7 @@ mod tests {
         let me = PersonaId::generate();
         let write = |persona| {
             write_settings(
+                &adamantine_config::config_path(),
                 &Environment::default(),
                 &CliOverrides::default(),
                 &[SettingChange::DefaultPersona(persona)],
@@ -1085,9 +1094,14 @@ mod tests {
     fn invalid_values_are_refused_with_the_field_named() {
         let _dir = isolated_data_dir();
         let write = |change| {
-            write_settings(&Environment::default(), &CliOverrides::default(), &[change])
-                .unwrap_err()
-                .to_string()
+            write_settings(
+                &adamantine_config::config_path(),
+                &Environment::default(),
+                &CliOverrides::default(),
+                &[change],
+            )
+            .unwrap_err()
+            .to_string()
         };
 
         assert!(write(SettingChange::ApiUrl("localhost:5001".to_owned())).contains("api_url"));
@@ -1100,6 +1114,7 @@ mod tests {
         adamantine_config::save(&bearer_config()).unwrap();
 
         write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[
@@ -1174,6 +1189,7 @@ mod tests {
 
         for text in ["seven", "-1", "2.5", ""] {
             let refused = write_settings(
+                &adamantine_config::config_path(),
                 &Environment::default(),
                 &CliOverrides::default(),
                 &[SettingChange::Retention(
@@ -1198,6 +1214,7 @@ mod tests {
         adamantine_config::save(&bearer_config()).unwrap();
 
         write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[SettingChange::ApiUrl("  ".to_owned())],
@@ -1213,6 +1230,7 @@ mod tests {
         std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n").unwrap();
 
         let error = write_settings(
+            &adamantine_config::config_path(),
             &Environment::default(),
             &CliOverrides::default(),
             &[SettingChange::TlsSkipVerify(true)],
@@ -1268,6 +1286,7 @@ mod tests {
         let before = std::fs::read_to_string(adamantine_config::config_path()).unwrap();
         let write = |name: &str| {
             write_settings(
+                &adamantine_config::config_path(),
                 &Environment::default(),
                 &CliOverrides::default(),
                 &[SettingChange::HeaderName(name.to_owned())],

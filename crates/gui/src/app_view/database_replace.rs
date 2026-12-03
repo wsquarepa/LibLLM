@@ -145,9 +145,23 @@ impl AppView {
     }
 
     /// Begins the database replace data operation and replaces the database with `copy`, the
-    /// mandatory backup first, with the `[backup]` settings `config.toml` holds now. A refusal
-    /// is reported inline and nothing is replaced.
+    /// mandatory backup first, with the `[backup]` settings `config.toml` holds once the settings
+    /// changes asked for so far are written. A refusal is reported inline and nothing is
+    /// replaced.
     fn replace_database(&mut self, copy: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_settings_writes(
+            move |view, window, cx| view.replace_with_saved_settings(copy, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn replace_with_saved_settings(
+        &mut self,
+        copy: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
             self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
             return;

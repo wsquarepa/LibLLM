@@ -12,7 +12,7 @@ use adamantine_core::config::{
 };
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    InstructPreset, builtin_instruct_presets,
+    InstructPreset, OFF_REASONING_PRESET_ID, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
@@ -37,7 +37,7 @@ use adamantine_gui::settings_modal::{
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_protocol::client::ApiClient;
-use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -47,8 +47,7 @@ use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 use crate::support::*;
 
 fn confirm_dialog(visual: &mut VisualTestContext) {
-    visual.simulate_keystrokes("enter");
-    visual.run_until_parked();
+    press(visual, "enter");
 }
 
 fn gear_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
@@ -2098,6 +2097,37 @@ async fn a_refused_default_preset_write_says_why_and_shows_the_saved_preset(
         settings.read_with(&visual, |s, cx| s.chosen_preset(PresetKind::Reasoning, cx)),
         saved,
         "the select shows the saved preset again"
+    );
+}
+
+#[gpui::test]
+async fn two_choices_made_before_either_is_written_are_saved_in_order(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let choose_without_waiting = |visual: &mut VisualTestContext, id: uuid::Uuid| {
+        for selector in [
+            preset_select_selector(PresetKind::Reasoning),
+            leak(preset_option_selector(id)),
+        ] {
+            let bounds = rendered(visual, selector).expect("the select is drawn");
+            visual.simulate_click(bounds.center(), Modifiers::none());
+            visual.run_until_parked();
+        }
+    };
+
+    choose_without_waiting(&mut visual, DEEPSEEK_REASONING_PRESET_ID);
+    choose_without_waiting(&mut visual, OFF_REASONING_PRESET_ID);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        saved_config().reasoning_preset,
+        Some(OFF_REASONING_PRESET_ID.to_string())
+    );
+    assert_eq!(
+        settings_modal(&view, &visual)
+            .read_with(&visual, |s, cx| s.chosen_preset(PresetKind::Reasoning, cx)),
+        Some(OFF_REASONING_PRESET_ID)
     );
 }
 

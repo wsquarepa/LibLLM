@@ -73,7 +73,7 @@ impl AppView {
         }
         self.settings
             .edit_window(|window| window.sidebar_collapsed = !window.sidebar_collapsed);
-        self.settings.flush();
+        self.save_settings(cx);
         cx.notify();
     }
 
@@ -101,7 +101,7 @@ impl AppView {
                 window.sidebar_width = width;
             }
         });
-        self.settings.flush();
+        self.save_settings(cx);
     }
 
     /// The narrow column that stands in for a collapsed sidebar.

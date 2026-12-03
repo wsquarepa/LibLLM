@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::library::{CardStart, LibraryStart};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
-use super::worker::read_database;
+use super::worker::{read_database, run_blocking};
 use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
@@ -19,6 +19,14 @@ use crate::settings_modal::{
     About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal, ThemeSlot,
 };
 use crate::{theme, tokio_bridge};
+
+/// What came of a write of settings changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsWrite {
+    Saved,
+    /// A change was refused; the ones before it were written.
+    Refused,
+}
 
 /// Where the focus goes when Settings closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,14 +56,14 @@ impl AppView {
     /// Switches the theme mode and saves the choice.
     pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.set_theme_mode(mode);
-        self.settings.flush();
+        self.save_settings(cx);
         self.apply_theme(window, cx);
     }
 
     /// Names `name` as the theme shown in `mode`, saves it and shows it if `mode` applies.
     fn set_theme(&mut self, mode: Mode, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.set_theme(mode, name);
-        self.settings.flush();
+        self.save_settings(cx);
         self.apply_theme(window, cx);
     }
 
@@ -290,28 +298,136 @@ impl AppView {
         }
     }
 
-    /// Writes `change` and takes up the settings that result. Returns whether it was written; a
-    /// refusal is shown in Settings.
-    pub(super) fn apply_setting(
+    /// Whether a write of `config.toml` is under way.
+    #[doc(hidden)]
+    pub fn config_writes_busy(&self) -> bool {
+        self.config_writes > 0
+    }
+
+    /// Saves the window and appearance edits not written yet off the foreground. A failure is
+    /// logged, not raised: losing a window position must not take the app down. The edits stay
+    /// pending, so the next save retries them.
+    pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = self.settings.pending_save() else {
+            return;
+        };
+        self.config_writes += 1;
+        let saving = run_blocking(cx, move || save.run());
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            this.update(cx, |view, _| {
+                view.config_writes -= 1;
+                if let Err(error) = saved {
+                    tracing::error!(error = %error_chain(error.as_ref()), "settings.save");
+                }
+                view.report_writes_settled();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves the window and appearance edits not written yet on this thread, for a quit, which
+    /// can end the process before a worker's save lands. A failure is logged, as in
+    /// [`Self::save_settings`].
+    pub(super) fn save_settings_now(&mut self) {
+        if let Some(save) = self.settings.pending_save()
+            && let Err(error) = save.run()
+        {
+            tracing::error!(error = %error_chain(&error), "settings.save");
+        }
+    }
+
+    /// Runs `then` once every settings change asked for so far is written and taken up, at once
+    /// when none is under way, for work that reads `config.toml` and must see what the user
+    /// just chose.
+    pub(super) fn after_settings_writes(
         &mut self,
-        change: SettingChange,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let outcome = settings::write_settings(&self.process.environment, &self.flags, &[change]);
+    ) {
+        if self.setting_writes == 0 {
+            then(self, window, cx);
+            return;
+        }
+        let previous = self.settings_writing.take();
+        self.settings_writing = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            this.update_in(cx, then).ok();
+        }));
+    }
+
+    /// Writes `changes` in order off the foreground, once every change asked for before them is
+    /// written and taken up, stopping at the first one refused. Then takes up the settings that
+    /// result, shows a refusal in Settings, and hands `then` what came of it.
+    pub(super) fn apply_settings(
+        &mut self,
+        changes: Vec<SettingChange>,
+        then: impl FnOnce(&mut Self, SettingsWrite, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.settings_writing.take();
+        let config_path = adamantine_config::config_path();
+        let environment = self.process.environment.clone();
+        let flags = self.flags.clone();
+        self.config_writes += 1;
+        self.setting_writes += 1;
+        self.settings_writing = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let writing = this.update(cx, |_, cx| {
+                run_blocking(cx, move || {
+                    changes.iter().try_for_each(|change| {
+                        settings::write_settings(
+                            &config_path,
+                            &environment,
+                            &flags,
+                            std::slice::from_ref(change),
+                        )
+                    })
+                })
+            });
+            let Ok(writing) = writing else {
+                return;
+            };
+            let outcome = writing.await;
+            this.update_in(cx, |view, window, cx| {
+                view.config_writes -= 1;
+                view.setting_writes -= 1;
+                let written = view.take_up_settings_write(outcome, window, cx);
+                then(view, written, window, cx);
+                view.report_writes_settled();
+            })
+            .ok();
+        }));
+    }
+
+    /// Takes up the settings a write of changes left in `config.toml`, showing a refusal in
+    /// Settings with the saved choices back in its selects.
+    fn take_up_settings_write(
+        &mut self,
+        outcome: anyhow::Result<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SettingsWrite {
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.clear_error(cx));
         }
         self.refresh_effective_settings(window, cx);
         let Err(error) = outcome else {
-            return true;
+            return SettingsWrite::Saved;
         };
-        tracing::warn!(error = %error_chain(&error), "app_view.settings_write");
+        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
         }
-        self.show_settings_error(error_chain(&error), cx);
-        false
+        self.show_settings_error(format!("{error:#}"), cx);
+        SettingsWrite::Refused
     }
 
     /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
@@ -417,7 +533,7 @@ impl AppView {
         self._settings_subscription = None;
         self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
-            self.apply_setting(change, window, cx);
+            self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
         }
         cx.notify();
     }
@@ -430,7 +546,7 @@ impl AppView {
     ) {
         match event {
             SettingsEvent::Change(change) => {
-                self.apply_setting(change, window, cx);
+                self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
             }
             SettingsEvent::ThemeMode(mode) => {
                 self.set_theme_mode(mode, window, cx);
@@ -452,9 +568,11 @@ impl AppView {
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
-                if self.commit_typed_inputs(window, cx) {
-                    self.back_up_now(window, cx);
-                }
+                self.commit_typed_inputs(
+                    |view, window, cx| view.back_up_now(window, cx),
+                    window,
+                    cx,
+                );
             }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
@@ -468,30 +586,45 @@ impl AppView {
 
     /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
     /// a press on a button does not move the focus, so the input being typed in has not
-    /// committed its text by being left. Returns whether everything was written; a refusal is
-    /// shown in Settings, and the button should then do nothing.
-    fn commit_typed_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(modal) = &self.settings_modal else {
-            return true;
+    /// committed its text by being left. Runs `then` once everything is written, along with every
+    /// change asked for before; a refusal is shown in Settings, and `then` does not run.
+    fn commit_typed_inputs(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = match &self.settings_modal {
+            Some(modal) => modal.read(cx).uncommitted_changes(cx),
+            None => Vec::new(),
         };
-        for change in modal.read(cx).uncommitted_changes(cx) {
-            if !self.apply_setting(change, window, cx) {
-                return false;
-            }
+        if changes.is_empty() {
+            self.after_settings_writes(then, window, cx);
+            return;
         }
-        true
+        self.apply_settings(
+            changes,
+            |view, written, window, cx| {
+                if written == SettingsWrite::Saved {
+                    then(view, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Saves what the inputs hold, probes the backend with the saved settings on the tokio
     /// runtime and shows the report in Settings. An input that cannot be saved is reported
     /// instead, and nothing is probed.
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typed_inputs(Self::probe_connection, window, cx);
+    }
+
+    fn probe_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.settings_modal.clone() else {
             return;
         };
-        if !self.commit_typed_inputs(window, cx) {
-            return;
-        }
         let Some(client) = self.client.clone() else {
             return;
         };

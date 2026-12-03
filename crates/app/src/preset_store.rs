@@ -171,7 +171,8 @@ pub fn save<T: GlobalPreset>(
     Ok(db.save_preset(id, preset)?)
 }
 
-/// Changes only the name of preset `id`. Errors as [`save`] does.
+/// Changes only the name of preset `id`. Errors with [`DbError::LockedPreset`],
+/// [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`] or [`DbError::PresetNotFound`].
 pub fn rename<T: GlobalPreset>(db: &Database, id: Uuid, name: &str) -> Result<()> {
     db.rename_preset::<T>(id, name)
 }

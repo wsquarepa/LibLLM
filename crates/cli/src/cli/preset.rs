@@ -14,6 +14,7 @@ use adamantine_app::settings::{self, Environment, SettingChange};
 use adamantine_core::config::CliOverrides;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
@@ -23,7 +24,18 @@ use uuid::Uuid;
 
 use crate::cli::{PresetCommand, PresetKindArg};
 
-/// Runs `command` against `db`, which the caller opened for writing under the writer lock.
+/// Whether `command` only reads, so that it runs on a read-only open of the database without the
+/// writer lock. Such an open never upgrades the directory: `list` and `show` on one that has not
+/// been upgraded fail with the schema error, as `admc search` does.
+pub(crate) fn is_read_only(command: &PresetCommand) -> bool {
+    matches!(
+        command,
+        PresetCommand::List { .. } | PresetCommand::Show { .. }
+    )
+}
+
+/// Runs `command` against `db`, which the caller opened for writing under the writer lock, or,
+/// for a command [`is_read_only`] accepts, read-only.
 pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Result<()> {
     match command {
         PresetCommand::ForgetDismissals => {
@@ -38,7 +50,7 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Re
         PresetCommand::List { kind } => list(library(*kind).as_ref(), db)?,
         PresetCommand::Show { kind, name } => {
             let library = library(*kind);
-            let id = resolve(library.as_ref(), db, name)?;
+            let id = resolve(library.as_ref(), db, name)?.id;
             println!("{}", library.json(db, id)?);
         }
         PresetCommand::Rename {
@@ -63,6 +75,8 @@ struct Entry {
     id: Uuid,
     name: String,
     notes: Vec<&'static str>,
+    /// Raw and Off, which are never edited, renamed or deleted.
+    locked: bool,
 }
 
 /// No preset of the kind has the name that was given.
@@ -105,11 +119,11 @@ fn library(kind: PresetKindArg) -> Box<dyn Library> {
     }
 }
 
-/// The id of the preset named exactly `name`, or an error listing the valid names.
-fn resolve(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<Uuid> {
-    let entries = library.entries(db)?;
-    match entries.iter().find(|entry| entry.name == name) {
-        Some(entry) => Ok(entry.id),
+/// The preset named exactly `name`, or an error listing the valid names.
+fn resolve(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<Entry> {
+    let mut entries = library.entries(db)?;
+    match entries.iter().position(|entry| entry.name == name) {
+        Some(position) => Ok(entries.swap_remove(position)),
         None => Err(UnknownPreset {
             kind: library.kind(),
             name: name.to_owned(),
@@ -131,7 +145,7 @@ fn list(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
 }
 
 fn rename(library: &dyn Library, db: &Database, name: &str, new_name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?;
+    let id = resolve(library, db, name)?.id;
     library.rename(db, id, new_name)?;
     println!(
         "Renamed the {} preset \"{name}\" to \"{}\".",
@@ -142,7 +156,7 @@ fn rename(library: &dyn Library, db: &Database, name: &str, new_name: &str) -> a
 }
 
 fn duplicate(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?;
+    let id = resolve(library, db, name)?.id;
     let copy = library.duplicate(db, id)?;
     println!(
         "Duplicated the {} preset \"{name}\" as \"{}\".",
@@ -153,14 +167,24 @@ fn duplicate(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result
 }
 
 fn delete(library: &dyn Library, db: &mut Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?;
+    let id = resolve(library, db, name)?.id;
     let moved = library.delete(db, id)?;
     println!("Deleted the {} preset \"{name}\".{moved}", library.kind());
     Ok(())
 }
 
 fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?;
+    let entry = resolve(library, db, name)?;
+    let id = entry.id;
+    // The editor is not opened for a preset the save would refuse, so no edit is thrown away. The
+    // save still refuses it: this check only spares the user the editor.
+    if entry.locked {
+        return Err(DbError::LockedPreset {
+            kind: library.kind(),
+            name: entry.name,
+        }
+        .into());
+    }
     let edited = crate::edit::edit_in_editor(&id.to_string(), &library.json(db, id)?)?;
     library.save_json(db, id, &edited)?;
     println!(
@@ -172,7 +196,7 @@ fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> 
 }
 
 fn set_default(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?;
+    let id = resolve(library, db, name)?.id;
     library.set_default(id)?;
     println!(
         "The {} preset \"{name}\" is now the Settings default.",
@@ -214,6 +238,7 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
                     id: entry.id,
                     name: entry.preset.name().to_owned(),
                     notes: notes.into_iter().flatten().collect(),
+                    locked: entry.locked,
                 }
             })
             .collect())
@@ -284,6 +309,7 @@ impl Library for Sampling {
                 } else {
                     Vec::new()
                 },
+                locked: false,
             })
             .collect())
     }

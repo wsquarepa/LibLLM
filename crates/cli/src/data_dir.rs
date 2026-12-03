@@ -1,4 +1,5 @@
-//! Opening the main database as a writer, with what its migrations could not do said on stderr.
+//! Opening the main database: as a writer, with what its migrations could not do said on stderr,
+//! or read-only without the writer lock.
 
 use std::path::Path;
 
@@ -8,6 +9,11 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
+use anyhow::{Context, Result};
+use zeroize::Zeroizing;
+
+use crate::cli::Args;
+use crate::validation::{self, KeyUse, UnlockSources};
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
 /// says on stderr what the open left out.
@@ -62,4 +68,36 @@ fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
             error_chain(&rejected.reason)
         );
     }
+}
+
+/// Opens the existing database of the data directory through a read-only connection, in
+/// `query_only` mode, without taking the writer lock: nothing is migrated or written. Errors with
+/// [`adamantine_storage::DbError::Missing`] when there is no database,
+/// [`adamantine_storage::DbError::SchemaOutdated`] when it has not been upgraded, and the errors of
+/// unlocking and reading it.
+pub(crate) fn open_read_only(
+    args: &Args,
+    passkey: Option<Zeroizing<String>>,
+    sources: UnlockSources<'_>,
+) -> Result<Database> {
+    let data_dir = args
+        .data
+        .clone()
+        .unwrap_or_else(adamantine_config::data_dir);
+    let db_path = data_dir.join("data.db");
+    Database::require_existing(&db_path)?;
+
+    let db = if args.no_encrypt {
+        Database::open_for_reading(&db_path, None)?
+    } else {
+        let resolved =
+            validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::ReadDatabase)?;
+        match resolved.database {
+            Some(database) => database,
+            None => Database::open_for_reading(&db_path, Some(resolved.keys.db_key()))?,
+        }
+    };
+    db.execute_batch("PRAGMA query_only = ON;")
+        .context("failed to engage query_only mode")?;
+    Ok(db)
 }

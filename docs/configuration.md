@@ -161,9 +161,10 @@ admc preset default --kind instruct ChatML    # the Settings default; not for sa
 - Raw (instruct) and Off (reasoning) cannot be edited, renamed or deleted. The default of each
   kind cannot be deleted. Deleting a sampling preset moves the sessions that use it to Default and
   says how many.
-- Every `admc preset` command, `list` and `show` included, opens the database for writing, since
-  that can finish an upgrade, so it takes the writer lock and fails with exit code 4 while the
-  desktop app or another writer holds the data directory.
+- `list` and `show` only read, so they work while the desktop app is open, but they do not upgrade
+  a data directory: on one that has not been upgraded they fail with exit code 5, and any other
+  `admc` command that writes upgrades it. Every other `admc preset` command takes the writer lock
+  and fails with exit code 4 while the desktop app or another writer holds the data directory.
 
 `server_template_match` decides what the desktop app does when the chat template the server
 reports for its loaded model matches an instruct preset other than `instruct_preset`:

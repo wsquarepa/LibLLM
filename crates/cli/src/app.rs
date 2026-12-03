@@ -140,6 +140,7 @@ pub async fn run() -> anyhow::Result<()> {
     let inspects_database = match &args.command {
         Some(cli::Command::Db { command }) => cli::db::is_read_only(command),
         Some(cli::Command::Search { .. }) => true,
+        Some(cli::Command::Preset { command }) => cli::preset::is_read_only(command),
         _ => false,
     };
     if inspects_database
@@ -246,7 +247,11 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if let Some(cli::Command::Preset { command }) = &args.command {
-        let mut db = resolve_edit_db(&args, passkey, sources)?;
+        let mut db = if cli::preset::is_read_only(command) {
+            crate::data_dir::open_read_only(&args, passkey, sources)?
+        } else {
+            resolve_edit_db(&args, passkey, sources)?
+        };
         return cli::preset::dispatch(command, &mut db);
     }
 
@@ -432,18 +437,11 @@ fn validate_directory_encryption(
     Ok(())
 }
 
-/// Whether the run writes to the data directory, and so must hold the writer lock. Every
-/// `admc preset` command does, `list` and `show` included, because the open that reads the
-/// presets can finish an upgrade: migrate the database, import preset files and rewrite
-/// `config.toml`.
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
     debug_action
         || match &args.command {
-            Some(
-                cli::Command::Import { .. }
-                | cli::Command::Edit { .. }
-                | cli::Command::Preset { .. },
-            ) => true,
+            Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
+            Some(cli::Command::Preset { command }) => !cli::preset::is_read_only(command),
             Some(cli::Command::Recover { command }) => match command {
                 Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
                     true
@@ -768,8 +766,6 @@ mod tests {
             &["db", "sql", "--write", "SELECT 1;"],
             &["db", "shell", "--write"],
             &["preset", "forget-dismissals"],
-            &["preset", "list", "--kind", "instruct"],
-            &["preset", "show", "--kind", "context", "Default"],
             &["preset", "rename", "--kind", "reasoning", "Off", "Quiet"],
             &["preset", "duplicate", "--kind", "sampling", "Default"],
             &["preset", "delete", "--kind", "instruct", "ChatML"],
@@ -790,6 +786,8 @@ mod tests {
             &["db", "shell"],
             &["db", "dump", "copy.db"],
             &["search", "alice"],
+            &["preset", "list", "--kind", "instruct"],
+            &["preset", "show", "--kind", "context", "Default"],
             &["recover", "list"],
             &["recover", "verify"],
             &["-m", "hello"],

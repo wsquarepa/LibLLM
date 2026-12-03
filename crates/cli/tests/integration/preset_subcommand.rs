@@ -540,13 +540,15 @@ fn edit_refuses_what_the_app_refuses_and_keeps_the_stored_preset() {
 }
 
 #[test]
-fn every_preset_command_is_refused_while_another_writer_holds_the_data_directory() {
+fn only_the_commands_that_write_are_refused_while_another_writer_holds_the_data_directory() {
     let dir = new_data_dir();
     let _held = WriterLock::acquire(dir.path()).unwrap();
 
+    for (command, rest) in [("list", vec![]), ("show", vec!["ChatML"])] {
+        let listed = succeeds(preset(dir.path(), command, &INSTRUCT, &rest));
+        assert!(listed.contains("ChatML"), "{command}: {listed}");
+    }
     for (command, rest) in [
-        ("list", vec![]),
-        ("show", vec!["ChatML"]),
         ("rename", vec!["ChatML", "x"]),
         ("duplicate", vec!["ChatML"]),
         ("delete", vec!["ChatML"]),
@@ -561,6 +563,38 @@ fn every_preset_command_is_refused_while_another_writer_holds_the_data_directory
             "{command}: {}",
             text(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn list_creates_no_database_where_there_is_none() {
+    let dir = common::temp_dir();
+
+    let output = preset(dir.path(), "list", &INSTRUCT, &[]);
+
+    assert!(!output.status.success());
+    assert!(!dir.path().join("data.db").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_refuses_a_locked_preset_without_opening_the_editor() {
+    let dir = new_data_dir();
+
+    for (kind, locked) in [(INSTRUCT, "Raw"), (REASONING, "Off")] {
+        let scripts = common::temp_dir();
+        let opened = scripts.path().join("opened");
+        let editor = common::executable_script(scripts.path(), "editor", r#"touch "$OPENED""#);
+
+        let output = admc(dir.path(), &["preset", "edit", "--kind", kind.name, locked])
+            .env("EDITOR", editor)
+            .env("OPENED", &opened)
+            .output()
+            .unwrap();
+
+        let stderr = refused(output);
+        assert!(stderr.contains("is locked"), "{}: {stderr}", kind.name);
+        assert!(!opened.exists(), "{} opened the editor", kind.name);
     }
 }
 

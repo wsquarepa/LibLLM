@@ -1,6 +1,7 @@
 //! The selected instruct, context or reasoning preset's details: its name, badges and actions.
 //! Edit… is absent for a locked preset, Delete for the kind's default and a locked preset, and
-//! Restore built-in unless the preset is a built-in that differs from the bundled copy.
+//! Restore built-in unless the preset is a built-in that differs from the bundled copy. Export…
+//! is on every preset, a locked one included.
 
 use adamantine_app::preset_store::Origin;
 use adamantine_app::turn_prompt_preview::PresetDraft;
@@ -20,6 +21,7 @@ use crate::tooltip::tooltipped;
 
 pub const GLOBAL_PRESET_EDIT_SELECTOR: &str = "library-global-preset-edit";
 pub const GLOBAL_PRESET_DUPLICATE_SELECTOR: &str = "library-global-preset-duplicate";
+pub const GLOBAL_PRESET_EXPORT_SELECTOR: &str = "library-global-preset-export";
 pub const GLOBAL_PRESET_RESTORE_SELECTOR: &str = "library-global-preset-restore";
 pub const GLOBAL_PRESET_DELETE_SELECTOR: &str = "library-global-preset-delete";
 pub const GLOBAL_PRESET_BADGES_SELECTOR: &str = "library-global-preset-badges";
@@ -116,6 +118,15 @@ impl Library {
         .on_click(cx.listener(move |library, _, _, cx| {
             library.duplicate_global_preset::<T>(id, cx);
         }));
+        let export = icon_button(
+            GLOBAL_PRESET_EXPORT_SELECTOR,
+            Icon::new(IconName::Download).text_color(cx.theme().muted_foreground),
+            "Export\u{2026}",
+        )
+        .secondary()
+        .on_click(cx.listener(move |library, _, _, cx| {
+            library.export_global_preset::<T>(id, cx);
+        }));
         let restore = (entry.origin == Origin::EditedBuiltIn).then(|| {
             marked(
                 GLOBAL_PRESET_RESTORE_SELECTOR,
@@ -153,6 +164,11 @@ impl Library {
                 GLOBAL_PRESET_DUPLICATE_SELECTOR,
                 Some("Duplicate".into()),
                 duplicate,
+            ))
+            .child(tooltipped(
+                GLOBAL_PRESET_EXPORT_SELECTOR,
+                Some("Export\u{2026}".into()),
+                export,
             ))
             .children(restore)
             .child(div().flex_1())

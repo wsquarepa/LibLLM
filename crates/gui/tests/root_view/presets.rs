@@ -14,7 +14,7 @@ use adamantine_core::preset::{
 };
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_gui::app_view::{
-    AppView, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
+    AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
@@ -31,7 +31,7 @@ use adamantine_gui::library::{
     CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
-    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR,
+    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR,
     GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
     INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR,
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
@@ -1744,4 +1744,123 @@ async fn restore_deleted_built_ins_reports_each_refusal_and_stays_while_one_is_m
     assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
     assert!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR).is_some());
     assert!(preset_store::get::<InstructPreset>(&stored_database(), chatml_id()).is_err());
+}
+
+/// Exports the preset `id` of `kind` from its details and returns what the file holds. The toast
+/// names the file and its action reveals it.
+fn export_from_the_details(
+    cx: &mut TestAppContext,
+    kind: Kind,
+    id: Uuid,
+    file_name: &str,
+) -> serde_json::Value {
+    let shown = capture_feedback(cx);
+    let revealed = reveals(cx);
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = exported_path(&out, file_name);
+    click(&mut visual, leak(rail_selector(kind)));
+    click(&mut visual, leak(global_preset_row_selector(kind, id)));
+
+    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |_| file.exists());
+
+    assert_toast_mentions(&shown, &[&file.display().to_string()]);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    assert_eq!(*revealed.borrow(), [file.clone()]);
+    serde_json::from_str(&std::fs::read_to_string(&file).expect("the file is written"))
+        .expect("the file is JSON")
+}
+
+#[gpui::test]
+async fn exporting_an_instruct_preset_writes_its_json(cx: &mut TestAppContext) {
+    let written = export_from_the_details(cx, Kind::InstructPreset, chatml_id(), "chatml.json");
+
+    assert_eq!(written["name"], "ChatML");
+    assert!(
+        written["input_sequence"]
+            .as_str()
+            .is_some_and(|sequence| sequence.contains("im_start")),
+        "{written}"
+    );
+    assert_eq!(
+        written,
+        serde_json::to_value(bundled_chatml()).unwrap(),
+        "the 3.x shape of the row"
+    );
+}
+
+#[gpui::test]
+async fn exporting_a_context_preset_writes_its_json(cx: &mut TestAppContext) {
+    let written = export_from_the_details(
+        cx,
+        Kind::ContextPreset,
+        DEFAULT_CONTEXT_PRESET_ID,
+        "default.json",
+    );
+
+    assert_eq!(written["name"], "Default");
+    assert!(
+        written["story_string"]
+            .as_str()
+            .is_some_and(|story| !story.is_empty())
+    );
+}
+
+#[gpui::test]
+async fn exporting_a_reasoning_preset_writes_its_json(cx: &mut TestAppContext) {
+    let written = export_from_the_details(
+        cx,
+        Kind::ReasoningPreset,
+        DEEPSEEK_REASONING_PRESET_ID,
+        "deepseek.json",
+    );
+
+    assert_eq!(written["name"], "DeepSeek");
+    assert_eq!(written["prefix"], "<think>\n");
+    assert_eq!(written["suffix"], "\n</think>");
+}
+
+#[gpui::test]
+async fn a_locked_preset_can_be_exported_and_a_cancelled_dialog_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, "Export\u{2026}"), None);
+    hover(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "Export\u{2026}").is_some());
+
+    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, None);
+
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let unwritable = out.path().join("missing").join("chatml.json");
+
+    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    answer_save_dialog(&mut visual, Some(unwritable.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert!(!unwritable.exists());
+    assert_eq!(
+        shown.borrow().first(),
+        Some(&FeedbackText::Toast("Could not export the preset".into()))
+    );
+    assert!(!view.read_with(&visual, |view, _| view.global_presets_busy()));
 }

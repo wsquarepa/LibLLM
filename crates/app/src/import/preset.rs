@@ -28,10 +28,7 @@ pub(super) fn from_object<T: DeserializeOwned>(
     mut object: Map<String, Value>,
 ) -> Result<T, ImportError> {
     if !object.contains_key(NAME_KEY) {
-        object.insert(
-            NAME_KEY.to_owned(),
-            Value::String(file.name_from_stem()?),
-        );
+        object.insert(NAME_KEY.to_owned(), Value::String(file.name_from_stem()?));
     }
     serde_json::from_value(Value::Object(object)).map_err(|source| ImportError::InvalidPreset {
         path: file.path.to_owned(),

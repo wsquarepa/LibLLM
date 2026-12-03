@@ -115,7 +115,10 @@ mod tests {
     #[test]
     fn an_export_file_name_is_the_name_made_safe_with_a_json_extension() {
         assert_eq!(export_file_name("Atlas", "world-book"), "Atlas.json");
-        assert_eq!(export_file_name("  My Lore  ", "world-book"), "My Lore.json");
+        assert_eq!(
+            export_file_name("  My Lore  ", "world-book"),
+            "My Lore.json"
+        );
         assert_eq!(
             export_file_name("a/b\\c:d*e?f\"g<h>i|j", "world-book"),
             "a_b_c_d_e_f_g_h_i_j.json"
@@ -131,7 +134,10 @@ mod tests {
         assert_eq!(export_file_name("LPT1", "world-book"), "LPT1_.json");
         assert_eq!(export_file_name("Nul.old", "world-book"), "Nul_.old.json");
         assert_eq!(export_file_name("aux .", "world-book"), "aux_.json");
-        assert_eq!(export_file_name("Aux .notes", "world-book"), "Aux_.notes.json");
+        assert_eq!(
+            export_file_name("Aux .notes", "world-book"),
+            "Aux_.notes.json"
+        );
         assert_eq!(export_file_name("console", "world-book"), "console.json");
         assert_eq!(export_file_name("COM10", "world-book"), "COM10.json");
     }

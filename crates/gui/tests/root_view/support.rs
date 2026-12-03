@@ -36,7 +36,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::{Role, Session};
 use adamantine_gui::app_view::{
     AppView, BackendState, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, Screen,
-    observe_feedback_text,
+    observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, ViewedAttachment,
@@ -3263,4 +3263,26 @@ pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &
         Route::Escape => press(visual, "escape"),
         Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),
     }
+}
+
+/// Where the save dialog is answered: a new directory and the file name it chose.
+pub(crate) fn exported_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+    dir.path().join(name)
+}
+
+/// Answers the save dialog the Export… button opened with `path`, or cancels it.
+pub(crate) fn answer_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
+    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
+    visual.simulate_new_path_selection(|_| path);
+    settle_stored_work(visual);
+}
+
+/// What the platform was asked to reveal.
+pub(crate) fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
+    let revealed = Rc::new(RefCell::new(Vec::new()));
+    let captured = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| captured.borrow_mut().push(path.to_owned()))
+    });
+    revealed
 }

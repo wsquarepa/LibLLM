@@ -543,7 +543,11 @@ fn import_fails_only_the_item_whose_name_is_taken() {
     assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
 }
 
-fn admc_import(data_dir: &std::path::Path, args: &[&str], file: &std::path::Path) -> std::process::Output {
+fn admc_import(
+    data_dir: &std::path::Path,
+    args: &[&str],
+    file: &std::path::Path,
+) -> std::process::Output {
     Command::new(client_bin())
         .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
         .args(args)
@@ -605,7 +609,11 @@ fn import_type_forces_a_preset_kind_over_detection() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");
 
-    let output = admc_import(&data_dir, &["--type", "reasoning"], &fixture("preset-sampling.json"));
+    let output = admc_import(
+        &data_dir,
+        &["--type", "reasoning"],
+        &fixture("preset-sampling.json"),
+    );
 
     assert!(
         output.status.success(),
@@ -651,7 +659,12 @@ fn import_expands_a_master_export_into_each_contained_item() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for expected in ["Master ChatML", "Master Story", "Master Prompt", "Master Think"] {
+    for expected in [
+        "Master ChatML",
+        "Master Story",
+        "Master Prompt",
+        "Master Think",
+    ] {
         assert!(stderr.contains(expected), "{expected}: {stderr}");
     }
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();

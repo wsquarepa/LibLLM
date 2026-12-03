@@ -3,7 +3,6 @@
 //! composer's World books chip and its menu; and what attached books send with a turn.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,9 +12,7 @@ use adamantine_app::sessions_store;
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
-use adamantine_gui::app_view::{
-    AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, observe_path_reveals,
-};
+use adamantine_gui::app_view::{AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText};
 use adamantine_gui::composer_chips::{
     ACTIVE_ENTRIES_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, WORLD_BOOK_NEW_SELECTOR,
     WORLD_BOOKS_CHIP_SELECTOR, active_entry_open_selector, world_book_all_chats_selector,
@@ -1668,28 +1665,6 @@ async fn replace_overwrites_the_book_in_place_and_keeps_its_attachments(cx: &mut
     assert_eq!(attached_books(&books.with_alpha), [books.alpha]);
     assert_eq!(global_entries(), [books.alpha.to_string()]);
     assert_eq!(stored_database().list_worldbooks().unwrap().len(), 3);
-}
-
-/// Where the save dialog is answered: a new directory and the file name it chose.
-fn exported_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
-    dir.path().join(name)
-}
-
-/// Answers the save dialog the Export… button opened with `path`, or cancels it.
-fn answer_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
-    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
-    visual.simulate_new_path_selection(|_| path);
-    settle_stored_work(visual);
-}
-
-/// What the platform was asked to reveal.
-fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
-    let revealed = Rc::new(RefCell::new(Vec::new()));
-    let captured = revealed.clone();
-    cx.update(|cx| {
-        observe_path_reveals(cx, move |path| captured.borrow_mut().push(path.to_owned()))
-    });
-    revealed
 }
 
 fn store_exportable(db: &Database) -> Uuid {

@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
-use adamantine_app::preset_store;
-use adamantine_app::sampling_presets;
 use adamantine_app::import::{
     BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
-    ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit, find_by_name,
+    ImportSurface, ItemResult, Resolution, StoredItem, StoredNames, Taken, commit, find_by_name,
     import_without_overwrite, insert, list_names, read_file, replace, resolve, session_count,
 };
+use adamantine_app::preset_store;
+use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_core::config::BackupConfig;
@@ -1283,7 +1283,10 @@ fn the_smallest_file_of_each_signature_is_detected() {
             r#"{"temperature": 1, "repeat_penalty": 1}"#,
             ImportKind::Sampling,
         ),
-        (r#"{"temperature": 1, "max_tokens": 1}"#, ImportKind::Sampling),
+        (
+            r#"{"temperature": 1, "max_tokens": 1}"#,
+            ImportKind::Sampling,
+        ),
     ];
 
     for (index, (json, kind)) in signatures.into_iter().enumerate() {
@@ -1315,7 +1318,11 @@ fn one_key_of_a_two_key_signature_is_no_preset() {
 #[test]
 fn a_file_with_a_master_key_that_is_no_object_is_no_master_export() {
     let dir = tempfile::tempdir().unwrap();
-    let path = write(&dir, "nope.json", br#"{"instruct": "text", "context": null}"#);
+    let path = write(
+        &dir,
+        "nope.json",
+        br#"{"instruct": "text", "context": null}"#,
+    );
 
     let error = detected_kind(&path).unwrap_err();
 
@@ -1372,7 +1379,10 @@ fn a_master_exports_system_prompt_is_stored_as_a_system_prompt_row() {
 
     let results = import_without_overwrite(&db, &path, None).unwrap();
 
-    assert!(results.iter().all(|result| result.outcome.is_ok()), "{results:?}");
+    assert!(
+        results.iter().all(|result| result.outcome.is_ok()),
+        "{results:?}"
+    );
     let prompt = db
         .list_system_prompts()
         .unwrap()
@@ -1415,13 +1425,20 @@ fn a_forced_preset_kind_reports_a_file_that_is_no_object() {
 
     let error = read_file(&list, Some(ImportKind::Context), ImportSurface::Admc).unwrap_err();
 
-    assert!(matches!(error, ImportError::NotJsonObject { .. }), "{error:?}");
+    assert!(
+        matches!(error, ImportError::NotJsonObject { .. }),
+        "{error:?}"
+    );
 }
 
 #[test]
 fn unknown_keys_are_ignored_missing_keys_default_and_a_missing_name_takes_the_file_stem() {
     let (dir, db) = database();
-    let instruct = write(&dir, "Plain Instruct.json", br#"{"input_sequence": "U:", "wrap": true}"#);
+    let instruct = write(
+        &dir,
+        "Plain Instruct.json",
+        br#"{"input_sequence": "U:", "wrap": true}"#,
+    );
     let sampling = write(
         &dir,
         "Cool.json",
@@ -1453,8 +1470,14 @@ fn each_preset_kind_previews_its_content_in_one_line() {
     let previews = [
         (INSTRUCT_FIXTURE, "Instruct \u{b7} 2 stop sequences"),
         (CONTEXT_FIXTURE, "Context \u{b7} story string, 3 variables"),
-        (REASONING_FIXTURE, "Reasoning \u{b7} <think>\u{2026}</think>"),
-        (SAMPLING_FIXTURE, "Sampling \u{b7} temperature 1.2, top-p 0.9"),
+        (
+            REASONING_FIXTURE,
+            "Reasoning \u{b7} <think>\u{2026}</think>",
+        ),
+        (
+            SAMPLING_FIXTURE,
+            "Sampling \u{b7} temperature 1.2, top-p 0.9",
+        ),
     ];
 
     for (json, preview) in previews {
@@ -1519,9 +1542,11 @@ fn an_imported_preset_gets_a_new_uuid_and_replace_keeps_it() {
     assert_eq!(row.preset.name, "FIXTURE CHATML");
     assert_eq!(row.preset.input_sequence, "NEW:");
     assert_eq!(row.preset.output_sequence, "", "every field is overwritten");
-    assert!(list_names(&db, ImportKind::Instruct)
-        .unwrap()
-        .contains(&"FIXTURE CHATML".to_owned()));
+    assert!(
+        list_names(&db, ImportKind::Instruct)
+            .unwrap()
+            .contains(&"FIXTURE CHATML".to_owned())
+    );
 }
 
 #[test]
@@ -1583,41 +1608,35 @@ fn a_colliding_preset_fails_without_overwriting_and_the_rest_of_a_master_export_
     assert!(results[1].outcome.is_ok(), "{:?}", results[1].outcome);
 }
 
+/// The JSON file of the stored preset `stored`, as an export writes it.
+fn exported_json(db: &Database, kind: ImportKind, stored: &StoredItem) -> String {
+    let id: Uuid = stored.key().parse().unwrap();
+    match kind {
+        ImportKind::Instruct => preset_store::export::<InstructPreset>(db, id),
+        ImportKind::Context => preset_store::export::<ContextPreset>(db, id),
+        ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(db, id),
+        _ => sampling_presets::export(db, id),
+    }
+    .unwrap()
+    .json
+}
+
 #[test]
 fn a_preset_exported_and_imported_again_is_the_same_preset() {
     let (dir, db) = database();
+    let (_other_dir, other) = database();
     for (json, kind) in preset_fixtures() {
         let source = write(&dir, "source.json", json.as_bytes());
-        let stored = insert(&db, &only_item(&source, None)).unwrap();
-        let id: Uuid = stored.key().parse().unwrap();
-        let exported = match kind {
-            ImportKind::Instruct => preset_store::export::<InstructPreset>(&db, id),
-            ImportKind::Context => preset_store::export::<ContextPreset>(&db, id),
-            ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(&db, id),
-            _ => sampling_presets::export(&db, id),
-        }
-        .unwrap()
-        .json;
+        let original = insert(&db, &only_item(&source, None)).unwrap();
+        let exported = exported_json(&db, kind, &original);
         let path = write(&dir, "exported.json", exported.as_bytes());
 
-        let (second, other) = database();
         let again = only_item(&path, None);
         assert_eq!(again.kind(), kind);
-        assert_eq!(again.name(), only_item(&source, None).name());
+        assert_eq!(again.name(), original.name());
         let reimported = insert(&other, &again).unwrap();
-        let reexported = {
-            let id: Uuid = reimported.key().parse().unwrap();
-            match kind {
-                ImportKind::Instruct => preset_store::export::<InstructPreset>(&other, id),
-                ImportKind::Context => preset_store::export::<ContextPreset>(&other, id),
-                ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(&other, id),
-                _ => sampling_presets::export(&other, id),
-            }
-            .unwrap()
-            .json
-        };
-        assert_eq!(reexported, exported, "{kind}");
-        drop((second, other));
+
+        assert_eq!(exported_json(&other, kind, &reimported), exported, "{kind}");
     }
 }
 

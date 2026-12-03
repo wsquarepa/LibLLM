@@ -6,9 +6,7 @@ use adamantine_core::system_prompt::SystemPromptFile;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{
-    FileContent, ImportError, ImportItem, ImportKind, context, instruct, reasoning,
-};
+use super::{FileContent, ImportError, ImportItem, ImportKind, context, instruct, reasoning};
 
 pub(super) const EXTENSIONS: &[&str] = &["json"];
 
@@ -29,11 +27,9 @@ fn member<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Map<Strin
 /// A JSON object with at least one of `instruct`, `context`, `sysprompt` and `reasoning` whose
 /// value is an object.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
-    file.json_object.as_ref().is_some_and(|object| {
-        MEMBER_KEYS
-            .iter()
-            .any(|key| member(object, key).is_some())
-    })
+    file.json_object
+        .as_ref()
+        .is_some_and(|object| MEMBER_KEYS.iter().any(|key| member(object, key).is_some()))
 }
 
 /// The `sysprompt` object of an export.

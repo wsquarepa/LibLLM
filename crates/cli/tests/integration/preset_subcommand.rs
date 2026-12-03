@@ -868,7 +868,12 @@ fn export_writes_the_shown_json_to_the_path_for_every_kind() {
         );
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(written, shown(dir.path(), &kind, kind.kept), "{}", kind.name);
+        assert_eq!(
+            written,
+            shown(dir.path(), &kind, kind.kept),
+            "{}",
+            kind.name
+        );
         assert_eq!(written["name"], kind.kept);
     }
 }
@@ -934,7 +939,10 @@ fn import_stores_the_file_as_a_new_preset_of_the_forced_kind() {
             &[file.to_str().unwrap()],
         ));
 
-        assert_eq!(said, format!("Imported the {} preset \"{name}\".\n", kind.name));
+        assert_eq!(
+            said,
+            format!("Imported the {} preset \"{name}\".\n", kind.name)
+        );
         assert!(listed_names(dir.path(), &kind).contains(&name.to_owned()));
     }
 }
@@ -945,10 +953,20 @@ fn a_preset_import_whose_name_is_taken_fails_and_keeps_the_stored_preset() {
 
     for kind in KINDS {
         let (file, name) = importable(&kind);
-        succeeds(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+        succeeds(preset(
+            dir.path(),
+            "import",
+            &kind,
+            &[file.to_str().unwrap()],
+        ));
         let before = shown(dir.path(), &kind, name);
 
-        let stderr = refused(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+        let stderr = refused(preset(
+            dir.path(),
+            "import",
+            &kind,
+            &[file.to_str().unwrap()],
+        ));
 
         assert!(stderr.contains("already exists"), "{}: {stderr}", kind.name);
         assert_eq!(shown(dir.path(), &kind, name), before, "{}", kind.name);
@@ -967,7 +985,10 @@ fn import_forces_the_kind_instead_of_detecting_it() {
         &[sampling_file.to_str().unwrap()],
     ));
 
-    assert_eq!(said, "Imported the reasoning preset \"Fixture Creative\".\n");
+    assert_eq!(
+        said,
+        "Imported the reasoning preset \"Fixture Creative\".\n"
+    );
     assert!(listed_names(dir.path(), &REASONING).contains(&"Fixture Creative".to_owned()));
     assert_eq!(listed_names(dir.path(), &SAMPLING), ["Default"]);
 }
@@ -988,7 +1009,12 @@ fn an_exported_preset_imports_again_under_a_new_identity() {
         ));
         succeeds(preset(dir.path(), "rename", &kind, &[built_in, "Moved"]));
 
-        succeeds(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+        succeeds(preset(
+            dir.path(),
+            "import",
+            &kind,
+            &[file.to_str().unwrap()],
+        ));
 
         let after = stored_id(dir.path(), &kind, built_in);
         assert_ne!(before, after, "{}", kind.name);

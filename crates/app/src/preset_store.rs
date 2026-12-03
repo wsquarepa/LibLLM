@@ -23,7 +23,7 @@ use crate::sampling_presets::first_free_copy_name;
 
 /// A preset kind that is global (ADR-0029): Settings › Generation holds the one default every
 /// session uses.
-pub trait GlobalPreset: PresetRow + Clone + PartialEq {
+pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {
     /// The Settings default of the kind.
     const PRESET_KIND: PresetKind;
 }
@@ -196,7 +196,7 @@ const FALLBACK_EXPORT_STEM: &str = "preset";
 
 /// Preset `id` as the file the Library exports. Errors with [`DbError::PresetNotFound`] or a
 /// serialization failure.
-pub fn export<T: GlobalPreset + Serialize>(
+pub fn export<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
 ) -> std::result::Result<PresetExport, PresetExportError> {

@@ -65,6 +65,8 @@ pub(crate) enum GlobalPresetChange<T> {
     Restore(Uuid),
     /// Store every deleted built-in again. Answered by [`Library::show_global_note`].
     RestoreDeleted,
+    /// Write the preset to a file the user chooses.
+    Export(Uuid),
 }
 
 /// A global preset kind (ADR-0029) the Library lists and edits.
@@ -551,6 +553,14 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         cx.emit(T::request(GlobalPresetChange::Duplicate(id)));
+    }
+
+    pub(super) fn export_global_preset<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(T::request(GlobalPresetChange::Export(id)));
     }
 
     /// Asks to delete the preset, or says on the row why it cannot be.

@@ -49,7 +49,7 @@ impl Library {
 
     /// Opens the editor on the stored card `id`, which reads as `card`, with the Name field
     /// ready. Finishing leads where `arrival` says: back to the list, or out of the Library.
-    /// Does nothing while another editor is open.
+    /// Does nothing while another editor or an import is open.
     pub(crate) fn open_character_editor(
         &mut self,
         id: CharacterId,

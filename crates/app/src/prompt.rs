@@ -329,9 +329,9 @@ enum PromptEnd {
 ///
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
 /// activated World book entries and the card's and session's author's notes placed at their
-/// depths, then the speaking character's post-history instructions, the names filled in, the prompt-send regex rules applied, and, once
-/// [`Self::with_files`] allows it, `@` tokens that name a user message's own attachments
-/// rewritten.
+/// depths, then the speaking character's post-history instructions, the names filled in, the
+/// prompt-send regex rules applied, and, once [`Self::with_files`] allows it, `@` tokens that
+/// name a user message's own attachments rewritten.
 pub struct TurnPrompt {
     /// The visible branch from its last summary on, as stored.
     messages: Vec<Message>,
@@ -360,7 +360,8 @@ impl TurnPrompt {
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
     /// The system block is rendered from `presets.context` and `system`, whose `persona` is
     /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the
-    /// messages'. Errors when a card, persona or World book the prompt names exists but cannot be read.
+    /// messages'. Errors when a card, persona or World book the prompt names exists but cannot be
+    /// read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,

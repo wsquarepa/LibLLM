@@ -301,9 +301,11 @@ pub enum ChipEvent {
     /// The editor of the stored character, from its row in the Character chip's menu or from
     /// the card line or card note of a Prompt menu, which name the card read for its session.
     EditStoredCharacter(CharacterId),
+    /// The editor of a new, unsaved character, from the Character chip's menu.
     NewCharacter,
     /// The editor of the stored persona, from its row in the Persona chip's menu.
     EditStoredPersona(PersonaId),
+    /// The editor of a new, unsaved persona, from the Persona chip's menu.
     NewPersona,
     /// The open session attaches the World book itself, or stops.
     WorldBook {

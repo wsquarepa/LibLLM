@@ -314,6 +314,7 @@ pub struct AppView {
     world_book_work: Option<WorldBookWork>,
     /// The read or change of a stored character that is under way.
     character_work: Option<CharacterWork>,
+    /// The read or change of a stored persona that is under way.
     persona_work: Option<PersonaWork>,
     /// The save, export or deletion of a Macro that is under way. Another one asked for before
     /// it ends is refused at once.

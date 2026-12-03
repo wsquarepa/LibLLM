@@ -448,8 +448,8 @@ fn apply_session_overrides(
 
 /// Attaches the characters `overrides` names to `session` and returns the card of a single
 /// character, whose greetings start the session when it has no messages yet. A group starts with
-/// none. Without a database a card can only
-/// come from a file, and the returned card is the only place it is kept.
+/// none. Without a database a card can only come from a file, and the returned card is the only
+/// place it is kept.
 fn apply_characters(
     session: &mut Session,
     db: Option<&Database>,

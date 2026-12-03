@@ -12,13 +12,12 @@
 //! A character reference names a card as 4.0 looked it up: the card stored under it as a slug,
 //! else the first card by rowid whose stored name equals it exactly, else, as sessions `admc -c`
 //! created hold, the card stored under its [`slugify`]d form. One that names no card becomes a
-//! deleted character
-//! named after it, so the messages it spoke still read; a blank one names nothing and is dropped.
-//! A group's own character column is a stale mirror and is not resolved.
-//! Such a member leaves its group's cast unless no live member would be left: a group left with
-//! one live member becomes a one-character session, and one left with none keeps its deleted
-//! members. A persona reference that names no persona is set to null. Each kind of loss is
-//! counted in one warning.
+//! deleted character named after it, so the messages it spoke still read; a blank one names
+//! nothing and is dropped. A deleted character leaves its group's cast unless no live member
+//! would be left: a group left with one live member becomes a one-character session, and one
+//! left with none keeps its deleted members. A group's own character column is a stale mirror and
+//! is not resolved. A persona reference that names no persona is set to null. Each kind of loss
+//! is counted in one warning.
 
 use std::collections::{HashMap, HashSet};
 

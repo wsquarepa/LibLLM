@@ -5,12 +5,13 @@
 //! [`language_name`], [`find_syntax`], [`semantic_name`] and [`resolve_styles`] are faithful
 //! copies of gpui-component 0.11.0's `highlighter/language_name.rs` and
 //! `highlighter/syntect_backend.rs`, which are private to the toolkit; only paths were adjusted.
-//! [`parse`] is that file's `parse` with a parse state to resume from. A toolkit bump must copy
-//! them again, which `the_copy_matches_the_pinned_toolkit` enforces.
+//! [`parse`] is that file's `parse` with a parse state to resume from. The copies must be synced
+//! again whenever the gpui-component pin changes; `gpui_component_resolves_to_0_11_0` fails when
+//! it does, as a reminder.
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use gpui::{App, HighlightStyle, SharedString};
 use gpui_base::TextViewDefaults;
@@ -104,7 +105,7 @@ impl CodeHighlighter {
         Some(blocks.remove(index))
     }
 
-    fn blocks(&self) -> std::sync::MutexGuard<'_, Vec<Parsed>> {
+    fn blocks(&self) -> MutexGuard<'_, Vec<Parsed>> {
         // Every section under this lock is one `Vec` operation on whole entries, so a panic
         // while it is held leaves no entry half written and the entries stay valid.
         self.blocks.lock().unwrap_or_else(PoisonError::into_inner)
@@ -525,10 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_matches_the_pinned_toolkit() {
+    fn gpui_component_resolves_to_0_11_0() {
         let lock = include_str!("../../../Cargo.lock");
-        assert!(
-            lock.contains("name = \"gpui-component\"\nversion = \"0.11.0\"\n"),
+        // `lines` also ends a line at "\r\n", which a CRLF checkout has.
+        let mut lines = lock.lines();
+        let version = lines
+            .find(|line| *line == "name = \"gpui-component\"")
+            .and_then(|_| lines.next());
+        assert_eq!(
+            version,
+            Some("version = \"0.11.0\""),
             "gpui-component is no longer 0.11.0: copy the language lookup and scope mapping from \
              the new release into this module, then update this version"
         );

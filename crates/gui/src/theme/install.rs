@@ -18,6 +18,8 @@ use gpui_component::{
 };
 use serde_json::{Map, Value};
 
+use crate::code_highlighter;
+
 const MODE_KEY: &str = "mode";
 const HIGHLIGHT_KEY: &str = "highlight";
 const COLORS_KEY: &str = "colors";
@@ -346,7 +348,7 @@ pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
         active.shadow = toolkit.shadow;
         active.apply_config(&theme.0);
     });
-    crate::code_highlighter::install(cx);
+    code_highlighter::install(cx);
 }
 
 /// `theme` with what it inherits from `built_in`, the built-in of its mode: each setting that is

@@ -162,6 +162,62 @@ pub fn set_persona_picture(
     Ok(())
 }
 
+/// Re-encodes PNG, JPEG, or WebP bytes as the uncropped PNG a picture is stored as, for a
+/// picture chosen into a draft that a later save stores.
+///
+/// Errors when the bytes are not such a picture or cannot be converted.
+pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
+    encode_png(bytes)
+}
+
+/// Why a character card was not stored.
+#[derive(Debug, thiserror::Error)]
+pub enum CharacterSaveError {
+    /// The name is empty or holds only whitespace.
+    #[error("a character needs a name")]
+    NameRequired,
+    /// Another live card's name equals this one case-insensitively. `name` is that card's name
+    /// as stored.
+    #[error("a character named {name:?} already exists")]
+    NameTaken { name: String },
+    /// No live card has this id.
+    #[error("character not found: {id}")]
+    NotFound { id: CharacterId },
+    #[error("failed to store character {id}")]
+    Storage {
+        id: CharacterId,
+        #[source]
+        source: DbError,
+    },
+}
+
+/// Overwrites every field of the live card `id` with `card`, in place, so that a changed name
+/// renames it and every session keeps it, listed under the new name. `picture_png`, from
+/// [`encode_picture`], replaces the picture in the same write; `None` keeps the stored one.
+///
+/// Errors with [`CharacterSaveError`] for a blank name, a name another live card has in any
+/// case, an unknown or deleted card, or a storage failure; nothing changes then.
+pub fn update_character(
+    db: &mut Database,
+    id: &CharacterId,
+    card: &CharacterCard,
+    picture_png: Option<&[u8]>,
+) -> Result<(), CharacterSaveError> {
+    match picture_png {
+        Some(png) => db.replace_character(id, card, Some(png)),
+        None => db.update_character(id, card),
+    }
+    .map_err(|error| match error {
+        DbError::BlankCharacterName => CharacterSaveError::NameRequired,
+        DbError::CharacterNameInUse { name } => CharacterSaveError::NameTaken { name },
+        DbError::CharacterNotFound { id } => CharacterSaveError::NotFound { id },
+        source => CharacterSaveError::Storage {
+            id: id.clone(),
+            source,
+        },
+    })
+}
+
 /// The authored objects the Library can browse.
 pub struct LibraryEntries {
     pub characters: Vec<LibraryEntry<CharacterId>>,
@@ -718,5 +774,62 @@ pub(crate) mod tests {
 
         assert!(matches!(error, SessionStoreError::PersonaNotFound { id } if id == ghost));
         assert_eq!(open_session(&db, &id).expect("opens").persona, Some(me));
+    }
+
+    #[test]
+    fn an_update_refuses_a_blank_or_taken_name_and_keeps_the_picture_it_does_not_replace() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "Counts.", "");
+        import_card(&db, "Bob", "", "");
+        let original = png_of(1, 1);
+        set_character_picture(&db, &ada, &original).expect("the picture is stored");
+        let named = |name: &str| CharacterCard {
+            name: name.to_owned(),
+            description: "Writes programs.".to_owned(),
+            ..CharacterCard::default()
+        };
+
+        for blank in ["", "  "] {
+            let error = update_character(&mut db, &ada, &named(blank), None).expect_err("refused");
+            assert!(
+                matches!(error, CharacterSaveError::NameRequired),
+                "{error:?}"
+            );
+        }
+        let error = update_character(&mut db, &ada, &named(" bob "), None).expect_err("refused");
+        assert!(
+            matches!(&error, CharacterSaveError::NameTaken { name } if name == "Bob"),
+            "{error:?}"
+        );
+        let ghost = CharacterId::generate();
+        let error = update_character(&mut db, &ghost, &named("Ghost"), None).expect_err("refused");
+        assert!(
+            matches!(&error, CharacterSaveError::NotFound { id } if *id == ghost),
+            "{error:?}"
+        );
+        assert_eq!(
+            db.load_character(&ada).expect("read").description,
+            "Counts."
+        );
+
+        update_character(&mut db, &ada, &named("ADA"), None).expect("its own name in any case");
+        assert_eq!(db.load_character(&ada).expect("read").name, "ADA");
+        assert_eq!(character_picture(&db, &ada).expect("read"), Some(original));
+
+        let replacement = encode_picture(&png_of(3, 2)).expect("a PNG is a picture");
+        update_character(&mut db, &ada, &named("Ada"), Some(&replacement)).expect("stored");
+        assert_eq!(
+            character_picture(&db, &ada).expect("read"),
+            Some(replacement)
+        );
+        assert!(encode_picture(b"GIF89a").is_err());
+    }
+
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::new(width, height)
+            .write_to(&mut png, ImageFormat::Png)
+            .expect("the PNG is written");
+        png.into_inner()
     }
 }

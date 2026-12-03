@@ -17,7 +17,9 @@ use adamantine_gui::composer_chips::ChipKind;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -214,6 +216,44 @@ async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut 
         assert_eq!(chat_note(&view, &visual).as_deref(), Some(note));
         assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
         assert_eq!(composer_text(&view, &visual), invocation);
+        assert!(stored_messages(&id).is_empty());
+        assert!(completion_prompts(&runtime, &server).is_empty());
+    }
+}
+
+#[gpui::test]
+async fn changing_the_draft_drops_a_pending_macro_result(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    store_macro("greet", "Hello {{1}}!");
+
+    for invocation in ["/macro greet Ada", "/macro missing"] {
+        select_all_and_clear(&mut visual);
+        paste_into_composer(&mut visual, invocation);
+        // Dispatch both inputs without pumping the foreground executor between them.
+        visual.update(|window, cx| {
+            let enter = KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::none(),
+                    key: "enter".to_owned(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(enter.to_platform_input(), cx);
+        });
+        visual.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("x").expect("x parses"), cx);
+        });
+        settle_stored_work(&mut visual);
+        wait_for_idle_chat(&view, &mut visual);
+
+        assert_eq!(composer_text(&view, &visual), format!("{invocation}x"));
+        assert_eq!(chat_note(&view, &visual), None);
         assert!(stored_messages(&id).is_empty());
         assert!(completion_prompts(&runtime, &server).is_empty());
     }

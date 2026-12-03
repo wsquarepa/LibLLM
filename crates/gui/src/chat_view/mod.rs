@@ -367,8 +367,8 @@ pub enum ChatViewEvent {
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
-    /// A Macro was submitted from the composer. The owner provides the open database.
-    RunMacro { name: String, arguments: String },
+    /// The composer submitted a Macro invocation for the owner to expand.
+    RunMacro(String),
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -1396,16 +1396,7 @@ impl ChatView {
                 if matches!(slash_commands::action_for(command), Some(Action::Macro))
                     && !args.is_empty() =>
             {
-                // The generic parser trims command arguments. A Macro's whole-argument
-                // placeholder keeps every character after the first separator after its name.
-                let raw = text
-                    .split_once(char::is_whitespace)
-                    .map_or("", |(_, rest)| rest.trim_start());
-                let (name, arguments) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
-                cx.emit(ChatViewEvent::RunMacro {
-                    name: name.to_owned(),
-                    arguments: arguments.to_owned(),
-                });
+                cx.emit(ChatViewEvent::RunMacro(text));
             }
             Input::Command { command, .. } => {
                 self.clear_composer(window, cx);

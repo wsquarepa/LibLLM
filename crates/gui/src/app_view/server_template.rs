@@ -304,7 +304,8 @@ impl AppView {
         .detach();
     }
 
-    /// Forgets every dismissed template, then shows Settings the count of none.
+    /// Forgets every dismissed template, shows Settings the count of none, and decides on the
+    /// template already fetched again, so a suggestion dismissed for it comes back.
     pub(super) fn forget_dismissed_templates(
         &mut self,
         window: &mut Window,
@@ -314,11 +315,12 @@ impl AppView {
             &TEMPLATE_WORK,
             TemplateWork::Forget,
             |db| server_template::forget_dismissals(db),
-            |view, outcome, _, cx| match outcome {
+            |view, outcome, window, cx| match outcome {
                 Ok(_) => {
                     if let Some(modal) = &view.settings_modal {
                         modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
                     }
+                    view.decide_server_template(window, cx);
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");

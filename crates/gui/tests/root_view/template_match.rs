@@ -616,3 +616,25 @@ async fn forget_clears_the_dismissed_templates_and_the_count_follows(cx: &mut Te
     );
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
 }
+
+#[gpui::test]
+async fn forget_brings_back_the_suggestion_dismissed_for_the_loaded_model(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Ask),
+    );
+    let offered = wait_for_banner(&view, &mut visual);
+    click(&mut visual, TEMPLATE_DISMISS_SELECTOR);
+    wait_until(&mut visual, |visual| banner_text(&view, visual).is_none());
+
+    open_settings_at(&mut visual, Section::Generation);
+    click_in_settings(&mut visual, FORGET_DISMISSED_TEMPLATES_SELECTOR);
+
+    assert_eq!(wait_for_banner(&view, &mut visual), offered);
+}

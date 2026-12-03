@@ -170,6 +170,16 @@ Options:
 - `--json`: emit a JSON array.
 - `--full`: print full message content instead of snippets.
 
+### `preset`
+
+```sh
+admc preset forget-dismissals
+```
+
+`forget-dismissals` forgets every server template suggestion dismissed in the desktop app, so each
+is offered again, and prints how many there were. See `server_template_match` in
+[configuration](configuration.md#presets).
+
 ### `db`
 
 Use `admc db` for direct database inspection and repair.
@@ -191,6 +201,6 @@ Read-only database commands and `search` exit with code `1` on a missing databas
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 
-Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.
+Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `preset forget-dismissals`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.
 
 A second writer exits immediately with code `4` and prints `another process (pid <pid>) is writing to <data_dir>` on stderr (without the pid when the sidecar is missing or unparsable). Read-only database commands, `search`, `recover list`, `recover verify`, and one-off prompts without `--data` do not take the lock. The OS lock file stays empty; the holder publishes its pid atomically in `<data_dir>/.lock.pid`. Both files remain after release; the OS releases the lock when the holder exits.

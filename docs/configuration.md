@@ -136,6 +136,19 @@ and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
 To choose an instruct preset by name for one run, use `admc -t <NAME>`. The name must match
 exactly, including case, and an unknown name stops the run with the list of valid ones.
 
+`server_template_match` decides what the desktop app does when the chat template the server
+reports for its loaded model matches an instruct preset other than `instruct_preset`:
+
+- `"ask"` (the default): a banner above the composer names the match and offers to switch.
+- `"always"`: a confident match becomes `instruct_preset` on its own, announced in a
+  notification; a closest match or no match is offered as under `"ask"`.
+- `"never"`: the server is never asked for its chat template.
+
+The template is compared at startup, after a Connection setting is saved, and when the server
+reports a different model. A dismissed suggestion is not offered again; `admc preset
+forget-dismissals` or Settings › Generation forgets every dismissal. `admc` itself never compares
+templates.
+
 ### Upgrading from preset files
 
 Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upgrade works once:

@@ -17,7 +17,7 @@ use gpui_component::text::{
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 use markdown::{ParseOptions, to_mdast};
 
-use crate::copy_feedback::{SHOWN_CODE_COPY_SELECTOR, copied_status, copy_icon};
+use crate::copy_feedback::{CopyState, SHOWN_CODE_COPY_SELECTOR, copied_status};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
@@ -136,7 +136,7 @@ impl CodeBlockHeader {
             return Empty.into_any_element();
         };
         let lang = lang.filter(|lang| !lang.is_empty());
-        let copied = self.copied == Some(start);
+        let copy_state = CopyState::of(self.copied.as_ref(), &start);
         let on_copy = self.on_copy.clone();
         let hovered = window.use_keyed_state(("code-block-hovered", start), cx, |_, _| false);
         let focus = window
@@ -148,7 +148,7 @@ impl CodeBlockHeader {
             .ghost()
             .xsmall()
             .track_focus(&focus)
-            .icon(copy_icon(copied))
+            .icon(copy_state.icon())
             .label(COPY_LABEL)
             .accessibility_label(code_block_copy_label(lang.as_deref()))
             .on_click(move |_, window, cx| on_copy(start, code.clone(), window, cx));
@@ -172,7 +172,9 @@ impl CodeBlockHeader {
                     })
                     .child(copy),
             )
-            .when(copied, |header| header.child(copied_status()))
+            .when(copy_state == CopyState::Confirming, |header| {
+                header.child(copied_status())
+            })
             .into_any_element()
     }
 }

@@ -18,7 +18,6 @@ use gpui_component::{
 };
 use serde_json::{Map, Value};
 
-
 const MODE_KEY: &str = "mode";
 const HIGHLIGHT_KEY: &str = "highlight";
 const COLORS_KEY: &str = "colors";

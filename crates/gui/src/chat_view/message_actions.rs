@@ -18,7 +18,7 @@ use super::{
     next_selector, previous_selector, raw_toggle_selector, retry_row_selector,
     shown_actions_selector,
 };
-use crate::copy_feedback::{copied_status, copy_icon};
+use crate::copy_feedback::{CopyState, copied_status};
 use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
@@ -305,7 +305,11 @@ impl ChatView {
 
     fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {
         let Offered { action, enabled } = offered;
-        let confirms_copy = action == MessageAction::Copy && self.message_copy_confirmed(index);
+        let copy_state = if action == MessageAction::Copy {
+            self.message_copy_state(index)
+        } else {
+            CopyState::Idle
+        };
         let button = Button::new((action.button_id(), index))
             .label(action.button_label())
             .ghost()
@@ -313,7 +317,7 @@ impl ChatView {
             .disabled(!enabled)
             // Always an icon, so the check swaps in without moving the row.
             .when(action == MessageAction::Copy, |button| {
-                button.icon(copy_icon(confirms_copy))
+                button.icon(copy_state.icon())
             })
             .when(action.is_branch(), |button| {
                 button
@@ -332,7 +336,9 @@ impl ChatView {
         div()
             .debug_selector(|| action.selector(index))
             .child(button)
-            .when(confirms_copy, |wrapper| wrapper.child(copied_status()))
+            .when(copy_state == CopyState::Confirming, |wrapper| {
+                wrapper.child(copied_status())
+            })
             .into_any_element()
     }
 

@@ -8,7 +8,7 @@ use gpui::{App, ClipboardItem, Context, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::ChatView;
-use crate::copy_feedback::confirm;
+use crate::copy_feedback::{CopyState, confirm};
 use crate::markdown::{CodeBlockHeader, CodeBlockSource, code_block_copy_label, code_blocks};
 
 /// The context menu entry that copies a message's code, alone or over a submenu of its blocks.
@@ -24,6 +24,7 @@ pub(super) enum Copied {
 }
 
 /// The Copy of a row that last copied.
+#[derive(PartialEq, Eq)]
 pub(super) struct CopyFeedback {
     row: usize,
     copied: Copied,
@@ -171,11 +172,17 @@ impl ChatView {
         );
     }
 
-    /// Whether the message Copy of row `index` shows its check.
-    pub(super) fn message_copy_confirmed(&self, index: usize) -> bool {
-        self.copy_feedback.as_ref().is_some_and(|confirmation| {
-            confirmation.copy.row == index && confirmation.copy.copied == Copied::Message
-        })
+    /// Whether the message Copy of row `index` is confirming a copy.
+    pub(super) fn message_copy_state(&self, index: usize) -> CopyState {
+        CopyState::of(
+            self.copy_feedback
+                .as_ref()
+                .map(|confirmation| &confirmation.copy),
+            &CopyFeedback {
+                row: index,
+                copied: Copied::Message,
+            },
+        )
     }
 }
 

@@ -9,7 +9,8 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 11] = [
+const UNDO: [(i64, &str); 12] = [
+    (23, "ALTER TABLE sessions ADD COLUMN template TEXT;"),
     (
         22,
         "DROP TRIGGER keep_raw_instruct_preset;

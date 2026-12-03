@@ -24,6 +24,7 @@ mod v2;
 mod v20;
 mod v21;
 mod v22;
+mod v23;
 mod v3;
 mod v4;
 mod v5;
@@ -41,7 +42,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v22::VERSION;
+pub const CURRENT_VERSION: i64 = v23::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -145,6 +146,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v20::VERSION, v20::migrate),
     (v21::VERSION, |conn, _| v21::migrate(conn)),
     (v22::VERSION, |conn, _| v22::migrate(conn)),
+    (v23::VERSION, |conn, _| v23::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

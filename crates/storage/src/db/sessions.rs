@@ -14,7 +14,6 @@ use adamantine_core::text::error_chain;
 
 type SessionRow = (
     Option<String>, // model
-    Option<String>, // template
     Option<String>, // character
     Option<String>, // persona
     Option<i64>,    // head_id
@@ -109,13 +108,12 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, template, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        "INSERT INTO sessions (id, display_name, model, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             id,
             name,
             session.model,
-            session.template,
             default_system_prompt(session).to_string(),
             legacy_mirror,
             session.persona,
@@ -159,12 +157,11 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, template, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)
+        "INSERT INTO sessions (id, display_name, model, system_prompt_id, character, persona, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
          ON CONFLICT(id) DO UPDATE SET
             display_name = excluded.display_name,
             model = excluded.model,
-            template = excluded.template,
             character = excluded.character,
             persona = excluded.persona,
             head_id = excluded.head_id,
@@ -178,7 +175,6 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             id,
             name,
             session.model,
-            session.template,
             default_system_prompt(session).to_string(),
             legacy_mirror,
             session.persona,
@@ -506,8 +502,8 @@ pub fn fork_session(
             let now = now_iso8601();
             // A column added to `sessions` belongs here unless it describes the one session.
             tx.execute(
-                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, template, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
-                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, template, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
+                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, character, persona, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
                  FROM sessions WHERE id = ?5",
                 params![fork_id, fork_name(&name), head as i64, now, source_id],
             )
@@ -815,7 +811,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
             let (
                 model,
-                template,
                 character,
                 persona,
                 head_id,
@@ -826,7 +821,7 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                 author_note_at_top,
             ): SessionRow = conn
                 .query_row(
-                    "SELECT model, template, character, persona, head_id,
+                    "SELECT model, character, persona, head_id,
                             chat_mode, scenario,
                             author_note, author_note_depth, author_note_at_top
                      FROM sessions WHERE id = ?1",
@@ -842,7 +837,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                             row.get(6)?,
                             row.get(7)?,
                             row.get(8)?,
-                            row.get(9)?,
                         ))
                     },
                 )
@@ -869,7 +863,6 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
             Ok(Session {
                 tree,
                 model,
-                template,
                 character,
                 worldbooks,
                 persona,
@@ -1478,7 +1471,6 @@ mod tests {
         Session {
             tree,
             model: Some("test-model".to_owned()),
-            template: Some("chatml".to_owned()),
             character: Some("TestChar".to_owned()),
             worldbooks: vec![BOOK_TWO, BOOK_ONE],
             persona: Some("TestUser".to_owned()),
@@ -1936,7 +1928,6 @@ mod tests {
         let loaded = load_session(&conn, "sess-1").unwrap();
 
         assert_eq!(loaded.model, session.model);
-        assert_eq!(loaded.template, session.template);
         assert_eq!(loaded.character, session.character);
         assert_eq!(loaded.persona, session.persona);
         assert_eq!(loaded.worldbooks, session.worldbooks);
@@ -2023,7 +2014,6 @@ mod tests {
         let session = Session {
             tree,
             model: None,
-            template: None,
             character: None,
             worldbooks: vec![],
             persona: None,
@@ -2061,7 +2051,6 @@ mod tests {
         let session2 = Session {
             tree: MessageTree::new(),
             model: None,
-            template: None,
             character: None,
             worldbooks: vec![],
             persona: None,
@@ -2408,7 +2397,6 @@ mod tests {
         let session = Session {
             tree: MessageTree::new(),
             model: None,
-            template: None,
             character: None,
             characters: vec![
                 CharacterAttachment {

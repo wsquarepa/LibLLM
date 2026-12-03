@@ -51,8 +51,6 @@ pub struct Session {
     pub tree: MessageTree,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub character: Option<String>,
     /// The World books the session attaches, in attaching order.

@@ -322,7 +322,6 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     });
     let mut session = Session {
         model: Some("test-model".to_owned()),
-        template: Some("chatml".to_owned()),
         persona: Some("charles".to_owned()),
         worldbooks: worldbooks.to_vec(),
         scenario: Some("A cave.".to_owned()),
@@ -359,7 +358,6 @@ fn settings_of(session: &Session) -> String {
     let Session {
         tree: _,
         model,
-        template,
         character,
         worldbooks,
         persona,
@@ -372,7 +370,6 @@ fn settings_of(session: &Session) -> String {
         "{:?}",
         (
             model,
-            template,
             character,
             worldbooks,
             persona,
@@ -1143,6 +1140,39 @@ fn after_an_upgrade_the_database_refuses_to_delete_raw() {
         )
         .unwrap();
     assert!(raw_kept);
+}
+
+#[test]
+fn an_upgrade_drops_the_instruct_preset_name_sessions_stored_and_keeps_the_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(dir.path()).unwrap());
+    let database = dir.path().join("data.db");
+    let stored = session_with(None, &["hello", "again"]);
+    Database::open(&database, None)
+        .unwrap()
+        .insert_session("kept", &stored)
+        .unwrap();
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    rewind_schema(&connection, 22).unwrap();
+    connection
+        .execute("UPDATE sessions SET template = 'chatml'", [])
+        .unwrap();
+    drop(connection);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+
+    let kept = open_session(&db, "kept").unwrap();
+    assert_eq!(
+        serde_json::to_value(kept.tree.branch_path()).unwrap(),
+        serde_json::to_value(stored.tree.branch_path()).unwrap(),
+    );
+    let columns = column_names(&database, "sessions");
+    assert!(
+        !columns.iter().any(|name| name == "template"),
+        "{columns:?}"
+    );
 }
 
 /// Every preset's kind, name and UUID, in order.

@@ -30,7 +30,8 @@ use crate::attachments::{
     Attachment, AttachmentError, AttachmentLimits, read_attachment, read_stdin_attachment,
 };
 use crate::characters::{
-    CharacterImportError, import_character, read_character_card, start_with_greetings,
+    CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
+    start_with_greetings,
 };
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
@@ -76,6 +77,10 @@ pub enum OneShotError {
     ContinueWithoutDatabase { id: String },
     #[error("character not found: {name}")]
     CharacterNotFound { name: String },
+    /// The continued session's every character is a deleted character, and the run names no
+    /// other.
+    #[error("{0}")]
+    CharacterDeleted(DeletedCast),
     #[error("persona not found: {name}")]
     PersonaNotFound { name: String },
     #[error(
@@ -113,7 +118,9 @@ pub enum OneShotError {
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
-/// The turn is saved in one transaction. Invalid inputs, a refused attachment, request and writer
+/// The turn is saved in one transaction. A continued session whose every character is a deleted
+/// character is refused with [`OneShotError::CharacterDeleted`] unless the run attaches
+/// characters of its own. Invalid inputs, a refused attachment, request and writer
 /// failures, empty replies, and database errors store none of the turn's messages; a Summary that
 /// condensing stored before such a failure stays stored.
 ///
@@ -163,6 +170,12 @@ pub async fn send_one_shot(
             .load_session(id)?,
         None => Session::default(),
     };
+    if overrides.characters.is_empty()
+        && let Some(db) = db.as_deref()
+        && let Some(cast) = deleted_cast(&session, db)?
+    {
+        return Err(OneShotError::CharacterDeleted(cast));
+    }
     let instruct = match overrides.template.as_deref() {
         Some(name) => presets.instruct_named(name)?,
         None => presets.instruct(config),

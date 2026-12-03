@@ -115,6 +115,33 @@ fn a_rename_onto_a_taken_name_is_refused_naming_that_card_and_changes_neither() 
     assert_eq!(names, ["Ada", "Bob"]);
 }
 
+#[test]
+fn continuing_a_chat_whose_character_was_deleted_is_refused_naming_it() {
+    let data = common::temp_dir();
+    common::import_card(data.path(), "ada", "Ada");
+    let session = chat_with_the_only_card(data.path());
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    let ada = common::character_named(&db, "Ada");
+    db.delete_character(&ada).unwrap();
+    drop(db);
+
+    let output = plaintext_run(data.path())
+        .args(["--continue", &session, "-m", "Are you there?"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "this chat's character \"Ada\" was deleted; choose another character to continue it"
+        ),
+        "stderr: {stderr}"
+    );
+    let db = Database::open(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(db.load_session(&session).unwrap().tree.node_count(), 0);
+}
+
 /// Seeds `data` as a 4.0 directory left it: cards, a persona and sessions keyed by slug, with
 /// sessions that reference a card that is gone, and `config.toml` naming the persona's slug.
 fn seed_slug_keyed_directory(data: &Path) {

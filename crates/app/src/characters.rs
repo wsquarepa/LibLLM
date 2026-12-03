@@ -4,9 +4,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use adamantine_config::ConfigError;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
-use adamantine_core::session::{Message, MessageTree, Role};
+use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::text::{error_chain, first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
@@ -465,18 +466,195 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
         .collect())
 }
 
+/// The names of a session's characters when every one of them is a deleted character, which
+/// leaves the session nobody to answer as: sending in it is refused until another character is
+/// chosen for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedCast {
+    /// The deleted characters' names, in attaching order.
+    pub names: Vec<String>,
+}
+
+impl std::fmt::Display for DeletedCast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let quoted: Vec<String> = self.names.iter().map(|name| format!("{name:?}")).collect();
+        let (noun, verb) = match quoted.len() {
+            1 => ("character", "was"),
+            _ => ("characters", "were"),
+        };
+        write!(
+            f,
+            "this chat's {noun} {} {verb} deleted; choose another character to continue it",
+            quoted.join(", ")
+        )
+    }
+}
+
+/// The session's characters when every one of them is a deleted character, or `None` when it
+/// has a live one or none at all. Errors when a character cannot be read.
+pub fn deleted_cast(session: &Session, db: &Database) -> Result<Option<DeletedCast>, DbError> {
+    let mut attached: Vec<&CharacterId> = session.characters.iter().map(|c| &c.id).collect();
+    if attached.is_empty() {
+        attached.extend(session.character.as_ref());
+    }
+    if attached.is_empty() {
+        return Ok(None);
+    }
+    let mut names = Vec::with_capacity(attached.len());
+    for id in attached {
+        let resolved = db.resolve_character(id)?;
+        if !resolved.deleted {
+            return Ok(None);
+        }
+        names.push(resolved.name);
+    }
+    Ok(Some(DeletedCast { names }))
+}
+
+/// A live card as a confirmation of its deletion names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterUsage {
+    pub name: String,
+    /// How many chats have it as their character or in their cast.
+    pub chats: usize,
+}
+
+/// The live card `id`'s name and how many chats use it. Errors with
+/// [`SessionStoreError::CharacterNotFound`] for an unknown or deleted card.
+pub fn character_usage(
+    db: &Database,
+    id: &CharacterId,
+) -> Result<CharacterUsage, SessionStoreError> {
+    let resolved = db.resolve_character(id)?;
+    if resolved.deleted {
+        return Err(SessionStoreError::CharacterNotFound { id: id.clone() });
+    }
+    Ok(CharacterUsage {
+        name: resolved.name,
+        chats: db.count_sessions_with_character(id)?,
+    })
+}
+
+/// Makes the live card `id` a deleted character: its content and picture are removed for good,
+/// and its UUID and name stay so that the chats that used it keep their messages, named. It
+/// leaves every list, picker and name lookup, and its name is free for another card. It leaves
+/// every group cast, and a group left with one member becomes that member's one-character chat;
+/// a one-character chat keeps it and refuses to send (see [`deleted_cast`]) until another card
+/// is chosen. Returns how many chats used it.
+///
+/// Errors with [`SessionStoreError::CharacterNotFound`] for an unknown or deleted card, and
+/// [`SessionStoreError::Storage`] when it cannot be stored; nothing changes then.
+pub fn delete_character(db: &mut Database, id: &CharacterId) -> Result<usize, SessionStoreError> {
+    let chats = db.delete_character(id)?;
+    tracing::info!(%id, chats, "characters.delete");
+    Ok(chats)
+}
+
+/// A persona as a confirmation of its deletion names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaUsage {
+    pub name: String,
+    /// How many chats use it.
+    pub chats: usize,
+    /// Whether `config.toml` names it the default persona for new chats.
+    pub is_default: bool,
+}
+
+/// What deleting a persona changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaDeletion {
+    /// How many chats used it, which go on without a persona.
+    pub chats: usize,
+    /// Whether it was the default persona, which `config.toml` no longer names.
+    pub default_cleared: bool,
+}
+
+/// Why a persona's usage could not be read, or the persona could not be deleted.
+#[derive(Debug, thiserror::Error)]
+pub enum PersonaDeleteError {
+    #[error(transparent)]
+    Storage(#[from] SessionStoreError),
+    #[error("config.toml could not be read to see whether the persona is the default")]
+    ConfigUnreadable(#[source] ConfigError),
+    /// The persona is deleted, but `config.toml` still names it the default persona.
+    #[error(
+        "the persona was deleted, but config.toml could not be updated to stop naming it the \
+         default persona for new chats"
+    )]
+    DefaultNotCleared(#[source] ConfigError),
+}
+
+/// The persona `id`'s name, how many chats use it, and whether the config at `config_path`
+/// names it the default. Errors with [`SessionStoreError::PersonaNotFound`] for an unknown
+/// persona and [`PersonaDeleteError::ConfigUnreadable`] when the config cannot be read.
+pub fn persona_usage(
+    db: &Database,
+    config_path: &Path,
+    id: &PersonaId,
+) -> Result<PersonaUsage, PersonaDeleteError> {
+    let persona = require_persona(db, id)?;
+    let config =
+        adamantine_config::load_at(config_path).map_err(PersonaDeleteError::ConfigUnreadable)?;
+    Ok(PersonaUsage {
+        name: persona.name,
+        chats: db
+            .count_sessions_with_persona(id)
+            .map_err(SessionStoreError::from)?,
+        is_default: config.default_persona.as_ref() == Some(id),
+    })
+}
+
+/// Deletes the persona `id`: every chat that used it goes on without a persona, and when the
+/// config at `config_path` names it the default persona, the config stops naming one. The
+/// config is written once the database has committed, so a failed write leaves a default that
+/// names no stored persona, which a new chat reports.
+///
+/// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona and
+/// [`SessionStoreError::Storage`] when it cannot be deleted; nothing changes then. Errors with
+/// [`PersonaDeleteError::DefaultNotCleared`] when the persona is deleted but the config cannot
+/// be read or written.
+pub fn delete_persona(
+    db: &mut Database,
+    config_path: &Path,
+    id: &PersonaId,
+) -> Result<PersonaDeletion, PersonaDeleteError> {
+    let chats = db.delete_persona(id).map_err(SessionStoreError::from)?;
+    let default_cleared =
+        clear_default_persona(config_path, id).map_err(PersonaDeleteError::DefaultNotCleared)?;
+    tracing::info!(%id, chats, default_cleared, "characters.delete_persona");
+    Ok(PersonaDeletion {
+        chats,
+        default_cleared,
+    })
+}
+
+/// Stops the config at `config_path` naming `id` the default persona, writing it only when it
+/// does. Whether it did.
+fn clear_default_persona(config_path: &Path, id: &PersonaId) -> Result<bool, ConfigError> {
+    let mut config = adamantine_config::load_at(config_path)?;
+    if config.default_persona.as_ref() != Some(id) {
+        return Ok(false);
+    }
+    config.default_persona = None;
+    adamantine_config::save_at(config_path, &config)?;
+    Ok(true)
+}
+
 /// Binds the stored session to the character `id`, or to none with `None`. The
 /// session's listed name follows the card; its messages are left as they are.
 ///
 /// Errors with [`SessionStoreError::NotFound`] for an unknown session,
 /// [`SessionStoreError::CharacterNotFound`] for an unknown card, and
-/// [`SessionStoreError::GroupSession`] for a group, which a single character would replace.
+/// [`SessionStoreError::GroupSession`] for a group with a live member, which a single character
+/// would replace. A group whose members are all deleted characters has nobody to replace, so it
+/// becomes a one-character session.
 pub fn set_session_character(
     db: &mut Database,
     session_id: &str,
     id: Option<&CharacterId>,
 ) -> Result<(), SessionStoreError> {
-    if open_session(db, session_id)?.is_group() {
+    let session = open_session(db, session_id)?;
+    if session.is_group() && deleted_cast(&session, db)?.is_none() {
         return Err(SessionStoreError::GroupSession {
             id: session_id.to_owned(),
         });
@@ -557,7 +735,6 @@ pub(crate) mod tests {
 
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-    use adamantine_core::session::Session;
     use image::ImageFormat;
     use tempfile::TempDir;
 
@@ -1065,6 +1242,113 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Stores a group of `cast`, with one reply spoken by each member, and returns its id.
+    fn store_group(db: &mut Database, cast: &[&CharacterId]) -> String {
+        let id = sessions_store::create_session(db).expect("session is created");
+        let mut session = Session {
+            characters: cast
+                .iter()
+                .map(|member| CharacterAttachment::new((*member).clone()))
+                .collect(),
+            ..Session::default()
+        };
+        for member in cast {
+            let mut reply = Message::new(Role::Assistant, "Hello.".to_owned());
+            reply.speaker = Some((*member).clone());
+            let head = session.tree.head();
+            session.tree.push(head, reply);
+        }
+        db.save_session(&id, &session).expect("group is stored");
+        id
+    }
+
+    fn listed_name(db: &Database, id: &str) -> String {
+        sessions_store::list_sessions(db, &DisplaySettings::new(&[], None))
+            .expect("listing works")
+            .into_iter()
+            .find(|summary| summary.id == id)
+            .expect("the session is listed")
+            .name
+    }
+
+    fn speakers(session: &Session) -> Vec<Option<CharacterId>> {
+        session
+            .tree
+            .nodes()
+            .iter()
+            .map(|node| node.message.speaker.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_deleted_member_leaves_every_cast_and_a_group_left_with_one_becomes_its_chat() {
+        let (_dir, mut db) = database();
+        let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
+        let trio = store_group(&mut db, &[&ada, &bob, &cy]);
+        let pair = store_group(&mut db, &[&ada, &bob]);
+        let solo = sessions_store::create_chat(
+            &mut db,
+            &sessions_store::NewChat {
+                character: &ada,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("a solo session is created");
+        assert_eq!(
+            character_usage(&db, &ada).expect("usage is read"),
+            CharacterUsage {
+                name: "Ada".to_owned(),
+                chats: 3
+            }
+        );
+
+        assert_eq!(delete_character(&mut db, &ada).expect("deleted"), 3);
+
+        let trio_session = open_session(&db, &trio).expect("opens");
+        let cast: Vec<_> = trio_session.characters.iter().map(|c| &c.id).collect();
+        assert_eq!(cast, [&bob, &cy]);
+        assert_eq!(
+            speakers(&trio_session),
+            [Some(ada.clone()), Some(bob.clone()), Some(cy.clone())],
+            "the messages keep their speaker"
+        );
+        assert_eq!(db.load_character_name(&ada).expect("named"), "Ada");
+        assert_eq!(listed_name(&db, &trio), "Bob, Cy");
+        assert!(deleted_cast(&trio_session, &db).expect("read").is_none());
+
+        let pair_session = open_session(&db, &pair).expect("opens");
+        assert!(!pair_session.is_group());
+        assert_eq!(pair_session.character, Some(bob.clone()));
+        assert_eq!(pair_session.characters.len(), 1);
+        assert_eq!(listed_name(&db, &pair), "Bob");
+        assert!(deleted_cast(&pair_session, &db).expect("read").is_none());
+
+        let solo_session = open_session(&db, &solo).expect("opens");
+        assert_eq!(solo_session.character, Some(ada.clone()));
+        assert_eq!(listed_name(&db, &solo), "Ada");
+        assert_eq!(
+            deleted_cast(&solo_session, &db).expect("read"),
+            Some(DeletedCast {
+                names: vec!["Ada".to_owned()]
+            })
+        );
+        assert!(
+            deleted_cast(&Session::default(), &db)
+                .expect("read")
+                .is_none(),
+            "a session without a character is never refused"
+        );
+        assert!(matches!(
+            character_usage(&db, &ada),
+            Err(SessionStoreError::CharacterNotFound { .. })
+        ));
+        assert!(matches!(
+            delete_character(&mut db, &ada),
+            Err(SessionStoreError::CharacterNotFound { .. })
+        ));
+    }
+
     #[test]
     fn a_created_character_is_stored_with_its_picture_or_refused_for_its_name() {
         let (_dir, db) = database();
@@ -1198,6 +1482,161 @@ pub(crate) mod tests {
         assert!(matches!(
             duplicate_persona(&db, &ghost),
             Err(SessionStoreError::PersonaNotFound { id }) if id == ghost
+        ));
+    }
+
+    #[test]
+    fn a_deleted_name_is_gone_from_every_list_and_free_for_a_new_card() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let chat = sessions_store::create_chat(
+            &mut db,
+            &sessions_store::NewChat {
+                character: &ada,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("a solo session is created");
+
+        delete_character(&mut db, &ada).expect("deleted");
+
+        assert!(list_characters(&db).expect("listed").is_empty());
+        assert!(list_library(&db).expect("listed").characters.is_empty());
+        assert_eq!(db.find_character("ADA").expect("looked up"), None);
+        let again = import_card(&db, "ada", "Back again.", "");
+        assert_eq!(
+            db.find_character("Ada").expect("looked up"),
+            Some((again.clone(), "ada".to_owned()))
+        );
+        assert_eq!(
+            list_library(&db).expect("listed").characters[0].chat_count,
+            0,
+            "the new card is in none of the old card's chats"
+        );
+        assert_eq!(
+            open_session(&db, &chat).expect("opens").character,
+            Some(ada)
+        );
+    }
+
+    #[test]
+    fn a_group_with_only_deleted_members_refuses_to_send_and_takes_a_new_character() {
+        let (dir, mut db) = database();
+        let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
+        let lost = store_group(&mut db, &[&ada, &bob]);
+        // Only the upgrade leaves a group with no live member, so it is made by hand.
+        rusqlite::Connection::open(dir.path().join("data.db"))
+            .expect("connection opens")
+            .execute(
+                "UPDATE characters SET deleted_at = 'then' WHERE id IN (?1, ?2)",
+                [ada.to_string(), bob.to_string()],
+            )
+            .expect("both members are deleted");
+        let session = open_session(&db, &lost).expect("opens");
+
+        assert_eq!(
+            deleted_cast(&session, &db).expect("read"),
+            Some(DeletedCast {
+                names: vec!["Ada".to_owned(), "Bob".to_owned()]
+            })
+        );
+        assert_eq!(
+            DeletedCast {
+                names: vec!["Ada".to_owned(), "Bob".to_owned()]
+            }
+            .to_string(),
+            "this chat's characters \"Ada\", \"Bob\" were deleted; choose another character to \
+             continue it"
+        );
+
+        set_session_character(&mut db, &lost, Some(&cy)).expect("a live card is chosen");
+
+        let session = open_session(&db, &lost).expect("opens");
+        assert_eq!(session.character, Some(cy));
+        assert!(deleted_cast(&session, &db).expect("read").is_none());
+        assert_eq!(speakers(&session), [Some(ada), Some(bob)]);
+    }
+
+    #[test]
+    fn deleting_a_persona_clears_it_from_its_chats_and_from_the_default() {
+        let (dir, mut db) = database();
+        let config_path = dir.path().join("config.toml");
+        let ada = import_card(&db, "Ada", "", "");
+        let [me, other] = ["Me", "Other"].map(|name| import_persona(&db, name, ""));
+        adamantine_config::save_at(
+            &config_path,
+            &adamantine_core::config::Config {
+                default_persona: Some(me.clone()),
+                ..adamantine_core::config::Config::default()
+            },
+        )
+        .expect("config is saved");
+        let chats: Vec<String> = [&me, &me, &other]
+            .into_iter()
+            .map(|persona| {
+                sessions_store::create_chat(
+                    &mut db,
+                    &sessions_store::NewChat {
+                        character: &ada,
+                        persona: Some(persona),
+                        sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+                    },
+                )
+                .expect("a chat is created")
+            })
+            .collect();
+        assert_eq!(
+            persona_usage(&db, &config_path, &me).expect("usage is read"),
+            PersonaUsage {
+                name: "Me".to_owned(),
+                chats: 2,
+                is_default: true
+            }
+        );
+        assert!(
+            !persona_usage(&db, &config_path, &other)
+                .expect("usage is read")
+                .is_default
+        );
+
+        assert_eq!(
+            delete_persona(&mut db, &config_path, &other).expect("deleted"),
+            PersonaDeletion {
+                chats: 1,
+                default_cleared: false
+            }
+        );
+        assert_eq!(
+            adamantine_config::load_at(&config_path)
+                .expect("config loads")
+                .default_persona,
+            Some(me.clone()),
+            "another persona's deletion leaves the default"
+        );
+        assert_eq!(
+            delete_persona(&mut db, &config_path, &me).expect("deleted"),
+            PersonaDeletion {
+                chats: 2,
+                default_cleared: true
+            }
+        );
+
+        for chat in &chats {
+            assert_eq!(open_session(&db, chat).expect("opens").persona, None);
+        }
+        assert_eq!(
+            adamantine_config::load_at(&config_path)
+                .expect("config loads")
+                .default_persona,
+            None
+        );
+        assert!(list_personas(&db).expect("listed").is_empty());
+        assert!(matches!(
+            delete_persona(&mut db, &config_path, &me),
+            Err(PersonaDeleteError::Storage(
+                SessionStoreError::PersonaNotFound { .. }
+            ))
         ));
     }
 

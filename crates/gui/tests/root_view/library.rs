@@ -1592,6 +1592,12 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     assert_eq!(stored.template, "Hello {{}}");
 }
 
+const COPY_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+
 #[gpui::test]
 async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     cx: &mut TestAppContext,
@@ -1630,15 +1636,26 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
             .is_none()
     );
     keys(&mut visual, SELECT_ALL_KEYS);
-    type_text(&mut visual, "Translate {{}} for {{char}}.");
+    type_text(&mut visual, "# Translate *{{}}*\nfor {{char}}.");
     assert!(rendered(&mut visual, "macro-editor-template-error").is_none());
 
     click(&mut visual, "macro-editor-arguments");
     type_text(&mut visual, "one  two");
+    let sent = "# Translate *one  two*\nfor {{char}}.";
     let preview =
         library(&view, &visual).read_with(&visual, |library, cx| library.macro_preview(cx));
-    assert_eq!(preview.as_deref(), Some("Translate one  two for {{char}}."));
-    assert!(rendered(&mut visual, "macro-editor-preview").is_some());
+    assert_eq!(preview.as_deref(), Some(sent));
+    click(&mut visual, "macro-editor-preview");
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, COPY_KEYS);
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(sent),
+        "the preview is selectable plain text, not Markdown, with its spaces and line break"
+    );
 
     click(&mut visual, "macro-editor-name");
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -1671,7 +1688,7 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
 }
 
 #[gpui::test]
-async fn macro_detail_and_preview_only_open_allowed_links(cx: &mut TestAppContext) {
+async fn macro_detail_opens_only_allowed_links_and_the_preview_none(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     adamantine_app::macros::create(
@@ -1699,13 +1716,6 @@ async fn macro_detail_and_preview_only_open_allowed_links(cx: &mut TestAppContex
     );
 
     click(&mut visual, "library-macro-edit");
-    click_link(&mut visual, "macro-editor-preview");
-    assert_eq!(
-        visual.opened_url(),
-        None,
-        "the preview blocks custom schemes"
-    );
-
     click(&mut visual, "macro-editor-template");
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "[Open]({{}})");
@@ -1713,8 +1723,9 @@ async fn macro_detail_and_preview_only_open_allowed_links(cx: &mut TestAppContex
     type_text(&mut visual, "https://example.com/preview");
     click_link(&mut visual, "macro-editor-preview");
     assert_eq!(
-        visual.opened_url().as_deref(),
-        Some("https://example.com/preview")
+        visual.opened_url(),
+        None,
+        "the preview is plain text, with no links"
     );
 }
 

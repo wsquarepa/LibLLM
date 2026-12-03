@@ -322,7 +322,7 @@ impl Library {
         let EditorForm::Macro(form) = &self.editor.as_ref()?.form else {
             return None;
         };
-        form.read(cx).preview().ok().map(str::to_owned)
+        form.read(cx).preview(cx)
     }
 
     /// The open editor's place in the Library, as its breadcrumb reads.

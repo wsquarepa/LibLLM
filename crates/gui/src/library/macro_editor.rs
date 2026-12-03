@@ -6,20 +6,18 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
     SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::text::TextViewState;
 use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
-use crate::detail_panel;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
-use crate::markdown::prepare;
 
 const NAME_ERROR: &str = "macro-editor-name-error";
 const TEMPLATE_ERROR: &str = "macro-editor-template-error";
 const PREVIEW: &str = "macro-editor-preview";
+const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors = LongTextSelectors {
     field: "macro-editor-template",
     expand: "macro-editor-expand",
@@ -40,8 +38,10 @@ pub(super) struct MacroEditor {
     name: Entity<InputState>,
     template: Entity<LongTextField>,
     arguments: Entity<InputState>,
-    preview: Result<String, MacroError>,
-    preview_markdown: Entity<TextViewState>,
+    /// Why the template cannot expand, or `None` when `preview_text` holds its expansion.
+    preview_error: Option<MacroError>,
+    /// The expansion as plain text, whitespace kept, in a read-only field so it can be selected.
+    preview_text: Entity<TextareaState>,
     saving: bool,
     name_error: Option<SharedString>,
     save_error: Option<SharedString>,
@@ -74,26 +74,36 @@ impl MacroEditor {
                 cx.notify();
             }
         });
-        let template_changed =
-            cx.subscribe(&template, |form: &mut Self, _, event, cx| match event {
-                LongTextEvent::Changed => form.update_preview(cx),
+        let template_changed = cx.subscribe_in(
+            &template,
+            window,
+            |form: &mut Self, _, event, window, cx| match event {
+                LongTextEvent::Changed => form.update_preview(window, cx),
                 LongTextEvent::Resized => cx.notify(),
                 LongTextEvent::Blurred => {}
-            });
-        let arguments_changed =
-            cx.subscribe(&arguments, |form: &mut Self, _, event: &InputEvent, cx| {
+            },
+        );
+        let arguments_changed = cx.subscribe_in(
+            &arguments,
+            window,
+            |form: &mut Self, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    form.update_preview(cx);
+                    form.update_preview(window, cx);
                 }
-            });
-        let preview = macros::expand(&original.stored.template, "");
-        let preview_markdown = cx.new(|cx| {
-            let markdown = prepare(preview.as_deref().unwrap_or_default()).markdown;
-            TextViewState::markdown(&markdown, cx)
+            },
+        );
+        let (preview_error, expansion) = match macros::expand(&original.stored.template, "") {
+            Ok(text) => (None, text),
+            Err(error) => (Some(error), String::new()),
+        };
+        let preview_text = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).auto_grow(1, PREVIEW_MAX_ROWS);
+            state.set_value(expansion, window, cx);
+            state
         });
         Self {
-            preview,
-            preview_markdown,
+            preview_error,
+            preview_text,
             original,
             name,
             template,
@@ -127,23 +137,28 @@ impl MacroEditor {
             .update(cx, |field, cx| field.collapse(window, cx))
     }
 
-    pub(super) fn preview(&self) -> Result<&str, &MacroError> {
-        self.preview.as_deref()
+    /// The text the preview field shows, or `None` while it shows the template's error instead.
+    pub(super) fn preview(&self, cx: &App) -> Option<String> {
+        self.preview_error
+            .is_none()
+            .then(|| self.preview_text.read(cx).value().to_string())
     }
 
-    fn update_preview(&mut self, cx: &mut Context<Self>) {
-        let preview = macros::expand(
+    fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let expanded = macros::expand(
             &self.template.read(cx).value(cx),
             &self.arguments.read(cx).value(),
         );
-        if let Ok(text) = &preview
-            && self.preview.as_ref().ok() != Some(text)
-        {
-            let markdown = prepare(text).markdown;
-            self.preview_markdown
-                .update(cx, |state, cx| state.set_text(&markdown, cx));
+        match expanded {
+            Ok(text) => {
+                self.preview_error = None;
+                if self.preview_text.read(cx).value().as_str() != text {
+                    self.preview_text
+                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+            }
+            Err(error) => self.preview_error = Some(error),
         }
-        self.preview = preview;
         cx.notify();
     }
 
@@ -181,16 +196,15 @@ impl MacroEditor {
 }
 
 impl Render for MacroEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = if self.saving {
             FormState::Saving
         } else {
             FormState::Editing
         };
         let template_error = self
-            .preview
+            .preview_error
             .as_ref()
-            .err()
             .map(|error| error.to_string().into());
         let template = v_flex()
             .gap_1()
@@ -204,18 +218,16 @@ impl Render for MacroEditor {
             return form.child(template.flex_1().min_h_0());
         }
 
-        let preview = match self.preview() {
-            Ok(_) => marked(
+        let preview = match template_error.clone() {
+            None => marked(
                 PREVIEW,
-                detail_panel::markdown_text(&self.preview_markdown, window, cx),
+                Textarea::new(&self.preview_text)
+                    .aria_label("Preview")
+                    .readonly(true),
             )
             .into_any_element(),
-            Err(_) => div()
-                .children(editor_error(
-                    "macro-editor-preview-error",
-                    template_error,
-                    cx,
-                ))
+            Some(error) => div()
+                .children(editor_error("macro-editor-preview-error", Some(error), cx))
                 .into_any_element(),
         };
         form.child(

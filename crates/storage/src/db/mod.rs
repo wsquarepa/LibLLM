@@ -660,6 +660,16 @@ impl Database {
         personas::insert_persona(&self.conn, persona)
     }
 
+    /// Stores `persona` as [`Self::insert_persona`] does, with the uncropped PNG `picture_png` in
+    /// the same write.
+    pub fn insert_persona_with_picture(
+        &self,
+        persona: &PersonaFile,
+        picture_png: Option<&[u8]>,
+    ) -> Result<PersonaId> {
+        personas::insert_persona_with_picture(&self.conn, persona, picture_png)
+    }
+
     pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
         personas::load_persona(&self.conn, id)
     }
@@ -706,6 +716,20 @@ impl Database {
     /// persona `id`; nothing changes then.
     pub fn replace_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
         personas::replace_persona(&self.conn, id, persona)
+    }
+
+    /// Overwrites the name and text of the persona `id` in place, keeping its UUID. A
+    /// `picture_png` of `None` keeps the stored picture, and a `Some` replaces it in the same
+    /// write.
+    ///
+    /// Errors as [`Self::replace_persona`] does, and then changes nothing.
+    pub fn update_persona(
+        &self,
+        id: &PersonaId,
+        persona: &PersonaFile,
+        picture_png: Option<&[u8]>,
+    ) -> Result<()> {
+        personas::update_persona(&self.conn, id, persona, picture_png)
     }
 
     /// Removes the persona `id`; every session that used it is left without a persona.

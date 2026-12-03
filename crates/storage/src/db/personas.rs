@@ -50,13 +50,29 @@ fn require_persona(changed: usize, id: &PersonaId) -> Result<()> {
 }
 
 pub fn insert_persona(conn: &Connection, persona: &PersonaFile) -> Result<PersonaId> {
+    insert_persona_with_picture(conn, persona, None)
+}
+
+pub fn insert_persona_with_picture(
+    conn: &Connection,
+    persona: &PersonaFile,
+    picture_png: Option<&[u8]>,
+) -> Result<PersonaId> {
     let id = PersonaId::generate();
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.insert", id = tracing::field::display(&id) ; {
         let name = stored_name(&persona.name)?;
         conn.execute(
-            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id.to_string(), name, folded_name(name), persona.persona, now_iso8601()],
+            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at, picture_png, picture_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![
+                id.to_string(),
+                name,
+                folded_name(name),
+                persona.persona,
+                now_iso8601(),
+                picture_png,
+                picture_png.map(picture_key),
+            ],
         )
         .map_err(|source| named_write_error(conn, source, &id, name, "insert"))?;
         Ok(id.clone())
@@ -181,6 +197,35 @@ pub fn replace_persona(conn: &Connection, id: &PersonaId, persona: &PersonaFile)
     })
 }
 
+pub fn update_persona(
+    conn: &Connection,
+    id: &PersonaId,
+    persona: &PersonaFile,
+    picture_png: Option<&[u8]>,
+) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.update", id = tracing::field::display(id) ; {
+        let name = stored_name(&persona.name)?;
+        let changed = conn
+            .execute(
+                "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, updated_at = ?4,
+                     picture_png = COALESCE(?5, picture_png),
+                     picture_key = COALESCE(?6, picture_key)
+                 WHERE id = ?7",
+                params![
+                    name,
+                    folded_name(name),
+                    persona.persona,
+                    now_iso8601(),
+                    picture_png,
+                    picture_png.map(picture_key),
+                    id.to_string(),
+                ],
+            )
+            .map_err(|source| named_write_error(conn, source, id, name, "update"))?;
+        require_persona(changed, id)
+    })
+}
+
 pub fn delete_persona(conn: &Connection, id: &PersonaId) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
         let changed = conn
@@ -298,6 +343,67 @@ mod tests {
             load_picture(&conn, &ghost, None),
             Err(DbError::PersonaNotFound { id }) if id == ghost
         ));
+    }
+
+    #[test]
+    fn a_persona_is_stored_with_its_picture_and_updated_keeping_or_replacing_it() {
+        let conn = setup_db();
+        let alice =
+            insert_persona_with_picture(&conn, &persona("Alice", "Curious."), Some(b"first"))
+                .unwrap();
+        let first = load_picture_key(&conn, &alice).unwrap().unwrap();
+        assert_eq!(
+            load_picture(&conn, &alice, None).unwrap(),
+            Some(b"first".to_vec())
+        );
+
+        update_persona(&conn, &alice, &persona("Alice B", "Seasoned."), None).unwrap();
+        assert_eq!(load_persona(&conn, &alice).unwrap().name, "Alice B");
+        assert_eq!(load_persona(&conn, &alice).unwrap().persona, "Seasoned.");
+        assert_eq!(
+            load_picture_key(&conn, &alice).unwrap(),
+            Some(first.clone())
+        );
+
+        update_persona(
+            &conn,
+            &alice,
+            &persona("Alice B", "Seasoned."),
+            Some(b"second"),
+        )
+        .unwrap();
+        let second = load_picture_key(&conn, &alice).unwrap().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(
+            load_picture(&conn, &alice, None).unwrap(),
+            Some(b"second".to_vec())
+        );
+    }
+
+    #[test]
+    fn an_update_refuses_a_blank_or_taken_name_or_an_unknown_persona_and_changes_nothing() {
+        let conn = setup_db();
+        let alice = insert_persona(&conn, &persona("Alice", "Curious.")).unwrap();
+        insert_persona(&conn, &persona("Bob", "")).unwrap();
+
+        assert!(matches!(
+            update_persona(&conn, &alice, &persona("  ", "x"), Some(b"png")),
+            Err(DbError::BlankPersonaName)
+        ));
+        let taken = update_persona(&conn, &alice, &persona("BOB", "x"), Some(b"png")).unwrap_err();
+        assert!(
+            matches!(&taken, DbError::PersonaNameInUse { name } if name == "Bob"),
+            "{taken:?}"
+        );
+        update_persona(&conn, &alice, &persona("ALICE", "Again."), None).unwrap();
+        let ghost = PersonaId::generate();
+        assert!(matches!(
+            update_persona(&conn, &ghost, &persona("Ghost", ""), None),
+            Err(DbError::PersonaNotFound { id }) if id == ghost
+        ));
+
+        assert_eq!(load_persona(&conn, &alice).unwrap().name, "ALICE");
+        assert_eq!(load_picture_key(&conn, &alice).unwrap(), None);
     }
 
     #[test]

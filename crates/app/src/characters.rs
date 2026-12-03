@@ -226,7 +226,8 @@ pub struct CharacterDuplicate {
 }
 
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on that no
-/// name in `taken` equals, ignoring case and surrounding whitespace as character names are.
+/// name in `taken` equals, ignoring case and surrounding whitespace as character and persona
+/// names are.
 pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let taken: HashSet<String> = taken.into_iter().map(folded_name).collect();
     first_free_name(
@@ -279,6 +280,102 @@ pub fn update_character(
             source,
         },
     })
+}
+
+/// Why a persona was not stored.
+#[derive(Debug, thiserror::Error)]
+pub enum PersonaSaveError {
+    /// The name is empty or holds only whitespace.
+    #[error("a persona needs a name")]
+    NameRequired,
+    /// Another persona's name equals this one case-insensitively. `name` is that persona's name
+    /// as stored.
+    #[error("a persona named {name:?} already exists")]
+    NameTaken { name: String },
+    /// No persona has this id.
+    #[error("persona not found: {id}")]
+    NotFound { id: PersonaId },
+    #[error("failed to store persona {id}")]
+    Storage {
+        id: PersonaId,
+        #[source]
+        source: DbError,
+    },
+    /// The database failed while storing a new persona.
+    #[error("failed to store the new persona")]
+    NotStored {
+        #[source]
+        source: DbError,
+    },
+}
+
+/// Stores `persona` as a new persona under a new UUID, and returns its id. `picture_png`, from
+/// [`encode_picture`], is stored with it in the same write.
+///
+/// Errors with [`PersonaSaveError`] for a blank name, a name another persona has in any case, or
+/// a storage failure; nothing is stored then.
+pub fn create_persona(
+    db: &Database,
+    persona: &PersonaFile,
+    picture_png: Option<&[u8]>,
+) -> Result<PersonaId, PersonaSaveError> {
+    db.insert_persona_with_picture(persona, picture_png)
+        .map_err(|error| match error {
+            DbError::BlankPersonaName => PersonaSaveError::NameRequired,
+            DbError::PersonaNameInUse { name } => PersonaSaveError::NameTaken { name },
+            source => PersonaSaveError::NotStored { source },
+        })
+}
+
+/// An unsaved copy of a stored persona: what the editor opens on, and a save stores.
+#[derive(Debug, Clone)]
+pub struct PersonaDuplicate {
+    /// Every field of the source, named by [`copy_name`].
+    pub persona: PersonaFile,
+    /// The source's uncropped PNG picture, if it has one.
+    pub picture_png: Option<Vec<u8>>,
+}
+
+/// Reads the persona `id` and its picture as an unsaved copy named against the stored names.
+/// Nothing is stored: a save of the copy does that, through [`create_persona`].
+///
+/// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or another
+/// [`SessionStoreError`] when the database cannot be read.
+pub fn duplicate_persona(
+    db: &Database,
+    id: &PersonaId,
+) -> Result<PersonaDuplicate, SessionStoreError> {
+    let source = require_persona(db, id)?;
+    let stored = db.list_personas()?;
+    let name = copy_name(&source.name, stored.iter().map(|(_, name)| name.as_str()));
+    Ok(PersonaDuplicate {
+        persona: PersonaFile { name, ..source },
+        picture_png: db.load_persona_picture(id)?,
+    })
+}
+
+/// Overwrites the name and text of the persona `id` with `persona`, in place, so that the
+/// sessions and the default persona that name it keep it. `picture_png`, from
+/// [`encode_picture`], replaces the picture in the same write; `None` keeps the stored one.
+///
+/// Errors with [`PersonaSaveError`] for a blank name, a name another persona has in any case, an
+/// unknown persona, or a storage failure; nothing changes then.
+pub fn update_persona(
+    db: &Database,
+    id: &PersonaId,
+    persona: &PersonaFile,
+    picture_png: Option<&[u8]>,
+) -> Result<(), PersonaSaveError> {
+    db.update_persona(id, persona, picture_png)
+        .map_err(|error| match error {
+            DbError::BlankPersonaName => PersonaSaveError::NameRequired,
+            DbError::PersonaNameInUse { name } => PersonaSaveError::NameTaken { name },
+            DbError::PersonaNotFound { id } => PersonaSaveError::NotFound { id },
+            source => PersonaSaveError::Storage {
+                id: id.clone(),
+                source,
+            },
+        })
 }
 
 /// The authored objects the Library can browse.
@@ -1003,6 +1100,105 @@ pub(crate) mod tests {
             2,
             "a refused name stores nothing"
         );
+    }
+
+    fn written(name: &str, text: &str) -> PersonaFile {
+        PersonaFile {
+            name: name.to_owned(),
+            persona: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_created_persona_is_stored_with_its_picture_or_refused_for_its_name() {
+        let (_dir, db) = database();
+        import_persona(&db, "Bob", "");
+        let picture = encode_picture(&png_of(3, 2)).expect("a PNG is a picture");
+
+        let ada = create_persona(&db, &written("Ada", "Counts."), Some(&picture)).expect("stored");
+
+        assert_eq!(db.load_persona(&ada).expect("read").persona, "Counts.");
+        assert_eq!(persona_picture(&db, &ada).expect("read"), Some(picture));
+        for blank in ["", "  "] {
+            let error = create_persona(&db, &written(blank, ""), None).expect_err("refused");
+            assert!(matches!(error, PersonaSaveError::NameRequired), "{error:?}");
+        }
+        let error = create_persona(&db, &written(" bob ", ""), None).expect_err("refused");
+        assert!(
+            matches!(&error, PersonaSaveError::NameTaken { name } if name == "Bob"),
+            "{error:?}"
+        );
+        assert_eq!(
+            db.list_personas().expect("listed").len(),
+            2,
+            "a refused name stores nothing"
+        );
+    }
+
+    #[test]
+    fn a_persona_update_refuses_a_blank_taken_or_unknown_persona_and_keeps_the_picture_it_does_not_replace()
+     {
+        let (_dir, db) = database();
+        let ada = import_persona(&db, "Ada", "Counts.");
+        import_persona(&db, "Bob", "");
+        let original = png_of(1, 1);
+        set_persona_picture(&db, &ada, &original).expect("the picture is stored");
+
+        for blank in ["", "  "] {
+            let error = update_persona(&db, &ada, &written(blank, "x"), None).expect_err("refused");
+            assert!(matches!(error, PersonaSaveError::NameRequired), "{error:?}");
+        }
+        let error = update_persona(&db, &ada, &written(" bob ", "x"), None).expect_err("refused");
+        assert!(
+            matches!(&error, PersonaSaveError::NameTaken { name } if name == "Bob"),
+            "{error:?}"
+        );
+        let ghost = PersonaId::generate();
+        let error = update_persona(&db, &ghost, &written("Ghost", ""), None).expect_err("refused");
+        assert!(
+            matches!(&error, PersonaSaveError::NotFound { id } if *id == ghost),
+            "{error:?}"
+        );
+        assert_eq!(db.load_persona(&ada).expect("read").persona, "Counts.");
+
+        update_persona(&db, &ada, &written("ADA", "Writes."), None)
+            .expect("its own name in any case");
+        assert_eq!(db.load_persona(&ada).expect("read").name, "ADA");
+        assert_eq!(persona_picture(&db, &ada).expect("read"), Some(original));
+
+        let replacement = encode_picture(&png_of(3, 2)).expect("a PNG is a picture");
+        update_persona(&db, &ada, &written("Ada", "Writes."), Some(&replacement)).expect("stored");
+        assert_eq!(persona_picture(&db, &ada).expect("read"), Some(replacement));
+    }
+
+    #[test]
+    fn a_persona_duplicate_is_an_unsaved_copy_with_the_picture_under_a_free_name() {
+        let (_dir, db) = database();
+        let ada = import_persona(&db, "Ada", "Counts.");
+        let picture = png_of(2, 2);
+        set_persona_picture(&db, &ada, &picture).expect("the picture is stored");
+
+        let first = duplicate_persona(&db, &ada).expect("duplicated");
+
+        assert_eq!(first.persona.name, "Ada (copy)");
+        assert_eq!(first.persona.persona, "Counts.");
+        assert_eq!(first.picture_png, Some(picture));
+        assert_eq!(
+            db.list_personas().expect("listed").len(),
+            1,
+            "a duplicate stores nothing until it is saved"
+        );
+
+        create_persona(&db, &first.persona, first.picture_png.as_deref()).expect("saved");
+        create_persona(&db, &written("ADA (COPY 2)", ""), None).expect("saved");
+        let third = duplicate_persona(&db, &ada).expect("duplicated");
+        assert_eq!(third.persona.name, "Ada (copy 3)");
+
+        let ghost = PersonaId::generate();
+        assert!(matches!(
+            duplicate_persona(&db, &ghost),
+            Err(SessionStoreError::PersonaNotFound { id }) if id == ghost
+        ));
     }
 
     fn png_of(width: u32, height: u32) -> Vec<u8> {

@@ -774,6 +774,28 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
 }
 
 #[gpui::test]
+async fn f2_on_an_unreadable_card_row_keeps_the_menu_and_opens_no_editor(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    corrupt_stored_card("Bob Builder");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    // Past the row for no character and Ada's, to Bob's.
+    press(&mut visual, "down down down f2");
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(library_closed(&view, &visual));
+    press(&mut visual, "up f2");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / Ada Lovelace"),
+        "the row above is Ada's, which F2 edits"
+    );
+}
+
+#[gpui::test]
 async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_and_are_disabled(
     cx: &mut TestAppContext,
 ) {

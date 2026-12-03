@@ -658,6 +658,45 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
     );
 }
 
+#[gpui::test]
+async fn removing_a_greeting_puts_the_focus_in_the_next_row_else_the_one_before_else_add(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    edit_ada(&mut visual);
+    for text in ["A", "B", "C"] {
+        add_greeting(&mut visual, text);
+    }
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(1)));
+    type_into_focus(&mut visual, "x");
+    let greetings = alternate_greetings(&view, &visual);
+    assert_eq!(greetings[0], "A");
+    assert!(
+        greetings[1].contains('x'),
+        "C took B's place: {greetings:?}"
+    );
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(1)));
+    type_into_focus(&mut visual, "y");
+    let greetings = alternate_greetings(&view, &visual);
+    assert_eq!(greetings.len(), 1);
+    assert!(
+        greetings[0].contains('y'),
+        "the last row's removal goes back: {greetings:?}"
+    );
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(0)));
+    activate_focused(&mut visual);
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        [""],
+        "the focus is on + Add greeting"
+    );
+}
+
 fn stored_names() -> Vec<String> {
     stored_database()
         .list_characters()
@@ -1184,6 +1223,13 @@ async fn editing_from_the_character_chip_returns_to_the_chat_and_applies_from_th
     assert!(back_in_the_chat(&view, &mut visual));
     assert_eq!(stored_card(&ada).name, "Ada King");
     assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Ada King");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.message_header(1, cx))
+            .map(|header| header.name)
+            .as_deref(),
+        Some("Ada King"),
+        "the open chat's reply header follows the rename"
+    );
     send_message(&view, &mut visual, "Again");
     let prompts = completion_prompts(&runtime, &server);
     assert_eq!(prompts.len(), 2);

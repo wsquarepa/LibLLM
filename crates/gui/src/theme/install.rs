@@ -327,7 +327,8 @@ impl BuiltTheme {
     }
 }
 
-/// Makes `theme` the active theme and refreshes every window.
+/// Makes `theme` the active theme, with the app's code-block highlighter in its highlight
+/// colours, and refreshes every window.
 pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
     Theme::update(cx, |active| {
         // `apply_config` writes these only when the theme sets them, so each starts from the
@@ -345,6 +346,7 @@ pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
         active.shadow = toolkit.shadow;
         active.apply_config(&theme.0);
     });
+    crate::code_highlighter::install(cx);
 }
 
 /// `theme` with what it inherits from `built_in`, the built-in of its mode: each setting that is

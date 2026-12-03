@@ -8,6 +8,7 @@ pub mod assets;
 pub mod chain_passkey_dialog;
 pub mod chat_view;
 mod chip_field;
+mod code_highlighter;
 pub mod command_suggestions;
 pub mod composer_chips;
 pub mod confirm;

@@ -5,6 +5,28 @@ use std::path::{Path, PathBuf};
 use adamantine_core::crypto::{CryptoError, write_atomic_shared};
 use thiserror::Error;
 
+/// An item as the Library writes it to a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportFile {
+    pub name: String,
+    /// The file name the save dialog suggests: the name, made safe to use as one.
+    pub file_name: String,
+    /// What the file holds.
+    pub json: String,
+}
+
+impl ExportFile {
+    /// The file of an item named `name` holding `json`. A name that leaves no file name takes
+    /// `fallback_stem`.
+    pub fn new(name: String, json: String, fallback_stem: &str) -> Self {
+        Self {
+            file_name: export_file_name(&name, fallback_stem),
+            name,
+            json,
+        }
+    }
+}
+
 /// Why [`write_export`] could not write the file.
 #[derive(Debug, Error)]
 #[error("could not write the file {}", path.display())]

@@ -153,7 +153,7 @@ admc import card.json lore.json card2.png
 
 Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `persona`, `prompt`, `system-prompt`, `instruct`, `context`, `reasoning`, and `sampling`.
 
-Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a World book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`, and a preset by its own keys, including a SillyTavern master export that holds several (see [presets](configuration.md#importing-preset-files-with-admc-import)). A JSON file that matches neither, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
+Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a World book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`, and a preset by its own keys, including a SillyTavern master export that holds several (see [presets](configuration.md#importing-preset-files-with-admc-import)). A JSON file that matches none of these, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
 
 ### `search`
 
@@ -180,7 +180,9 @@ admc preset import --kind instruct chatml.json
 
 `export` and `import` write a preset to a JSON file and store one from it, and `list`, `show`,
 `rename`, `duplicate`, `delete`, `edit`, `default` and `restore` manage the rest; see
-[configuration](configuration.md#managing-presets-with-admc-preset). `forget-dismissals` forgets every server template suggestion dismissed in the desktop app, so each
+[configuration](configuration.md#managing-presets-with-admc-preset).
+
+`forget-dismissals` forgets every server template suggestion dismissed in the desktop app, so each
 is offered again, and prints how many there were. See `server_template_match` in
 [configuration](configuration.md#presets).
 

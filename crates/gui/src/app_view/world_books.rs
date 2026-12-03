@@ -2,17 +2,20 @@
 
 use std::path::Path;
 
-use adamantine_app::worldbooks::{self, WorldBookError, WorldBookExport, WorldBookSummary};
+use adamantine_app::worldbooks::{self, WorldBookError, WorldBookSummary};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
-use gpui::{App, Context, Entity, Window};
+use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database, run_blocking};
+use super::export::report_export_failure;
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
+
+const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
 
 static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
     running: |view| &mut view.world_book_work,
@@ -66,16 +69,6 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
         "Delete the World book \"{}\"?{reach} This cannot be undone.",
         book.name
     )
-}
-
-fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
-    tracing::error!(error = %error_chain(error.as_ref()), "app_view.world_book_export");
-    feedback::failure(
-        "Could not export the World book",
-        format!("{error:#}"),
-        window,
-        cx,
-    );
 }
 
 impl AppView {
@@ -252,61 +245,12 @@ impl AppView {
             WorldBookWork::Export(id),
             move |db, _| Ok(worldbooks::export(db, id)?),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.choose_world_book_file(export, window, cx),
-                Err(error) => report_export_failure(&error, window, cx),
+                Ok(export) => view.save_export(export, WORLD_BOOK_EXPORT_FAILED, window, cx),
+                Err(error) => report_export_failure(WORLD_BOOK_EXPORT_FAILED, &error, window, cx),
             },
             window,
             cx,
         );
-    }
-
-    fn choose_world_book_file(
-        &mut self,
-        export: WorldBookExport,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The platform picks where the dialog opens when there is no home directory.
-        let directory = dirs::home_dir().unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&directory, Some(&export.file_name));
-        cx.spawn_in(window, async move |this, cx| {
-            let path = match chosen.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    let error = anyhow::Error::new(error);
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let WorldBookExport { name, json, .. } = export;
-            let target = path.clone();
-            let Ok(writing) = this.update(cx, |_, cx| {
-                run_blocking(cx, move || worldbooks::write_export(&target, &json))
-            }) else {
-                return;
-            };
-            let written = writing.await;
-            this.update_in(cx, |_, window, cx| match written {
-                Ok(()) => {
-                    let message = format!("Exported \"{name}\" to {}", path.display());
-                    feedback::file_written(message, path, window, cx);
-                }
-                Err(error) => report_export_failure(&error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Stores the draft, in place when it is a stored book. A refused name is shown in the

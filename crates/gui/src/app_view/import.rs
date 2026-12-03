@@ -131,10 +131,10 @@ impl AppView {
     }
 
     /// Asks for files with the platform's dialog and imports them as `kind`, which is never
-    /// detected again.
+    /// detected again, or by detection when it is `None`.
     pub(super) fn choose_import_files(
         &mut self,
-        kind: ImportKind,
+        kind: Option<ImportKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -172,7 +172,7 @@ impl AppView {
                     Some(_) => Arrival::List,
                     None => Arrival::Outside,
                 };
-                view.import_files(paths, Some(kind), arrival, window, cx);
+                view.import_files(paths, kind, arrival, window, cx);
             })
             .ok();
         })

@@ -16,7 +16,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::export_file::export_file_name;
+use crate::export_file::ExportFile;
 use crate::prompt::global_worldbook_ids;
 
 pub use crate::export_file::{ExportFileError, write_export};
@@ -35,16 +35,6 @@ pub struct WorldBookSummary {
     pub chats: usize,
     /// Whether the configuration attaches the book to every chat.
     pub global: bool,
-}
-
-/// A World book as the Library writes it to a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorldBookExport {
-    pub name: String,
-    /// The file name the save dialog suggests: the name, made safe to use as one.
-    pub file_name: String,
-    /// The normalized JSON, as [`serialize_worldbook_json`] writes it.
-    pub json: String,
 }
 
 #[derive(Debug, Error)]
@@ -202,13 +192,10 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
 
 /// The World book `id` as the file the Library exports: its normalized JSON and the file name to
 /// suggest. Errors with [`DbError::WorldbookNotFound`] when there is none.
-pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
+pub fn export(db: &Database, id: Uuid) -> Result<ExportFile, ExportError> {
     let book = db.get_worldbook(id)?;
-    Ok(WorldBookExport {
-        file_name: export_file_name(&book.name, FALLBACK_EXPORT_STEM),
-        json: serialize_worldbook_json(&book)?,
-        name: book.name,
-    })
+    let json = serialize_worldbook_json(&book)?;
+    Ok(ExportFile::new(book.name, json, FALLBACK_EXPORT_STEM))
 }
 
 /// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose

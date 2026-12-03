@@ -1815,3 +1815,42 @@ async fn replacing_a_stored_preset_with_a_dropped_file_keeps_its_identity(cx: &m
         1
     );
 }
+
+#[gpui::test]
+async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::ContextPreset)));
+    let (_files, paths) = files_to_import(&[
+        ("master.json", MASTER_EXPORT),
+        ("chatml.json", INSTRUCT_FILE),
+    ]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    let kinds: Vec<Option<ImportKind>> = rows.iter().map(|row| row.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Some(ImportKind::Instruct),
+            Some(ImportKind::Context),
+            Some(ImportKind::SystemPrompt),
+            Some(ImportKind::Reasoning),
+            Some(ImportKind::Instruct),
+        ],
+        "a Context list's button forces nothing"
+    );
+    commit_import(&view, &mut visual);
+    let names: Vec<String> = stored_database()
+        .list_presets::<InstructPreset>()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.preset.name)
+        .collect();
+    assert!(names.contains(&"Master ChatML".to_owned()), "{names:?}");
+    assert!(names.contains(&"Fixture ChatML".to_owned()), "{names:?}");
+}

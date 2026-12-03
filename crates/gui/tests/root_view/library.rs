@@ -282,6 +282,14 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
         (Kind::Persona, "Filter personas", false, true),
         (Kind::SystemPrompt, "Filter system prompts", true, true),
         (Kind::SamplingPreset, "Filter sampling presets", true, false),
+        (Kind::InstructPreset, "Filter instruct presets", true, true),
+        (Kind::ContextPreset, "Filter context presets", true, true),
+        (
+            Kind::ReasoningPreset,
+            "Filter reasoning presets",
+            true,
+            true,
+        ),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(

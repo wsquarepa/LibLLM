@@ -5,9 +5,8 @@
 
 use std::sync::Arc;
 
-use adamantine_app::export_file::write_export;
 use adamantine_app::preset_store::{
-    self, PresetDeleteError, PresetEntry, PresetExport, PresetRestoreError, PresetSaveError,
+    self, PresetDeleteError, PresetEntry, PresetRestoreError, PresetSaveError,
 };
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_core::config::Config;
@@ -15,17 +14,20 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
-use gpui::{App, Context, Entity, Task, Window};
+use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
+use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database, run_blocking};
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{
     Arrival, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
 };
 use crate::settings_modal::Section;
+
+const PRESET_EXPORT_FAILED: &str = "Could not export the preset";
 
 static GLOBAL_PRESET_WORK: WorkSlot<GlobalPresetWork> = WorkSlot {
     running: |view| &mut view.global_presets.work,
@@ -153,16 +155,6 @@ fn restoration_consequence(kind: &str, name: &str) -> String {
         "Reset the {kind} preset \u{201c}{name}\u{201d} to its bundled name and content? Your \
          changes to it are lost. This cannot be undone."
     )
-}
-
-fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
-    tracing::error!(error = %error_chain(error.as_ref()), "app_view.preset_export");
-    feedback::failure(
-        "Could not export the preset",
-        format!("{error:#}"),
-        window,
-        cx,
-    );
 }
 
 impl AppView {
@@ -407,61 +399,12 @@ impl AppView {
             GlobalPresetWork::Export(T::PRESET_KIND, id),
             move |db| preset_store::export::<T>(db, id),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.choose_preset_file(export, window, cx),
-                Err(error) => report_export_failure(&error, window, cx),
+                Ok(export) => view.save_export(export, PRESET_EXPORT_FAILED, window, cx),
+                Err(error) => report_export_failure(PRESET_EXPORT_FAILED, &error, window, cx),
             },
             window,
             cx,
         );
-    }
-
-    fn choose_preset_file(
-        &mut self,
-        export: PresetExport,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The platform picks where the dialog opens when there is no home directory.
-        let directory = dirs::home_dir().unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&directory, Some(&export.file_name));
-        cx.spawn_in(window, async move |this, cx| {
-            let path = match chosen.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    let error = anyhow::Error::new(error);
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let PresetExport { name, json, .. } = export;
-            let target = path.clone();
-            let Ok(writing) = this.update(cx, |_, cx| {
-                run_blocking(cx, move || write_export(&target, &json))
-            }) else {
-                return;
-            };
-            let written = writing.await;
-            this.update_in(cx, |_, window, cx| match written {
-                Ok(()) => {
-                    let message = format!("Exported \"{name}\" to {}", path.display());
-                    feedback::file_written(message, path, window, cx);
-                }
-                Err(error) => report_export_failure(&error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Asks before deleting, naming the preset and, when Settings uses it, the kind's default

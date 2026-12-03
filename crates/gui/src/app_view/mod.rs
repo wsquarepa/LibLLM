@@ -7,6 +7,7 @@ mod backups;
 mod closing;
 mod database_loan;
 mod database_replace;
+mod export;
 pub(crate) mod feedback;
 mod fork;
 mod global_presets;

@@ -79,9 +79,13 @@ impl Library {
         }
     }
 
-    /// Import…, for a kind that has it, which asks for files and imports them as that kind.
+    /// Import…, for a kind that has it, which asks for files and imports them as that kind, or
+    /// as the kind each one's keys say for a preset list.
     fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let kind = self.kind.import_kind()?;
+        if !self.kind.has_import() {
+            return None;
+        }
+        let kind = self.kind.import_kind();
         let busy = self.data_operations.running().is_some();
         Some(toolbar_button(
             IMPORT_SELECTOR,

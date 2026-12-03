@@ -2068,6 +2068,40 @@ async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_return
 }
 
 #[gpui::test]
+async fn a_refused_default_preset_write_says_why_and_shows_the_saved_preset(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let settings = settings_modal(&view, &visual);
+    let saved = settings.read_with(&visual, |s, cx| s.chosen_preset(PresetKind::Reasoning, cx));
+    assert!(saved.is_some(), "the saved preset is shown");
+    assert_ne!(saved, Some(DEEPSEEK_REASONING_PRESET_ID));
+    let broken = "tls_skip_verify = nope\n";
+    std::fs::write(adamantine_config::config_path(), broken).expect("config.toml is writable");
+
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Reasoning),
+        preset_option_selector(DEEPSEEK_REASONING_PRESET_ID),
+    );
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("config.toml"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(adamantine_config::config_path()).expect("readable"),
+        broken,
+        "the file is left as it was"
+    );
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.chosen_preset(PresetKind::Reasoning, cx)),
+        saved,
+        "the select shows the saved preset again"
+    );
+}
+
+#[gpui::test]
 async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_another_is_chosen(
     cx: &mut TestAppContext,
 ) {

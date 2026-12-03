@@ -87,7 +87,7 @@ cd Adamantine
 cargo build --release --workspace
 ```
 
-On Linux the desktop app additionally needs development packages (CI installs these on Debian and Ubuntu: `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev`).
+On Linux the desktop app additionally needs development packages. `packaging/linux/install-build-deps.sh` installs them on Debian and Ubuntu (`pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`), and CI calls the same script.
 
 The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). You can run the CLI directly:
 

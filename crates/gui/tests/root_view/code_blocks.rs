@@ -13,7 +13,9 @@ use adamantine_gui::library::{
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
 };
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Bounds, Entity, Modifiers, MouseExitEvent, Pixels, TestAppContext, VisualTestContext, point, px,
+};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -304,5 +306,37 @@ async fn a_detail_panel_blocks_copy_shows_on_focus_or_hover_and_copies_exactly_i
     assert!(
         !code_copy_shown(&mut visual),
         "the text around the block is not the block"
+    );
+}
+
+#[gpui::test]
+async fn a_detail_panel_blocks_copy_hides_when_the_pointer_leaves_the_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = library_with_first_message(ONE_BLOCK);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let message =
+        rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).expect("the first message shows");
+    // The code block ends the message, so its last pixels are the block's.
+    let in_block = point(message.center().x, message.bottom() - px(8.));
+    visual.simulate_mouse_move(in_block, None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        code_copy_shown(&mut visual),
+        "hovering the block shows Copy"
+    );
+
+    // Leaving the window sends no last move, only an exit.
+    visual.simulate_event(MouseExitEvent {
+        position: in_block,
+        pressed_button: None,
+        modifiers: Modifiers::none(),
+    });
+    visual.run_until_parked();
+
+    assert!(
+        !code_copy_shown(&mut visual),
+        "Copy hides once the pointer has left the window"
     );
 }

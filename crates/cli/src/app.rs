@@ -264,6 +264,16 @@ pub async fn run() -> anyhow::Result<()> {
             cli::parse_talkativeness(args.talkativeness.as_deref().unwrap_or(""))
                 .context("parsing --talkativeness")?;
     }
+    // The warning comes before any passkey prompt opening the database may show, so it is
+    // read from the file as it stands; the settings themselves are read once the database is open.
+    if args.tls_skip_verify || adamantine_config::load()?.tls_skip_verify {
+        crossterm::execute!(
+            io::stderr(),
+            SetForegroundColor(Color::Yellow),
+            Print("Warning: TLS certificate verification is disabled.\n"),
+            ResetColor,
+        )?;
+    }
     let (save_mode, mut db, keys) = adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "startup.phase",
@@ -277,14 +287,6 @@ pub async fn run() -> anyhow::Result<()> {
         adamantine_config::load()?
     };
 
-    if args.tls_skip_verify || cfg.tls_skip_verify {
-        crossterm::execute!(
-            io::stderr(),
-            SetForegroundColor(Color::Yellow),
-            Print("Warning: TLS certificate verification is disabled.\n"),
-            ResetColor,
-        )?;
-    }
     let (presets, sessionless_sampling, sessionless_rules, not_upgraded) = match db.as_ref() {
         Some(db) => (PresetLibrary::load(db)?, None, Vec::new(), false),
         None => {

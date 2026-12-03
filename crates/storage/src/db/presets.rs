@@ -89,11 +89,15 @@ fn refuse_locked<T: PresetRow>(id: Uuid) -> Result<()> {
     if T::LOCKED_ID != Some(id) {
         return Ok(());
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "every kind's locked preset is one of its built-ins"
+    )]
     let name = T::built_ins()
         .into_iter()
         .find(|row| row.id == id)
         .map(|row| row.preset.name().to_owned())
-        .unwrap_or_default();
+        .expect("a kind's locked preset is one of its built-ins");
     Err(DbError::LockedPreset {
         kind: T::KIND,
         name,

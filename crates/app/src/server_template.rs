@@ -102,12 +102,16 @@ pub fn decide(db: &Database, config: &Config, server_template: &str) -> Result<T
     let library = PresetLibrary::load(db)?;
     let current = library.instruct(config);
     let presets = library.instruct_rows();
+    #[expect(
+        clippy::expect_used,
+        reason = "pick_best_match picks a match only from the presets it is given"
+    )]
     let name_of = |id: Uuid| {
         presets
             .iter()
             .find(|row| row.id == id)
             .map(|row| row.preset.name().to_owned())
-            .unwrap_or_default()
+            .expect("a match is one of the presets it was picked from")
     };
     let suggestion = match pick_best_match(server_template, presets, current.id) {
         MatchOutcome::Confident { preset, .. } | MatchOutcome::BestGuess { preset, .. }

@@ -133,23 +133,31 @@ impl ChatView {
                     Copied::Block { start } => Some(start),
                     Copied::Message => None,
                 }),
-            on_copy: Arc::new(move |start, _, _, cx| copy_block(&view, index, start, cx)),
+            on_copy: Arc::new(move |start, code, _, cx| {
+                update_chat(&view, cx, |view, cx| {
+                    view.copy_code(index, start, code.into(), cx);
+                });
+            }),
         }
     }
 
-    /// Copies the code of the code block of row `index` that starts at `start`, as the row's
-    /// text has it now, so a block that grew since its Copy was drawn is copied whole. A block
-    /// the row no longer has is logged and copies nothing.
-    fn copy_code(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
-        let Some(block) = self
+    /// Copies the code block of row `index` that starts at `start`, as the row's text has it
+    /// now, so a block that grew since the menu offering it opened is copied whole. A block the
+    /// row no longer has is logged and copies nothing.
+    fn copy_current_code(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        match self
             .code_blocks(index)
             .into_iter()
             .find(|block| block.start == start)
-        else {
-            tracing::warn!(row = index, start, "chat_view.copy_code_block_gone");
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(block.code));
+        {
+            Some(block) => self.copy_code(index, start, block.code, cx),
+            None => tracing::warn!(row = index, start, "chat_view.copy_code_block_gone"),
+        }
+    }
+
+    /// Copies `code`, of the code block of row `index` that starts at `start`.
+    fn copy_code(&mut self, index: usize, start: usize, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
         self.confirm_copy(index, Copied::Block { start }, cx);
     }
 
@@ -171,11 +179,14 @@ impl ChatView {
     }
 }
 
-/// Copies the code block of row `index` of `view` that starts at `start`.
-fn copy_block(view: &WeakEntity<ChatView>, index: usize, start: usize, cx: &mut App) {
+/// Runs `copy` on the chat view `view`, if it is still there.
+fn update_chat(
+    view: &WeakEntity<ChatView>,
+    cx: &mut App,
+    copy: impl FnOnce(&mut ChatView, &mut Context<ChatView>),
+) {
     // A chat view that is gone has no message left to copy from.
-    view.update(cx, |view, cx| view.copy_code(index, start, cx))
-        .ok();
+    view.update(cx, copy).ok();
 }
 
 fn copy_block_item(
@@ -184,8 +195,11 @@ fn copy_block_item(
     index: usize,
     start: usize,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label.to_owned())
-        .on_click(move |_, _: &mut Window, cx: &mut App| copy_block(&view, index, start, cx))
+    PopupMenuItem::new(label.to_owned()).on_click(move |_, _: &mut Window, cx: &mut App| {
+        update_chat(&view, cx, |view, cx| {
+            view.copy_current_code(index, start, cx)
+        });
+    })
 }
 
 #[cfg(test)]

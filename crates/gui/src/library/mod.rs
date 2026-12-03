@@ -868,7 +868,9 @@ impl Library {
         }
     }
 
-    fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Leaves the narrow layout's full-width details view and focuses what the kind's entries
+    /// are shown in, or the Library itself when the kind has none.
+    pub(crate) fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_view = false;
         window.focus(self.items_focus(), cx);
         cx.notify();

@@ -17,19 +17,23 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
-    CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
-    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
-    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
-    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR,
-    CharacterEditor, CharacterField, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
-    PERSONA_DELETE_SELECTOR, alternate_greeting_selector, rail_selector, remove_greeting_selector,
+    BACK_SELECTOR, CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR,
+    CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
+    CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR, CharacterEditor, CharacterField,
+    DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DELETE_SELECTOR,
+    alternate_greeting_selector, rail_selector, remove_greeting_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::settings_modal::{DEFAULT_PERSONA_MARKER_SELECTOR, Section, section_selector};
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
-use gpui::{App, Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    App, Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px,
+};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -869,6 +873,54 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
         None
     );
     assert!(!library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptied_library(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    let shown = library(&view, &visual);
+    click(&mut visual, ada_card());
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, BACK_SELECTOR).is_some());
+
+    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(rendered(&mut visual, DETAIL_SELECTOR), None);
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert!(
+        rendered(&mut visual, BACK_SELECTOR).is_some(),
+        "the grid has the focus, so Enter opens the details of the card left"
+    );
+    assert_eq!(
+        shown.read_with(&visual, |library, _| library.selected_portrait().cloned()),
+        Some(PortraitId::Character(character_id(BOB_NAME)))
+    );
+
+    click(&mut visual, BACK_SELECTOR);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, BACK_SELECTOR).is_some());
+    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(rendered(&mut visual, DETAIL_SELECTOR), None);
+    assert!(card_labels(&view, &visual).is_empty());
+    assert!(
+        visual.update(|window, cx| shown.read(cx).focus_handle(cx).is_focused(window)),
+        "the emptied kind leaves the focus on the Library"
+    );
 }
 
 #[gpui::test]

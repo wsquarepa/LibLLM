@@ -2,7 +2,7 @@
 //! owner asks the user and deletes it; the Library then lists what the deletion left.
 
 use adamantine_app::characters::LibraryEntries;
-use gpui::{Context, Window};
+use gpui::Context;
 use gpui_component::menu::PopupMenuItem;
 
 use super::{Library, LibraryEvent};
@@ -33,13 +33,6 @@ impl Library {
                 .update(cx, |library, cx| library.delete_card(card.clone(), cx))
                 .ok();
         })
-    }
-
-    /// Leaves the narrow layout's card details and focuses what the kind's entries are shown in,
-    /// or the Library itself once the deletion left none. Closing the confirmation gives the
-    /// focus back to the grid, which an emptied kind or the card details view no longer draws.
-    pub(crate) fn focus_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_detail_view(window, cx);
     }
 
     /// Lists `entries`, which a deletion left, and closes a card menu still open for the card

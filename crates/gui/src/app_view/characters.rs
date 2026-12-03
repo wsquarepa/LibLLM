@@ -404,7 +404,9 @@ impl AppView {
                 match failure {
                     None => {
                         reported.finish(window, cx);
-                        library.update(cx, |library, cx| library.focus_items(window, cx));
+                        // Closing the confirmation gives the focus back to the grid, which
+                        // neither an emptied kind nor the card details view draws.
+                        library.update(cx, |library, cx| library.close_detail_view(window, cx));
                     }
                     Some(error) => {
                         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.card_delete");

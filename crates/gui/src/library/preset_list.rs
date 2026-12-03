@@ -285,6 +285,8 @@ impl Library {
                     library.new_system_prompt(window, cx);
                 } else if library.browsing_regex_rules() {
                     library.new_regex_rule(window, cx);
+                } else if library.browsing_macros() {
+                    library.new_macro(super::Arrival::FromList, window, cx);
                 } else if library.browsing_world_books() {
                     library.new_world_book(window, cx);
                 } else {
@@ -296,6 +298,10 @@ impl Library {
                     if let Some(entry) = library.system_prompts.rows.selected() {
                         library.duplicate_system_prompt(entry.prompt.id, window, cx);
                     }
+                    return;
+                }
+                if library.browsing_macros() {
+                    library.duplicate_selected_macro(window, cx);
                     return;
                 }
                 let preset = library

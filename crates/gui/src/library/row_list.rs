@@ -687,16 +687,17 @@ pub(super) fn row_frame<I: Clone + 'static>(
 
 /// Builds the row menu entries for the row `id`, each running its action on the Library without
 /// keeping the Library alive.
-pub(super) fn menu_item(
-    id: Uuid,
+pub(super) fn menu_item<I: Clone + 'static>(
+    id: I,
     cx: &Context<Library>,
-) -> impl Fn(&'static str, RowAction) -> PopupMenuItem + use<> {
+) -> impl Fn(&'static str, RowAction<I>) -> PopupMenuItem + use<I> {
     let library = cx.weak_entity();
     move |label, run| {
         let library = library.clone();
+        let id = id.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| {
             library
-                .update(cx, |library, cx| run(library, id, window, cx))
+                .update(cx, |library, cx| run(library, id.clone(), window, cx))
                 .ok();
         })
     }

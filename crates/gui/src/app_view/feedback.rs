@@ -292,7 +292,7 @@ pub(super) fn regex_rules_not_imported(
 }
 
 /// One sticky toast that names every `[macros]` entry the import renamed and every entry removed
-/// from `config.toml` without being imported, with an action that opens the Library.
+/// from `config.toml` without being imported, with an action that opens Library › Macros.
 pub(super) fn macros_migrated(
     report: &MacroMigrationReport,
     window: &mut Window,
@@ -301,13 +301,11 @@ pub(super) fn macros_migrated(
     const TITLE: &str = "Macros were renamed or not imported";
     let message = SharedString::from(report.lines().join("\n"));
     observe(cx, || FeedbackText::Toast(message.clone()));
-    // The Library has no Macros view yet, so the action opens the Library as it is; once that
-    // view exists, the action should open it.
     let notification = with_view_action(
         Notification::warning(message).title(TITLE).autohide(false),
         MACROS_MIGRATED_SELECTOR,
-        "Open Library",
-        AppView::open_library,
+        "Open Macros",
+        AppView::open_macros,
         cx,
     );
     window.push_notification(notification, cx);

@@ -226,7 +226,8 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     wait_until(&mut visual, |visual| {
-        rail_labels(&view, visual)[3] == "System prompts, 2"
+        let labels = rail_labels(&view, visual);
+        labels[3] == "System prompts, 2" && labels[6] == "Macros, 0"
     });
     assert_eq!(
         rail_labels(&view, &visual),
@@ -237,6 +238,7 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
             "System prompts, 2",
             "Sampling presets, 1",
             "Regex rules, 0",
+            "Macros, 0",
             "Themes, 2"
         ]
     );
@@ -1442,4 +1444,240 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     assert_ne!(id, ASSISTANT_SYSTEM_PROMPT_ID);
     assert_eq!(prompt.name, "Assistant copy");
     assert_eq!(prompt.content, "Stay **brief**.");
+}
+
+#[gpui::test]
+async fn macro_draft_creates_and_edits_a_stored_macro(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    type_text(&mut visual, "welcome");
+    click(&mut visual, "macro-editor-template");
+    type_text(&mut visual, "Welcome {{}}!");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-welcome").is_some()
+    });
+    click(&mut visual, "library-macro-welcome");
+    keys(&mut visual, "f2");
+    assert!(rendered(&mut visual, "macro-editor-name").is_some());
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "Welcome");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-Welcome").is_some()
+    });
+
+    let stored = adamantine_app::macros::find(&stored_database(), "welcome")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.name, "Welcome");
+    assert_eq!(stored.template, "Welcome {{}}!");
+
+    click(&mut visual, "library-macro-Welcome");
+    keys(&mut visual, "f2");
+    click(&mut visual, "macro-editor-arguments");
+    type_text(&mut visual, "sample");
+    keys(&mut visual, "escape");
+    assert!(!guard_open(&mut visual));
+    assert!(rendered(&mut visual, "macro-editor").is_none());
+}
+
+#[gpui::test]
+async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    for (name, template) in [
+        ("zeta", "Last"),
+        ("Alpha", "First\nSecond"),
+        ("broken", "{{0}}"),
+    ] {
+        adamantine_app::macros::create(
+            &stored_database(),
+            &adamantine_app::macros::Macro {
+                name: name.to_owned(),
+                template: template.to_owned(),
+            },
+        )
+        .unwrap();
+    }
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    keys(&mut visual, "shift-tab down down down down down down");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-Alpha").is_some()
+    });
+    let labels = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        library(view, visual).read_with(visual, |library, _| library.macro_row_labels())
+    };
+    assert_eq!(
+        labels(&view, &visual),
+        ["Alpha, First", "broken, {{0}}, Invalid", "zeta, Last"]
+    );
+    click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    type_text(&mut visual, "BROK");
+    assert_eq!(labels(&view, &visual), ["broken, {{0}}, Invalid"]);
+    assert!(rendered(&mut visual, "library-macro-template-error").is_some());
+    click(&mut visual, "library-macro-broken");
+    keys(&mut visual, "shift-f10");
+    assert!(rendered(&mut visual, "row-menu").is_some());
+    keys(&mut visual, "escape");
+    assert!(rendered(&mut visual, "library-macro-broken").is_some());
+    keys(&mut visual, "delete");
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
+    assert!(
+        adamantine_app::macros::find(&stored_database(), "broken")
+            .unwrap()
+            .is_some()
+    );
+    keys(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-broken").is_none()
+    });
+    assert!(
+        adamantine_app::macros::find(&stored_database(), "broken")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[gpui::test]
+async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let db = stored_database();
+    adamantine_app::macros::create(
+        &db,
+        &adamantine_app::macros::Macro {
+            name: "greet".to_owned(),
+            template: "Hello {{}}".to_owned(),
+        },
+    )
+    .unwrap();
+    drop(db);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, "library-rail-macro");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-greet").is_some()
+    });
+    click(&mut visual, "library-macro-greet");
+    keys(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Macros / greet-copy")
+    );
+    assert!(
+        adamantine_app::macros::find(&stored_database(), "greet-copy")
+            .unwrap()
+            .is_none()
+    );
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-greet-copy").is_some()
+    });
+
+    click(&mut visual, "library-macro-greet");
+    click(&mut visual, "library-macro-duplicate");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Macros / greet-copy-2")
+    );
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "library-macro-greet-copy-2").is_some()
+    });
+    let stored = adamantine_app::macros::find(&stored_database(), "greet-copy-2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.template, "Hello {{}}");
+}
+
+#[gpui::test]
+async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    adamantine_app::macros::create(
+        &stored_database(),
+        &adamantine_app::macros::Macro {
+            name: "Translate".to_owned(),
+            template: "Original".to_owned(),
+        },
+    )
+    .unwrap();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    type_text(&mut visual, "two words");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "new-macro");
+
+    click(&mut visual, "macro-editor-template");
+    type_text(&mut visual, "Translate {{0}}.");
+    assert!(rendered(&mut visual, "macro-editor-template-error").is_some());
+    assert!(rendered(&mut visual, "macro-editor-preview-error").is_some());
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(rendered(&mut visual, "macro-editor").is_some());
+    assert!(
+        adamantine_app::macros::find(&stored_database(), "new-macro")
+            .unwrap()
+            .is_none()
+    );
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "Translate {{}} for {{char}}.");
+    assert!(rendered(&mut visual, "macro-editor-template-error").is_none());
+
+    click(&mut visual, "macro-editor-arguments");
+    type_text(&mut visual, "one  two");
+    let preview =
+        library(&view, &visual).read_with(&visual, |library, cx| library.macro_preview(cx));
+    assert_eq!(preview.as_deref(), Some("Translate one  two for {{char}}."));
+    assert!(rendered(&mut visual, "macro-editor-preview").is_some());
+
+    click(&mut visual, "macro-editor-name");
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "tRANSLATE");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, "macro-editor-name-error").is_some()
+    });
+    assert_eq!(
+        adamantine_app::macros::find(&stored_database(), "Translate")
+            .unwrap()
+            .unwrap()
+            .template,
+        "Original",
+    );
+
+    click(&mut visual, "macro-editor-template");
+    keys(
+        &mut visual,
+        if cfg!(target_os = "macos") {
+            "cmd-shift-e"
+        } else {
+            "ctrl-shift-e"
+        },
+    );
+    assert!(rendered(&mut visual, "macro-editor-arguments").is_none());
+    keys(&mut visual, "escape");
+    assert!(rendered(&mut visual, "macro-editor-arguments").is_some());
+    assert!(!guard_open(&mut visual));
+    keys(&mut visual, "escape");
+    assert!(guard_open(&mut visual));
 }

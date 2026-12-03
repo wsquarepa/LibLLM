@@ -1,0 +1,342 @@
+//! The Macros row list, its selection, and the drafts opened from its actions.
+
+use std::collections::HashSet;
+
+use adamantine_app::macros::Macro;
+use adamantine_core::macros::{self, MacroError};
+use adamantine_core::text::{first_free_name, folded_name};
+use gpui::{
+    AppContext as _, ClickEvent, Context, Div, Pixels, Point, Stateful, Window, div, prelude::*, px,
+};
+use gpui_component::{ActiveTheme as _, h_flex};
+
+use super::editing::{Arrival, EditorForm};
+use super::macro_editor::{MacroDraft, MacroEditor};
+use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
+use super::{Kind, Layout, Library, LibraryEvent};
+
+const ROW_HEIGHT: Pixels = px(52.);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MacroRequest {
+    Save(MacroDraft),
+    Delete(String),
+}
+
+pub(super) struct ListedMacro {
+    pub(super) stored: Macro,
+    pub(super) error: Option<MacroError>,
+    key: String,
+}
+
+impl ListedMacro {
+    fn new(stored: Macro) -> Self {
+        Self {
+            key: folded_name(&stored.name),
+            error: macros::validate(&stored.template).err(),
+            stored,
+        }
+    }
+
+    fn first_line(&self) -> &str {
+        self.stored.template.lines().next().unwrap_or_default()
+    }
+
+    fn label(&self) -> String {
+        let mut parts = vec![self.name(), self.first_line()];
+        if self.error.is_some() {
+            parts.push("Invalid");
+        }
+        parts.retain(|part| !part.is_empty());
+        parts.join(", ")
+    }
+}
+
+impl Row<String> for ListedMacro {
+    fn id(&self) -> String {
+        self.key.clone()
+    }
+
+    fn name(&self) -> &str {
+        &self.stored.name
+    }
+}
+
+pub(super) type MacroList = RowList<ListedMacro, String>;
+
+impl Library {
+    /// The accessible labels of the Macro rows the filter keeps, in name order.
+    pub fn macro_row_labels(&self) -> Vec<String> {
+        self.macros.shown().map(ListedMacro::label).collect()
+    }
+
+    pub(crate) fn browse_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.holds_editor_or_import() {
+            self.switch_kind(Kind::Macro, window, cx);
+            self.focus_filter(window, cx);
+        }
+    }
+
+    pub(crate) fn show_macros(
+        &mut self,
+        listed: anyhow::Result<Vec<Macro>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.macros.relist(
+            listed
+                .map(|macros| macros.into_iter().map(ListedMacro::new).collect())
+                .map_err(|error| format!("{error:#}")),
+        );
+        cx.notify();
+    }
+
+    pub(super) fn filter_macros(&mut self, query: String, cx: &mut Context<Self>) {
+        self.macros.close_menu(cx);
+        self.macros.filter(query);
+        cx.notify();
+    }
+
+    /// Opens a new Macro draft and returns to where `arrival` came from when it finishes.
+    pub(crate) fn new_macro(
+        &mut self,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.holds_editor_or_import() {
+            return;
+        }
+        self.switch_kind(Kind::Macro, window, cx);
+        let stored = Macro {
+            name: String::new(),
+            template: String::new(),
+        };
+        self.open_macro_draft(
+            MacroDraft {
+                original_name: None,
+                stored,
+            },
+            arrival,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn edit_macro(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.macros.get(key) else {
+            return;
+        };
+        let stored = row.stored.clone();
+        let draft = MacroDraft {
+            original_name: Some(stored.name.clone()),
+            stored,
+        };
+        self.open_macro_draft(draft, Arrival::FromList, window, cx);
+    }
+
+    pub(super) fn browsing_macros(&self) -> bool {
+        self.kind == Kind::Macro && !self.holds_editor_or_import()
+    }
+
+    pub(super) fn duplicate_selected_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.macros.selected() {
+            self.duplicate_macro(row.id(), window, cx);
+        }
+    }
+
+    pub(crate) fn return_after_macro_delete(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.macros.shown_count() == 0 {
+            self.focus_filter(window, cx);
+        } else {
+            self.close_detail_view(window, cx);
+        }
+    }
+
+    pub(super) fn duplicate_macro(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.macros.get(key) else {
+            return;
+        };
+        let taken: HashSet<&str> = self
+            .macros
+            .all()
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect();
+        let base = format!("{}-copy", row.stored.name);
+        let name = first_free_name(
+            base.clone(),
+            |number| format!("{base}-{number}"),
+            |name| taken.contains(folded_name(name).as_str()),
+        );
+        let stored = Macro {
+            name,
+            template: row.stored.template.clone(),
+        };
+        self.open_macro_draft(
+            MacroDraft {
+                original_name: None,
+                stored,
+            },
+            Arrival::FromList,
+            window,
+            cx,
+        );
+    }
+
+    fn open_macro_draft(
+        &mut self,
+        draft: MacroDraft,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.holds_editor_or_import() {
+            return;
+        }
+        self.macros.close_menu(cx);
+        let form = cx.new(|cx| MacroEditor::new(draft, window, cx));
+        let subscription = self.subscribe_to_form(&form, window, cx);
+        self.open_editor(
+            EditorForm::Macro(form),
+            arrival,
+            None,
+            subscription,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn delete_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.macros.get(key) {
+            cx.emit(LibraryEvent::Macro(MacroRequest::Delete(
+                row.stored.name.clone(),
+            )));
+        }
+    }
+
+    fn open_macro_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.macros.selected() else {
+            return;
+        };
+        if layout == Layout::Narrow {
+            self.detail_view = true;
+            window.focus(&self.back_focus, cx);
+            cx.notify();
+        } else {
+            self.edit_macro(row.id(), window, cx);
+        }
+    }
+
+    fn show_macro_menu(
+        &mut self,
+        key: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.macros.close_menu(cx);
+        self.macros.select_id(key.clone());
+        window.focus(&self.macros.focus, cx);
+        let item = menu_item(key.clone(), cx);
+        let items = vec![
+            item("Edit…", Self::edit_macro),
+            item("Duplicate", Self::duplicate_macro),
+            item("Delete", Self::delete_macro),
+        ];
+        self.macros.open_menu(key, position, items, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn macro_list(
+        &self,
+        width: Pixels,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        RowListView {
+            id: "library-macro-list",
+            rows_id: "library-macro-rows",
+            list: &self.macros,
+            kind: "macros",
+            row_height: |_, _| ROW_HEIGHT,
+            row: Self::macro_row,
+            move_cursor: |library, direction, cx| {
+                library.macros.step(direction);
+                cx.notify();
+            },
+            open: Self::open_macro_row,
+            rename: Self::edit_macro,
+            delete: Self::delete_macro,
+            show_menu: Self::show_macro_menu,
+            state: |library| &library.macros,
+        }
+        .render(self, width, layout, cx)
+    }
+
+    fn macro_row(
+        &self,
+        position: usize,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let row = self.macros.at(position)?;
+        let key = row.id();
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        Some(
+            row_frame(
+                format!("library-macro-{}", row.name()),
+                row.label(),
+                ROW_HEIGHT,
+                self.macros.cursor == Some(position),
+                key.clone(),
+                Self::show_macro_menu,
+                cx,
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(row.name().to_owned()),
+                    )
+                    .when(row.error.is_some(), |line| {
+                        line.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(danger)
+                                .child("Invalid"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .truncate()
+                    .child(row.first_line().to_owned()),
+            )
+            .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
+                library.macros.select_id(key.clone());
+                window.focus(&library.macros.focus, cx);
+                if layout == Layout::Narrow || event.click_count() == 2 {
+                    library.open_macro_row(layout, window, cx);
+                }
+                cx.notify();
+            })),
+        )
+    }
+}

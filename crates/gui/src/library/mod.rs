@@ -11,6 +11,9 @@ mod detail;
 mod editing;
 mod grid;
 mod importing;
+mod macro_detail;
+mod macro_editor;
+mod macro_list;
 mod preset_detail;
 mod preset_list;
 mod rail;
@@ -63,6 +66,9 @@ pub(crate) use self::grid::{
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
+pub(crate) use self::macro_editor::MacroDraft;
+use self::macro_list::MacroList;
+pub(crate) use self::macro_list::MacroRequest;
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -191,6 +197,7 @@ pub enum Kind {
     SamplingPreset,
     SystemPrompt,
     RegexRule,
+    Macro,
     Theme,
 }
 
@@ -210,6 +217,7 @@ impl Kind {
             Self::SamplingPreset => "Sampling presets",
             Self::SystemPrompt => "System prompts",
             Self::RegexRule => "Regex rules",
+            Self::Macro => "Macros",
             Self::Theme => "Themes",
         }
     }
@@ -222,6 +230,7 @@ impl Kind {
             Self::SamplingPreset => "sampling-preset",
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
+            Self::Macro => "macro",
             Self::Theme => "themes",
         }
     }
@@ -234,6 +243,7 @@ impl Kind {
             Self::SamplingPreset => "No sampling presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
+            Self::Macro => "No macros",
             Self::Theme => "No themes",
         }
     }
@@ -246,6 +256,7 @@ impl Kind {
             Self::SamplingPreset => "Filter sampling presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",
+            Self::Macro => "Filter macros",
             Self::Theme => "Filter themes",
         }
     }
@@ -258,6 +269,7 @@ impl Kind {
             | Self::SamplingPreset
             | Self::SystemPrompt
             | Self::RegexRule
+            | Self::Macro
             | Self::Theme => None,
         }
     }
@@ -346,6 +358,7 @@ pub(crate) enum LibraryEvent {
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
+    Macro(MacroRequest),
     Theme(ThemeRequest),
     ThemeDraft(ThemeDraftRequest),
     WorldBook(WorldBookRequest),
@@ -462,6 +475,7 @@ pub struct Library {
     presets: PresetList,
     system_prompts: SystemPromptList,
     regex: RegexList,
+    macros: MacroList,
     themes: ThemeList,
     /// The bytes of each theme file as the themes were last listed.
     theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
@@ -502,6 +516,7 @@ impl Library {
             library.presets.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
+            library.macros.close_orphaned_menu(window, cx);
             library.themes.close_orphaned_menu(window, cx);
             library.world_books.rows.close_orphaned_menu(window, cx);
         });
@@ -522,6 +537,7 @@ impl Library {
             presets: PresetList::new(cx),
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
+            macros: MacroList::new(cx),
             themes: ThemeList::new(cx),
             theme_contents: Rc::default(),
             world_books: WorldBookList::new(cx),
@@ -573,6 +589,7 @@ impl Library {
             Kind::SamplingPreset => self.presets.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
+            Kind::Macro => self.macros.count(),
             Kind::Theme => self.themes.count(),
             Kind::WorldBook => self.world_books.rows.count(),
         }
@@ -686,6 +703,7 @@ impl Library {
             Kind::SamplingPreset => return self.filter_presets(query, cx),
             Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
             Kind::RegexRule => return self.filter_regex_rules(query, cx),
+            Kind::Macro => return self.filter_macros(query, cx),
             Kind::Theme => return self.filter_themes(query, cx),
             Kind::WorldBook => return self.filter_world_books(query, cx),
             Kind::Character | Kind::Persona => {}
@@ -707,6 +725,7 @@ impl Library {
         self.presets.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
+        self.macros.close_menu(cx);
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
         self.kind = kind;
@@ -747,6 +766,7 @@ impl Library {
             Kind::SamplingPreset => &self.presets.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
+            Kind::Macro => &self.macros.focus,
             Kind::Theme => &self.themes.focus,
         }
     }
@@ -870,6 +890,7 @@ impl Library {
                 Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
                 Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
                 Kind::RegexRule => items.child(self.regex_list(layout, cx)),
+                Kind::Macro => items.child(self.macro_list(width, layout, cx)),
                 Kind::Theme => items.child(self.theme_list(width, layout, cx)),
             })
             .into_any_element()
@@ -885,6 +906,7 @@ impl Library {
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
+            Kind::Macro => self.macro_detail(layout, cx).map(Vec::from),
             Kind::Theme => self.theme_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
@@ -919,6 +941,7 @@ impl CardGridHost for Library {
                 | Kind::SamplingPreset
                 | Kind::SystemPrompt
                 | Kind::RegexRule
+                | Kind::Macro
                 | Kind::Theme => &[],
             }),
             Err(error) => Err(error.as_str()),
@@ -1031,6 +1054,7 @@ impl Render for Library {
             .child(self.presets.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
+            .child(self.macros.row_menu.clone())
             .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
             .child(content)

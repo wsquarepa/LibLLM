@@ -206,6 +206,9 @@ impl AppView {
                 LibraryEvent::RegexRule(request) => {
                     view.library_regex_request(library, request, window, cx);
                 }
+                LibraryEvent::Macro(request) => {
+                    view.library_macro_request(library, request, window, cx);
+                }
                 LibraryEvent::WorldBook(request) => {
                     view.library_world_book_request(library, request, window, cx);
                 }
@@ -261,6 +264,7 @@ impl AppView {
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
+        self.show_library_macros(&library, window, cx);
         self.show_library_world_books(&library, window, cx);
         self.show_library_themes(&library, cx);
         if let Some(start) = theme {

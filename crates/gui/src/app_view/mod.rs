@@ -89,7 +89,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library};
+use crate::library::{EditorStart, Library, MacroRequest};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -296,6 +296,8 @@ pub struct AppView {
     pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
     world_book_work: Option<WorldBookWork>,
+    macro_work: Option<MacroRequest>,
+    library_macros_reading: Option<Task<()>>,
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
@@ -505,6 +507,8 @@ impl AppView {
             macro_reading: None,
             pending_preset_editor: None,
             world_book_work: None,
+            macro_work: None,
+            library_macros_reading: None,
             library_world_books_reading: None,
             world_book_chip_reading: None,
             world_book_chip_session: None,

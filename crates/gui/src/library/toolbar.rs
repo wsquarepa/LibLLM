@@ -8,8 +8,8 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
-    LibraryEvent, NEW_SELECTOR,
+    Arrival, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout,
+    Library, LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
@@ -49,6 +49,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => Some(toolbar_button(
                 selector,
                 IconName::Plus,
@@ -60,6 +61,7 @@ impl Library {
                         .on_click(cx.listener(|library, _, window, cx| match library.kind {
                             Kind::SystemPrompt => library.new_system_prompt(window, cx),
                             Kind::RegexRule => library.new_regex_rule(window, cx),
+                            Kind::Macro => library.new_macro(Arrival::FromList, window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
                             Kind::WorldBook => library.new_world_book(window, cx),
                             Kind::Theme => library.new_theme(window, cx),

@@ -728,7 +728,7 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
 }
 
 #[gpui::test]
-async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_opens_the_library(
+async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_opens_macros(
     cx: &mut TestAppContext,
 ) {
     let feedback = capture_feedback(cx);
@@ -754,7 +754,10 @@ async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_op
     );
     click(&mut visual, MACROS_MIGRATED_SELECTOR);
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.library().is_some())
+        view.read_with(visual, |view, cx| {
+            view.library()
+                .is_some_and(|library| library.read(cx).filter_label() == "Filter macros")
+        })
     });
 }
 

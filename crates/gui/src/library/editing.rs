@@ -1,7 +1,7 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, folded_name};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
     SharedString, Subscription, Window, div, prelude::*,
@@ -10,14 +10,15 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
+use super::macro_editor::MacroEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::theme_editor::ThemeEditor;
 use super::world_book_editor::WorldBookEditor;
 use super::{
-    Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
-    ThemeDraftRequest, WorldBookRequest,
+    Kind, Library, LibraryEvent, MacroRequest, PresetRequest, RegexRequest, SaveDraft,
+    SystemPromptRequest, ThemeDraftRequest, WorldBookRequest,
 };
 use crate::app_view::ReturnFocus;
 use crate::confirm::{self, UnsavedChoice};
@@ -155,6 +156,7 @@ pub(super) enum EditorForm {
     Sampling(Entity<SamplingEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
+    Macro(Entity<MacroEditor>),
     WorldBook(Entity<WorldBookEditor>),
     Theme(Entity<ThemeEditor>),
 }
@@ -165,6 +167,7 @@ impl EditorForm {
             Self::Sampling(_) => Kind::SamplingPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
+            Self::Macro(_) => Kind::Macro,
             Self::WorldBook(_) => Kind::WorldBook,
             Self::Theme(_) => Kind::Theme,
         }
@@ -176,6 +179,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
+            Self::Macro(form) => form.read(cx).title().to_owned(),
             Self::WorldBook(form) => form.read(cx).title().to_owned(),
             Self::Theme(form) => form.read(cx).title().to_owned(),
         }
@@ -186,6 +190,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
+            Self::Macro(form) => form.read(cx).is_dirty(cx),
             Self::WorldBook(form) => form.read(cx).is_dirty(cx),
             Self::Theme(form) => form.read(cx).is_dirty(cx),
         }
@@ -197,6 +202,7 @@ impl EditorForm {
             Self::Sampling(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
+            Self::Macro(form) => form.read(cx).initial_focus(cx),
             Self::WorldBook(form) => form.read(cx).name_focus(cx),
             Self::Theme(form) => form.read(cx).name_focus(cx),
         }
@@ -208,6 +214,7 @@ impl EditorForm {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Macro(form) => form.update(cx, |form, cx| form.fail(message, false, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Theme(form) => form.update(cx, |form, cx| form.fail(message, cx)),
         }
@@ -218,6 +225,7 @@ impl EditorForm {
             Self::Sampling(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
+            Self::Macro(form) => form.clone().into_any_element(),
             Self::WorldBook(form) => form.clone().into_any_element(),
             Self::Theme(form) => form.clone().into_any_element(),
         }
@@ -250,7 +258,7 @@ impl OpenEditor {
         self.after_save.is_some()
             && matches!(
                 self.form,
-                EditorForm::SystemPrompt(_) | EditorForm::Theme(_)
+                EditorForm::SystemPrompt(_) | EditorForm::Theme(_) | EditorForm::Macro(_)
             )
     }
 
@@ -268,7 +276,8 @@ impl Library {
             EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            | EditorForm::Theme(_)
+            | EditorForm::Macro(_) => None,
         }
     }
 
@@ -279,7 +288,8 @@ impl Library {
             EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            | EditorForm::Theme(_)
+            | EditorForm::Macro(_) => None,
         }
     }
 
@@ -290,7 +300,8 @@ impl Library {
             EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
-            | EditorForm::Theme(_) => None,
+            | EditorForm::Theme(_)
+            | EditorForm::Macro(_) => None,
         }
     }
 
@@ -301,8 +312,17 @@ impl Library {
             EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_) => None,
+            | EditorForm::WorldBook(_)
+            | EditorForm::Macro(_) => None,
         }
+    }
+
+    /// The exact expansion shown by the open Macro editor when its template is valid.
+    pub fn macro_preview(&self, cx: &App) -> Option<String> {
+        let EditorForm::Macro(form) = &self.editor.as_ref()?.form else {
+            return None;
+        };
+        form.read(cx).preview().ok().map(str::to_owned)
     }
 
     /// The open editor's place in the Library, as its breadcrumb reads.
@@ -512,9 +532,14 @@ impl Library {
     /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
     /// open it may not, and Escape leaves the editor instead.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(EditorForm::WorldBook(form)) = self.editor.as_ref().map(|editor| &editor.form)
-            && form.update(cx, |form, cx| form.collapse(window, cx))
-        {
+        let collapsed = match self.editor.as_ref().map(|editor| &editor.form) {
+            Some(EditorForm::WorldBook(form)) => {
+                form.update(cx, |form, cx| form.collapse(window, cx))
+            }
+            Some(EditorForm::Macro(form)) => form.update(cx, |form, cx| form.collapse(window, cx)),
+            _ => false,
+        };
+        if collapsed {
             return false;
         }
         match self.editor.as_ref().map(OpenEditor::finished) {
@@ -602,6 +627,13 @@ impl Library {
                     content: draft.content,
                 }))
             }
+            EditorForm::Macro(form) => {
+                let Some(draft) = form.update(cx, |form, cx| form.prepare_save(cx)) else {
+                    self.forget_held_import();
+                    return;
+                };
+                Ok(LibraryEvent::Macro(MacroRequest::Save(draft)))
+            }
             EditorForm::Regex(form) => form
                 .read(cx)
                 .draft(cx)
@@ -669,6 +701,32 @@ impl Library {
         };
         self.select_regex_rule(id, window, cx);
         self.leave(then, window, cx);
+    }
+
+    pub(crate) fn macro_saved(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.macros.select_id(folded_name(name));
+        self.leave(then, window, cx);
+    }
+
+    pub(crate) fn macro_save_refused(
+        &mut self,
+        message: String,
+        at_name: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refuse_save(
+            |form, _, cx| {
+                if let EditorForm::Macro(form) = form {
+                    form.update(cx, |form, cx| form.fail(message, at_name, cx));
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Drops the open editor and its draft without leaving it, for a form opened again in its

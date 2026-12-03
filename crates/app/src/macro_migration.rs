@@ -45,7 +45,7 @@ impl MacroMigrationReport {
         let unheld = self.unheld.iter().map(|entry| {
             format!(
                 "Macro {:?} (template {:?}) was removed from config.toml without being imported: \
-                 macros are kept in the database now, so add it again in the desktop app's Library",
+                 macros are kept in the database now, so add it again in the desktop app's Library › Macros",
                 entry.name, entry.template
             )
         });
@@ -292,7 +292,7 @@ TR = "{{0}} is not valid"
             report.lines()[0],
             "Macro \"HELD\" (template \"other\") was removed from config.toml without being \
              imported: macros are kept in the database now, so add it again in the desktop \
-             app's Library"
+             app's Library › Macros"
         );
     }
 

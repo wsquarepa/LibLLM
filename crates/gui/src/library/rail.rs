@@ -33,7 +33,7 @@ const GROUPS: [(&str, &[Kind]); 4] = [
         ],
     ),
     ("GENERATION", &[Kind::SamplingPreset]),
-    ("TEXT", &[Kind::RegexRule]),
+    ("TEXT", &[Kind::RegexRule, Kind::Macro]),
     ("APPEARANCE", &[Kind::Theme]),
 ];
 

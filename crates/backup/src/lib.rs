@@ -1,5 +1,7 @@
 //! Backup and recovery library for Adamantine Chat database snapshots.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 pub mod crypto;
 pub mod diff;
 pub mod error;

@@ -6,6 +6,8 @@
 //! `adamantine-protocol`, `adamantine-config`, `adamantine-diagnostics`) build
 //! infrastructure concerns on top of it.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 // Conversation domain
 pub mod group_chat;
 pub mod session;

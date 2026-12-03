@@ -2,6 +2,8 @@
 //! global state, log-file management, the `--timings` report, and the startup
 //! banner's sysinfo collection. [`init`] sets up `admc`'s; [`stderr::init`] the desktop app's.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod banner;
 mod format;
 mod io_helpers;
@@ -98,6 +100,10 @@ struct DiagnosticsState {
 static DIAGNOSTICS: OnceLock<DiagnosticsState> = OnceLock::new();
 
 impl Drop for DiagnosticsGuard {
+    #[expect(
+        clippy::print_stderr,
+        reason = "the subscriber is being torn down, so stderr is the only channel left"
+    )]
     fn drop(&mut self) {
         let Some(state) = DIAGNOSTICS.get() else {
             return;

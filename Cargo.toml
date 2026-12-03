@@ -13,6 +13,10 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+self_named_module_files = "deny"
+undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
 

@@ -159,6 +159,7 @@ fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
 mod tests {
     use adamantine_core::preset::{
         DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID,
+        RAW_INSTRUCT_PRESET_ID,
     };
 
     use super::distinct_names;
@@ -181,6 +182,28 @@ mod tests {
         let names = distinct_names(&[("ChatML", true), ("chatml", false), ("ChatML (2)", false)]);
 
         assert_eq!(names, ["ChatML", "chatml (3)", "ChatML (2)"]);
+    }
+
+    #[test]
+    fn the_database_refuses_to_delete_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(Database::open(&path, None).unwrap());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+
+        let error = conn
+            .execute(
+                "DELETE FROM instruct_presets WHERE id = ?1",
+                [RAW_INSTRUCT_PRESET_ID.to_string()],
+            )
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("the Raw instruct preset cannot be deleted"),
+            "{error}"
+        );
     }
 
     #[test]

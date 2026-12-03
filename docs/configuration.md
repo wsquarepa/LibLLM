@@ -123,8 +123,10 @@ one of each by its identity, a UUID:
 - `template_preset`: context preset for character and persona formatting. The default is `Default`.
 - `reasoning_preset`: how the model's thinking is wrapped. The default is `Off`.
 
-A setting that is absent, or that names no stored preset, gives the default of its kind, and `admc`
-says so on stderr in the second case. The three defaults cannot be deleted.
+A setting that is absent, or that holds no stored preset's UUID, gives the default of its kind, and
+`admc` says so on stderr in the second case. A preset name written there resolves only through the
+one-time rewrite of the upgrade below, never when a turn runs. The three defaults and `Raw` cannot be
+deleted. Preset names are unique within their kind, ignoring case.
 
 Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
 and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
@@ -141,6 +143,9 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   exceptions are an instruct file named `Raw` and a reasoning file named `Off`, which earlier
   versions never read: each is imported as a preset of your own, called `Raw (imported)` or
   `Off (imported)`, with a number added if that name is taken.
+- Two presets of a kind whose names differ only in case are told apart: in name order, each later
+  one is renamed `<name> (2)`, `<name> (3)` and so on, skipping names already taken, and the
+  rename is logged.
 - Preset names in `config.toml` are rewritten to identities. As in 3.x, a name there matches in
   any case, with an exact match preferred. The 3.x aliases `llama2` and
   `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that

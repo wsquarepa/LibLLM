@@ -125,8 +125,9 @@ one of each by its identity, a UUID:
 
 A setting that is absent, or that holds no stored preset's UUID, gives the default of its kind, and
 `admc` says so on stderr in the second case. A preset name written there resolves only through the
-one-time rewrite of the upgrade below, never when a turn runs. The three defaults and `Raw` cannot be
-deleted. Preset names are unique within their kind, ignoring case.
+one-time rewrite of the upgrade below, never when a turn runs. The exception is a run of `admc` that
+opens no database, which cannot upgrade the directory: it reads such a name as the rewrite would,
+without writing it. The three defaults and `Raw` cannot be deleted. Preset names are unique within their kind, ignoring case.
 
 Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
 and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
@@ -143,13 +144,16 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   exceptions are an instruct file named `Raw` and a reasoning file named `Off`, which earlier
   versions never read: each is imported as a preset of your own, called `Raw (imported)` or
   `Off (imported)`, with a number added if that name is taken.
-- Two presets of a kind whose names differ only in case are told apart: in name order, each later
-  one is renamed `<name> (2)`, `<name> (3)` and so on, skipping names already taken, and the
-  rename is logged.
-- Preset names in `config.toml` are rewritten to identities. As in 3.x, a name there matches in
-  any case, with an exact match preferred. The 3.x aliases `llama2` and
-  `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means `Off`. A name that
-  matches no preset is left as it is. If the file cannot be rewritten, the next start tries again.
+- Preset names lose surrounding whitespace, and a blank name becomes `Unnamed`. Presets of a kind
+  whose names then differ only in case are told apart: built-in presets keep their names, and each
+  other one, in name order, whose name is taken is renamed `<name> (2)`, `<name> (3)` and so on,
+  skipping names already taken. Every rename is logged.
+- Preset names in `config.toml` are rewritten to identities. A name still means the preset it
+  meant in 3.x, even when that preset was renamed above. As in 3.x, a name there matches in any
+  case, with an exact match preferred, and `Raw` and `Off` always mean the built-ins. The 3.x
+  aliases `llama2` and `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means
+  `Off`. A name that matches no preset is left as it is. If the file cannot be rewritten, the next
+  start tries again.
 - Imported files are then deleted, along with the preset folders that leaves empty. A file that
   cannot be read or parsed stays where it is. `admc` names it on stderr, and the desktop app names
   it in a notification that stays until dismissed.

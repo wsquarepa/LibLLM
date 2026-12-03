@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adamantine_app::macros::{self, Macro};
 use adamantine_app::settings::{LimitNumber, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
@@ -417,6 +418,113 @@ async fn a_send_stores_the_files_in_order_ahead_of_the_text_as_typed_without_rea
         thumbnails(&view, &visual).is_empty(),
         "the thumbnails went with the message"
     );
+}
+
+#[gpui::test]
+async fn a_macro_sends_and_clears_the_pending_attachment(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) = open_counting_chat(cx, &runtime, &[]);
+    macros::create(
+        &stored_database(),
+        &Macro {
+            name: "review".to_owned(),
+            template: "Review {{1}}.".to_owned(),
+        },
+    )
+    .expect("the macro is stored");
+    let (_files, paths) = files_on_disk(&[("notes.md", "ORIGINAL NOTES")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(0))
+    });
+    std::fs::remove_file(&paths[0]).expect("the file is deleted after attachment");
+
+    submit(&mut visual, "/macro review notes");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (
+                Role::System,
+                build_snapshot_body("notes.md", "ORIGINAL NOTES")
+            ),
+            (Role::User, "Review notes.".to_owned()),
+            (Role::Assistant, "Read it.".to_owned()),
+        ]
+    );
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    let prompt = &prompts[0];
+    let notes = prompt.find("ORIGINAL NOTES").expect("the file is sent");
+    let text = prompt.find("Review notes.").expect("the expansion is sent");
+    assert!(notes < text, "{prompt}");
+    assert!(thumbnails(&view, &visual).is_empty());
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn an_unknown_macro_keeps_the_pending_attachment_and_invocation(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(0))
+    });
+    let pending = thumbnails(&view, &visual);
+    assert_eq!(pending.len(), 1);
+
+    let invocation = "/macro absent  hello";
+    submit(&mut visual, invocation);
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("Unknown macro \"absent\".")
+    );
+    assert_eq!(composer_text(&view, &visual), invocation);
+    assert_eq!(thumbnails(&view, &visual), pending);
+    assert!(stored_messages(&id).is_empty());
+    assert!(completion_prompts(&runtime, &server).is_empty());
+}
+
+#[gpui::test]
+async fn an_at_path_in_a_macro_expansion_stays_plain_text(cx: &mut TestAppContext) {
+    const FILE_TEXT: &str = "UNATTACHED NOTES";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, server) = open_counting_chat(cx, &runtime, &[]);
+    macros::create(
+        &stored_database(),
+        &Macro {
+            name: "reference".to_owned(),
+            template: "Read @{{}}".to_owned(),
+        },
+    )
+    .expect("the macro is stored");
+    let (_files, paths) = files_on_disk(&[("notes.md", FILE_TEXT)]);
+    let path = paths[0].display();
+    let expansion = format!("Read @{path}");
+
+    submit(&mut visual, &format!("/macro reference {path}"));
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, expansion.clone()),
+            (Role::Assistant, "Read it.".to_owned()),
+        ]
+    );
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 1);
+    let prompt = &prompts[0];
+    assert!(prompt.contains(&expansion), "{prompt}");
+    assert!(!prompt.contains(FILE_TEXT), "{prompt}");
+    assert!(thumbnails(&view, &visual).is_empty());
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 /// Each row on screen: its role, its text and the labels of its chips.

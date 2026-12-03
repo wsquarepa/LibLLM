@@ -213,8 +213,8 @@ fn preview_of(
 struct ListedCard {
     /// The name stored for the character, live or deleted.
     name: String,
-    /// Whether `name` may fill `{{char}}`. A card whose content cannot be read may not, which
-    /// leaves the macros as stored, as the chat does.
+    /// Whether `name` may fill `{{char}}`. A deleted character, or a card whose content cannot
+    /// be read, may not, which leaves the macros as stored, as the chat does.
     fills_macros: bool,
     picture_key: Option<String>,
 }
@@ -222,12 +222,20 @@ struct ListedCard {
 /// Reads the card `id`, or `None` when even its name cannot be read. What cannot be read is
 /// logged and left out.
 fn listed_card(db: &Database, id: &CharacterId) -> Option<ListedCard> {
-    let name = db
-        .load_character_name(id)
+    let resolved = db
+        .resolve_character(id)
         .inspect_err(|error| {
             tracing::warn!(%id, error = %error_chain(&error), "sessions_store.character_name_unreadable");
         })
         .ok()?;
+    let name = resolved.name;
+    if resolved.deleted {
+        return Some(ListedCard {
+            name,
+            fills_macros: false,
+            picture_key: None,
+        });
+    }
     if let Err(error) = db.load_character(id) {
         tracing::warn!(%id, error = %error_chain(&error), "sessions_store.character_unreadable");
         return Some(ListedCard {
@@ -943,6 +951,31 @@ mod tests {
             rows,
             [(Some("Ada"), None, Some("Ada: I am {{char}}, {{user}}."))]
         );
+    }
+
+    #[test]
+    fn a_deleted_characters_session_is_listed_by_its_name_with_the_macros_as_stored() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let mut talked = Session {
+            character: Some(ada.clone()),
+            ..Session::default()
+        };
+        talked.tree.push(
+            None,
+            Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned()),
+        );
+        db.insert_session("deleted", &talked)
+            .expect("the session is stored");
+        db.delete_character(&ada).expect("the card is deleted");
+
+        let listed = list_sessions(&db, &plain()).expect("listing works");
+
+        let rows: Vec<_> = listed
+            .iter()
+            .map(|row| (row.character.as_deref(), row.preview.as_deref()))
+            .collect();
+        assert_eq!(rows, [(Some("Ada"), Some("Ada: I am {{char}}, {{user}}."))]);
     }
 
     #[test]

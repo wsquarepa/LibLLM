@@ -59,15 +59,19 @@ impl RoleNames {
     }
 
     /// The names of `session`'s current character and persona, or `None` for a session with no
-    /// character, whose messages have no names to fill. The character is named by the name stored
-    /// for it, live or deleted, and a persona that no longer exists as the unnamed user. Errors
-    /// when either cannot be read.
+    /// character or with a deleted character, whose messages keep their placeholders raw. The
+    /// character is named by the name stored for it, and a persona that no longer exists as the
+    /// unnamed user. Errors when either cannot be read.
     pub fn of(session: &Session, db: &Database) -> Result<Option<Self>, DbError> {
         let Some(character) = session.character.as_ref() else {
             return Ok(None);
         };
+        let character = db.resolve_character(character)?;
+        if character.deleted {
+            return Ok(None);
+        }
         Ok(Some(Self::new(
-            db.load_character_name(character)?,
+            character.name,
             persona_name(session, Some(db))?,
         )))
     }
@@ -79,8 +83,8 @@ impl RoleNames {
 
 /// The name that fills `{{char}}` for the session's single character: the name on `card`, the
 /// card the turn renders, else the name stored for the character. `None` for a session without a
-/// single character, or one whose card is neither given nor stored. Errors when the stored name
-/// cannot be read.
+/// single character, one whose card is neither given nor stored, or one whose character is a
+/// deleted character. Errors when the stored name cannot be read.
 fn solo_character_name(
     session: &Session,
     db: Option<&Database>,
@@ -89,7 +93,10 @@ fn solo_character_name(
     match (session.character.as_ref(), card, db) {
         (None, _, _) | (Some(_), None, None) => Ok(None),
         (Some(_), Some(card), _) => Ok(Some(card.name.clone())),
-        (Some(character), None, Some(db)) => db.load_character_name(character).map(Some),
+        (Some(character), None, Some(db)) => {
+            let character = db.resolve_character(character)?;
+            Ok((!character.deleted).then_some(character.name))
+        }
     }
 }
 
@@ -869,6 +876,29 @@ mod tests {
                 "{session:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_deleted_character_leaves_the_name_placeholders_raw() {
+        let (_dir, mut db) = database();
+        let ada = store_card(&db, &named_card("Ada"));
+        db.delete_character(&ada).expect("the card is deleted");
+        let session = character_session(&ada, None);
+
+        assert_eq!(
+            RoleNames::of(&session, &db).expect("the name is read"),
+            None
+        );
+        assert_eq!(
+            crate::message_header::MessageAuthors::of(&session, &db)
+                .expect("the authors are read")
+                .role_names(),
+            None
+        );
+        assert_eq!(
+            solo_character_name(&session, Some(&db), None).expect("the name is read"),
+            None
+        );
     }
 
     #[test]

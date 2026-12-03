@@ -53,6 +53,8 @@ pub struct MessageAuthors {
     persona: Option<Member<PersonaId>>,
     /// The solo character.
     character: Option<Member<CharacterId>>,
+    /// Whether the solo character is a deleted character, whose name fills no placeholder.
+    character_deleted: bool,
     /// The names of the characters that messages record as their speaker.
     speakers: BTreeMap<CharacterId, String>,
 }
@@ -69,12 +71,18 @@ impl MessageAuthors {
             }),
             None => None,
         };
-        let character = match session.character.as_ref() {
-            Some(id) => Some(Member {
-                id: id.clone(),
-                name: db.load_character_name(id)?,
-            }),
-            None => None,
+        let (character, character_deleted) = match session.character.as_ref() {
+            Some(id) => {
+                let resolved = db.resolve_character(id)?;
+                (
+                    Some(Member {
+                        id: id.clone(),
+                        name: resolved.name,
+                    }),
+                    resolved.deleted,
+                )
+            }
+            None => (None, false),
         };
         let mut speakers = BTreeMap::new();
         for node in session.tree.nodes() {
@@ -87,6 +95,7 @@ impl MessageAuthors {
         Ok(Self {
             persona,
             character,
+            character_deleted,
             speakers,
         })
     }
@@ -104,8 +113,11 @@ impl MessageAuthors {
     }
 
     /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
-    /// names read here: `None` for a session with no character.
+    /// names read here: `None` for a session with no character or with a deleted character.
     pub fn role_names(&self) -> Option<RoleNames> {
+        if self.character_deleted {
+            return None;
+        }
         let character = self.character.as_ref()?;
         let user = self
             .persona

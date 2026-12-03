@@ -11,15 +11,16 @@
 //! [`Suggestions::for_macros`](crate::command_suggestions::Suggestions::for_macros)). The list is
 //! read when the composer enters that mode and again after the Library closes, and Tab, a click
 //! or Enter on a partial name fills a Macro's name for typing arguments. Enter on a name typed in
-//! full runs the Macro.
+//! full runs the Macro. Enter pressed while the list is being read takes effect once it is read,
+//! and a read that fails is said in the drawer for as long as the composer stays in Macro mode.
 
 use adamantine_core::commands::CommandInfo;
 use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, Pixels, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -38,12 +39,15 @@ pub const COMMAND_DRAWER_SELECTOR: &str = "command-drawer";
 pub const COMMAND_DRAWER_HEADING_SELECTOR: &str = "command-drawer-heading";
 /// Names the "New macro…" row, which the Macro list offers alone when there are no Macros.
 pub const NEW_MACRO_ROW_SELECTOR: &str = "command-drawer-new-macro";
+/// Names the line that says why the Macros could not be listed.
+pub const MACRO_LIST_FAILURE_SELECTOR: &str = "command-drawer-macro-failure";
 
 const TITLE: &str = "Command drawer";
 const HEADING: &str = "Commands";
 const MACRO_HEADING: &str = "Macros";
 const NEW_MACRO_LABEL: &str = "New macro…";
 const NEW_MACRO_HINT: &str = "Write a reusable prompt in the Library";
+const MACRO_LIST_FAILED: &str = "Couldn't list the macros";
 const LIST_MAX_HEIGHT: Pixels = px(240.);
 const PADDING: Pixels = px(6.);
 const HEADING_LINE_HEIGHT: Pixels = px(15.);
@@ -74,6 +78,14 @@ pub fn drawer_macro_row_selector(name: &str) -> String {
     format!("command-drawer-macro-{name}")
 }
 
+/// Whether the key that sends was pressed while the Macro list was being read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SubmitWaiting {
+    No,
+    /// It takes effect once the list is read, as it would have then.
+    Yes,
+}
+
 /// Where the Macros the drawer lists come from.
 #[derive(Debug, Default)]
 pub(super) enum MacroListing {
@@ -81,11 +93,11 @@ pub(super) enum MacroListing {
     #[default]
     Idle,
     /// The owner was asked for the Macros and has not answered.
-    Reading,
+    Reading(SubmitWaiting),
     Loaded(Vec<Macro>),
-    /// The read failed. The composer says why, and the list is not asked for again until the
-    /// composer leaves Macro mode.
-    Failed,
+    /// The read failed, for this reason, which the drawer shows. The list is not asked for again
+    /// until the composer leaves Macro mode.
+    Failed(SharedString),
 }
 
 /// The layout every drawer row shares: an icon, the name, and a detail line that is cut short
@@ -274,32 +286,55 @@ impl ChatView {
     ) -> Option<Suggestions> {
         match &self.macro_listing {
             MacroListing::Idle => {
-                self.macro_listing = MacroListing::Reading;
+                self.macro_listing = MacroListing::Reading(SubmitWaiting::No);
                 cx.emit(ChatViewEvent::ListMacros);
                 None
             }
-            MacroListing::Reading | MacroListing::Failed => None,
+            MacroListing::Reading(_) | MacroListing::Failed(_) => None,
             MacroListing::Loaded(stored) => Suggestions::for_macros(text, stored),
         }
     }
 
     /// Shows the Macros the owner read, unless the composer has left Macro mode since it asked.
+    /// The key that sends, pressed while they were read, then fills or runs as it would have on
+    /// the list; after a failed read it does nothing, and the drawer says why.
     pub(crate) fn show_macro_list(
         &mut self,
         listed: anyhow::Result<Vec<Macro>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.macro_listing, MacroListing::Reading) {
+        let MacroListing::Reading(waiting) = self.macro_listing else {
             return;
-        }
-        match listed {
-            Ok(stored) => self.macro_listing = MacroListing::Loaded(stored),
-            Err(error) => {
-                self.macro_listing = MacroListing::Failed;
-                self.show_note(error_chain(error.as_ref()), cx);
-            }
-        }
+        };
+        self.macro_listing = match listed {
+            Ok(stored) => MacroListing::Loaded(stored),
+            Err(error) => MacroListing::Failed(error_chain(error.as_ref()).into()),
+        };
         self.list_commands_for_draft(cx);
+        if waiting == SubmitWaiting::Yes && matches!(self.macro_listing, MacroListing::Loaded(_)) {
+            self.submit_with_suggestions(window, cx);
+        }
+    }
+
+    /// Holds the key that sends while the Macro list is being read, so it acts on the list once
+    /// read. Returns whether it was held.
+    pub(super) fn hold_submit_while_reading(&mut self) -> bool {
+        match &mut self.macro_listing {
+            MacroListing::Reading(waiting) => {
+                *waiting = SubmitWaiting::Yes;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Why the Macros could not be listed, while the drawer says so.
+    pub fn drawer_macro_failure(&self) -> Option<&str> {
+        match &self.macro_listing {
+            MacroListing::Failed(reason) => Some(reason),
+            _ => None,
+        }
     }
 
     /// Reads the Macros again after the Library, where they may have changed, when the composer
@@ -353,6 +388,18 @@ impl ChatView {
     }
 
     pub(super) fn drawer_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if let MacroListing::Failed(reason) = &self.macro_listing {
+            let failure = div()
+                .id(MACRO_LIST_FAILURE_SELECTOR)
+                .debug_selector(|| MACRO_LIST_FAILURE_SELECTOR.to_owned())
+                .role(gpui::Role::Status)
+                .px(ROW_PADDING_X)
+                .text_size(SECONDARY_SIZE)
+                .line_height(ROW_LINE_HEIGHT)
+                .text_color(cx.theme().danger)
+                .child(format!("{MACRO_LIST_FAILED}: {reason}"));
+            return Some(self.drawer_surface(MACRO_HEADING, failure, cx));
+        }
         let suggestions = self.suggestions.as_ref()?;
         let selected = suggestions.selected_index();
         let row = |index: usize| {
@@ -394,25 +441,32 @@ impl ChatView {
                 (MACRO_HEADING, rows)
             }
         };
-        Some(
-            docked_surface()
-                .id("command-drawer")
-                .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
-                .role(gpui::Role::Group)
-                .aria_label(TITLE)
-                .bg(cx.theme().popover)
-                .border_color(cx.theme().border)
-                .p(PADDING)
-                .gap(HEADING_GAP)
-                .child(heading(label, cx))
-                .child(
-                    v_flex()
-                        .id("command-drawer-rows")
-                        .max_h(LIST_MAX_HEIGHT)
-                        .overflow_y_scroll()
-                        .track_scroll(&self.drawer_scroll)
-                        .children(rows),
-                ),
-        )
+        let rows = v_flex()
+            .id("command-drawer-rows")
+            .max_h(LIST_MAX_HEIGHT)
+            .overflow_y_scroll()
+            .track_scroll(&self.drawer_scroll)
+            .children(rows);
+        Some(self.drawer_surface(label, rows, cx))
+    }
+
+    /// The drawer's frame, with `label` as its heading over `body`.
+    fn drawer_surface(
+        &self,
+        label: &'static str,
+        body: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        docked_surface()
+            .id("command-drawer")
+            .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
+            .role(gpui::Role::Group)
+            .aria_label(TITLE)
+            .bg(cx.theme().popover)
+            .border_color(cx.theme().border)
+            .p(PADDING)
+            .gap(HEADING_GAP)
+            .child(heading(label, cx))
+            .child(body)
     }
 }

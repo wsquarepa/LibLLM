@@ -243,17 +243,17 @@ impl AppView {
     pub(super) fn list_macros_for_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             self.chat.update(cx, |chat, cx| {
-                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
             });
             return;
         };
         let reading = read_database(cx, location, macros::list);
         self.macro_list_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = reading.await;
-            this.update(cx, |view, cx| {
+            this.update_in(cx, |view, window, cx| {
                 view.macro_list_reading = None;
                 view.chat
-                    .update(cx, |chat, cx| chat.show_macro_list(listed, cx));
+                    .update(cx, |chat, cx| chat.show_macro_list(listed, window, cx));
             })
             .ok();
         }));

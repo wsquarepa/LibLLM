@@ -5,9 +5,9 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR,
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, NEW_MACRO_ROW_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR, drawer_category_selector,
-    drawer_macro_row_selector, drawer_row_selector,
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, MACRO_LIST_FAILURE_SELECTOR,
+    NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR,
+    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -17,8 +17,8 @@ use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Background, Bounds, ClipboardItem, Entity, Hsla, Keystroke, Pixels, TestAppContext,
-    VisualTestContext, px, size,
+    Background, Bounds, ClipboardItem, Entity, Hsla, InputEvent as _, KeyDownEvent, Keystroke,
+    Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -950,9 +950,74 @@ async fn a_read_that_fails_after_the_composer_left_macro_mode_shows_no_note(
     replace_composer_text(&mut visual, "/macro ");
     settle_stored_work(&mut visual);
     assert!(
-        chat_note(&view, &visual).is_some(),
+        drawer_macro_failure(&view, &visual).is_some(),
         "the same read fails in Macro mode"
     );
+}
+
+/// Why the drawer says the Macros could not be listed, while it does.
+fn drawer_macro_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, _| {
+        chat.drawer_macro_failure().map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+async fn a_failed_macro_list_stays_in_the_drawer_while_the_name_is_typed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch("ALTER TABLE macros RENAME TO macros_gone")
+        .expect("the macros can no longer be listed");
+    focus_composer(&mut visual);
+
+    type_into_focus(&mut visual, "/macro ");
+    settle_stored_work(&mut visual);
+    let failure = drawer_macro_failure(&view, &visual).expect("the drawer says why");
+    type_into_focus(&mut visual, "gr");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(drawer_macro_failure(&view, &visual), Some(failure));
+    assert!(rendered(&mut visual, MACRO_LIST_FAILURE_SELECTOR).is_some());
+    assert_eq!(chat_note(&view, &visual), None);
+    replace_composer_text(&mut visual, "hello");
+    assert_eq!(drawer_macro_failure(&view, &visual), None);
+    assert!(rendered(&mut visual, MACRO_LIST_FAILURE_SELECTOR).is_none());
+}
+
+#[gpui::test]
+async fn enter_on_a_partial_name_while_the_list_is_read_fills_it_once_read(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    store_macro("Greet", "Hello {{1}}");
+    focus_composer(&mut visual);
+    visual.write_to_clipboard(ClipboardItem::new_string("/macro gr".to_owned()));
+    // Each update ends by handling the events it raised, so the first enters Macro mode and asks
+    // for the list. Nothing pumps the foreground executor until both have run, so the read can
+    // only answer after Enter.
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(PASTE_KEYS).expect("parses"), cx);
+    });
+    visual.update(|window, cx| {
+        let enter = KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers::none(),
+                key: "enter".to_owned(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(enter.to_platform_input(), cx);
+    });
+    settle_stored_work(&mut visual);
+
+    assert_eq!(composer_text(&view, &visual), "/macro Greet ");
+    assert_eq!(chat_note(&view, &visual), None);
+    assert!(stored_messages(&id).is_empty());
 }
 
 #[gpui::test]

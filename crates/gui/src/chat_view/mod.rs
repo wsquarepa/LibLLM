@@ -46,8 +46,9 @@ pub use self::attachment_viewer::{
 use self::code_blocks::{Copied, CopyFeedback};
 use self::command_drawer::MacroListing;
 pub use self::command_drawer::{
-    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, NEW_MACRO_ROW_SELECTOR,
-    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
+    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, MACRO_LIST_FAILURE_SELECTOR,
+    NEW_MACRO_ROW_SELECTOR, drawer_category_selector, drawer_macro_row_selector,
+    drawer_row_selector,
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
 use self::condensing::{ActiveCondensing, CondensingRequest};
@@ -2398,15 +2399,28 @@ impl ChatView {
         if !sends {
             return;
         }
-        if !matches!(
-            self.accept_suggestion(AcceptKey::Submit, window, cx),
-            None | Some(Acceptance::Run)
-        ) {
+        if self.hold_submit_while_reading()
+            || !matches!(
+                self.accept_suggestion(AcceptKey::Submit, window, cx),
+                None | Some(Acceptance::Run)
+            )
+        {
             cx.stop_propagation();
         } else if !self.send_with_enter {
             // Left to the text area, Shift+Enter would add a line before it was sent.
             self.submit_composer(window, cx);
             cx.stop_propagation();
+        }
+    }
+
+    /// Does what the key that sends does once nothing holds it: takes the selected suggestion
+    /// unless the text already names it, and otherwise submits the composer.
+    fn submit_with_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.accept_suggestion(AcceptKey::Submit, window, cx),
+            None | Some(Acceptance::Run)
+        ) {
+            self.submit_composer(window, cx);
         }
     }
 

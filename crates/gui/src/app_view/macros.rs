@@ -1,6 +1,7 @@
 //! Macro storage for the Library and expansion for the composer.
 
 use adamantine_app::macros;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{Context, Entity, Window};
 
@@ -104,6 +105,8 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok(listed) => {
+                    tracing::info!("app_view.macro_save");
+                    // A reading still under way may predate the change.
                     view.library_macros_reading = None;
                     library.update(cx, |library, cx| {
                         library.show_macros(listed.map_err(Into::into), Some(&name), cx);
@@ -111,6 +114,7 @@ impl AppView {
                     });
                 }
                 Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_save");
                     let at_name = matches!(
                         error.downcast_ref::<DbError>(),
                         Some(DbError::MacroNameInUse { .. } | DbError::InvalidMacroName { .. })
@@ -171,6 +175,8 @@ impl AppView {
             },
             move |view, deleted, window, cx| match deleted {
                 Ok(listed) => {
+                    tracing::info!("app_view.macro_delete");
+                    // A reading still under way may predate the change.
                     view.library_macros_reading = None;
                     reported.finish(window, cx);
                     library
@@ -180,7 +186,10 @@ impl AppView {
                         })
                         .ok();
                 }
-                Err(error) => reported.fail(format!("{error:#}"), window, cx),
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_delete");
+                    reported.fail(format!("{error:#}"), window, cx);
+                }
             },
             window,
             cx,

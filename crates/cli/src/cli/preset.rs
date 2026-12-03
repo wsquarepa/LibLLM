@@ -6,31 +6,36 @@
 //! ones), so each refusal is the app's. A preset is named by its exact name, including case.
 
 use std::marker::PhantomData;
+use std::path::Path;
 
+use adamantine_app::export_file::write_export;
+use adamantine_app::import::{ImportKind, import_without_overwrite};
 use adamantine_app::preset_store::{self, GlobalPreset, Origin};
-use adamantine_app::sampling_presets;
+use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
 use adamantine_app::settings::{self, Environment, SettingChange};
 use adamantine_core::config::CliOverrides;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
-use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
+use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::cli::{PresetCommand, PresetKindArg};
 
-/// Whether `command` only reads, so that it runs on a read-only open of the database without the
-/// writer lock. Such an open never upgrades the directory: `list` and `show` on one that has not
-/// been upgraded fail with the schema error, as `admc search` does.
+/// Whether `command` only reads the database, so that it runs on a read-only open without the
+/// writer lock. Such an open never upgrades the directory: `list`, `show` and `export` on one
+/// that has not been upgraded fail with the schema error, as `admc search` does. `export` writes
+/// a file but changes nothing stored, so it needs no lock.
 pub(crate) fn is_read_only(command: &PresetCommand) -> bool {
     matches!(
         command,
-        PresetCommand::List { .. } | PresetCommand::Show { .. }
+        PresetCommand::List { .. } | PresetCommand::Show { .. } | PresetCommand::Export { .. }
     )
 }
 
@@ -53,6 +58,10 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Re
             let id = resolve(library.as_ref(), db, name)?.id;
             println!("{}", library.json(db, id)?);
         }
+        PresetCommand::Export { kind, name, path } => {
+            export(library(*kind).as_ref(), db, name, path)?;
+        }
+        PresetCommand::Import { kind, path } => import(library(*kind).as_ref(), db, path)?,
         PresetCommand::Rename {
             kind,
             name,
@@ -104,8 +113,10 @@ trait Library {
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>>;
     /// The name preset `id` has now.
     fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
-    /// Preset `id` as the JSON `show` prints and `edit` hands the editor.
+    /// Preset `id` as the JSON `show` prints, `edit` hands the editor and `export` writes.
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
+    /// The kind an import of a preset file of this kind is forced to.
+    fn import_kind(&self) -> ImportKind;
     /// Replaces preset `id` with what `json` holds, through the app's save.
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()>;
     fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()>;
@@ -155,6 +166,32 @@ fn list(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
         } else {
             println!("{}  ({})", entry.name, entry.notes.join(", "));
         }
+    }
+    Ok(())
+}
+
+fn export(library: &dyn Library, db: &Database, name: &str, path: &Path) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?.id;
+    let json = library.json(db, id)?;
+    write_export(path, &format!("{json}\n"))?;
+    println!(
+        "Exported the {} preset \"{name}\" to {}.",
+        library.kind(),
+        path.display()
+    );
+    Ok(())
+}
+
+fn import(library: &dyn Library, db: &Database, path: &Path) -> anyhow::Result<()> {
+    for result in import_without_overwrite(db, path, Some(library.import_kind()))? {
+        let stored = result
+            .outcome
+            .map_err(|error| anyhow::anyhow!("{}: {}", path.display(), error_chain(&error)))?;
+        println!(
+            "Imported the {} preset \"{}\".",
+            library.kind(),
+            stored.name()
+        );
     }
     Ok(())
 }
@@ -302,9 +339,11 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(serde_json::to_string_pretty(
-            &preset_store::get::<T>(db, id)?.preset,
-        )?)
+        Ok(preset_store::export::<T>(db, id)?.json)
+    }
+
+    fn import_kind(&self) -> ImportKind {
+        T::PRESET_KIND.into()
     }
 
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
@@ -350,14 +389,6 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 }
 
-/// A sampling preset as JSON: its name beside its parameters.
-#[derive(Serialize, Deserialize)]
-struct SamplingDocument {
-    name: String,
-    #[serde(flatten)]
-    params: SamplingParams,
-}
-
 /// The sampling presets, which each session links to one of and which have no Settings default.
 struct Sampling;
 
@@ -387,11 +418,11 @@ impl Library for Sampling {
     }
 
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        let preset = sampling_presets::get(db, id)?;
-        Ok(serde_json::to_string_pretty(&SamplingDocument {
-            name: preset.name,
-            params: preset.params,
-        })?)
+        Ok(sampling_presets::export(db, id)?.json)
+    }
+
+    fn import_kind(&self) -> ImportKind {
+        ImportKind::Sampling
     }
 
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {

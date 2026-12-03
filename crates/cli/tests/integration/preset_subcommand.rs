@@ -220,6 +220,7 @@ fn a_name_resolves_exactly_and_an_unknown_one_fails_listing_the_valid_names() {
             ("delete", vec![typo.as_str()]),
             ("edit", vec![typo.as_str()]),
             ("default", vec![typo.as_str()]),
+            ("export", vec![typo.as_str(), "unused.json"]),
         ] {
             if command == "default" && kind.name == "sampling" {
                 continue;
@@ -680,11 +681,19 @@ fn only_the_commands_that_write_are_refused_while_another_writer_holds_the_data_
     let dir = new_data_dir();
     let _held = WriterLock::acquire(dir.path()).unwrap();
 
-    for (command, rest) in [("list", vec![]), ("show", vec!["ChatML"])] {
+    let exported = dir.path().join("chatml.json");
+    let exported_arg = exported.to_str().unwrap().to_owned();
+    for (command, rest) in [
+        ("list", vec![]),
+        ("show", vec!["ChatML"]),
+        ("export", vec!["ChatML", exported_arg.as_str()]),
+    ] {
         let listed = succeeds(preset(dir.path(), command, &INSTRUCT, &rest));
         assert!(listed.contains("ChatML"), "{command}: {listed}");
     }
+    assert!(exported.is_file(), "export wrote its file under the lock");
     for (command, rest) in [
+        ("import", vec![exported_arg.as_str()]),
         ("rename", vec!["ChatML", "x"]),
         ("duplicate", vec!["ChatML"]),
         ("delete", vec!["ChatML"]),
@@ -814,5 +823,179 @@ async fn a_message_never_suggests_an_instruct_preset_for_the_server_template() {
     assert!(printed.contains("reply-marker"), "{printed}");
     for hint in ["ChatML", "template", "instruct preset"] {
         assert!(!printed.contains(hint), "{hint} in {printed}");
+    }
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The fixture file a kind imports and the name it holds.
+fn importable(kind: &Kind) -> (std::path::PathBuf, &'static str) {
+    match kind.name {
+        "instruct" => (fixture("preset-instruct.json"), "Fixture ChatML"),
+        "context" => (fixture("preset-context.json"), "Fixture Story"),
+        "reasoning" => (fixture("preset-reasoning.json"), "Fixture Think"),
+        _ => (fixture("preset-sampling.json"), "Fixture Creative"),
+    }
+}
+
+#[test]
+fn export_writes_the_shown_json_to_the_path_for_every_kind() {
+    let dir = new_data_dir();
+    let out = common::temp_dir();
+
+    for kind in KINDS {
+        let file = out.path().join(format!("{}.json", kind.name));
+
+        let said = succeeds(preset(
+            dir.path(),
+            "export",
+            &kind,
+            &[kind.kept, file.to_str().unwrap()],
+        ));
+
+        assert_eq!(
+            said,
+            format!(
+                "Exported the {} preset \"{}\" to {}.\n",
+                kind.name,
+                kind.kept,
+                file.display()
+            )
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written, shown(dir.path(), &kind, kind.kept), "{}", kind.name);
+        assert_eq!(written["name"], kind.kept);
+    }
+}
+
+#[test]
+fn a_sampling_export_is_a_flat_object_of_its_name_and_seven_parameters() {
+    let dir = new_data_dir();
+    let file = dir.path().join("sampling.json");
+
+    succeeds(preset(
+        dir.path(),
+        "export",
+        &SAMPLING,
+        &["Default", file.to_str().unwrap()],
+    ));
+
+    let written: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let keys: Vec<&str> = written.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "name",
+            "temperature",
+            "top_k",
+            "top_p",
+            "min_p",
+            "repeat_last_n",
+            "repeat_penalty",
+            "max_tokens"
+        ]
+    );
+}
+
+#[test]
+fn export_into_a_missing_folder_fails_naming_the_path_and_leaves_the_library_alone() {
+    let dir = new_data_dir();
+    let file = dir.path().join("missing").join("out.json");
+
+    let stderr = refused(preset(
+        dir.path(),
+        "export",
+        &INSTRUCT,
+        &["ChatML", file.to_str().unwrap()],
+    ));
+
+    assert!(stderr.contains("out.json"), "{stderr}");
+    assert!(!file.exists());
+    assert!(listed_names(dir.path(), &INSTRUCT).contains(&"ChatML".to_owned()));
+}
+
+#[test]
+fn import_stores_the_file_as_a_new_preset_of_the_forced_kind() {
+    let dir = new_data_dir();
+
+    for kind in KINDS {
+        let (file, name) = importable(&kind);
+
+        let said = succeeds(preset(
+            dir.path(),
+            "import",
+            &kind,
+            &[file.to_str().unwrap()],
+        ));
+
+        assert_eq!(said, format!("Imported the {} preset \"{name}\".\n", kind.name));
+        assert!(listed_names(dir.path(), &kind).contains(&name.to_owned()));
+    }
+}
+
+#[test]
+fn a_preset_import_whose_name_is_taken_fails_and_keeps_the_stored_preset() {
+    let dir = new_data_dir();
+
+    for kind in KINDS {
+        let (file, name) = importable(&kind);
+        succeeds(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+        let before = shown(dir.path(), &kind, name);
+
+        let stderr = refused(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+
+        assert!(stderr.contains("already exists"), "{}: {stderr}", kind.name);
+        assert_eq!(shown(dir.path(), &kind, name), before, "{}", kind.name);
+    }
+}
+
+#[test]
+fn import_forces_the_kind_instead_of_detecting_it() {
+    let dir = new_data_dir();
+    let (sampling_file, _) = importable(&SAMPLING);
+
+    let said = succeeds(preset(
+        dir.path(),
+        "import",
+        &REASONING,
+        &[sampling_file.to_str().unwrap()],
+    ));
+
+    assert_eq!(said, "Imported the reasoning preset \"Fixture Creative\".\n");
+    assert!(listed_names(dir.path(), &REASONING).contains(&"Fixture Creative".to_owned()));
+    assert_eq!(listed_names(dir.path(), &SAMPLING), ["Default"]);
+}
+
+#[test]
+fn an_exported_preset_imports_again_under_a_new_identity() {
+    let dir = new_data_dir();
+    let out = common::temp_dir();
+
+    for (kind, built_in) in RESTORABLE {
+        let file = out.path().join(format!("{}.json", kind.name));
+        let before = stored_id(dir.path(), &kind, built_in);
+        succeeds(preset(
+            dir.path(),
+            "export",
+            &kind,
+            &[built_in, file.to_str().unwrap()],
+        ));
+        succeeds(preset(dir.path(), "rename", &kind, &[built_in, "Moved"]));
+
+        succeeds(preset(dir.path(), "import", &kind, &[file.to_str().unwrap()]));
+
+        let after = stored_id(dir.path(), &kind, built_in);
+        assert_ne!(before, after, "{}", kind.name);
+        let mut again = shown(dir.path(), &kind, built_in);
+        let mut original = shown(dir.path(), &kind, "Moved");
+        again["name"] = serde_json::Value::Null;
+        original["name"] = serde_json::Value::Null;
+        assert_eq!(again, original, "{}", kind.name);
     }
 }

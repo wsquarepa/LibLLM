@@ -50,6 +50,10 @@ fn kind_key(kind: ImportKind) -> &'static str {
         ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system-prompt",
         ImportKind::Theme => "theme",
+        ImportKind::Instruct => "instruct-preset",
+        ImportKind::Context => "context-preset",
+        ImportKind::Reasoning => "reasoning-preset",
+        ImportKind::Sampling => "sampling-preset",
     }
 }
 
@@ -611,8 +615,8 @@ impl ImportView {
         };
         let content = match read {
             Ok(parsed) => {
-                let kind = parsed.kind();
-                if let Some(select) = &file.kind_select {
+                // A master export has no kind of its own: each of its rows names its kind.
+                if let (Some(select), Some(kind)) = (&file.kind_select, parsed.kind()) {
                     show_choice(select, &kind, window, cx);
                 }
                 Content::Read(

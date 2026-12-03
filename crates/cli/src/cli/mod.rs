@@ -162,6 +162,21 @@ pub enum PresetCommand {
         kind: PresetKindArg,
         name: String,
     },
+    /// Write a preset to a file as SillyTavern-compatible JSON
+    Export {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+        /// The file to write, replacing any file there
+        path: std::path::PathBuf,
+    },
+    /// Store the preset a JSON file holds as a new preset of the kind, failing when a preset of
+    /// the kind already has its name
+    Import {
+        #[arg(long)]
+        kind: PresetKindArg,
+        path: std::path::PathBuf,
+    },
     /// Rename a preset
     Rename {
         #[arg(long)]
@@ -216,11 +231,12 @@ pub enum Command {
         /// Name of the character or worldbook
         name: String,
     },
-    /// Import characters, worldbooks, personas, or system prompts from files
+    /// Import characters, worldbooks, personas, system prompts, or presets from files
     Import {
         /// File(s) to import (.json, .png, or .txt)
         files: Vec<std::path::PathBuf>,
-        /// Force content type: character, char, worldbook, wb, book, persona, prompt, system-prompt
+        /// Force content type: character, char, worldbook, wb, book, persona, prompt, system-prompt,
+        /// instruct, context, reasoning, sampling
         #[arg(long = "type", short = 't')]
         kind: Option<String>,
     },

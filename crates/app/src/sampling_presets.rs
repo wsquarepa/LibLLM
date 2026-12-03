@@ -9,7 +9,7 @@ use adamantine_storage::error::Result;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::preset_store::PresetExportError;
+use crate::preset_store::{PresetExport, PresetExportError};
 
 /// A sampling preset as a JSON file holds it: one flat object of its `name` and its seven
 /// parameters, which is what `admc preset show` prints and an export writes.
@@ -20,14 +20,15 @@ pub struct SamplingDocument {
     pub params: SamplingParams,
 }
 
-/// The JSON file of preset `id`, as [`SamplingDocument`] writes it. Errors with
-/// `SamplingPresetNotFound` for a missing preset, or a serialization failure.
-pub fn export_json(db: &Database, id: Uuid) -> std::result::Result<String, PresetExportError> {
+/// Preset `id` as the file the Library exports, as [`SamplingDocument`] writes it. Errors with
+/// `SamplingPresetNotFound` or a serialization failure.
+pub fn export(db: &Database, id: Uuid) -> std::result::Result<PresetExport, PresetExportError> {
     let preset = get(db, id)?;
-    Ok(serde_json::to_string_pretty(&SamplingDocument {
-        name: preset.name,
+    let json = serde_json::to_string_pretty(&SamplingDocument {
+        name: preset.name.clone(),
         params: preset.params,
-    })?)
+    })?;
+    Ok(PresetExport::new(preset.name, json))
 }
 
 /// Lists sampling presets ordered by name. Returns a database error if the rows cannot be read.

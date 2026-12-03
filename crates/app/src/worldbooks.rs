@@ -6,10 +6,9 @@
 //! migration succeeds, so an entry counts as naming a book by [`configured_worldbook_id`].
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{CryptoError, write_atomic_shared};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
@@ -17,7 +16,12 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::export_file::export_file_name;
 use crate::prompt::global_worldbook_ids;
+
+pub use crate::export_file::{ExportFileError, write_export};
+
+const FALLBACK_EXPORT_STEM: &str = "world-book";
 
 /// A stored World book as the Library describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,73 +200,12 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
     }
 }
 
-/// Why [`write_export`] could not write the file.
-#[derive(Debug, Error)]
-#[error("could not write the file {}", path.display())]
-pub struct ExportFileError {
-    path: PathBuf,
-    #[source]
-    source: CryptoError,
-}
-
-/// Writes `json` to `path`, replacing any file there all at once, so a failed write leaves the
-/// earlier file as it was. The replacement is a new file renamed over the path: a symbolic or
-/// hard link there is replaced, not written through. On Unix the file gets mode 0666 narrowed
-/// by the umask, as a file the user's own tools create, because an export is meant to be shared.
-pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
-    write_atomic_shared(path, json.as_bytes()).map_err(|source| ExportFileError {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-const EXPORT_EXTENSION: &str = ".json";
-const FALLBACK_EXPORT_STEM: &str = "world-book";
-
-/// The device names Windows reserves in any capitalisation, with or without an extension.
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
-/// The file name for exporting a book named `name`: the name with every character that a major
-/// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
-/// characters and control characters), then `.json`. A name left blank or made of dots only
-/// becomes "world-book", and a `_` follows a Windows reserved device name before its first dot.
-fn export_file_name(name: &str) -> String {
-    let stem: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim_end_matches(['.', ' ']);
-    if stem.is_empty() {
-        return format!("{FALLBACK_EXPORT_STEM}{EXPORT_EXTENSION}");
-    }
-    let (device, rest) = stem.split_at(stem.find('.').unwrap_or(stem.len()));
-    let device = device.trim_end();
-    if WINDOWS_RESERVED_NAMES
-        .iter()
-        .any(|reserved| device.eq_ignore_ascii_case(reserved))
-    {
-        format!("{device}_{rest}{EXPORT_EXTENSION}")
-    } else {
-        format!("{stem}{EXPORT_EXTENSION}")
-    }
-}
-
 /// The World book `id` as the file the Library exports: its normalized JSON and the file name to
 /// suggest. Errors with [`DbError::WorldbookNotFound`] when there is none.
 pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
     let book = db.get_worldbook(id)?;
     Ok(WorldBookExport {
-        file_name: export_file_name(&book.name),
+        file_name: export_file_name(&book.name, FALLBACK_EXPORT_STEM),
         json: serialize_worldbook_json(&book)?,
         name: book.name,
     })
@@ -366,75 +309,9 @@ pub fn delete(db: &Database, config_path: &Path, id: Uuid) -> Result<(), DeleteE
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::text::error_chain;
     use std::collections::BTreeSet;
 
     use super::*;
-
-    #[test]
-    fn a_good_export_write_replaces_the_earlier_file_and_a_failed_one_leaves_nothing_behind() {
-        let dir = tempfile::tempdir().expect("a directory is made");
-        let file = dir.path().join("atlas.json");
-        std::fs::write(&file, "earlier").expect("the earlier file is written");
-
-        write_export(&file, "later").expect("the file is replaced");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "later");
-
-        let missing = dir.path().join("missing").join("atlas.json");
-        let error = write_export(&missing, "x").expect_err("a missing directory fails the write");
-        let reported = error_chain(&error);
-        assert!(
-            reported.starts_with(&format!("could not write the file {}: ", missing.display())),
-            "{reported}"
-        );
-        assert!(!missing.exists());
-        std::fs::create_dir(dir.path().join("taken")).unwrap();
-        assert!(write_export(&dir.path().join("taken"), "x").is_err());
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            2,
-            "no temporary file stays behind"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_exported_file_gets_the_mode_the_umask_gives_a_new_file_on_unix() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().expect("a directory is made");
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let reference = dir.path().join("reference");
-        std::fs::File::create(&reference).expect("the reference file is created");
-        let file = dir.path().join("atlas.json");
-
-        write_export(&file, "{}").expect("the file is written");
-
-        assert_eq!(mode(&file), mode(&reference), "0666 narrowed by the umask");
-    }
-
-    #[test]
-    fn an_export_file_name_is_the_book_name_made_safe_with_a_json_extension() {
-        assert_eq!(export_file_name("Atlas"), "Atlas.json");
-        assert_eq!(export_file_name("  My Lore  "), "My Lore.json");
-        assert_eq!(
-            export_file_name("a/b\\c:d*e?f\"g<h>i|j"),
-            "a_b_c_d_e_f_g_h_i_j.json"
-        );
-        assert_eq!(export_file_name("Etc..."), "Etc.json");
-        assert_eq!(export_file_name(".."), "world-book.json");
-        assert_eq!(export_file_name(""), "world-book.json");
-    }
-
-    #[test]
-    fn an_export_file_name_suffixes_a_windows_reserved_device_name() {
-        assert_eq!(export_file_name("con"), "con_.json");
-        assert_eq!(export_file_name("LPT1"), "LPT1_.json");
-        assert_eq!(export_file_name("Nul.old"), "Nul_.old.json");
-        assert_eq!(export_file_name("aux ."), "aux_.json");
-        assert_eq!(export_file_name("Aux .notes"), "Aux_.notes.json");
-        assert_eq!(export_file_name("console"), "console.json");
-        assert_eq!(export_file_name("COM10"), "COM10.json");
-    }
 
     #[test]
     fn an_export_carries_the_name_the_file_name_and_the_normalized_json() {

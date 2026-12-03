@@ -542,3 +542,163 @@ fn import_fails_only_the_item_whose_name_is_taken() {
     assert_eq!(db.load_character("ada").expect("ada").description, "first");
     assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
 }
+
+fn admc_import(data_dir: &std::path::Path, args: &[&str], file: &std::path::Path) -> std::process::Output {
+    Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(args)
+        .arg(file)
+        .output()
+        .expect("spawn client")
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn preset_names<T: adamantine_storage::db::PresetRow>(db: &Database) -> Vec<String> {
+    db.list_presets::<T>()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.preset.name().to_owned())
+        .collect()
+}
+
+#[test]
+fn import_detects_each_preset_kind_by_its_keys() {
+    use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+
+    for file in [
+        "preset-instruct.json",
+        "preset-context.json",
+        "preset-reasoning.json",
+        "preset-sampling.json",
+    ] {
+        let output = admc_import(&data_dir, &[], &fixture(file));
+        assert!(
+            output.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert!(preset_names::<InstructPreset>(&db).contains(&"Fixture ChatML".to_owned()));
+    assert!(preset_names::<ContextPreset>(&db).contains(&"Fixture Story".to_owned()));
+    assert!(preset_names::<ReasoningPreset>(&db).contains(&"Fixture Think".to_owned()));
+    assert!(
+        db.list_sampling_presets()
+            .unwrap()
+            .iter()
+            .any(|preset| preset.name == "Fixture Creative")
+    );
+    assert!(db.list_characters().unwrap().is_empty());
+}
+
+#[test]
+fn import_type_forces_a_preset_kind_over_detection() {
+    use adamantine_core::preset::ReasoningPreset;
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+
+    let output = admc_import(&data_dir, &["--type", "reasoning"], &fixture("preset-sampling.json"));
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert!(preset_names::<ReasoningPreset>(&db).contains(&"Fixture Creative".to_owned()));
+    assert!(
+        !db.list_sampling_presets()
+            .unwrap()
+            .iter()
+            .any(|preset| preset.name == "Fixture Creative")
+    );
+}
+
+#[test]
+fn import_type_accepts_each_preset_kind() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let nameless = dir.path().join("Plain.json");
+    std::fs::write(&nameless, "{}").unwrap();
+
+    for kind in ["instruct", "context", "reasoning", "sampling"] {
+        let output = admc_import(&data_dir, &["--type", kind], &nameless);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{kind}: {stderr}");
+        assert!(stderr.contains("Plain"), "{kind}: {stderr}");
+    }
+}
+
+#[test]
+fn import_expands_a_master_export_into_each_contained_item() {
+    use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+
+    let output = admc_import(&data_dir, &[], &fixture("preset-master-export.json"));
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in ["Master ChatML", "Master Story", "Master Prompt", "Master Think"] {
+        assert!(stderr.contains(expected), "{expected}: {stderr}");
+    }
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert!(preset_names::<InstructPreset>(&db).contains(&"Master ChatML".to_owned()));
+    assert!(preset_names::<ContextPreset>(&db).contains(&"Master Story".to_owned()));
+    assert!(preset_names::<ReasoningPreset>(&db).contains(&"Master Think".to_owned()));
+    assert_eq!(prompt_contents(&db).last().unwrap().0, "Master Prompt");
+}
+
+#[test]
+fn a_master_export_imported_twice_fails_every_item_whose_name_is_taken() {
+    use adamantine_core::preset::InstructPreset;
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let master = fixture("preset-master-export.json");
+    assert!(admc_import(&data_dir, &[], &master).status.success());
+
+    let again = admc_import(&data_dir, &[], &master);
+
+    assert!(!again.status.success());
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert_eq!(
+        preset_names::<InstructPreset>(&db)
+            .iter()
+            .filter(|name| name.as_str() == "Master ChatML")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_json_file_with_no_signature_offers_the_preset_types() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let unknown = dir.path().join("unknown.json");
+    std::fs::write(&unknown, r#"{"kind": "text"}"#).unwrap();
+
+    let output = admc_import(&data_dir, &[], &unknown);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "Use --type with one of: character, worldbook, instruct, context, reasoning, sampling"
+        ),
+        "{stderr}"
+    );
+}

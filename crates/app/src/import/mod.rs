@@ -38,6 +38,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
+use crate::presets::PresetKind;
 use crate::sampling_presets::SamplingDocument;
 use crate::theme_store::{ThemeStoreError, ThemeWriteError};
 
@@ -251,6 +252,16 @@ impl Format {
         match self {
             Self::Kind(kind) => kind.parse(file),
             Self::MasterExport => preset_export::parse(file),
+        }
+    }
+}
+
+impl From<PresetKind> for ImportKind {
+    fn from(kind: PresetKind) -> Self {
+        match kind {
+            PresetKind::Instruct => Self::Instruct,
+            PresetKind::Context => Self::Context,
+            PresetKind::Reasoning => Self::Reasoning,
         }
     }
 }
@@ -570,7 +581,7 @@ pub enum ImportError {
         name: String,
     },
 
-    #[error("a {kind} named \"{name}\" already exists")]
+    #[error("{} named \"{name}\" already exists", with_article(.kind))]
     NameTaken { kind: ImportKind, name: String },
 
     #[error("the {kind} \"{name}\" to replace is no longer stored")]
@@ -617,6 +628,14 @@ pub enum ImportError {
         #[source]
         source: Box<ThemeWriteError>,
     },
+}
+
+/// `kind` after "a" or "an".
+fn with_article(kind: &ImportKind) -> String {
+    match kind {
+        ImportKind::Instruct => format!("an {kind}"),
+        _ => format!("a {kind}"),
+    }
 }
 
 fn kind_list(kinds: &[ImportKind]) -> String {

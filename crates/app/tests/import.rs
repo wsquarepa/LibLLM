@@ -1591,12 +1591,13 @@ fn a_preset_exported_and_imported_again_is_the_same_preset() {
         let stored = insert(&db, &only_item(&source, None)).unwrap();
         let id: Uuid = stored.key().parse().unwrap();
         let exported = match kind {
-            ImportKind::Instruct => preset_store::export_json::<InstructPreset>(&db, id),
-            ImportKind::Context => preset_store::export_json::<ContextPreset>(&db, id),
-            ImportKind::Reasoning => preset_store::export_json::<ReasoningPreset>(&db, id),
-            _ => sampling_presets::export_json(&db, id),
+            ImportKind::Instruct => preset_store::export::<InstructPreset>(&db, id),
+            ImportKind::Context => preset_store::export::<ContextPreset>(&db, id),
+            ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(&db, id),
+            _ => sampling_presets::export(&db, id),
         }
-        .unwrap();
+        .unwrap()
+        .json;
         let path = write(&dir, "exported.json", exported.as_bytes());
 
         let (second, other) = database();
@@ -1607,12 +1608,13 @@ fn a_preset_exported_and_imported_again_is_the_same_preset() {
         let reexported = {
             let id: Uuid = reimported.key().parse().unwrap();
             match kind {
-                ImportKind::Instruct => preset_store::export_json::<InstructPreset>(&other, id),
-                ImportKind::Context => preset_store::export_json::<ContextPreset>(&other, id),
-                ImportKind::Reasoning => preset_store::export_json::<ReasoningPreset>(&other, id),
-                _ => sampling_presets::export_json(&other, id),
+                ImportKind::Instruct => preset_store::export::<InstructPreset>(&other, id),
+                ImportKind::Context => preset_store::export::<ContextPreset>(&other, id),
+                ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(&other, id),
+                _ => sampling_presets::export(&other, id),
             }
             .unwrap()
+            .json
         };
         assert_eq!(reexported, exported, "{kind}");
         drop((second, other));
@@ -1625,7 +1627,9 @@ fn a_sampling_export_is_one_flat_object_of_its_name_and_seven_parameters() {
     let source = write(&dir, "source.json", SAMPLING_FIXTURE.as_bytes());
     let stored = insert(&db, &only_item(&source, None)).unwrap();
 
-    let exported = sampling_presets::export_json(&db, stored.key().parse().unwrap()).unwrap();
+    let exported = sampling_presets::export(&db, stored.key().parse().unwrap())
+        .unwrap()
+        .json;
 
     let object: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&exported).unwrap();

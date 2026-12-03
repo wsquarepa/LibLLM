@@ -14,9 +14,13 @@ pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
         "worldbook" | "wb" | "book" => Ok(ImportKind::WorldBook),
         "persona" => Ok(ImportKind::Persona),
         "prompt" | "system-prompt" => Ok(ImportKind::SystemPrompt),
+        "instruct" => Ok(ImportKind::Instruct),
+        "context" => Ok(ImportKind::Context),
+        "reasoning" => Ok(ImportKind::Reasoning),
+        "sampling" => Ok(ImportKind::Sampling),
         _ => anyhow::bail!(
-            "Unknown import type: {kind}. \
-             Use: character, char, worldbook, wb, book, persona, prompt, system-prompt"
+            "Unknown import type: {kind}. Use: character, char, worldbook, wb, book, persona, \
+             prompt, system-prompt, instruct, context, reasoning, sampling"
         ),
     }
 }
@@ -28,6 +32,10 @@ fn type_name(kind: ImportKind) -> Option<&'static str> {
         ImportKind::WorldBook => Some("worldbook"),
         ImportKind::Persona => Some("persona"),
         ImportKind::SystemPrompt => Some("prompt"),
+        ImportKind::Instruct => Some("instruct"),
+        ImportKind::Context => Some("context"),
+        ImportKind::Reasoning => Some("reasoning"),
+        ImportKind::Sampling => Some("sampling"),
         ImportKind::Theme => None,
     }
 }
@@ -38,6 +46,10 @@ fn success_label(kind: ImportKind) -> &'static str {
         ImportKind::WorldBook => "worldbook",
         ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system prompt",
+        ImportKind::Instruct => "instruct preset",
+        ImportKind::Context => "context preset",
+        ImportKind::Reasoning => "reasoning preset",
+        ImportKind::Sampling => "sampling preset",
         ImportKind::Theme => "theme",
     }
 }
@@ -137,6 +149,10 @@ mod tests {
             ("persona", ImportKind::Persona),
             ("prompt", ImportKind::SystemPrompt),
             ("system-prompt", ImportKind::SystemPrompt),
+            ("instruct", ImportKind::Instruct),
+            ("context", ImportKind::Context),
+            ("reasoning", ImportKind::Reasoning),
+            ("sampling", ImportKind::Sampling),
         ];
         for (alias, kind) in aliases {
             assert_eq!(parse_import_kind(alias).unwrap(), kind, "{alias}");

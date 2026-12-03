@@ -17,6 +17,7 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::export_file::export_file_name;
 use crate::presets::PresetKind;
 use crate::sampling_presets::first_free_copy_name;
 
@@ -171,13 +172,39 @@ pub enum PresetExportError {
     Serialize(#[from] serde_json::Error),
 }
 
-/// The JSON file of preset `id`: the SillyTavern-compatible shape of the kind with `name` set to
-/// the row's name. Errors with [`DbError::PresetNotFound`] or a serialization failure.
-pub fn export_json<T: GlobalPreset + Serialize>(
+/// A preset as the Library and `admc preset export` write it to a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetExport {
+    pub name: String,
+    /// The file name the save dialog suggests: the name, made safe to use as one.
+    pub file_name: String,
+    /// The SillyTavern-compatible JSON of the kind, with `name` set to the preset's name.
+    pub json: String,
+}
+
+impl PresetExport {
+    pub(crate) fn new(name: String, json: String) -> Self {
+        Self {
+            file_name: export_file_name(&name, FALLBACK_EXPORT_STEM),
+            name,
+            json,
+        }
+    }
+}
+
+const FALLBACK_EXPORT_STEM: &str = "preset";
+
+/// Preset `id` as the file the Library exports. Errors with [`DbError::PresetNotFound`] or a
+/// serialization failure.
+pub fn export<T: GlobalPreset + Serialize>(
     db: &Database,
     id: Uuid,
-) -> std::result::Result<String, PresetExportError> {
-    Ok(serde_json::to_string_pretty(&get::<T>(db, id)?.preset)?)
+) -> std::result::Result<PresetExport, PresetExportError> {
+    let preset = get::<T>(db, id)?.preset;
+    Ok(PresetExport::new(
+        preset.name().to_owned(),
+        serde_json::to_string_pretty(&preset)?,
+    ))
 }
 
 /// Stores `preset` under a new UUID, its name trimmed, and returns the UUID. Errors with

@@ -26,6 +26,8 @@ use crate::library::{
 use crate::settings_modal::Section;
 
 const PRESET_EXPORT_FAILED: &str = "Could not export the preset";
+const EDITOR_NOT_OPENED: &str = "Could not open the preset editor";
+const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";
 
 static GLOBAL_PRESET_WORK: WorkSlot<GlobalPresetWork> = WorkSlot {
     running: |view| &mut view.global_presets.work,
@@ -97,6 +99,14 @@ impl GlobalPresets {
             PresetKind::Context => &mut self.context,
             PresetKind::Reasoning => &mut self.reasoning,
         }
+    }
+
+    /// Drops every kind's reading and the editor waiting for it, which a closed database leaves
+    /// with nothing to read.
+    pub(super) fn forget_readings(&mut self) {
+        self.instruct = KindReading::default();
+        self.context = KindReading::default();
+        self.reasoning = KindReading::default();
     }
 
     /// Whether a change is under way or any kind is still being read.
@@ -609,8 +619,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Ok(chat_library)) = &self.session.library else {
-            return;
+        let chat_library = match &self.session.library {
+            Some(Ok(chat_library)) => chat_library,
+            Some(Err(error)) => {
+                feedback::failure(EDITOR_NOT_OPENED, error_chain(&**error), window, cx);
+                return;
+            }
+            None => {
+                feedback::failure(EDITOR_NOT_OPENED, PRESETS_UNREAD, window, cx);
+                return;
+            }
         };
         let id = chat_library
             .presets
@@ -625,7 +643,7 @@ impl AppView {
 fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut Context<AppView>) {
     match refused {
         EditorRefused::Busy => feedback::failure(
-            "Could not open the preset editor",
+            EDITOR_NOT_OPENED,
             "The Library has an editor or an import open.",
             window,
             cx,

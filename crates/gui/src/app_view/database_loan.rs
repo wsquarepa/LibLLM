@@ -117,6 +117,7 @@ impl AppView {
             database,
             keys,
         } = self.session.open.take().ok_or(NothingToLend)?;
+        self.global_presets.forget_readings();
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
         self.block_input(progress, window, cx);

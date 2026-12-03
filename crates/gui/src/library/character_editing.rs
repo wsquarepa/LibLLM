@@ -2,14 +2,13 @@
 //! a new or duplicated one that only a save stores, and what its Save leads to. The card menu and
 //! the cursor's Edit and Duplicate serve personas too, by handing them to their own editor.
 
-use std::sync::Arc;
-
 use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::{CharacterCard, CharacterId};
-use gpui::{AppContext as _, Context, EntityId, Image, ImageFormat, Pixels, Point, Window};
+use gpui::{AppContext as _, Context, EntityId, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
+use super::draft_identity::shown_picture;
 use super::editing::EditorForm;
 use super::{Arrival, CardGridHost as _, CharacterRequest, Library, LibraryEvent};
 use crate::portrait::PortraitId;
@@ -105,7 +104,7 @@ impl Library {
         let draft = CharacterDraft {
             id: None,
             card,
-            picture: picture_png.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+            picture: picture_png.map(shown_picture),
         };
         self.open_character_draft(draft, window, cx);
     }

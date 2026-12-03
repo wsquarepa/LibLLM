@@ -10,6 +10,7 @@ mod character_editing;
 mod character_editor;
 mod colour_field;
 mod detail;
+mod draft_identity;
 mod editing;
 mod grid;
 mod importing;

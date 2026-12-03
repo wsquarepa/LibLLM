@@ -2,12 +2,11 @@
 //! outside the Library, or on a new or duplicated one that only a save stores, and what its Save
 //! leads to.
 
-use std::sync::Arc;
-
 use adamantine_app::characters::LibraryEntries;
 use adamantine_core::persona::{PersonaFile, PersonaId};
-use gpui::{AppContext as _, Context, Image, ImageFormat, Window};
+use gpui::{AppContext as _, Context, Window};
 
+use super::draft_identity::shown_picture;
 use super::editing::EditorForm;
 use super::persona_editor::{PersonaDraft, PersonaEditor};
 use super::{Arrival, Kind, Library, LibraryEvent, PersonaRequest};
@@ -138,8 +137,4 @@ impl Library {
             cx,
         );
     }
-}
-
-fn shown_picture(png: Vec<u8>) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Png, png))
 }

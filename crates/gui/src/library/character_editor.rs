@@ -10,21 +10,21 @@ use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    FontWeight, Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    FontWeight, Image, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
+use super::draft_identity::{DraftErrors, DraftPicture, IdentitySelectors, alert, identity_header};
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
-use crate::dialog_controls::{icon_button, labelled_button};
+use crate::dialog_controls::icon_button;
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
-use crate::portrait::{MonogramText, rounded_portrait};
 
 pub const CHARACTER_EDITOR_SELECTOR: &str = "character-editor";
 /// The scrolling page that holds the sections.
@@ -43,11 +43,16 @@ pub const CHARACTER_EDITOR_ERROR_SELECTOR: &str = "character-editor-error";
 pub const CHARACTER_EDITOR_CANCEL_SELECTOR: &str = "character-editor-cancel";
 pub const CHARACTER_EDITOR_SAVE_SELECTOR: &str = "character-editor-save";
 
+const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
+    picture: CHARACTER_EDITOR_PICTURE_SELECTOR,
+    name: CHARACTER_EDITOR_NAME_SELECTOR,
+    name_error: CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    picture_error: CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+};
 const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     cancel: CHARACTER_EDITOR_CANCEL_SELECTOR,
     save: CHARACTER_EDITOR_SAVE_SELECTOR,
 };
-const PICTURE_WIDTH: Pixels = px(80.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
 const NEW_CHARACTER_TITLE: &str = "New character";
@@ -229,12 +234,7 @@ pub struct CharacterEditor {
     id: Option<CharacterId>,
     /// The card as it started, which the form is compared with to tell whether it changed.
     original: CharacterCard,
-    stored_picture: Option<Arc<Image>>,
-    /// The picture chosen in the editor, which a save stores.
-    chosen_picture: Option<Arc<Image>>,
-    /// Whether a picture is being chosen, which the file dialog and its conversion take.
-    choosing_picture: bool,
-    picture_error: Option<SharedString>,
+    picture: DraftPicture,
     name: Entity<InputState>,
     fields: [Entity<LongTextField>; CharacterField::ALL.len()],
     greetings: Vec<GreetingRow>,
@@ -245,10 +245,7 @@ pub struct CharacterEditor {
     depth: Entity<InputState>,
     pinned: bool,
     page: ScrollHandle,
-    /// Why the last save was refused, shown at the foot, unless it was the name.
-    error: Option<SharedString>,
-    /// Why the last save refused the name, shown at the Name field.
-    name_error: Option<SharedString>,
+    errors: DraftErrors,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,10 +306,7 @@ impl CharacterEditor {
             id,
             pinned: note.is_some_and(|note| note.at_top),
             original: card,
-            stored_picture: picture,
-            chosen_picture: None,
-            choosing_picture: false,
-            picture_error: None,
+            picture: DraftPicture::new(picture),
             name,
             fields,
             greetings,
@@ -321,8 +315,7 @@ impl CharacterEditor {
             add_greeting_focus: cx.focus_handle().tab_stop(true),
             depth,
             page: ScrollHandle::new(),
-            error: None,
-            name_error: None,
+            errors: DraftErrors::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -393,24 +386,22 @@ impl CharacterEditor {
 
     /// The picture the draft shows: the one chosen in the editor, else the stored one.
     pub fn picture(&self) -> Option<&Arc<Image>> {
-        self.chosen_picture
-            .as_ref()
-            .or(self.stored_picture.as_ref())
+        self.picture.shown()
     }
 
     /// Why the last picture chosen in the editor could not be used.
     pub fn picture_error(&self) -> Option<&str> {
-        self.picture_error.as_deref()
+        self.picture.error().map(SharedString::as_ref)
     }
 
     /// Why the last save refused the name.
     pub fn name_error(&self) -> Option<&str> {
-        self.name_error.as_deref()
+        self.errors.name().map(SharedString::as_ref)
     }
 
     /// Why the last save was refused, unless it was the name.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.errors.form().map(SharedString::as_ref)
     }
 
     fn field(&self, field: CharacterField) -> &Entity<LongTextField> {
@@ -448,7 +439,7 @@ impl CharacterEditor {
                     .as_ref()
                     .is_some_and(|note| note.at_top)
             || self.alternate_greetings(cx) != self.original.alternate_greetings
-            || self.chosen_picture.is_some()
+            || self.picture.is_changed()
     }
 
     /// What the form spells, or why its depth cannot be saved. An author's note with blank text
@@ -477,25 +468,15 @@ impl CharacterEditor {
                 self.pinned,
             ),
         };
-        // A new card has no stored picture to keep, so the one it started with is stored.
-        let started_with = self
-            .id
-            .is_none()
-            .then_some(self.stored_picture.as_ref())
-            .flatten();
         Ok(CharacterSave {
             id: self.id.clone(),
             card,
-            picture_png: self
-                .chosen_picture
-                .as_ref()
-                .or(started_with)
-                .map(|picture| picture.bytes.clone()),
+            picture_png: self.picture.png_to_store(self.id.is_none()),
         })
     }
 
     pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+        self.errors.fail(message);
         cx.notify();
     }
 
@@ -508,7 +489,7 @@ impl CharacterEditor {
         cx: &mut Context<Self>,
     ) {
         self.collapse(window, cx);
-        self.name_error = Some(message.into());
+        self.errors.fail_name(message);
         self.page.set_offset(gpui::Point::default());
         self.name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();
@@ -521,20 +502,12 @@ impl CharacterEditor {
         chosen: Result<Option<Vec<u8>>, String>,
         cx: &mut Context<Self>,
     ) {
-        self.choosing_picture = false;
-        match chosen {
-            Ok(Some(png)) => {
-                self.chosen_picture = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-            }
-            Ok(None) => {}
-            Err(message) => self.picture_error = Some(message.into()),
-        }
+        self.picture.chosen(chosen);
         cx.notify();
     }
 
     fn choose_picture(&mut self, cx: &mut Context<Self>) {
-        self.choosing_picture = true;
-        self.picture_error = None;
+        self.picture.start_choosing();
         cx.emit(EditorEvent::ChoosePicture);
         cx.notify();
     }
@@ -587,8 +560,7 @@ impl CharacterEditor {
     }
 
     fn clear_errors(&mut self, cx: &mut Context<Self>) {
-        let cleared = self.error.take().is_some() | self.name_error.take().is_some();
-        if cleared {
+        if self.errors.clear() {
             cx.notify();
         }
     }
@@ -616,55 +588,16 @@ impl CharacterEditor {
     }
 
     fn identity(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let picture = rounded_portrait(
+        identity_header(
             &self.original.name,
-            self.picture().cloned(),
-            PICTURE_WIDTH,
-            cx.theme().radius,
-            MonogramText::scaled(PICTURE_WIDTH),
-        );
-        let change_picture = marked(
-            CHARACTER_EDITOR_PICTURE_SELECTOR,
-            labelled_button(
-                CHARACTER_EDITOR_PICTURE_SELECTOR,
-                Some(IconName::Image),
-                "Change picture\u{2026}",
-                None,
-            )
-            .disabled(self.choosing_picture)
-            .on_click(cx.listener(|editor, _, _, cx| editor.choose_picture(cx))),
-        );
-        let name = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .child(div().text_sm().child("Name"))
-            .child(marked(
-                CHARACTER_EDITOR_NAME_SELECTOR,
-                Input::new(&self.name).aria_label("Name"),
-            ))
-            .children(self.name_error.clone().map(|error| {
-                alert(CHARACTER_EDITOR_NAME_ERROR_SELECTOR, error, cx).into_any_element()
-            }));
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .items_start()
-                            .child(picture)
-                            .child(change_picture),
-                    )
-                    .child(name),
-            )
-            .children(self.picture_error.clone().map(|error| {
-                alert(CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, error, cx).into_any_element()
-            }))
-            .child(self.field(CharacterField::About).clone())
+            &self.name,
+            &self.picture,
+            &self.errors,
+            IDENTITY_SELECTORS,
+            Self::choose_picture,
+            cx,
+        )
+        .child(self.field(CharacterField::About).clone())
     }
 
     /// A greeting row's content: its field and its Remove.
@@ -808,17 +741,6 @@ impl CharacterEditor {
     }
 }
 
-/// Why something was refused, named by `selector`, under what it refused.
-pub(super) fn alert(selector: &'static str, message: SharedString, cx: &App) -> impl IntoElement {
-    div()
-        .id(selector)
-        .debug_selector(move || selector.to_owned())
-        .role(Role::Alert)
-        .text_sm()
-        .text_color(cx.theme().danger)
-        .child(message)
-}
-
 impl Render for CharacterEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.expanded(cx);
@@ -847,7 +769,7 @@ impl Render for CharacterEditor {
             .child(body)
             .children(editor_error(
                 CHARACTER_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
+                self.errors.form().cloned(),
                 cx,
             ))
             .child(editor_footer(

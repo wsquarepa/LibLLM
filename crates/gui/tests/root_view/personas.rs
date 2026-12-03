@@ -475,3 +475,43 @@ async fn a_duplicate_opens_as_an_unsaved_copy_with_the_picture(cx: &mut TestAppC
         "the card's menu offers Duplicate below Edit…"
     );
 }
+
+/// How many polls of [`WAIT_STEP`] a picture chosen for a closed draft is given to show up.
+const STALE_PICTURE_POLLS: u32 = 200;
+
+#[gpui::test]
+async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) = open_personas(cx);
+    let picture = data_dir.path().join("charles.png");
+    std::fs::write(&picture, ADA_PICTURE).expect("the picture file is written");
+
+    edit_charles(&mut visual);
+    click(&mut visual, PERSONA_EDITOR_PICTURE_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+    assert!(!editor_open(&view, &visual), "a clean draft closes at once");
+    click(&mut visual, leak(library_card(Kind::Persona, DANA_NAME)));
+    click(&mut visual, PERSONA_EDIT_SELECTOR);
+    assert!(editor_open(&view, &visual));
+
+    visual.simulate_path_prompt_response(move |_| Some(vec![picture]));
+    // A dropped picture leaves nothing to wait for, so this gives the read of the small fixture
+    // far longer than it takes, as the other picture tests measure it.
+    visual.executor().allow_parking();
+    for _ in 0..STALE_PICTURE_POLLS {
+        visual.run_until_parked();
+        assert_eq!(
+            in_editor(&view, &visual, |editor, cx| (
+                editor.name(cx),
+                editor.picture().is_some(),
+                editor.picture_error().is_some(),
+            )),
+            (DANA_NAME.to_owned(), false, false),
+            "Charles's picture stays out of Dana's draft"
+        );
+        std::thread::sleep(WAIT_STEP);
+    }
+    press(&mut visual, "escape");
+    assert!(!editor_open(&view, &visual), "Dana's draft is unchanged");
+}

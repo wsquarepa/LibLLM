@@ -7,18 +7,14 @@ use std::sync::Arc;
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Image,
-    ImageFormat, Pixels, SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Window, prelude::*,
 };
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
-use gpui_kit_assets::IconName;
+use gpui_component::input::{Escape, InputEvent, InputState};
+use gpui_component::v_flex;
 
-use super::character_editor::alert;
-use super::detail::marked;
+use super::draft_identity::{DraftErrors, DraftPicture, IdentitySelectors, identity_header};
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
-use crate::dialog_controls::labelled_button;
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
-use crate::portrait::{MonogramText, rounded_portrait};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
 pub const PERSONA_EDITOR_NAME_SELECTOR: &str = "persona-editor-name";
@@ -40,7 +36,12 @@ const DESCRIPTION_SELECTORS: LongTextSelectors = LongTextSelectors {
     field: PERSONA_EDITOR_DESCRIPTION_SELECTOR,
     expand: DESCRIPTION_EXPAND_SELECTOR,
 };
-const PICTURE_WIDTH: Pixels = px(80.);
+const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
+    picture: PERSONA_EDITOR_PICTURE_SELECTOR,
+    name: PERSONA_EDITOR_NAME_SELECTOR,
+    name_error: PERSONA_EDITOR_NAME_ERROR_SELECTOR,
+    picture_error: PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+};
 const NEW_PERSONA_TITLE: &str = "New persona";
 
 /// What the editor opens on: a persona and the picture shown for it. `id` is the stored persona
@@ -65,18 +66,10 @@ pub struct PersonaEditor {
     id: Option<PersonaId>,
     /// The persona as it started, which the form is compared with to tell whether it changed.
     original: PersonaFile,
-    stored_picture: Option<Arc<Image>>,
-    /// The picture chosen in the editor, which a save stores.
-    chosen_picture: Option<Arc<Image>>,
-    /// Whether a picture is being chosen, which the file dialog and its conversion take.
-    choosing_picture: bool,
-    picture_error: Option<SharedString>,
+    picture: DraftPicture,
     name: Entity<InputState>,
     description: Entity<LongTextField>,
-    /// Why the last save was refused, shown at the foot, unless it was the name.
-    error: Option<SharedString>,
-    /// Why the last save refused the name, shown at the Name field.
-    name_error: Option<SharedString>,
+    errors: DraftErrors,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,14 +115,10 @@ impl PersonaEditor {
         Self {
             id,
             original: persona,
-            stored_picture: picture,
-            chosen_picture: None,
-            choosing_picture: false,
-            picture_error: None,
+            picture: DraftPicture::new(picture),
             name,
             description,
-            error: None,
-            name_error: None,
+            errors: DraftErrors::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -170,56 +159,44 @@ impl PersonaEditor {
 
     /// The picture the draft shows: the one chosen in the editor, else the stored one.
     pub fn picture(&self) -> Option<&Arc<Image>> {
-        self.chosen_picture
-            .as_ref()
-            .or(self.stored_picture.as_ref())
+        self.picture.shown()
     }
 
     /// Why the last picture chosen in the editor could not be used.
     pub fn picture_error(&self) -> Option<&str> {
-        self.picture_error.as_deref()
+        self.picture.error().map(SharedString::as_ref)
     }
 
     /// Why the last save refused the name.
     pub fn name_error(&self) -> Option<&str> {
-        self.name_error.as_deref()
+        self.errors.name().map(SharedString::as_ref)
     }
 
     /// Why the last save was refused, unless it was the name.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.errors.form().map(SharedString::as_ref)
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
         self.name(cx) != self.original.name
             || self.description(cx) != self.original.persona
-            || self.chosen_picture.is_some()
+            || self.picture.is_changed()
     }
 
     /// What the form spells.
     pub(super) fn draft(&self, cx: &App) -> PersonaSave {
-        // A new persona has no stored picture to keep, so the one it started with is stored.
-        let started_with = self
-            .id
-            .is_none()
-            .then_some(self.stored_picture.as_ref())
-            .flatten();
         PersonaSave {
             id: self.id.clone(),
             persona: PersonaFile {
                 name: self.name(cx),
                 persona: self.description(cx),
             },
-            picture_png: self
-                .chosen_picture
-                .as_ref()
-                .or(started_with)
-                .map(|picture| picture.bytes.clone()),
+            picture_png: self.picture.png_to_store(self.id.is_none()),
         }
     }
 
     pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+        self.errors.fail(message);
         cx.notify();
     }
 
@@ -231,7 +208,7 @@ impl PersonaEditor {
         cx: &mut Context<Self>,
     ) {
         self.collapse(window, cx);
-        self.name_error = Some(message.into());
+        self.errors.fail_name(message);
         self.name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();
     }
@@ -243,27 +220,18 @@ impl PersonaEditor {
         chosen: Result<Option<Vec<u8>>, String>,
         cx: &mut Context<Self>,
     ) {
-        self.choosing_picture = false;
-        match chosen {
-            Ok(Some(png)) => {
-                self.chosen_picture = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-            }
-            Ok(None) => {}
-            Err(message) => self.picture_error = Some(message.into()),
-        }
+        self.picture.chosen(chosen);
         cx.notify();
     }
 
     fn choose_picture(&mut self, cx: &mut Context<Self>) {
-        self.choosing_picture = true;
-        self.picture_error = None;
+        self.picture.start_choosing();
         cx.emit(EditorEvent::ChoosePicture);
         cx.notify();
     }
 
     fn clear_errors(&mut self, cx: &mut Context<Self>) {
-        let cleared = self.error.take().is_some() | self.name_error.take().is_some();
-        if cleared {
+        if self.errors.clear() {
             cx.notify();
         }
     }
@@ -272,57 +240,6 @@ impl PersonaEditor {
     pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.description
             .update(cx, |field, cx| field.collapse(window, cx))
-    }
-
-    fn identity(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let picture = rounded_portrait(
-            &self.original.name,
-            self.picture().cloned(),
-            PICTURE_WIDTH,
-            cx.theme().radius,
-            MonogramText::scaled(PICTURE_WIDTH),
-        );
-        let change_picture = marked(
-            PERSONA_EDITOR_PICTURE_SELECTOR,
-            labelled_button(
-                PERSONA_EDITOR_PICTURE_SELECTOR,
-                Some(IconName::Image),
-                "Change picture\u{2026}",
-                None,
-            )
-            .disabled(self.choosing_picture)
-            .on_click(cx.listener(|editor, _, _, cx| editor.choose_picture(cx))),
-        );
-        let name = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .child(div().text_sm().child("Name"))
-            .child(marked(
-                PERSONA_EDITOR_NAME_SELECTOR,
-                Input::new(&self.name).aria_label("Name"),
-            ))
-            .children(self.name_error.clone().map(|error| {
-                alert(PERSONA_EDITOR_NAME_ERROR_SELECTOR, error, cx).into_any_element()
-            }));
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .items_start()
-                            .child(picture)
-                            .child(change_picture),
-                    )
-                    .child(name),
-            )
-            .children(self.picture_error.clone().map(|error| {
-                alert(PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, error, cx).into_any_element()
-            }))
     }
 }
 
@@ -341,7 +258,15 @@ impl Render for PersonaEditor {
                 .min_h_0()
                 .overflow_y_hidden()
                 .gap_3()
-                .child(self.identity(cx))
+                .child(identity_header(
+                    &self.original.name,
+                    &self.name,
+                    &self.picture,
+                    &self.errors,
+                    IDENTITY_SELECTORS,
+                    Self::choose_picture,
+                    cx,
+                ))
                 .child(self.description.clone())
                 .into_any_element()
         };
@@ -365,7 +290,7 @@ impl Render for PersonaEditor {
             .child(body)
             .children(editor_error(
                 PERSONA_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
+                self.errors.form().cloned(),
                 cx,
             ))
             .child(editor_footer(

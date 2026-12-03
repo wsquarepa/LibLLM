@@ -204,6 +204,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(location) = self.database_location() else {
+            // An earlier lookup still under way must not answer after this one.
+            self.macro_reading = None;
             self.chat.update(cx, |chat, cx| {
                 chat.complete_macro(
                     invocation,

@@ -380,8 +380,14 @@ impl Library {
                 .text_color(cx.theme().muted_foreground)
                 .child(usage_label(entry.usage))
                 .into_any_element(),
-            detail_panel::body_text(self.system_prompts.markdown.as_ref(), "No body", window, cx)
-                .into_any_element(),
+            detail_panel::body_text(
+                self.system_prompts.markdown.as_ref(),
+                "No body",
+                &self.code_copy(cx),
+                window,
+                cx,
+            )
+            .into_any_element(),
         ]);
         let edit = "library-system-prompt-edit";
         let duplicate = "library-system-prompt-duplicate";

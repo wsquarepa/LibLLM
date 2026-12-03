@@ -148,8 +148,10 @@ Crate roles:
 - `adamantine-gui` (`crates/gui`): the GPUI desktop app, producing the `adamantine` binary via
   an explicit `[[bin]]` target. Views only: it renders state from `adamantine-app` and turns
   input into application calls, with no business logic. Depends on `gpui-component` and the
-  `gpui-pre` snapshot at exact `=` pins (see ADR-0006). Owns the tokio runtime that application
-  futures run on (`tokio_bridge`).
+  `gpui-pre` snapshot at exact `=` pins (see ADR-0006), and on `gpui-base`, `syntect` and
+  `two-face` at the exact versions `gpui-component` resolves, because the app owns the
+  incremental code-block highlighter built on them (see ADR-0017). Owns the tokio runtime that
+  application futures run on (`tokio_bridge`).
 - `adamantine-backup` (`crates/backup`): backup and recovery library: snapshots,
   diff chains, retention, rekey, its own index-format migrations (distinct
   from storage's SQL migrations).

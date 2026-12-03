@@ -11,6 +11,7 @@ mod attachments;
 mod backups;
 mod branching;
 mod chat;
+mod code_blocks;
 mod command_drawer;
 mod composer;
 mod composer_chips;

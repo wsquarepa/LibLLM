@@ -422,7 +422,12 @@ impl ChatView {
                     message_text(
                         TextPlacement::of(message.role, body.has_table),
                         body_selector(index),
-                        read_only_markdown(&body.state, window, cx),
+                        read_only_markdown(
+                            &body.state,
+                            self.code_block_header(index, window, cx),
+                            window,
+                            cx,
+                        ),
                     )
                     .into_any_element(),
                 ],
@@ -567,7 +572,12 @@ impl ChatView {
             message_text(
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
-                read_only_markdown(&self.draft_body.state, window, cx),
+                read_only_markdown(
+                    &self.draft_body.state,
+                    self.code_block_header(index, window, cx),
+                    window,
+                    cx,
+                ),
             )
             .into_any_element(),
         );

@@ -38,7 +38,10 @@ crossterm = "0.29"
 dialoguer = "0.12"
 dirs = "6.0.0"
 futures-util = "0.3"
-gpui-component = "=0.11.0"
+# gpui-base, syntect and two-face are pinned to what gpui-component 0.11.0 resolves, with its
+# feature sets, for the GUI's own code-block highlighter (ADR-0017).
+gpui-base = "=0.11.0"
+gpui-component = { version = "=0.11.0", features = ["syntect"] }
 gpui-kit-assets = "=0.11.0"
 gpui-pre = "=0.3.14"
 gpui-pre-platform = "=0.3.14"
@@ -71,6 +74,7 @@ serde_json = "1"
 sha2 = "0.11"
 strsim = "0.11"
 sysinfo = "0.39"
+syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
@@ -82,6 +86,7 @@ toml = "1.1.0"
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "env-filter", "std"] }
+two-face = { version = "=0.4.5", default-features = false, features = ["syntect-fancy"] }
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1.23.0", features = ["serde", "v4", "v5"] }

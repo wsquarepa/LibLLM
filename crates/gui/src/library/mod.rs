@@ -121,7 +121,8 @@ pub use self::world_book_editor::{
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
 use crate::app_view::ReturnFocus;
-use crate::detail_panel;
+use crate::copy_feedback::Confirmation;
+use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
@@ -450,6 +451,8 @@ pub struct Library {
     filter: Entity<InputState>,
     grid: CardGrid,
     detail_text: DetailText,
+    /// The code block Copy in the detail panel that confirms the last copy, while it does.
+    code_copied: Option<Confirmation<CopiedBlock>>,
     /// Whether the narrow layout shows the details instead of the grid.
     detail_view: bool,
     changing_picture: bool,
@@ -511,6 +514,7 @@ impl Library {
             filter,
             grid: CardGrid::new(cx),
             detail_text: DetailText::default(),
+            code_copied: None,
             detail_view: false,
             changing_picture: false,
             picture_failure: None,

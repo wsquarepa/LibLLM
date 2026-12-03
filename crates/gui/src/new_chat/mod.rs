@@ -29,7 +29,8 @@ use self::finalize_step::FinalizeStep;
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
-use crate::detail_panel::{self, IdentityShape};
+use crate::copy_feedback::Confirmation;
+use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
 use crate::dialog_controls::{DIALOG_BORDER, close_button, labelled_button, search_field};
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{
@@ -174,6 +175,8 @@ pub struct NewChatWizard {
     note: Option<SharedString>,
     /// Why the last attempt to store the chat failed.
     failure: Option<SharedString>,
+    /// The code block Copy in a detail panel that confirms the last copy, while it does.
+    code_copied: Option<Confirmation<CopiedBlock>>,
     focus: FocusHandle,
 }
 
@@ -200,6 +203,7 @@ impl NewChatWizard {
             finalize: FinalizeStep::new(window, cx),
             note: None,
             failure: None,
+            code_copied: None,
             focus: cx.focus_handle(),
         }
     }
@@ -231,6 +235,15 @@ impl NewChatWizard {
     ) {
         self.finalize.choose_saved(presets, id, window, cx);
         cx.notify();
+    }
+
+    /// The Copy over the code blocks of a step's detail panel.
+    fn code_copy(&self, cx: &Context<Self>) -> CodeCopy {
+        CodeCopy::new(
+            self.code_copied.as_ref(),
+            |wizard| &mut wizard.code_copied,
+            cx,
+        )
     }
 
     /// Why the last attempt to pick a card did nothing.

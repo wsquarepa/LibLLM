@@ -9,7 +9,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
 
 use super::summary_row::summary_regenerate_selector;
@@ -18,6 +18,7 @@ use super::{
     next_selector, previous_selector, raw_toggle_selector, retry_row_selector,
     shown_actions_selector,
 };
+use crate::copy_feedback::{copied_status, copy_icon};
 use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
@@ -246,7 +247,7 @@ impl ChatView {
 
     /// Whether row `index` shows its action row: while the pointer is over it or the keyboard
     /// focus is in it.
-    fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
         // The focus tree is that of the last frame, which does not yet know a branch button that
         // /branch has just focused.
         let branch_controls_focused =
@@ -304,11 +305,16 @@ impl ChatView {
 
     fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {
         let Offered { action, enabled } = offered;
+        let confirms_copy = action == MessageAction::Copy && self.message_copy_confirmed(index);
         let button = Button::new((action.button_id(), index))
             .label(action.button_label())
             .ghost()
             .xsmall()
             .disabled(!enabled)
+            // Always an icon, so the check swaps in without moving the row.
+            .when(action == MessageAction::Copy, |button| {
+                button.icon(copy_icon(confirms_copy))
+            })
             .when(action.is_branch(), |button| {
                 button
                     .accessibility_label(action.name())
@@ -326,6 +332,7 @@ impl ChatView {
         div()
             .debug_selector(|| action.selector(index))
             .child(button)
+            .when(confirms_copy, |wrapper| wrapper.child(copied_status()))
             .into_any_element()
     }
 
@@ -339,8 +346,13 @@ impl ChatView {
     ) {
         let view = cx.weak_entity();
         let raw_shown = self.raw_state(index).is_some();
-        let mut items: Vec<PopupMenuItem> = self
-            .message_actions(index)
+        let actions = self.message_actions(index);
+        // The entries that copy the message's code follow its Copy.
+        let code_at = actions
+            .iter()
+            .position(|offered| offered.action == MessageAction::Copy)
+            .map_or(actions.len(), |copy| copy + 1);
+        let mut items: Vec<PopupMenuItem> = actions
             .into_iter()
             .map(|Offered { action, enabled }| {
                 let view = view.clone();
@@ -371,8 +383,20 @@ impl ChatView {
                 })
             }));
         }
-        self.row_menu
-            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        let after_code = items.split_off(code_at);
+        let code_entries = self.code_copy_entries(index, cx);
+        self.row_menu.update(cx, |menu, cx| {
+            menu.open_with(
+                position,
+                move |menu, window, cx| {
+                    let menu = items.into_iter().fold(menu, PopupMenu::item);
+                    let menu = code_entries(menu, window, cx);
+                    after_code.into_iter().fold(menu, PopupMenu::item)
+                },
+                window,
+                cx,
+            );
+        });
     }
 
     /// Where a menu opened by key goes: the top left corner of row `index`, or of the part of

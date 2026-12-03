@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Div, Entity, Image, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Image, Pixels, SharedString,
+    Window, div, prelude::*, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
-use crate::markdown::read_only_markdown;
+use crate::copy_feedback::{Confirmation, confirm};
+use crate::markdown::{CodeBlockHeader, read_only_markdown};
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
@@ -31,6 +33,59 @@ pub(crate) struct IdentityShape {
     pub(crate) gap: Pixels,
     /// Between one line and the next.
     pub(crate) line_gap: Pixels,
+}
+
+/// The code block of a panel's text whose Copy last copied.
+#[derive(Clone, Copy)]
+pub(crate) struct CopiedBlock {
+    text: EntityId,
+    /// Where the block starts in the text's rendered markdown.
+    start: usize,
+}
+
+/// Copies the code of a block, and confirms that copy.
+type CopyBlockFn = dyn Fn(CopiedBlock, SharedString, &mut App) + Send + Sync;
+
+/// The Copy over the code blocks of a panel's texts, and the one of them showing its check.
+pub(crate) struct CodeCopy {
+    copied: Option<CopiedBlock>,
+    on_copy: Arc<CopyBlockFn>,
+}
+
+impl CodeCopy {
+    /// The Copy of a panel drawn by the view of `cx`, which keeps the copy it confirms in the
+    /// slot `slot` picks, holding `confirmation` now.
+    pub(crate) fn new<V: 'static>(
+        confirmation: Option<&Confirmation<CopiedBlock>>,
+        slot: fn(&mut V) -> &mut Option<Confirmation<CopiedBlock>>,
+        cx: &Context<V>,
+    ) -> Self {
+        let view = cx.weak_entity();
+        Self {
+            copied: confirmation.map(|confirmation| confirmation.copy),
+            on_copy: Arc::new(move |block, code, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.into()));
+                // A view that is gone shows no check.
+                view.update(cx, |view, cx| confirm(view, slot, block, cx))
+                    .ok();
+            }),
+        }
+    }
+
+    fn header(&self, text: &Entity<TextViewState>) -> CodeBlockHeader {
+        let text = text.entity_id();
+        let on_copy = self.on_copy.clone();
+        CodeBlockHeader {
+            shown: false,
+            copied: self
+                .copied
+                .filter(|copied| copied.text == text)
+                .map(|copied| copied.start),
+            on_copy: Arc::new(move |start, code, _, cx| {
+                on_copy(CopiedBlock { text, start }, code, cx)
+            }),
+        }
+    }
 }
 
 /// The empty panel, `width` wide. It stacks what [`scrolled`] and [`footer`] return.
@@ -123,21 +178,30 @@ pub(crate) fn identity(
 pub(crate) fn body_text(
     text: Option<&Entity<TextViewState>>,
     missing: &'static str,
+    code_copy: &CodeCopy,
     window: &Window,
     cx: &App,
 ) -> Div {
     match text {
-        Some(text) => markdown_text(text, window, cx),
+        Some(text) => markdown_text(text, code_copy, window, cx),
         None => div().text_size(SUPPORTING_SIZE).child(missing),
     }
 }
 
-pub(crate) fn markdown_text(text: &Entity<TextViewState>, window: &Window, cx: &App) -> Div {
+pub(crate) fn markdown_text(
+    text: &Entity<TextViewState>,
+    code_copy: &CodeCopy,
+    window: &Window,
+    cx: &App,
+) -> Div {
     div().w_full().text_size(SUPPORTING_SIZE).child(
         // Lines the text up with the labels, outside the space its focus ring reserves.
-        div()
-            .m(-theme::FOCUS_RING_WIDTH)
-            .child(read_only_markdown(text, window, cx)),
+        div().m(-theme::FOCUS_RING_WIDTH).child(read_only_markdown(
+            text,
+            code_copy.header(text),
+            window,
+            cx,
+        )),
     )
 }
 
@@ -154,6 +218,7 @@ pub(crate) fn first_message(
     name: &str,
     picture: Option<Arc<Image>>,
     message: &Entity<TextViewState>,
+    code_copy: &CodeCopy,
     window: &Window,
     cx: &App,
 ) -> Div {
@@ -172,6 +237,6 @@ pub(crate) fn first_message(
                 .flex_1()
                 .min_w_0()
                 .text_color(cx.theme().muted_foreground)
-                .child(markdown_text(message, window, cx)),
+                .child(markdown_text(message, code_copy, window, cx)),
         )
 }

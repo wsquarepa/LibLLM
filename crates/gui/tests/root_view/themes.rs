@@ -94,6 +94,24 @@ fn toolkit_default_highlight(mode: ToolkitThemeMode) -> HighlightThemeStyle {
     }
 }
 
+/// The toolkit's Light highlight with the colours the bundled Light theme sets over it, for AA
+/// contrast. Every other part of those styles, such as `link_uri`'s italic, stays the toolkit's.
+fn bundled_light_highlight() -> HighlightThemeStyle {
+    let mut expected = toolkit_default_highlight(ToolkitThemeMode::Light);
+    let syntax = &mut expected.syntax;
+    for (style, colour) in [
+        (&mut syntax.attribute, 0x876d2c),
+        (&mut syntax.comment, 0x006edd),
+        (&mut syntax.link_uri, 0x686f90),
+    ] {
+        style
+            .as_mut()
+            .expect("the toolkit's light highlight styles the token")
+            .color = Some(rgb(colour).into());
+    }
+    expected
+}
+
 fn dark_mode() -> Config {
     let mut config = Config::default();
     config.appearance.theme_mode = ThemeMode::Dark;
@@ -133,7 +151,11 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
         assert_eq!(look.radius, gpui::px(6.));
         assert_eq!(look.radius_lg, gpui::px(8.));
         assert_eq!(look.colors, toolkit_default_colors(cx, mode));
-        assert_eq!(look.highlight, toolkit_default_highlight(mode));
+        let expected_highlight = match mode {
+            ToolkitThemeMode::Light => bundled_light_highlight(),
+            ToolkitThemeMode::Dark => toolkit_default_highlight(mode),
+        };
+        assert_eq!(look.highlight, expected_highlight);
     }
 }
 
@@ -360,7 +382,7 @@ async fn a_null_highlight_block_shows_the_built_in_highlight(cx: &mut TestAppCon
 
     assert_eq!(
         active_look(&mut visual).highlight,
-        toolkit_default_highlight(ToolkitThemeMode::Light)
+        bundled_light_highlight()
     );
 }
 

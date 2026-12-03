@@ -143,7 +143,8 @@ fn continuing_a_chat_whose_character_was_deleted_is_refused_naming_it() {
 }
 
 /// Seeds `data` as a 4.0 directory left it: cards, a persona and sessions keyed by slug, with
-/// sessions that reference a card that is gone, and `config.toml` naming the persona's slug.
+/// sessions that reference a card that is gone, one that references a card by its name, a group
+/// with history whose every card is gone, and `config.toml` naming the persona's slug.
 fn seed_slug_keyed_directory(data: &Path) {
     let db_path = data.join("data.db");
     drop(Database::open(&db_path, None).unwrap());
@@ -159,15 +160,24 @@ fn seed_slug_keyed_directory(data: &Path) {
                  ('bob', 'Bob', '', '', '', '', '', '', '', '[]', 'then', 'then');
              INSERT INTO personas (slug, name, persona, created_at, updated_at) VALUES
                  ('charles', 'Charles', 'An inventor.', 'then', 'then');
-             INSERT INTO sessions (id, character, persona, created_at, updated_at) VALUES
-                 ('solo', 'ada-lovelace', 'charles', 'then', 'then'),
-                 ('orphan', 'Gone Away', NULL, 'then', 'then'),
-                 ('group', NULL, NULL, 'then', 'then'),
-                 ('pair', NULL, NULL, 'then', 'then');
+             INSERT INTO sessions (id, character, persona, head_id, created_at, updated_at)
+             VALUES
+                 ('solo', 'ada-lovelace', 'charles', NULL, 'then', 'then'),
+                 ('by-name', 'Ada Lovelace', NULL, NULL, 'then', 'then'),
+                 ('orphan', 'Gone Away', NULL, NULL, 'then', 'then'),
+                 ('group', NULL, NULL, NULL, 'then', 'then'),
+                 ('pair', NULL, NULL, NULL, 'then', 'then'),
+                 ('lost', NULL, NULL, 1, 'then', 'then');
              INSERT INTO session_characters (session_id, slug, attach_index) VALUES
                  ('solo', 'ada-lovelace', 0),
                  ('group', 'ada-lovelace', 0), ('group', 'Gone Away', 1), ('group', 'bob', 2),
-                 ('pair', 'Gone Away', 0), ('pair', 'Bob', 1);",
+                 ('pair', 'Gone Away', 0), ('pair', 'Bob', 1),
+                 ('lost', 'Long Gone', 0), ('lost', 'Never Was', 1);
+             INSERT INTO messages (id, session_id, parent_id, role, content, timestamp,
+                 speaker_slug)
+             VALUES
+                 (0, 'lost', NULL, 'user', 'Hello, both.', 'then', NULL),
+                 (1, 'lost', 0, 'assistant', 'Hello.', 'then', 'Long Gone');",
         )
         .unwrap();
     std::fs::write(data.join("config.toml"), "default_persona = \"charles\"\n").unwrap();
@@ -212,6 +222,14 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
                 migrated_id(CHARACTER_KIND, "Gone Away").to_string(),
                 "Gone Away".to_owned()
             ),
+            (
+                migrated_id(CHARACTER_KIND, "Long Gone").to_string(),
+                "Long Gone".to_owned()
+            ),
+            (
+                migrated_id(CHARACTER_KIND, "Never Was").to_string(),
+                "Never Was".to_owned()
+            ),
         ]
     );
     let db = Database::open(&first.path().join("data.db"), None).unwrap();
@@ -226,6 +244,11 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
     let solo = db.load_session("solo").unwrap();
     assert_eq!(solo.character.as_ref(), Some(&ada));
     assert_eq!(solo.persona.as_ref(), Some(&charles));
+    assert_eq!(
+        db.load_session("by-name").unwrap().character.as_ref(),
+        Some(&ada),
+        "a card's name in the legacy column links that card"
+    );
     let orphan = db.load_session("orphan").unwrap();
     assert_eq!(
         db.load_character_name(orphan.character.as_ref().unwrap())
@@ -244,8 +267,36 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
     let pair = db.load_session("pair").unwrap();
     assert_eq!(pair.character, Some(bob));
     assert!(!pair.is_group());
+    let lost = db.load_session("lost").unwrap();
+    assert_eq!(
+        lost.characters
+            .iter()
+            .map(|member| member.id.to_string())
+            .collect::<Vec<_>>(),
+        [
+            migrated_id(CHARACTER_KIND, "Long Gone").to_string(),
+            migrated_id(CHARACTER_KIND, "Never Was").to_string(),
+        ],
+        "a group whose every card is gone keeps its deleted members"
+    );
+    assert_eq!(lost.tree.node_count(), 2);
     assert_eq!(
         std::fs::read_to_string(first.path().join("config.toml")).unwrap(),
         format!("default_persona = \"{charles}\"\n")
     );
+    drop(db);
+
+    let output = plaintext_run(first.path())
+        .args(["--continue", "lost", "-m", "Is anyone there?"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("choose another character to continue it"),
+        "stderr: {stderr}"
+    );
+    let db = Database::open(&first.path().join("data.db"), None).unwrap();
+    assert_eq!(db.load_session("lost").unwrap().tree.node_count(), 2);
 }

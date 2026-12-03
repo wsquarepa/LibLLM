@@ -1242,6 +1242,39 @@ fn a_configured_preset_resolves_only_by_uuid_and_any_other_value_falls_back_to_t
 }
 
 #[test]
+fn the_config_rewrite_keeps_the_preset_a_3x_name_meant_after_the_upgrade_renames_it() {
+    let dir = tempfile::tempdir().unwrap();
+    rewind_to_schema_v12(&dir.path().join("data.db"), None);
+    write_preset_file(dir.path(), "instruct", "Foo", r#"{"name":"x"}"#);
+    write_preset_file(dir.path(), "instruct", "foo", r#"{"name":"x"}"#);
+    write_preset_file(dir.path(), "reasoning", "off", r#"{"name":"x"}"#);
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "instruct_preset = \"foo\"\nreasoning_preset = \"off\"\n",
+    )
+    .unwrap();
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+
+    let instruct = db.list_instruct_presets().unwrap();
+    assert!(preset_names(&instruct).contains(&"Foo"));
+    let renamed_twin = id_named(&instruct, "foo (2)");
+    assert!(
+        id_named(&db.list_reasoning_presets().unwrap(), "off (imported)")
+            != OFF_REASONING_PRESET_ID
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        format!(
+            "instruct_preset = \"{renamed_twin}\"\nreasoning_preset = \"{OFF_REASONING_PRESET_ID}\"\n"
+        )
+    );
+}
+
+#[test]
 fn an_upgrade_trims_preset_names_and_names_blank_ones_before_telling_twins_apart() {
     let dir = tempfile::tempdir().unwrap();
     let connection = schema_v21_directory(dir.path());

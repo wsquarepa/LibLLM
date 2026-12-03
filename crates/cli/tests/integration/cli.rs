@@ -15,6 +15,7 @@ use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 #[cfg(unix)]
 use adamantine_core::system_prompt::ROLEPLAY_SYSTEM_PROMPT_ID;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use clap::Parser;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -969,6 +970,43 @@ async fn config_sampling_keeps_applying_after_its_import_into_a_plaintext_direct
     assert!(!stderr.contains(LOCKED_PRESET_NOTICE), "stderr: {stderr}");
     assert_eq!(std::fs::read(data.join("data.db")).unwrap(), database);
     assert!(!data.join(".salt").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_on_an_unmigrated_directory_honours_3x_preset_names() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(&data).unwrap());
+    rewind_schema(
+        &rusqlite::Connection::open(data.join("data.db")).unwrap(),
+        12,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("config.toml"),
+        "instruct_preset = \"chatml\"\nreasoning_preset = \"\"\n",
+    )
+    .unwrap();
+    let database = std::fs::read(data.join("data.db")).unwrap();
+
+    let (stderr, body) = send_one_message(default_directory_run(home.path())).await;
+
+    let prompt = body["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("<|im_start|>user\nhello<|im_end|>"),
+        "{prompt}"
+    );
+    assert!(
+        !stderr.contains("is not available to this run"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read(data.join("data.db")).unwrap(), database);
+    assert_eq!(
+        std::fs::read_to_string(data.join("config.toml")).unwrap(),
+        "instruct_preset = \"chatml\"\nreasoning_preset = \"\"\n"
+    );
 }
 
 #[cfg(target_os = "linux")]

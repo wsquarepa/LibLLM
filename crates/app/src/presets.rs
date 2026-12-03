@@ -5,10 +5,11 @@ use std::path::Path;
 
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::{
     ContextPreset, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset,
-    NamedPreset, OFF_REASONING_PRESET_ID, ReasoningPreset, Stored, builtin_context_presets,
-    builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
+    NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Stored,
+    builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
 };
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -25,16 +26,30 @@ const INSTRUCT_SETTING: &str = "instruct_preset";
 const CONTEXT_SETTING: &str = "template_preset";
 const REASONING_SETTING: &str = "reasoning_preset";
 
-/// What a 3.x config may call a built-in preset that no preset name matches.
-type LegacyAlias = fn(&str) -> Option<Uuid>;
-
-fn instruct_alias(name: &str) -> Option<Uuid> {
-    matches!(name, "llama2" | "mistral").then_some(DEFAULT_INSTRUCT_PRESET_ID)
+/// The names a 3.x config could give a preset of one kind beside the preset's own name.
+#[derive(Clone, Copy)]
+struct LegacyNames {
+    /// Raw and Off, which 3.x read in any case as "no template" and "no reasoning split" and
+    /// never as a file of that name. A file so named was imported under another name.
+    sentinel: fn(&str) -> Option<Uuid>,
+    /// What 3.x also called a built-in that no preset name matches.
+    alias: fn(&str) -> Option<Uuid>,
 }
 
-fn reasoning_alias(name: &str) -> Option<Uuid> {
-    name.is_empty().then_some(OFF_REASONING_PRESET_ID)
-}
+const INSTRUCT_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |name| (name.to_lowercase() == "raw").then_some(RAW_INSTRUCT_PRESET_ID),
+    alias: |name| matches!(name, "llama2" | "mistral").then_some(DEFAULT_INSTRUCT_PRESET_ID),
+};
+
+const CONTEXT_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |_| None,
+    alias: |_| None,
+};
+
+const REASONING_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |name| (name.to_lowercase() == "off").then_some(OFF_REASONING_PRESET_ID),
+    alias: |name| name.is_empty().then_some(OFF_REASONING_PRESET_ID),
+};
 
 /// Turns what a config setting holds into the identity to store there, when it names a preset in
 /// any other way.
@@ -99,15 +114,15 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     }
 
     /// The row a choice names for the one-time config rewrite: by identity, or by the name a
-    /// config holds until it has been rewritten. Such a name was written for 3.x, which matched it
-    /// in any case, so it is read that way when no preset has its exact spelling.
-    fn named_by(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<&Stored<T>> {
+    /// config holds until it has been rewritten, which was written for 3.x. Such a name is, in
+    /// order: a sentinel; the file stem the import derived a row's UUID from, which stays that
+    /// row's 3.x identity even after the upgrade renames it; an alias; a name as spelled; and,
+    /// since 3.x matched names in any case, a name in any case.
+    fn named_by(&self, choice: &str, legacy: LegacyNames) -> Option<&Stored<T>> {
         self.with_id(choice)
-            .or_else(|| {
-                alias
-                    .and_then(|alias| alias(choice))
-                    .and_then(|id| self.by_id(id))
-            })
+            .or_else(|| (legacy.sentinel)(choice).and_then(|id| self.by_id(id)))
+            .or_else(|| self.by_id(migrated_id(T::KIND, choice)))
+            .or_else(|| (legacy.alias)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| find_by_name(&self.rows, choice))
             .or_else(|| {
                 let lowercase = choice.to_lowercase();
@@ -149,9 +164,16 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     }
 
     /// The identity to store in place of `choice`, when it names a preset in any other way.
-    fn rewritten(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<String> {
-        let id = self.named_by(choice, alias)?.id.to_string();
+    fn rewritten(&self, choice: &str, legacy: LegacyNames) -> Option<String> {
+        let id = self.named_by(choice, legacy)?.id.to_string();
         (id != choice).then_some(id)
+    }
+}
+
+/// Replaces `value` with what `rewrite` turns it into, if anything.
+fn replace_with(value: &mut Option<String>, rewrite: impl Fn(&str) -> Option<String>) {
+    if let Some(rewritten) = value.as_deref().and_then(rewrite) {
+        *value = Some(rewritten);
     }
 }
 
@@ -284,20 +306,36 @@ impl PresetLibrary {
         .collect()
     }
 
+    /// `config` with each preset setting that names a preset as a 3.x config did replaced by that
+    /// preset's UUID, as the upgrade's config rewrite writes it. Nothing is written: this is for a
+    /// run that resolves presets without upgrading the data directory.
+    pub fn with_legacy_names_resolved(&self, mut config: Config) -> Config {
+        replace_with(&mut config.instruct_preset, |choice| {
+            self.instruct.rewritten(choice, INSTRUCT_LEGACY)
+        });
+        replace_with(&mut config.template_preset, |choice| {
+            self.context.rewritten(choice, CONTEXT_LEGACY)
+        });
+        replace_with(&mut config.reasoning_preset, |choice| {
+            self.reasoning.rewritten(choice, REASONING_LEGACY)
+        });
+        config
+    }
+
     /// The config settings that name presets, each with its [`Rewrite`].
     pub(crate) fn config_rewrites(&self) -> [(&'static str, Rewrite<'_>); 3] {
         [
             (
                 INSTRUCT_SETTING,
-                Box::new(|choice| self.instruct.rewritten(choice, Some(instruct_alias))),
+                Box::new(|choice| self.instruct.rewritten(choice, INSTRUCT_LEGACY)),
             ),
             (
                 CONTEXT_SETTING,
-                Box::new(|choice| self.context.rewritten(choice, None)),
+                Box::new(|choice| self.context.rewritten(choice, CONTEXT_LEGACY)),
             ),
             (
                 REASONING_SETTING,
-                Box::new(|choice| self.reasoning.rewritten(choice, Some(reasoning_alias))),
+                Box::new(|choice| self.reasoning.rewritten(choice, REASONING_LEGACY)),
             ),
         ]
     }
@@ -397,6 +435,7 @@ mod tests {
         for (setting, value, expected) in [
             (INSTRUCT_SETTING, raw.as_str(), None),
             (INSTRUCT_SETTING, "raw", Some(RAW_INSTRUCT_PRESET_ID)),
+            (INSTRUCT_SETTING, "RAW", Some(RAW_INSTRUCT_PRESET_ID)),
             (INSTRUCT_SETTING, "llama2", Some(DEFAULT_INSTRUCT_PRESET_ID)),
             (
                 INSTRUCT_SETTING,

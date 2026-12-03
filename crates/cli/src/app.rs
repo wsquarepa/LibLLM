@@ -288,6 +288,12 @@ pub async fn run() -> anyhow::Result<()> {
             )
         }
     };
+    // A run that opened no database cannot upgrade the directory, so the names a 3.x config holds
+    // are resolved here as the upgrade's rewrite would, without writing them.
+    let cfg = match db {
+        Some(_) => cfg,
+        None => presets.with_legacy_names_resolved(cfg),
+    };
     for choice in presets.unresolved_choices(&cfg) {
         if args.template.is_some() && choice.setting == "instruct_preset" {
             continue;

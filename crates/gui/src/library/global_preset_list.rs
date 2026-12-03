@@ -20,6 +20,7 @@ use super::{Kind, Layout, Library, LibraryEvent};
 use crate::keyboard::CursorDirection;
 
 pub const GLOBAL_PRESET_RENAME_ERROR_SELECTOR: &str = "library-global-preset-rename-error";
+pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 const BADGE_SEPARATOR: &str = ", ";
 
@@ -59,6 +60,11 @@ pub(crate) enum GlobalPresetChange<T> {
     Duplicate(Uuid),
     /// Delete the preset once the user confirms it.
     Delete(Uuid),
+    /// Reset the built-in to its bundled copy once the user confirms it. Answered by
+    /// [`Library::show_global_note`].
+    Restore(Uuid),
+    /// Store every deleted built-in again. Answered by [`Library::show_global_note`].
+    RestoreDeleted,
 }
 
 /// A global preset kind (ADR-0029) the Library lists and edits.
@@ -296,6 +302,78 @@ impl Library {
             | Kind::RegexRule
             | Kind::Theme => {}
         }
+    }
+
+    /// Whether a built-in of the global preset list being browsed is not stored, which is when
+    /// Restore deleted built-ins is offered.
+    pub(super) fn browsed_built_ins_missing(&self) -> bool {
+        match self.kind {
+            Kind::InstructPreset => self.built_ins_missing::<InstructPreset>(),
+            Kind::ContextPreset => self.built_ins_missing::<ContextPreset>(),
+            Kind::ReasoningPreset => self.built_ins_missing::<ReasoningPreset>(),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => false,
+        }
+    }
+
+    /// Asks to store the deleted built-ins of the global preset list being browsed again.
+    pub(super) fn restore_browsed_deleted_built_ins(&mut self, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::InstructPreset => self.restore_deleted_built_ins::<InstructPreset>(cx),
+            Kind::ContextPreset => self.restore_deleted_built_ins::<ContextPreset>(cx),
+            Kind::ReasoningPreset => self.restore_deleted_built_ins::<ReasoningPreset>(cx),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => {}
+        }
+    }
+
+    /// Whether the list of kind `T` is read and holds no row for one of the kind's built-ins.
+    fn built_ins_missing<T: LibraryPreset>(&self) -> bool {
+        let rows = &T::shelf(self).rows;
+        !rows.all().is_empty()
+            && T::built_ins()
+                .iter()
+                .any(|built_in| rows.get(built_in.id).is_none())
+    }
+
+    fn restore_deleted_built_ins<T: LibraryPreset>(&mut self, cx: &mut Context<Self>) {
+        cx.emit(T::request(GlobalPresetChange::RestoreDeleted));
+    }
+
+    /// Asks to reset built-in preset `id` to its bundled copy.
+    pub(super) fn restore_global_preset<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(T::request(GlobalPresetChange::Restore(id)));
+    }
+
+    /// Says under the list of kind `T` why a restore left presets as they were, or, with `None`,
+    /// clears what was said.
+    pub(crate) fn show_global_note<T: LibraryPreset>(
+        &mut self,
+        note: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        T::shelf_mut(self).note = note.map(Into::into);
+        cx.notify();
+    }
+
+    /// The name of preset `id` of kind `T`. `None` while it is not listed.
+    pub(crate) fn global_preset_name<T: LibraryPreset>(&self, id: Uuid) -> Option<String> {
+        let entry = T::shelf(self).rows.get(id)?;
+        Some(entry.preset.name().to_owned())
     }
 
     /// The name of preset `id` of kind `T`, and, when it is the one Settings uses, the name of the

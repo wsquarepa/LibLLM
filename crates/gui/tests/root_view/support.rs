@@ -2590,6 +2590,17 @@ pub(crate) fn startup_with_preset() -> (Startup, String, Uuid) {
     (launch::acquire(&Target::explicit(&dir)), id, creative)
 }
 
+/// A start-up over a plaintext database that `prepare` has changed first.
+pub(crate) fn startup_after(prepare: impl FnOnce(&mut Database)) -> Startup {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    prepare(&mut db);
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
 pub(crate) fn stored_database() -> Database {
     Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens")

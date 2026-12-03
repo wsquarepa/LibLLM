@@ -31,9 +31,10 @@ use adamantine_gui::library::{
     CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
-    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR,
-    INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR, INSTRUCT_STOP_ADD_SELECTOR,
-    INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
+    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR,
+    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
+    INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR,
+    INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR,
     PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, PreviewSourceKind,
     REASONING_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR, TurnPromptPreviewPane,
@@ -1592,4 +1593,155 @@ async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_r
     let stored = stored_reasoning(DEEPSEEK_REASONING_PRESET_ID);
     assert_eq!(stored.suffix, "");
     assert!(!stored.prefix.is_empty());
+}
+
+const CHATML_TAKEN: &str = "A preset named ChatML already exists; rename it first.";
+
+fn bundled_chatml() -> InstructPreset {
+    builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.id == chatml_id())
+        .expect("ChatML is built in")
+        .preset
+}
+
+/// ChatML with another separator, so that it differs from the bundled copy in content alone.
+fn edited_chatml() -> InstructPreset {
+    InstructPreset {
+        separator_sequence: "<sep>".to_owned(),
+        ..bundled_chatml()
+    }
+}
+
+fn squatter() -> InstructPreset {
+    InstructPreset {
+        name: "chatml".to_owned(),
+        ..InstructPreset::default()
+    }
+}
+
+/// The Library on its Instruct presets, over a database that `prepare` changed first.
+fn open_instruct_library_after(
+    cx: &mut TestAppContext,
+    prepare: impl FnOnce(&mut adamantine_storage::db::Database),
+) -> (Entity<AppView>, VisualTestContext) {
+    let (_window, view, mut visual) = open_library(cx, startup_after(prepare), WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    (view, visual)
+}
+
+fn instruct_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, _| {
+        library
+            .global_preset_note(Kind::InstructPreset)
+            .map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+async fn restore_built_in_shows_only_on_an_edited_built_in_and_clears_its_badge_after_a_typed_confirmation(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        preset_store::save(db, chatml_id(), &edited_chatml()).unwrap();
+    });
+    assert!(
+        instruct_rows(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        "{:?}",
+        instruct_rows(&view, &visual)
+    );
+    click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+    click(&mut visual, instruct_row(DEFAULT_INSTRUCT_PRESET_ID));
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+    click(&mut visual, instruct_row(chatml_id()));
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    activate_focused(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(stored_instruct(chatml_id()).separator_sequence, "<sep>");
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
+    assert!(
+        instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()),
+        "{:?}",
+        instruct_rows(&view, &visual)
+    );
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn restore_built_in_is_refused_in_the_list_while_another_preset_holds_the_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let renamed = InstructPreset {
+        name: "ChatML (mine)".to_owned(),
+        ..edited_chatml()
+    };
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        preset_store::save(db, chatml_id(), &renamed).unwrap();
+        preset_store::create(db, &squatter()).unwrap();
+    });
+    click(&mut visual, instruct_row(chatml_id()));
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
+    assert_eq!(stored_instruct(chatml_id()), renamed);
+}
+
+#[gpui::test]
+async fn restore_deleted_built_ins_shows_only_while_one_is_missing_and_brings_it_back(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    assert_eq!(
+        rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR),
+        None
+    );
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+    assert!(!instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
+    assert!(instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
+    assert_eq!(
+        rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR),
+        None
+    );
+    assert_eq!(instruct_note(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn restore_deleted_built_ins_reports_each_refusal_and_stays_while_one_is_missing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        db.delete_preset::<InstructPreset, adamantine_storage::DbError>(chatml_id(), || Ok(()))
+            .unwrap();
+        preset_store::create(db, &squatter()).unwrap();
+    });
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
+    assert!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR).is_some());
+    assert!(preset_store::get::<InstructPreset>(&stored_database(), chatml_id()).is_err());
 }

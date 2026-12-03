@@ -71,11 +71,12 @@ pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR, editor_diagnostic_selector};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
-    GLOBAL_PRESET_EDIT_SELECTOR,
+    GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
 };
 use self::global_preset_list::PresetShelf;
 pub use self::global_preset_list::{
-    GLOBAL_PRESET_RENAME_ERROR_SELECTOR, global_preset_row_selector,
+    GLOBAL_PRESET_RENAME_ERROR_SELECTOR, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+    global_preset_row_selector,
 };
 pub(crate) use self::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
 pub(crate) use self::grid::{

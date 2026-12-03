@@ -580,6 +580,9 @@ mod tests {
 
     use super::{BuiltInThemes, Mode, install, load_built_ins};
 
+    /// WCAG 2's level AA minimum contrast for normal-size text.
+    const WCAG_AA_TEXT_CONTRAST: f64 = 4.5;
+
     #[gpui::test]
     fn bundled_syntax_colours_meet_aa_contrast(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -609,7 +612,7 @@ mod tests {
                     let foreground: Rgba =
                         serde_json::from_value(colour.clone()).expect("valid syntax colour");
                     let ratio = contrast_ratio(background.blend(foreground), background);
-                    if ratio < 4.5 {
+                    if ratio < WCAG_AA_TEXT_CONTRAST {
                         failures.push(format!(
                             "{name} {token} {colour} over {background:?} has {ratio:.4}:1 contrast"
                         ));
@@ -618,7 +621,7 @@ mod tests {
             }
             assert!(
                 failures.is_empty(),
-                "Syntax colours below 4.5:1:\n{}",
+                "Syntax colours below {WCAG_AA_TEXT_CONTRAST}:1:\n{}",
                 failures.join("\n")
             );
         });

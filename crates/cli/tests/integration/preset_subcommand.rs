@@ -1066,3 +1066,55 @@ fn an_exported_preset_imports_again_under_a_new_identity() {
         assert_eq!(again, original, "{}", kind.name);
     }
 }
+
+#[test]
+fn the_upgrade_makes_names_unique_ignoring_case_and_logs_each_rename() {
+    let dir = new_data_dir();
+    let db_path = dir.path().join("data.db");
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    rewind_schema(&connection, 22).unwrap();
+    let chatml = adamantine_core::preset::builtin_instruct_presets()
+        .into_iter()
+        .find(|built_in| built_in.preset.name == "ChatML")
+        .unwrap()
+        .id;
+    for name in ["chatml", "  Padded  ", " "] {
+        let id = Uuid::new_v4();
+        connection
+            .execute_batch(&format!(
+                "CREATE TEMP TABLE copy AS SELECT * FROM instruct_presets WHERE id = '{chatml}';
+                 UPDATE temp.copy SET id = '{id}', name = '{name}';
+                 INSERT INTO instruct_presets SELECT * FROM temp.copy;
+                 DROP TABLE temp.copy;"
+            ))
+            .unwrap();
+    }
+    drop(connection);
+    let log = dir.path().join("debug.log");
+
+    let output = admc(dir.path(), &["--debug"])
+        .arg(&log)
+        .args(["preset", "duplicate", "--kind", "instruct", "Alpaca"])
+        .output()
+        .unwrap();
+
+    assert_succeeded(&output);
+    let names = listed_names(dir.path(), &INSTRUCT);
+    for expected in ["ChatML", "chatml (2)", "Padded", "Unnamed"] {
+        assert!(names.contains(&expected.to_owned()), "{names:?}");
+    }
+    let renamed: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("preset_migration.renamed"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(renamed.len(), 3, "{renamed:?}");
+    assert!(
+        renamed.iter().any(|line| line.contains("WARN")
+            && line.contains("kind=instruct")
+            && line.contains("old_name=chatml")
+            && line.contains("new_name=\"chatml (2)\"")),
+        "{renamed:?}"
+    );
+}

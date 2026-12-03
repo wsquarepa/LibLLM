@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, DispatchPhase, Empty, Entity, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
-    StyleRefinement, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Rems, SharedString,
+    StyleRefinement, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{
@@ -93,12 +93,14 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         .block_parser(literal_html_block)
 });
 
-/// Where gpui-base 0.11 draws a code block's actions: this far in from its top right corner.
-const TOOLKIT_ACTIONS_INSET: Pixels = px(8.);
-/// The height of a code block's header, that of its extra-small Copy button.
-const CODE_BLOCK_HEADER_HEIGHT: Pixels = px(20.);
+/// Where gpui-base 0.11 draws a code block's actions: this far in from its top right corner,
+/// its `top_2`.
+const TOOLKIT_ACTIONS_INSET: Rems = rems(0.5);
+/// The height of a code block's header, that of its extra-small Copy button, the toolkit's
+/// `h_5`.
+const CODE_BLOCK_HEADER_HEIGHT: Rems = rems(1.25);
 /// The space between a code block's header and its first line of code.
-const CODE_BLOCK_HEADER_CLEARANCE: Pixels = px(6.);
+const CODE_BLOCK_HEADER_CLEARANCE: Rems = rems(0.375);
 const CODE_BLOCK_HEADER_GAP: Pixels = px(8.);
 const COPY_LABEL: &str = "Copy";
 
@@ -218,12 +220,15 @@ pub(crate) fn code_block_copy_label(lang: Option<&str>) -> String {
 }
 
 /// The code block style that keeps the first line of code below the header, which the toolkit
-/// draws over the block. The block clips what it holds, which leaves its code alone, since long
+/// draws over the block. The room is in rems, as the toolkit's inset and button height are, so
+/// it scales with them. The block clips what it holds, which leaves its code alone, since long
 /// lines wrap and the block grows to their height, and which tells [`block_hover`] the block's
 /// bounds.
 fn below_the_header() -> StyleRefinement {
     StyleRefinement::default()
-        .pt(TOOLKIT_ACTIONS_INSET + CODE_BLOCK_HEADER_HEIGHT + CODE_BLOCK_HEADER_CLEARANCE)
+        .pt(rems(
+            TOOLKIT_ACTIONS_INSET.0 + CODE_BLOCK_HEADER_HEIGHT.0 + CODE_BLOCK_HEADER_CLEARANCE.0,
+        ))
         .overflow_hidden()
 }
 

@@ -636,3 +636,45 @@ async fn forget_brings_back_the_suggestion_dismissed_for_the_loaded_model(cx: &m
 
     assert_eq!(wait_for_banner(&view, &mut visual), offered);
 }
+
+#[gpui::test]
+async fn under_always_forget_leaves_an_instruct_preset_chosen_after_the_switch(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Always),
+    );
+    wait_until(&mut visual, |_| instruct_default().is_some());
+    let llama = builtin_instruct("Llama 3 Instruct");
+    stored_database()
+        .record_template_dismissal("another model's template")
+        .expect("dismissed");
+    open_settings_at(&mut visual, Section::Generation);
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Instruct),
+        preset_option_selector(llama),
+    );
+    wait_until(&mut visual, |_| {
+        instruct_default() == Some(llama.to_string())
+    });
+    let toasts = shown.borrow().len();
+    let dismissed = leak("settings-title-Dismissed template suggestions (1)".to_owned());
+    wait_until(&mut visual, |visual| rendered(visual, dismissed).is_some());
+
+    click_in_settings(&mut visual, FORGET_DISMISSED_TEMPLATES_SELECTOR);
+    let forgotten = leak("settings-title-Dismissed template suggestions (0)".to_owned());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, forgotten).is_some() && !template_match_busy(&view, visual)
+    });
+
+    assert_eq!(instruct_default(), Some(llama.to_string()));
+    assert_eq!(shown.borrow().len(), toasts);
+    assert_eq!(banner_text(&view, &visual), None);
+}

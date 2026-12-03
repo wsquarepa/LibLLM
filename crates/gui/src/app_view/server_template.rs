@@ -49,6 +49,14 @@ pub(super) struct ServerTemplate {
     work: Option<TemplateWork>,
 }
 
+/// Which outcomes of a template decision are acted on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcomes {
+    All,
+    /// The banner is shown or cleared; a Switch changes nothing.
+    BannerOnly,
+}
+
 /// Whether a decision made under `decided` still holds under `saved`: the instruct preset in use
 /// and the match behaviour are the same.
 fn same_choices(decided: &Config, saved: &Config) -> bool {
@@ -110,7 +118,7 @@ impl AppView {
     /// the wrong one, so the template already fetched is decided on again.
     pub(super) fn instruct_default_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.read(cx).template_suggestion().is_some() {
-            self.decide_server_template(window, cx);
+            self.decide_server_template(Outcomes::All, window, cx);
         }
     }
 
@@ -137,7 +145,7 @@ impl AppView {
             this.update_in(cx, |view, window, cx| {
                 view.server_template.fetch = None;
                 view.server_template.fetched = template;
-                view.decide_server_template(window, cx);
+                view.decide_server_template(Outcomes::All, window, cx);
             })
             .ok();
         });
@@ -146,8 +154,14 @@ impl AppView {
 
     /// Decides on the database what the template fetched means under the settings as saved now,
     /// then applies it. Without a template or an open database there is nothing to decide, and
-    /// no banner. A decision whose settings changed while it was made is made again.
-    fn decide_server_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// no banner. A decision whose settings changed while it was made is made again. `outcomes`
+    /// says whether a Switch it leads to is applied.
+    fn decide_server_template(
+        &mut self,
+        outcomes: Outcomes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(template), Some(location)) = (
             self.server_template.fetched.clone(),
             self.database_location(),
@@ -166,9 +180,9 @@ impl AppView {
             this.update_in(cx, |view, window, cx| {
                 view.server_template.decision = None;
                 if same_choices(&decided, &view.saved_config) {
-                    view.apply_template_decision(decision, window, cx);
+                    view.apply_template_decision(decision, outcomes, window, cx);
                 } else {
-                    view.decide_server_template(window, cx);
+                    view.decide_server_template(outcomes, window, cx);
                 }
             })
             .ok();
@@ -179,6 +193,7 @@ impl AppView {
     fn apply_template_decision(
         &mut self,
         decision: anyhow::Result<TemplateDecision>,
+        outcomes: Outcomes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -187,6 +202,7 @@ impl AppView {
             Ok(TemplateDecision::Ask(suggestion)) => {
                 self.show_template_suggestion(Some(suggestion), cx);
             }
+            Ok(TemplateDecision::Switch { .. }) if outcomes == Outcomes::BannerOnly => {}
             Ok(TemplateDecision::Switch { preset, name }) => {
                 self.show_template_suggestion(None, cx);
                 let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
@@ -305,7 +321,9 @@ impl AppView {
     }
 
     /// Forgets every dismissed template, shows Settings the count of none, and decides on the
-    /// template already fetched again, so a suggestion dismissed for it comes back.
+    /// template already fetched again, so a suggestion dismissed for it comes back. Dismissals
+    /// never stop a switch under Always, so a Switch that decision leads to is left alone: acting
+    /// on it would overwrite an instruct default the user chose after the first switch.
     pub(super) fn forget_dismissed_templates(
         &mut self,
         window: &mut Window,
@@ -320,7 +338,7 @@ impl AppView {
                     if let Some(modal) = &view.settings_modal {
                         modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
                     }
-                    view.decide_server_template(window, cx);
+                    view.decide_server_template(Outcomes::BannerOnly, window, cx);
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");

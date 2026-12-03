@@ -4,8 +4,12 @@
 use std::time::Duration;
 
 use adamantine_app::data_operation::DataOperation;
+use adamantine_app::preset_store;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
+use adamantine_core::preset::{
+    DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID, builtin_instruct_presets,
+};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_gui::app_view::{
     AppView, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
@@ -23,13 +27,17 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
-    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
-    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
-    PRESET_RENAME_ERROR_SELECTOR, rail_selector, slider_selector,
+    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
+    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR,
+    INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR, INSTRUCT_STOP_ADD_SELECTOR,
+    INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR,
+    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, global_preset_row_selector,
+    instruct_field_selector, rail_selector, slider_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -1131,4 +1139,174 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
     press(&mut visual, "escape");
     press(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
+}
+
+fn instruct_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    library(view, visual).read_with(visual, |library, _| library.instruct_preset_rows())
+}
+
+fn instruct_row(id: Uuid) -> &'static str {
+    leak(global_preset_row_selector(Kind::InstructPreset, id))
+}
+
+fn instruct_editor_stops(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library
+            .instruct_editor()
+            .expect("the instruct editor is open");
+        editor.read(cx).stop_rows(cx)
+    })
+}
+
+fn stored_instruct(id: Uuid) -> InstructPreset {
+    preset_store::get::<InstructPreset>(&stored_database(), id)
+        .expect("the preset is stored")
+        .preset
+}
+
+fn chatml_id() -> Uuid {
+    builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "ChatML")
+        .expect("ChatML is built in")
+        .id
+}
+
+/// Scrolls the instruct editor's fields until `selector` is above its footer, then clicks it.
+fn click_in_instruct_editor(visual: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..20 {
+        let footer = rendered(visual, INSTRUCT_EDITOR_CANCEL_SELECTOR).expect("the editor is open");
+        let control = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        let overflow = control.bottom() - (footer.top() - px(16.));
+        if overflow <= px(0.) {
+            return click(visual, selector);
+        }
+        let over = rendered(visual, INSTRUCT_EDITOR_NAME_SELECTOR)
+            .expect("the name field is drawn")
+            .center();
+        visual.simulate_event(ScrollEvent {
+            position: point(over.x, footer.top() - px(40.)),
+            delta: ScrollDelta::Pixels(point(px(0.), -overflow)),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    }
+    panic!("the instruct editor never scrolled {selector} into view");
+}
+
+/// The Library on its Instruct presets, over the built-ins alone.
+fn open_instruct_library(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
+    let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    (view, visual)
+}
+
+#[gpui::test]
+async fn the_instruct_presets_list_badges_the_default_the_built_ins_and_the_locked_raw(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, visual) = open_instruct_library(cx);
+
+    let rows = instruct_rows(&view, &visual);
+    let mut names: Vec<&str> = rows
+        .iter()
+        .map(|row| row.split(", ").next().expect("a row has a name"))
+        .collect();
+    let in_order = names.clone();
+    names.sort_by_key(|name| name.to_lowercase());
+    assert_eq!(in_order, names);
+    assert!(
+        rows.contains(&"Mistral V3-Tekken, Default, Built-in".to_owned()),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&"Raw, Built-in, Locked".to_owned()),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&"ChatML, Built-in".to_owned()), "{rows:?}");
+}
+
+#[gpui::test]
+async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+
+    click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
+    assert_eq!(
+        library(&view, &visual).read_with(&visual, |library, _| library.selected_instruct_preset()),
+        Some(RAW_INSTRUCT_PRESET_ID)
+    );
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+    assert!(rendered(&mut visual, GLOBAL_PRESET_DUPLICATE_SELECTOR).is_some());
+    press(&mut visual, "enter");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    click(&mut visual, instruct_row(DEFAULT_INSTRUCT_PRESET_ID));
+    assert!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+    press(&mut visual, "delete");
+    assert_eq!(
+        library(&view, &visual)
+            .read_with(&visual, |library, _| library
+                .instruct_preset_note()
+                .map(str::to_owned))
+            .as_deref(),
+        Some("The built-in instruct default cannot be deleted")
+    );
+    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_rows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    let chatml = chatml_id();
+    let before = stored_instruct(chatml);
+    click(&mut visual, instruct_row(chatml));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Instruct presets / ChatML")
+    );
+    assert_eq!(
+        instruct_editor_stops(&view, &visual),
+        before.stop_sequence.as_vec()
+    );
+
+    click(
+        &mut visual,
+        instruct_field_selector(InstructField::SeparatorSequence),
+    );
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "<sep>");
+    click_in_instruct_editor(&mut visual, INSTRUCT_STOP_ADD_SELECTOR);
+    type_into_focus(&mut visual, "</done>");
+    click_in_instruct_editor(&mut visual, INSTRUCT_STOP_ADD_SELECTOR);
+    assert_eq!(
+        instruct_editor_stops(&view, &visual).len(),
+        before.stop_sequence.as_vec().len() + 2
+    );
+    click_in_instruct_editor(&mut visual, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR);
+    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| !view.global_presets_busy())
+    });
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    let after = stored_instruct(chatml);
+    let mut stops = before.stop_sequence.as_vec();
+    stops.push("</done>".to_owned());
+    assert_eq!(after.stop_sequence.as_vec(), stops);
+    assert_eq!(after.separator_sequence, "<sep>");
+    assert_eq!(after.system_same_as_user, !before.system_same_as_user);
+    assert_eq!(after.input_sequence, before.input_sequence);
+    assert!(
+        instruct_rows(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        "{:?}",
+        instruct_rows(&view, &visual)
+    );
 }

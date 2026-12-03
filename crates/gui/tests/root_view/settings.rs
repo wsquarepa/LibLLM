@@ -17,16 +17,17 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::ATTACH_SELECTOR;
+use adamantine_gui::library::INSTRUCT_EDITOR_CANCEL_SELECTOR;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
     BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
     EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, Row, SEARCH_SELECTOR,
     SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    limit_selector, option_title_selector, preset_option_selector, preset_select_selector,
-    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_marker_selector,
-    theme_slot_selector,
+    limit_selector, option_title_selector, preset_edit_selector, preset_option_selector,
+    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
+    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
+    theme_mode_selector, theme_option_selector, theme_slot_marker_selector, theme_slot_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_protocol::client::ApiClient;
@@ -1848,4 +1849,93 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     let shown = settings_modal(&view, &visual)
         .read_with(&visual, |s, cx| s.prompt_text(PromptKind::File, cx));
     assert_eq!(shown, default);
+}
+
+#[gpui::test]
+async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_returns_to_settings(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    let chatml = builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "ChatML")
+        .expect("ChatML is built in")
+        .id;
+    open_settings_at(&mut visual, Section::Generation);
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Instruct),
+        preset_option_selector(chatml),
+    );
+
+    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            view.library()
+                .is_some_and(|library| library.read(cx).instruct_editor().is_some())
+        })
+    });
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Instruct presets / ChatML")
+    );
+    click(&mut visual, INSTRUCT_EDITOR_CANCEL_SELECTOR);
+    assert!(library_closed(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+}
+
+#[gpui::test]
+async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_another_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        instruct_preset: Some(uuid::Uuid::new_v4().to_string()),
+        ..Config::default()
+    };
+    let startup = plaintext_startup();
+    adamantine_config::save(&config).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    open_settings_at(&mut visual, Section::Generation);
+    let settings = settings_modal(&view, &visual);
+
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Instruct)),
+        Some(
+            "The chosen preset no longer exists; using \u{201c}Mistral V3-Tekken\u{201d}"
+                .to_owned()
+        )
+    );
+    assert!(
+        rendered(
+            &mut visual,
+            preset_unresolved_selector(PresetKind::Instruct)
+        )
+        .is_some()
+    );
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Context)),
+        None
+    );
+
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Instruct),
+        preset_option_selector(DEFAULT_INSTRUCT_PRESET_ID),
+    );
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Instruct)),
+        None
+    );
+    assert_eq!(
+        rendered(
+            &mut visual,
+            preset_unresolved_selector(PresetKind::Instruct)
+        ),
+        None
+    );
 }

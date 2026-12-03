@@ -1,0 +1,441 @@
+//! The database work behind the Library's instruct, context and reasoning presets, and the way
+//! into their editor from Settings › Generation. A change is stored, then the kind is listed
+//! again for the Library and the preset library turns are built from is read again, so the next
+//! turn and Settings use it.
+
+use std::sync::Arc;
+
+use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry};
+use adamantine_app::presets::{PresetKind, PresetLibrary};
+use adamantine_core::config::Config;
+use adamantine_core::preset::InstructPreset;
+use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
+use adamantine_storage::error::DbError;
+use gpui::{Context, Entity, Task, Window};
+use uuid::Uuid;
+
+use super::library::LibraryStart;
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::{AppView, feedback};
+use crate::confirm;
+use crate::library::{
+    Arrival, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
+};
+use crate::settings_modal::Section;
+
+static GLOBAL_PRESET_WORK: WorkSlot<GlobalPresetWork> = WorkSlot {
+    running: |view| &mut view.global_presets.work,
+    busy: "Another change to the presets is under way. Try again once it ends.",
+};
+
+/// A change to the instruct, context or reasoning presets, or a question about one, with what
+/// it was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum GlobalPresetWork {
+    Save(PresetKind, Option<Uuid>),
+    Rename(PresetKind, Uuid, String),
+    Duplicate(PresetKind, Uuid),
+    Delete(PresetKind, Uuid),
+}
+
+/// The editor the Library opens once the presets of its kind are listed.
+pub(super) struct PendingEditor {
+    open: fn(&mut Library, Uuid, Arrival, &mut Window, &mut Context<Library>) -> EditResult,
+    id: Uuid,
+    arrival: Arrival,
+}
+
+type EditResult = Result<(), EditorRefused>;
+
+/// The state of the work on the instruct, context and reasoning presets.
+#[derive(Default)]
+pub(super) struct GlobalPresets {
+    work: Option<GlobalPresetWork>,
+    /// The latest reading of the Library's presets. Replacing it drops what it would still have
+    /// shown.
+    reading: Option<Task<()>>,
+    pending_editor: Option<PendingEditor>,
+}
+
+/// The kinds Settings › Generation offers Edit… for, each with how its editor is opened on the
+/// preset Settings uses. Context and reasoning presets join once the Library edits them.
+pub(crate) fn default_editor(
+    kind: PresetKind,
+) -> Option<fn(&mut AppView, &mut Window, &mut Context<AppView>)> {
+    match kind {
+        PresetKind::Instruct => Some(AppView::edit_default_preset::<InstructPreset>),
+        PresetKind::Context | PresetKind::Reasoning => None,
+    }
+}
+
+/// The presets of kind `T` as the Library lists them, or why they could not be listed.
+type Listed<T> = Result<Vec<PresetEntry<T>>, DbError>;
+
+/// What a change hands back: its own outcome, the kind listed again, and the preset library
+/// read again.
+type Changed<R, T> = (R, Listed<T>, Result<PresetLibrary, DbError>);
+
+fn list<T: LibraryPreset>(db: &Database, config: &Config) -> Listed<T> {
+    preset_store::list(db, config).inspect_err(|error| {
+        tracing::error!(kind = T::KIND, error = %error_chain(error), "app_view.list_presets");
+    })
+}
+
+/// `outcome` with the kind and the preset library as `db` now holds them.
+fn changed<R, T: LibraryPreset>(db: &Database, config: &Config, outcome: R) -> Changed<R, T> {
+    (outcome, list(db, config), PresetLibrary::load(db))
+}
+
+/// What a delete confirmation says: the preset, and, for the one Settings uses, the preset that
+/// takes its place.
+fn deletion_consequence(kind: &str, name: &str, fallback: Option<&str>) -> String {
+    let fallback = fallback.map_or_else(String::new, |fallback| {
+        format!(" It is the default in Settings; the default becomes \u{201c}{fallback}\u{201d}.")
+    });
+    format!("Delete the {kind} preset \u{201c}{name}\u{201d}?{fallback} This cannot be undone.")
+}
+
+impl AppView {
+    /// Whether the instruct, context or reasoning presets are still being read or changed.
+    #[doc(hidden)]
+    pub fn global_presets_busy(&self) -> bool {
+        self.global_presets.work.is_some() || self.global_presets.reading.is_some()
+    }
+
+    /// Lists the presets of kind `T` in the Library, read off the foreground, then opens the
+    /// editor `pending` asks for. A change that lands first lists them and opens it in its
+    /// place.
+    pub(super) fn show_library_global_presets<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        pending: Option<PendingEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(location) = self.database_location() else {
+            library.update(cx, |library, cx| {
+                library.show_global_presets::<T>(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+            });
+            return;
+        };
+        self.global_presets.pending_editor = pending;
+        let config = self.saved_config.clone();
+        let reading = read_database(cx, location, move |db| list::<T>(db, &config));
+        let library = library.downgrade();
+        self.global_presets.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let listed = reading.await;
+            this.update_in(cx, |view, window, cx| {
+                if let Some(library) = library.upgrade() {
+                    view.show_listed_global_presets(&library, listed, window, cx);
+                }
+                view.global_presets.reading = None;
+            })
+            .ok();
+        }));
+    }
+
+    /// Shows `listed` in the Library, then opens the editor the listing was waited for.
+    fn show_listed_global_presets<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        listed: anyhow::Result<Vec<PresetEntry<T>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.global_presets.pending_editor.take();
+        let refused = library.update(cx, |library, cx| {
+            library.show_global_presets(listed, cx);
+            let pending = pending?;
+            (pending.open)(library, pending.id, pending.arrival, window, cx).err()
+        });
+        if let Some(refused) = refused {
+            editor_refused(refused, window, cx);
+        }
+    }
+
+    /// Shows what a change left stored: the kind in the Library and the preset library in the
+    /// chat and Settings. A preset library that could not be read keeps the one in use.
+    fn global_presets_changed<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        listed: Listed<T>,
+        presets: Result<PresetLibrary, DbError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A reading still under way may predate the change.
+        self.global_presets.reading = None;
+        self.show_listed_global_presets(library, listed.map_err(Into::into), window, cx);
+        match presets {
+            Ok(presets) => self.use_presets(Arc::new(presets), cx),
+            Err(error) => {
+                tracing::error!(error = %error_chain(&error), "app_view.reload_presets");
+            }
+        }
+    }
+
+    pub(super) fn library_global_preset_request<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        change: &GlobalPresetChange<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
+            GlobalPresetChange::Save(draft) => {
+                self.save_global_preset(library, draft.clone(), window, cx);
+            }
+            GlobalPresetChange::Rename { id, name } => {
+                self.rename_global_preset::<T>(library, *id, name.clone(), window, cx);
+            }
+            GlobalPresetChange::Duplicate(id) => {
+                self.duplicate_global_preset::<T>(library, *id, window, cx);
+            }
+            GlobalPresetChange::Delete(id) => {
+                self.confirm_global_deletion::<T>(library, *id, window, cx);
+            }
+        }
+    }
+
+    fn save_global_preset<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        draft: GlobalDraft<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let config = self.saved_config.clone();
+        let GlobalDraft { id, preset } = draft;
+        self.request_work(
+            &GLOBAL_PRESET_WORK,
+            GlobalPresetWork::Save(T::PRESET_KIND, id),
+            move |db| {
+                let saved = match id {
+                    Some(id) => preset_store::save(db, id, &preset).map(|()| id),
+                    None => preset_store::create(db, &preset),
+                };
+                saved.map(|id| changed::<_, T>(db, &config, id))
+            },
+            move |view, saved, window, cx| match saved {
+                Ok((id, listed, presets)) => {
+                    view.global_presets_changed(&library, listed, presets, window, cx);
+                    library.update(cx, |library, cx| {
+                        library.global_preset_saved::<T>(id, window, cx);
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_save");
+                    library.update(cx, |library, cx| {
+                        library.draft_save_failed(format!("{error:#}"), window, cx);
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn rename_global_preset<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let config = self.saved_config.clone();
+        self.request_work(
+            &GLOBAL_PRESET_WORK,
+            GlobalPresetWork::Rename(T::PRESET_KIND, id, name.clone()),
+            move |db| {
+                preset_store::rename::<T>(db, id, &name).map(|()| changed::<_, T>(db, &config, ()))
+            },
+            move |view, renamed, window, cx| match renamed {
+                Ok(((), listed, presets)) => {
+                    view.global_presets_changed(&library, listed, presets, window, cx);
+                    library.update(cx, |library, cx| {
+                        library.finish_global_rename::<T>(window, cx);
+                        library.select_global_preset::<T>(id, cx);
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_rename");
+                    library.update(cx, |library, cx| {
+                        library.fail_global_rename::<T>(format!("{error:#}"), cx);
+                    });
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn duplicate_global_preset<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let config = self.saved_config.clone();
+        self.request_work(
+            &GLOBAL_PRESET_WORK,
+            GlobalPresetWork::Duplicate(T::PRESET_KIND, id),
+            move |db| {
+                preset_store::duplicate::<T>(db, id).map(|copy| changed::<_, T>(db, &config, copy))
+            },
+            move |view, duplicated, window, cx| match duplicated {
+                Ok((copy, listed, presets)) => {
+                    view.global_presets_changed(&library, listed, presets, window, cx);
+                    library.update(cx, |library, cx| library.select_global_preset::<T>(copy, cx));
+                }
+                Err(error) => {
+                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_duplicate");
+                    feedback::failure(
+                        "Could not duplicate the preset",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Asks before deleting, naming the preset and, when Settings uses it, the kind's default
+    /// that takes its place.
+    fn confirm_global_deletion<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((name, fallback)) = library.read(cx).global_preset_deletion::<T>(id) else {
+            return;
+        };
+        let consequence = deletion_consequence(T::KIND, &name, fallback.as_deref());
+        let library = library.downgrade();
+        let this = cx.weak_entity();
+        confirm::destructive(
+            "Delete preset",
+            consequence,
+            "Delete preset",
+            window,
+            cx,
+            move |window, cx| {
+                let Some(library) = library.upgrade() else {
+                    return;
+                };
+                this.update(cx, |view, cx| {
+                    view.delete_global_preset::<T>(&library, id, window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn delete_global_preset<T: LibraryPreset>(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let config_path = adamantine_config::config_path();
+        let config = self.saved_config.clone();
+        self.request_work(
+            &GLOBAL_PRESET_WORK,
+            GlobalPresetWork::Delete(T::PRESET_KIND, id),
+            // The listing marks the kind's default as the one in use in place of the deleted
+            // preset whether or not the config named it, as the rewrite does.
+            move |db| -> Result<_, PresetDeleteError> {
+                preset_store::delete::<T>(db, &config_path, id)?;
+                Ok(changed::<_, T>(db, &config, ()))
+            },
+            move |view, deleted, window, cx| match deleted {
+                Ok(((), listed, presets)) => {
+                    tracing::info!(kind = T::KIND, preset = %id, "app_view.preset_delete");
+                    view.refresh_effective_settings(window, cx);
+                    view.global_presets_changed(&library, listed, presets, window, cx);
+                }
+                Err(error) => {
+                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_delete");
+                    feedback::failure(
+                        "Could not delete the preset",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Opens the editor of the kind `T` preset Settings uses, in place of Settings, which
+    /// finishing the editor opens again.
+    pub(super) fn edit_default_preset<T: LibraryPreset>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Ok(chat_library)) = &self.session.library else {
+            return;
+        };
+        let id = chat_library
+            .presets
+            .chosen_id(T::PRESET_KIND, &self.saved_config);
+        let pending = PendingEditor {
+            open: Library::edit_global_from_outside::<T>,
+            id,
+            arrival: Arrival::FromSettings(Section::Generation),
+        };
+        self.close_settings(window, cx);
+        self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
+    }
+}
+
+/// Says why an editor asked for from outside the Library did not open.
+fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut Context<AppView>) {
+    match refused {
+        EditorRefused::Busy => feedback::failure(
+            "Could not open the preset editor",
+            "The Library has an editor or an import open.",
+            window,
+            cx,
+        ),
+        EditorRefused::NotStored => feedback::failure(
+            "The preset cannot be edited",
+            "It is locked, or was deleted before its editor could open.",
+            window,
+            cx,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deletion_consequence;
+
+    #[test]
+    fn a_delete_confirmation_names_the_fallback_only_for_the_settings_default() {
+        assert_eq!(
+            deletion_consequence("instruct", "Mine", None),
+            "Delete the instruct preset \u{201c}Mine\u{201d}? This cannot be undone."
+        );
+        assert_eq!(
+            deletion_consequence("instruct", "Mine", Some("Mistral V3-Tekken")),
+            "Delete the instruct preset \u{201c}Mine\u{201d}? It is the default in Settings; the \
+             default becomes \u{201c}Mistral V3-Tekken\u{201d}. This cannot be undone."
+        );
+    }
+}

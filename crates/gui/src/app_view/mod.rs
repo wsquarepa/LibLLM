@@ -9,6 +9,7 @@ mod database_loan;
 mod database_replace;
 pub(crate) mod feedback;
 mod fork;
+mod global_presets;
 mod hourly_backup;
 mod import;
 mod layout;
@@ -71,6 +72,8 @@ pub use self::feedback::{
     FEEDBACK_REVEAL_SELECTOR, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
+use self::global_presets::GlobalPresets;
+pub(crate) use self::global_presets::default_editor;
 use self::hourly_backup::HourlyBackupTimer;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::presets::StoredLibrary;
@@ -273,6 +276,8 @@ pub struct AppView {
     creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
+    /// The work on the instruct, context and reasoning presets.
+    global_presets: GlobalPresets,
     /// The changes to the regex rules being stored and the reading of them under way.
     regex_work: RegexWork,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
@@ -487,6 +492,7 @@ impl AppView {
             forking: false,
             creating_chat: false,
             preset_work: None,
+            global_presets: GlobalPresets::default(),
             regex_work: RegexWork::default(),
             sampling_chip_reading: None,
             library_presets_reading: None,

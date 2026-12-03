@@ -22,10 +22,12 @@ use super::{
     Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
     SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
     SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
-    preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, theme_slot_edit_selector,
-    theme_slot_marker_selector, theme_slot_selector,
+    preset_edit_selector, preset_select_selector, preset_unresolved_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, retention_selector,
+    settings_row_selector, theme_slot_edit_selector, theme_slot_marker_selector,
+    theme_slot_selector, unresolved_warning,
 };
+use crate::app_view::default_editor;
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -273,15 +275,48 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::DefaultPreset(kind) => (
-                None,
-                select_box(
-                    preset_select_selector(kind),
-                    SELECT_WIDTH,
-                    Select::new(&self.presets.get(kind).select).accessibility_label(title),
+            Row::DefaultPreset(kind) => {
+                let preset = self.presets.get(kind);
+                let warning = preset.unresolved.as_deref().map(|used| {
+                    let selector = preset_unresolved_selector(kind);
+                    div()
+                        .debug_selector(move || selector.to_owned())
+                        .text_size(SECONDARY_SIZE)
+                        .text_color(cx.theme().danger)
+                        .child(unresolved_warning(used))
+                        .into_any_element()
+                });
+                let edit = default_editor(kind).map(|_| {
+                    let selector = preset_edit_selector(kind);
+                    button(
+                        selector,
+                        Button::new(selector)
+                            .label("Edit…")
+                            .accessibility_label(format!("Edit the {title}"))
+                            .disabled(preset.locked)
+                            .tooltip(if preset.locked {
+                                "A locked preset cannot be edited"
+                            } else {
+                                "Edit in the Library"
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::EditPreset(kind));
+                            })),
+                    )
+                });
+                (
+                    warning,
+                    h_flex()
+                        .gap(ROW_TEXT_GAP)
+                        .child(select_box(
+                            preset_select_selector(kind),
+                            SELECT_WIDTH,
+                            Select::new(&preset.select).accessibility_label(title),
+                        ))
+                        .children(edit)
+                        .into_any_element(),
                 )
-                .into_any_element(),
-            ),
+            }
             Row::FilesEnabled => (
                 locked_note,
                 switch(

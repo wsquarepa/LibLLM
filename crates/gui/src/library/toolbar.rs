@@ -2,6 +2,7 @@
 //! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
 //! filter keeps its room beside both.
 
+use adamantine_core::preset::InstructPreset;
 use gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
@@ -47,6 +48,7 @@ impl Library {
         match self.kind {
             Kind::WorldBook
             | Kind::SamplingPreset
+            | Kind::InstructPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
             | Kind::Theme => Some(toolbar_button(
@@ -61,6 +63,9 @@ impl Library {
                             Kind::SystemPrompt => library.new_system_prompt(window, cx),
                             Kind::RegexRule => library.new_regex_rule(window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
+                            Kind::InstructPreset => {
+                                library.new_global_preset::<InstructPreset>(window, cx);
+                            }
                             Kind::WorldBook => library.new_world_book(window, cx),
                             Kind::Theme => library.new_theme(window, cx),
                             Kind::Character | Kind::Persona => {}

@@ -169,6 +169,30 @@ pub fn preset_select_selector(kind: PresetKind) -> &'static str {
     }
 }
 
+/// Names Edit… beside the select of a default preset.
+pub fn preset_edit_selector(kind: PresetKind) -> &'static str {
+    match kind {
+        PresetKind::Instruct => "settings-instruct-preset-edit",
+        PresetKind::Context => "settings-context-preset-edit",
+        PresetKind::Reasoning => "settings-reasoning-preset-edit",
+    }
+}
+
+/// Names the warning under a default preset whose configured preset is not stored.
+pub fn preset_unresolved_selector(kind: PresetKind) -> &'static str {
+    match kind {
+        PresetKind::Instruct => "settings-instruct-preset-unresolved",
+        PresetKind::Context => "settings-context-preset-unresolved",
+        PresetKind::Reasoning => "settings-reasoning-preset-unresolved",
+    }
+}
+
+/// The warning under a default preset whose configured preset is not stored, naming `used`, the
+/// kind's default in use in its place.
+fn unresolved_warning(used: &str) -> String {
+    format!("The chosen preset no longer exists; using \u{201c}{used}\u{201d}")
+}
+
 /// Names a preset's option in an open select.
 pub fn preset_option_selector(id: Uuid) -> String {
     format!("settings-preset-option-{id}")
@@ -299,6 +323,8 @@ pub enum SettingsEvent {
     },
     /// Edit… beside the select of the theme shown in this mode.
     EditTheme(Mode),
+    /// Edit… beside the select of the default preset of this kind.
+    EditPreset(PresetKind),
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
@@ -360,6 +386,10 @@ impl ThemeSelects {
 struct PresetSelect {
     select: ChoiceSelect<Uuid>,
     names: Vec<String>,
+    /// The name of the kind's default in use because the config names no stored preset.
+    unresolved: Option<String>,
+    /// Whether the preset in use is the kind's locked one, which has no editor.
+    locked: bool,
 }
 
 struct PresetSelects {
@@ -671,6 +701,8 @@ impl SettingsModal {
             PresetSelect {
                 select,
                 names: Vec::new(),
+                unresolved: None,
+                locked: false,
             }
         };
         let presets = PresetSelects {
@@ -858,6 +890,15 @@ impl SettingsModal {
         &self.presets.get(kind).names
     }
 
+    /// What the warning under the default-preset select of `kind` says, while it shows one.
+    pub fn preset_warning(&self, kind: PresetKind) -> Option<String> {
+        self.presets
+            .get(kind)
+            .unresolved
+            .as_deref()
+            .map(unresolved_warning)
+    }
+
     /// The preset the default-preset select of `kind` shows as chosen.
     pub fn chosen_preset(&self, kind: PresetKind, cx: &App) -> Option<Uuid> {
         self.presets
@@ -998,7 +1039,14 @@ impl SettingsModal {
         ] {
             let options = library.options(kind);
             let chosen = library.chosen_id(kind, config);
+            let unresolved = library
+                .unresolved_choices(config)
+                .into_iter()
+                .find(|choice| choice.setting == kind.setting())
+                .map(|choice| choice.used);
             let preset = self.presets.get_mut(kind);
+            preset.unresolved = unresolved;
+            preset.locked = kind.locked_id() == Some(chosen);
             preset.names = options.iter().map(|option| option.name.clone()).collect();
             let choices: Vec<_> = options
                 .into_iter()

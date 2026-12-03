@@ -31,7 +31,7 @@ type RenderRow = fn(&Library, usize, Layout, &Context<Library>) -> Option<Statef
 type ShowMenu<I = Uuid> = fn(&mut Library, I, Point<Pixels>, &mut Window, &mut Context<Library>);
 
 /// An object a row list shows: what names its row, and what the filter matches.
-pub(super) trait Row<I = Uuid> {
+pub(crate) trait Row<I = Uuid> {
     fn id(&self) -> I;
     fn name(&self) -> &str;
 }
@@ -312,7 +312,7 @@ struct Renaming {
 
 /// A row list whose rows are renamed in place, which says on the selected row why the last
 /// action on it did nothing.
-pub(super) struct RenamableList<T> {
+pub(crate) struct RenamableList<T> {
     pub(super) rows: RowList<T>,
     renaming: Option<Renaming>,
     /// Why the last action on the selected row did nothing.

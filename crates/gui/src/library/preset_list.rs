@@ -1,13 +1,14 @@
 //! The Sampling presets row list: a virtualized list in name order with a filter, a keyboard
 //! cursor, inline rename and a context menu per row.
 
+use adamantine_core::preset::InstructPreset;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{App, ClickEvent, Context, Div, Pixels, Point, Role, Stateful, Window, div, prelude::*};
 use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
-use super::{DuplicateItem, Layout, Library, LibraryEvent, NewItem, PresetRequest};
+use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, PresetRequest};
 use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
 
@@ -281,6 +282,8 @@ impl Library {
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
                 if library.browsing_presets() {
                     library.new_preset(window, cx);
+                } else if library.browsing(Kind::InstructPreset) {
+                    library.new_global_preset::<InstructPreset>(window, cx);
                 } else if library.browsing_system_prompts() {
                     library.new_system_prompt(window, cx);
                 } else if library.browsing_regex_rules() {
@@ -292,6 +295,12 @@ impl Library {
                 }
             }))
             .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+                if library.browsing(Kind::InstructPreset) {
+                    if let Some(id) = library.selected_instruct_preset() {
+                        library.duplicate_global_preset::<InstructPreset>(id, cx);
+                    }
+                    return;
+                }
                 if library.browsing_system_prompts() {
                     if let Some(entry) = library.system_prompts.rows.selected() {
                         library.duplicate_system_prompt(entry.prompt.id, window, cx);

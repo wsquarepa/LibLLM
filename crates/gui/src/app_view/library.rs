@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::preset::InstructPreset;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
+use super::global_presets::PendingEditor;
 use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
@@ -22,6 +24,8 @@ use crate::library::{
 pub(super) enum LibraryStart {
     Browse,
     Preset(EditorStart),
+    /// The editor of an instruct, context or reasoning preset.
+    GlobalPreset(PendingEditor),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     Theme(ThemeEditorStart),
 }
@@ -200,6 +204,9 @@ impl AppView {
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
                 }
+                LibraryEvent::InstructPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
                 LibraryEvent::SystemPrompt(request) => {
                     view.library_system_prompt_request(library, request.clone(), window, cx);
                 }
@@ -252,13 +259,15 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (preset, prompt, theme) = match start {
-            LibraryStart::Browse => (None, None, None),
-            LibraryStart::Preset(start) => (Some(start), None, None),
-            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved)), None),
-            LibraryStart::Theme(start) => (None, None, Some(start)),
+        let (preset, global, prompt, theme) = match start {
+            LibraryStart::Browse => (None, None, None, None),
+            LibraryStart::Preset(start) => (Some(start), None, None, None),
+            LibraryStart::GlobalPreset(pending) => (None, Some(pending), None, None),
+            LibraryStart::Prompt(start, on_saved) => (None, None, Some((start, on_saved)), None),
+            LibraryStart::Theme(start) => (None, None, None, Some(start)),
         };
         self.show_library_presets(&library, preset, window, cx);
+        self.show_library_global_presets::<InstructPreset>(&library, global, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);

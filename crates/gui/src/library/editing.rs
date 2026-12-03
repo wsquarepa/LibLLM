@@ -10,6 +10,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
+use super::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
+use super::instruct_editor::InstructEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
@@ -47,6 +49,8 @@ pub(crate) enum Arrival {
     FromList,
     /// From outside the Library, which finishing closes.
     FromOutside,
+    /// From this section of Settings, which finishing opens again.
+    FromSettings(Section),
 }
 
 impl Arrival {
@@ -55,6 +59,7 @@ impl Arrival {
         match self {
             Self::FromList => Leave::ToList,
             Self::FromOutside => Leave::CloseLibrary,
+            Self::FromSettings(section) => Leave::OpenSettings(section, ReturnFocus::Gear),
         }
     }
 }
@@ -151,8 +156,9 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.
-pub(super) enum EditorForm {
+pub(crate) enum EditorForm {
     Sampling(Entity<SamplingEditor>),
+    Instruct(Entity<InstructEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
     WorldBook(Entity<WorldBookEditor>),
@@ -163,6 +169,7 @@ impl EditorForm {
     fn kind(&self) -> Kind {
         match self {
             Self::Sampling(_) => Kind::SamplingPreset,
+            Self::Instruct(_) => Kind::InstructPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
             Self::WorldBook(_) => Kind::WorldBook,
@@ -174,6 +181,7 @@ impl EditorForm {
     fn title(&self, cx: &App) -> String {
         match self {
             Self::Sampling(form) => form.read(cx).title().to_owned(),
+            Self::Instruct(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
             Self::WorldBook(form) => form.read(cx).title().to_owned(),
@@ -184,6 +192,7 @@ impl EditorForm {
     fn is_dirty(&self, cx: &App) -> bool {
         match self {
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
+            Self::Instruct(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
             Self::WorldBook(form) => form.read(cx).is_dirty(cx),
@@ -195,6 +204,7 @@ impl EditorForm {
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Sampling(form) => form.read(cx).name_focus(cx),
+            Self::Instruct(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
             Self::WorldBook(form) => form.read(cx).name_focus(cx),
@@ -206,6 +216,7 @@ impl EditorForm {
     pub(super) fn fail(&self, message: String, cx: &mut App) {
         match self {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Instruct(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
@@ -216,6 +227,7 @@ impl EditorForm {
     fn element(&self) -> AnyElement {
         match self {
             Self::Sampling(form) => form.clone().into_any_element(),
+            Self::Instruct(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
             Self::WorldBook(form) => form.clone().into_any_element(),
@@ -265,7 +277,20 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::SystemPrompt(_)
+            EditorForm::Instruct(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::WorldBook(_)
+            | EditorForm::Theme(_) => None,
+        }
+    }
+
+    /// The instruct preset editor, while it is open.
+    pub fn instruct_editor(&self) -> Option<&Entity<InstructEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Instruct(form) => Some(form),
+            EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::WorldBook(_)
             | EditorForm::Theme(_) => None,
@@ -277,6 +302,7 @@ impl Library {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
             EditorForm::Sampling(_)
+            | EditorForm::Instruct(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::WorldBook(_)
             | EditorForm::Theme(_) => None,
@@ -288,6 +314,7 @@ impl Library {
         match &self.editor.as_ref()?.form {
             EditorForm::WorldBook(form) => Some(form),
             EditorForm::Sampling(_)
+            | EditorForm::Instruct(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::Theme(_) => None,
@@ -299,6 +326,7 @@ impl Library {
         match &self.editor.as_ref()?.form {
             EditorForm::Theme(form) => Some(form),
             EditorForm::Sampling(_)
+            | EditorForm::Instruct(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::WorldBook(_) => None,
@@ -323,6 +351,77 @@ impl Library {
         if let Some(preset) = self.presets.rows.get(id).cloned() {
             self.open_preset_draft(preset.into(), Arrival::FromList, window, cx);
         }
+    }
+
+    pub(super) fn new_global_preset<T: LibraryPreset>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = GlobalDraft {
+            id: None,
+            preset: T::default(),
+        };
+        self.open_global_draft(draft, Arrival::FromList, window, cx);
+    }
+
+    pub(super) fn edit_global_preset<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = T::shelf(self).rows.get(id).filter(|entry| !entry.locked) {
+            let draft = GlobalDraft {
+                id: Some(id),
+                preset: entry.preset.clone(),
+            };
+            self.open_global_draft(draft, Arrival::FromList, window, cx);
+        }
+    }
+
+    /// Shows the presets of kind `T` and opens the editor on the stored preset `id`, for a user
+    /// who asked for it from outside the Library, where finishing it leads back through
+    /// `arrival`. An editor or import the Library already holds stays as it is, and a preset that
+    /// is not stored or is locked leaves the list showing.
+    pub(crate) fn edit_global_from_outside<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditorRefused> {
+        if self.holds_editor_or_import() {
+            return Err(EditorRefused::Busy);
+        }
+        self.switch_kind(T::LIBRARY_KIND, window, cx);
+        let entry = T::shelf(self)
+            .rows
+            .get(id)
+            .filter(|entry| !entry.locked)
+            .ok_or(EditorRefused::NotStored)?;
+        let draft = GlobalDraft {
+            id: Some(id),
+            preset: entry.preset.clone(),
+        };
+        self.select_global_preset::<T>(id, cx);
+        self.open_global_draft(draft, arrival, window, cx);
+        Ok(())
+    }
+
+    fn open_global_draft<T: LibraryPreset>(
+        &mut self,
+        draft: GlobalDraft<T>,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() {
+            return;
+        }
+        T::shelf_mut(self).settle(cx);
+        let (form, subscription) = T::form(self, draft, window, cx);
+        self.open_editor(form, arrival, None, subscription, window, cx);
     }
 
     pub(super) fn new_regex_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -593,6 +692,9 @@ impl Library {
                 .draft(cx)
                 .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
                 .map_err(|error| error_chain(&error)),
+            EditorForm::Instruct(form) => Ok(LibraryEvent::InstructPreset(
+                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+            )),
             EditorForm::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
                 form.update(cx, |form, cx| form.start_saving(cx));
@@ -654,6 +756,21 @@ impl Library {
             return;
         };
         self.select_preset(id, cx);
+        self.leave(then, window, cx);
+    }
+
+    /// Records that the draft of kind `T` was stored under `id`, and leaves for where the save
+    /// was headed.
+    pub(crate) fn global_preset_saved<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.select_global_preset::<T>(id, cx);
         self.leave(then, window, cx);
     }
 

@@ -87,6 +87,7 @@ pub enum Row {
     SendWithEnter,
     ShowThinking,
     Theme,
+    DefaultPersona,
     /// The theme shown in a mode.
     ThemeSlot(Mode),
     ApiUrl,
@@ -120,6 +121,7 @@ impl Row {
             Row::SendWithEnter => "Send with Enter",
             Row::ShowThinking => "Show thinking by default",
             Row::Theme => "Theme",
+            Row::DefaultPersona => "Default persona",
             Row::ThemeSlot(Mode::Light) => "Light theme",
             Row::ThemeSlot(Mode::Dark) => "Dark theme",
             Row::ApiUrl => Field::ApiUrl.label(),
@@ -163,7 +165,7 @@ impl Row {
     /// in their section.
     pub(super) fn heading(self) -> &'static str {
         match self {
-            Row::SendWithEnter | Row::ShowThinking | Row::Theme => "Sessions",
+            Row::SendWithEnter | Row::ShowThinking | Row::Theme | Row::DefaultPersona => "Sessions",
             Row::ThemeSlot(_) => "Themes",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
@@ -199,6 +201,7 @@ impl Row {
             },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
             Row::Theme => "Follows the OS unless set",
+            Row::DefaultPersona => "The persona new chats start with",
             Row::ThemeSlot(Mode::Light) => "Used whenever the window is light",
             Row::ThemeSlot(Mode::Dark) => "Used whenever the window is dark",
             Row::ApiUrl => Field::ApiUrl.description(),
@@ -283,6 +286,7 @@ impl Row {
             Row::SendWithEnter => "send-with-enter",
             Row::ShowThinking => "show-thinking",
             Row::Theme => "theme",
+            Row::DefaultPersona => "default-persona",
             Row::ThemeSlot(Mode::Light) => "light-theme",
             Row::ThemeSlot(Mode::Dark) => "dark-theme",
             Row::ApiUrl => "api-url",
@@ -339,7 +343,12 @@ pub(super) struct Conditions {
 /// The rows of `section`, top to bottom.
 pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row> {
     match section {
-        Section::General => vec![Row::SendWithEnter, Row::ShowThinking, Row::Theme],
+        Section::General => vec![
+            Row::SendWithEnter,
+            Row::ShowThinking,
+            Row::Theme,
+            Row::DefaultPersona,
+        ],
         Section::Connection => {
             let fields = Field::AUTH
                 .into_iter()

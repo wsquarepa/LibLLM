@@ -16,7 +16,7 @@ use adamantine_gui::chat_view::{
     raw_selector, raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector,
     retry_row_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
-use adamantine_gui::composer_chips::{PERSONA_CHIP_SELECTOR, persona_option_selector};
+use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1212,11 +1212,11 @@ async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut Te
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_chat_with(&view, &mut visual, ADA_SLUG);
+    new_chat_with(&view, &mut visual, ADA_NAME);
     pick(
         &mut visual,
         PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        persona_option(Some("Charles")),
     );
 
     type_message(&mut visual, "Who are you?");

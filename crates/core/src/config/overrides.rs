@@ -10,6 +10,7 @@ pub struct CliOverrides {
     pub tls_skip_verify: bool,
     pub sampling: crate::sampling::SamplingOverrides,
     pub system_prompt: Option<String>,
+    /// The name of the persona to use, matched case-insensitively.
     pub persona: Option<String>,
     pub characters: Vec<String>,
     pub chat_mode: Option<crate::group_chat::ChatMode>,

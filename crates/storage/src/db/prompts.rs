@@ -238,6 +238,7 @@ mod tests {
 
     use crate::db::Database;
     use crate::db::sessions::CharacterBinding;
+    use crate::db::test_rows::{character, store_characters};
     use crate::error::DbError;
 
     #[test]
@@ -247,13 +248,13 @@ mod tests {
         db.insert_system_prompt(id, "Mystery", "").unwrap();
         let plain = Session::default();
         let solo = Session {
-            character: Some("ada".to_owned()),
+            character: Some(character("ada")),
             ..Session::default()
         };
         let cast = Session {
             characters: vec![
-                CharacterAttachment::new("ada".to_owned()),
-                CharacterAttachment::new("bob".to_owned()),
+                CharacterAttachment::new(character("ada")),
+                CharacterAttachment::new(character("bob")),
             ],
             ..Session::default()
         };
@@ -344,7 +345,7 @@ mod tests {
         let muse = Uuid::new_v4();
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
         let ada = CharacterBinding {
-            slug: "ada".to_owned(),
+            id: character("ada"),
             name: "Ada".to_owned(),
         };
         for key in ["built-in", "custom"] {
@@ -391,6 +392,7 @@ mod tests {
     fn database() -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_characters(&db.conn, &["ada", "bob"]);
         (dir, db)
     }
 
@@ -527,13 +529,13 @@ mod tests {
             .tree
             .push(None, Message::new(Role::User, "hi".to_owned()));
         let solo = Session {
-            character: Some("ada".to_owned()),
+            character: Some(character("ada")),
             ..Session::default()
         };
         let cast = Session {
             characters: vec![
-                CharacterAttachment::new("ada".to_owned()),
-                CharacterAttachment::new("bob".to_owned()),
+                CharacterAttachment::new(character("ada")),
+                CharacterAttachment::new(character("bob")),
             ],
             ..Session::default()
         };

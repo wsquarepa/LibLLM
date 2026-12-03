@@ -248,7 +248,7 @@ pub async fn plan_regeneration(
             });
         }
         let span = after_last_summary(&branch)..branch.len();
-        let names = RoleNames::of(&session, Some(&db))?;
+        let names = RoleNames::of(&session, &db)?;
         Ok(CondensePlan {
             session_id,
             destination: SummaryDestination::Replace(summary),
@@ -285,7 +285,7 @@ fn read_branch(
     }
     let plan = plan_for(
         &session,
-        RoleNames::of(&session, Some(&db))?,
+        RoleNames::of(&session, &db)?,
         session_id,
         ctx.summarization.keep_last,
     );

@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, LibraryEntry, PersonaEntry};
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::SamplingPreset;
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels,
@@ -83,13 +85,16 @@ const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
 actions!(new_chat, [NextStep]);
 
 /// Names a character's card so headless tests can click it.
-pub fn new_chat_card_selector(slug: &str) -> String {
-    format!("new-chat-character-{slug}")
+pub fn new_chat_card_selector(id: &CharacterId) -> String {
+    format!("new-chat-character-{id}")
 }
 
 /// Names a persona's card (`None` for "no persona") so headless tests can click it.
-pub fn new_chat_persona_selector(slug: Option<&str>) -> String {
-    format!("new-chat-persona-{}", slug.unwrap_or("none"))
+pub fn new_chat_persona_selector(id: Option<&PersonaId>) -> String {
+    id.map_or_else(
+        || "new-chat-persona-none".to_owned(),
+        |id| format!("new-chat-persona-{id}"),
+    )
 }
 
 /// Names a sampling preset's option in the open select so headless tests can click it.
@@ -100,20 +105,20 @@ pub fn new_chat_preset_selector(id: Uuid) -> String {
 /// What the wizard offers, as stored.
 pub(crate) struct NewChatOffer {
     /// The characters as the grid lists them.
-    pub(crate) characters: Vec<LibraryEntry>,
+    pub(crate) characters: Vec<LibraryEntry<CharacterId>>,
     /// The same characters with the reason any of them cannot be read.
     pub(crate) cards: Vec<CharacterEntry>,
     pub(crate) personas: Vec<PersonaEntry>,
     /// The same personas with their descriptions.
-    pub(crate) persona_entries: Vec<LibraryEntry>,
+    pub(crate) persona_entries: Vec<LibraryEntry<PersonaId>>,
     pub(crate) presets: Vec<SamplingPreset>,
 }
 
-/// The chat the user asked for on the last step. `character` and `persona` are slugs.
+/// The chat the user asked for on the last step.
 #[derive(Clone, Debug)]
 pub(crate) struct ChosenChat {
-    pub(crate) character: String,
-    pub(crate) persona: Option<String>,
+    pub(crate) character: CharacterId,
+    pub(crate) persona: Option<PersonaId>,
     pub(crate) sampling_preset: Uuid,
 }
 
@@ -189,9 +194,9 @@ impl Focusable for NewChatWizard {
 }
 
 impl NewChatWizard {
-    /// `default_persona` is the slug the saved config names, if it names one.
+    /// `default_persona` is the persona the saved config names, if it names one.
     pub(crate) fn new(
-        default_persona: Option<String>,
+        default_persona: Option<PersonaId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -208,11 +213,11 @@ impl NewChatWizard {
         }
     }
 
-    /// Shows what was read, or why it could not be. `persona_pictures` is by slug.
+    /// Shows what was read, or why it could not be.
     pub(crate) fn load(
         &mut self,
         offer: anyhow::Result<NewChatOffer>,
-        persona_pictures: HashMap<String, Arc<Image>>,
+        persona_pictures: HashMap<PersonaId, Arc<Image>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -253,13 +258,13 @@ impl NewChatWizard {
 
     /// The About text the detail panel shows for the card it describes.
     pub fn about(&self) -> Option<String> {
-        let entry = match self.step {
-            Step::Character => self.described_character(),
-            Step::Persona => self.described_persona_entry(),
+        let about = match self.step {
+            Step::Character => self.described_character().map(|entry| &entry.about),
+            Step::Persona => self.described_persona_entry().map(|entry| &entry.about),
             Step::Finalize => None,
         };
-        entry.map(|entry| {
-            written(entry.about.as_deref())
+        about.map(|about| {
+            written(about.as_deref())
                 .unwrap_or(NO_DESCRIPTION)
                 .to_owned()
         })
@@ -382,10 +387,10 @@ impl NewChatWizard {
         let persona = match self.persona() {
             PersonaPick::Undecided => return,
             PersonaPick::Without => None,
-            PersonaPick::Persona(slug) => Some(slug.clone()),
+            PersonaPick::Persona(persona) => Some(persona.clone()),
         };
         let chosen = ChosenChat {
-            character: character.to_owned(),
+            character: character.clone(),
             persona,
             sampling_preset: self.sampling_preset(),
         };

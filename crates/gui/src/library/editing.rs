@@ -10,14 +10,16 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
+use super::character_editor::CharacterEditor;
+use super::persona_editor::PersonaEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::theme_editor::ThemeEditor;
 use super::world_book_editor::WorldBookEditor;
 use super::{
-    Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
-    ThemeDraftRequest, WorldBookRequest,
+    CharacterRequest, Kind, Library, LibraryEvent, PersonaRequest, PresetRequest, RegexRequest,
+    SaveDraft, SystemPromptRequest, ThemeDraftRequest, WorldBookRequest,
 };
 use crate::app_view::ReturnFocus;
 use crate::confirm::{self, UnsavedChoice};
@@ -83,6 +85,8 @@ pub(super) enum EditorEvent {
     Preview(serde_json::Map<String, serde_json::Value>),
     /// Discard the theme draft and open the editor again on its file as the folder now holds it.
     Reload,
+    /// Ask the user for a picture for the character or persona draft.
+    ChoosePicture,
 }
 
 /// The names headless tests find an editor's Cancel and Save by.
@@ -152,6 +156,8 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
 
 /// The form of the editor that is open: the one of the kind the Library shows.
 pub(super) enum EditorForm {
+    Character(Entity<CharacterEditor>),
+    Persona(Entity<PersonaEditor>),
     Sampling(Entity<SamplingEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
@@ -162,6 +168,8 @@ pub(super) enum EditorForm {
 impl EditorForm {
     fn kind(&self) -> Kind {
         match self {
+            Self::Character(_) => Kind::Character,
+            Self::Persona(_) => Kind::Persona,
             Self::Sampling(_) => Kind::SamplingPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
@@ -173,6 +181,8 @@ impl EditorForm {
     /// The name the draft started with, or that it is a new one.
     fn title(&self, cx: &App) -> String {
         match self {
+            Self::Character(form) => form.read(cx).title().to_owned(),
+            Self::Persona(form) => form.read(cx).title().to_owned(),
             Self::Sampling(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
@@ -183,6 +193,8 @@ impl EditorForm {
 
     fn is_dirty(&self, cx: &App) -> bool {
         match self {
+            Self::Character(form) => form.read(cx).is_dirty(cx),
+            Self::Persona(form) => form.read(cx).is_dirty(cx),
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
@@ -194,6 +206,8 @@ impl EditorForm {
     /// What takes the focus as the form opens.
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match self {
+            Self::Character(form) => form.read(cx).name_focus(cx),
+            Self::Persona(form) => form.read(cx).name_focus(cx),
             Self::Sampling(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
@@ -205,6 +219,8 @@ impl EditorForm {
     /// Says inside the form why the draft was not stored.
     pub(super) fn fail(&self, message: String, cx: &mut App) {
         match self {
+            Self::Character(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Persona(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
@@ -215,6 +231,8 @@ impl EditorForm {
 
     fn element(&self) -> AnyElement {
         match self {
+            Self::Character(form) => form.clone().into_any_element(),
+            Self::Persona(form) => form.clone().into_any_element(),
             Self::Sampling(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
@@ -265,7 +283,35 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::SystemPrompt(_)
+            EditorForm::Character(_)
+            | EditorForm::Persona(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::WorldBook(_)
+            | EditorForm::Theme(_) => None,
+        }
+    }
+
+    /// The character editor, while it is open.
+    pub fn character_editor(&self) -> Option<&Entity<CharacterEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Character(form) => Some(form),
+            EditorForm::Persona(_)
+            | EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
+            | EditorForm::Regex(_)
+            | EditorForm::WorldBook(_)
+            | EditorForm::Theme(_) => None,
+        }
+    }
+
+    /// The persona editor, while it is open.
+    pub fn persona_editor(&self) -> Option<&Entity<PersonaEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Persona(form) => Some(form),
+            EditorForm::Character(_)
+            | EditorForm::Sampling(_)
+            | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::WorldBook(_)
             | EditorForm::Theme(_) => None,
@@ -276,7 +322,9 @@ impl Library {
     pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
-            EditorForm::Sampling(_)
+            EditorForm::Character(_)
+            | EditorForm::Persona(_)
+            | EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::WorldBook(_)
             | EditorForm::Theme(_) => None,
@@ -287,7 +335,9 @@ impl Library {
     pub fn world_book_editor(&self) -> Option<&Entity<WorldBookEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::WorldBook(form) => Some(form),
-            EditorForm::Sampling(_)
+            EditorForm::Character(_)
+            | EditorForm::Persona(_)
+            | EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::Theme(_) => None,
@@ -298,7 +348,9 @@ impl Library {
     pub fn theme_editor(&self) -> Option<&Entity<ThemeEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Theme(form) => Some(form),
-            EditorForm::Sampling(_)
+            EditorForm::Character(_)
+            | EditorForm::Persona(_)
+            | EditorForm::Sampling(_)
             | EditorForm::SystemPrompt(_)
             | EditorForm::Regex(_)
             | EditorForm::WorldBook(_) => None,
@@ -459,7 +511,7 @@ impl Library {
         cx.subscribe_in(
             form,
             window,
-            |library, _, event: &EditorEvent, window, cx| {
+            |library, form, event: &EditorEvent, window, cx| {
                 let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) else {
                     return;
                 };
@@ -470,6 +522,11 @@ impl Library {
                         ThemeDraftRequest::Preview(theme.clone()),
                     )),
                     EditorEvent::Reload => library.reload_theme_draft(window, cx),
+                    EditorEvent::ChoosePicture => {
+                        cx.emit(LibraryEvent::Character(CharacterRequest::ChoosePicture(
+                            form.entity_id(),
+                        )));
+                    }
                 }
             },
         )
@@ -512,9 +569,19 @@ impl Library {
     /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
     /// open it may not, and Escape leaves the editor instead.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(EditorForm::WorldBook(form)) = self.editor.as_ref().map(|editor| &editor.form)
-            && form.update(cx, |form, cx| form.collapse(window, cx))
-        {
+        let collapsed = match self.editor.as_ref().map(|editor| &editor.form) {
+            Some(EditorForm::WorldBook(form)) => {
+                form.update(cx, |form, cx| form.collapse(window, cx))
+            }
+            Some(EditorForm::Character(form)) => {
+                form.update(cx, |form, cx| form.collapse(window, cx))
+            }
+            Some(EditorForm::Persona(form)) => {
+                form.update(cx, |form, cx| form.collapse(window, cx))
+            }
+            _ => false,
+        };
+        if collapsed {
             return false;
         }
         match self.editor.as_ref().map(OpenEditor::finished) {
@@ -588,6 +655,14 @@ impl Library {
             return;
         }
         let request = match &editor.form {
+            EditorForm::Character(form) => form
+                .read(cx)
+                .draft(cx)
+                .map(|draft| LibraryEvent::Character(CharacterRequest::Save(Box::new(draft))))
+                .map_err(|error| error.to_string()),
+            EditorForm::Persona(form) => Ok(LibraryEvent::Persona(PersonaRequest::Save(Box::new(
+                form.read(cx).draft(cx),
+            )))),
             EditorForm::Sampling(form) => form
                 .read(cx)
                 .draft(cx)

@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set};
+use adamantine_core::identity::migrated_id;
+use adamantine_core::persona::{PERSONA_KIND, PersonaId};
 use adamantine_core::preset::{
     PRESET_FOLDERS, PresetScan, PresetScanError, RejectedPresetFile, scan_preset_files,
 };
@@ -39,6 +41,7 @@ pub(crate) const DATABASE_FILE: &str = "data.db";
 pub(crate) const SALT_FILE: &str = ".salt";
 /// Where presets lived before the database held them. Only the import reads it.
 const PRESET_FILES_DIR: &str = "presets";
+const DEFAULT_PERSONA_KEY: &str = "default_persona";
 const SQLITE_SIDECAR_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
 
 /// The release channel of a build that was not given one: a developer build.
@@ -489,7 +492,8 @@ fn rewrite_config_after_migrations(
     remove_config_regex_rules(path, &config, database)
 }
 
-/// Drops `[sampling]` from `config`, and names its presets and World books by their identities.
+/// Drops `[sampling]` from `config`, and names its presets, World books and default persona by
+/// their identities.
 fn rewrite_config_identities(config: &Path, database: &Database) {
     let library = PresetLibrary::load(database)
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "preset_migration.library_unreadable"))
@@ -499,6 +503,11 @@ fn rewrite_config_identities(config: &Path, database: &Database) {
         .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "worldbook_migration.books_unreadable"))
         .ok()
         .map(|books| books.into_iter().map(|book| book.id).collect::<HashSet<_>>());
+    let personas = database
+        .list_personas()
+        .inspect_err(|error| tracing::warn!(error = %error_chain(&error), "persona_migration.personas_unreadable"))
+        .ok()
+        .map(|personas| personas.into_iter().map(|(id, _)| id).collect::<HashSet<_>>());
     let rewritten = adamantine_config::rewrite_config(config, |document| {
         let mut changed = document.remove("sampling").is_some();
         if let Some(library) = &library {
@@ -510,6 +519,31 @@ fn rewrite_config_identities(config: &Path, database: &Database) {
             changed |= adamantine_config::replace_string_array(document, "worldbooks", |entries| {
                 rewritten_worldbook_list(entries, worldbooks)
             });
+        }
+        if let Some(personas) = &personas {
+            let stored_value = document
+                .get(DEFAULT_PERSONA_KEY)
+                .and_then(|item| item.as_str())
+                .map(str::to_owned);
+            let migrated = stored_value
+                .as_deref()
+                .and_then(|value| migrated_default_persona(value, personas));
+            match migrated {
+                Some(Some(id)) => {
+                    changed |=
+                        adamantine_config::replace_string(document, DEFAULT_PERSONA_KEY, |_| {
+                            Some(id)
+                        });
+                }
+                Some(None) => {
+                    tracing::warn!(
+                        slug = stored_value.as_deref(),
+                        "persona_migration.default_persona_dropped"
+                    );
+                    changed |= document.remove(DEFAULT_PERSONA_KEY).is_some();
+                }
+                None => {}
+            }
         }
         changed
     });
@@ -614,6 +648,18 @@ fn regex_entries_to_remove(
     )
 }
 
+/// What `config.toml`'s 4.0 `default_persona` `value`, a persona's slug, becomes: `Some(id)` with
+/// the UUID the persona's migration gave it (ADR-0018) when `stored` holds that persona, and
+/// `None`, which drops the key, when it does not. `None` for a value that is already a UUID, so a
+/// rewritten file is never changed again.
+fn migrated_default_persona(value: &str, stored: &HashSet<PersonaId>) -> Option<Option<String>> {
+    if Uuid::parse_str(value).is_ok() {
+        return None;
+    }
+    let id = PersonaId::from_uuid(migrated_id(PERSONA_KIND, value));
+    Some(stored.contains(&id).then(|| id.to_string()))
+}
+
 /// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
 /// `stored` it names, resolved by [`resolve_configured_worldbooks`], and the names that name none
 /// dropped with one warning counting them. `None` when every entry is already a UUID, so a
@@ -709,14 +755,34 @@ mod tests {
 
     use super::{
         DataDirError, DataDirState, UnlockError, classify, dev_build_refuses_default_data_dir,
-        discard_partial_setup, migration_command, open_data_dir, open_plaintext, set_up_passkey,
-        set_up_plaintext, unlock,
+        discard_partial_setup, migrated_default_persona, migration_command, open_data_dir,
+        open_plaintext, set_up_passkey, set_up_plaintext, unlock,
     };
     use crate::regex_rules;
     use crate::unimported_regex::UnimportedRegexRules;
     use crate::writer_lock::{WriterLock, WriterLockError};
 
     const PASSKEY: &str = "correct horse battery staple";
+
+    #[test]
+    fn a_default_persona_slug_becomes_its_migrated_uuid_or_is_dropped_and_a_uuid_is_kept() {
+        let charles =
+            adamantine_core::persona::PersonaId::from_uuid(adamantine_core::identity::migrated_id(
+                adamantine_core::persona::PERSONA_KIND,
+                "charles",
+            ));
+        let stored = std::collections::HashSet::from([charles.clone()]);
+
+        assert_eq!(
+            migrated_default_persona("charles", &stored),
+            Some(Some(charles.to_string()))
+        );
+        assert_eq!(migrated_default_persona("ghost", &stored), Some(None));
+        assert_eq!(
+            migrated_default_persona(&charles.to_string(), &stored),
+            None
+        );
+    }
 
     fn passkey(text: &str) -> Zeroizing<String> {
         Zeroizing::new(text.to_owned())

@@ -203,13 +203,10 @@ mod tests {
 
     fn change_the_database(database: &Database) {
         database
-            .insert_persona(
-                "alice",
-                &adamantine_core::persona::PersonaFile {
-                    name: "Alice".to_owned(),
-                    persona: "curious".to_owned(),
-                },
-            )
+            .insert_persona(&adamantine_core::persona::PersonaFile {
+                name: "Alice".to_owned(),
+                persona: "curious".to_owned(),
+            })
             .expect("a persona is stored");
     }
 }

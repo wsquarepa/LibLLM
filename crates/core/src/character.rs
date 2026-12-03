@@ -1,8 +1,12 @@
 //! Character card types and SillyTavern-compatible import/export.
 
+use std::collections::BTreeSet;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
 
 use crate::redact::JsonError;
 
@@ -37,6 +41,38 @@ impl From<serde_json::Error> for CharacterError {
     }
 }
 
+/// The kind name [`crate::identity::migrated_id`] derives a Character card's UUID from when the
+/// migration keys a slug-keyed card by UUID.
+pub const CHARACTER_KIND: &str = "character";
+
+/// The identity of a stored Character card: the UUID sessions, their casts and message speakers
+/// refer to it by. It serializes as the hyphenated UUID string. It is never a display name; a
+/// name given at an input boundary is resolved to an id by looking it up in storage.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CharacterId(Uuid);
+
+impl CharacterId {
+    /// A new, random id (UUIDv4) for a card that is not stored yet.
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    pub const fn uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl std::fmt::Display for CharacterId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A character card following the SillyTavern V2 spec, with optional V1 fallback fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CharacterCard {
@@ -65,6 +101,69 @@ impl CharacterCard {
             .as_deref()
             .filter(|notes| !notes.trim().is_empty())
     }
+
+    /// The greetings a new chat with the card starts from, in order: the first message, then
+    /// each alternate greeting, leaving out blank ones.
+    pub fn greetings(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.first_mes.as_str())
+            .chain(self.alternate_greetings.iter().map(String::as_str))
+            .filter(|greeting| !greeting.trim().is_empty())
+    }
+}
+
+/// Card fields the model has no place for. A card that holds one of them loses it on import.
+#[derive(Deserialize)]
+struct RawUnkept {
+    tags: Option<Value>,
+    creator: Option<Value>,
+    character_version: Option<Value>,
+    creator_notes_multilingual: Option<Value>,
+    source: Option<Value>,
+    creation_date: Option<Value>,
+    modification_date: Option<Value>,
+    character_book: Option<Value>,
+}
+
+/// The human names of the unkept fields in the order they are reported: tags, the creator
+/// metadata other than About (V2's `creator` and `character_version`, V3's multilingual notes,
+/// sources and dates), and the character book.
+const UNKEPT_FIELDS: [&str; 8] = [
+    "tags",
+    "creator",
+    "character version",
+    "multilingual creator notes",
+    "source",
+    "creation date",
+    "modification date",
+    "character book",
+];
+
+impl RawUnkept {
+    /// Whether each of [`UNKEPT_FIELDS`] is held, in its order.
+    fn held(&self) -> [bool; UNKEPT_FIELDS.len()] {
+        [
+            &self.tags,
+            &self.creator,
+            &self.character_version,
+            &self.creator_notes_multilingual,
+            &self.source,
+            &self.creation_date,
+            &self.modification_date,
+            &self.character_book,
+        ]
+        .map(|value| value.as_ref().is_some_and(holds))
+    }
+}
+
+/// Whether a card field carries anything: not null, an empty string, an empty list or an empty object.
+fn holds(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => true,
+    }
 }
 
 #[derive(Deserialize)]
@@ -76,6 +175,8 @@ struct RawCard {
     scenario: Option<String>,
     first_mes: Option<String>,
     mes_example: Option<String>,
+    #[serde(flatten)]
+    unkept: RawUnkept,
     data: Option<RawCardData>,
 }
 
@@ -92,11 +193,15 @@ struct RawCardData {
     post_history_instructions: Option<String>,
     alternate_greetings: Option<Vec<String>>,
     extensions: Option<RawCardExtensions>,
+    #[serde(flatten)]
+    unkept: RawUnkept,
 }
 
 #[derive(Deserialize)]
 struct RawCardExtensions {
     depth_prompt: Option<RawDepthPrompt>,
+    #[serde(flatten)]
+    unkept: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -107,12 +212,54 @@ struct RawDepthPrompt {
     _role: Option<String>,
 }
 
-/// Parses a character card from JSON, accepting both V1 (top-level fields) and V2 (`data` object) formats.
+/// A parsed card and the recognised fields it held that the card does not keep.
+#[derive(Debug, Clone)]
+pub struct ParsedCard {
+    pub card: CharacterCard,
+    /// The fields dropped, each once: the human names of tags, creator metadata other than About
+    /// and the character book in a fixed order, then the JSON keys of `extensions` other than
+    /// `depth_prompt` in alphabetical order. A field that is absent, null or empty is not listed.
+    pub dropped: Vec<String>,
+}
+
+/// The unkept fields `raw` holds, from its `data` object and its top level alike.
+fn dropped_fields(raw: &RawCard) -> Vec<String> {
+    let levels: Vec<&RawUnkept> = raw
+        .data
+        .iter()
+        .map(|data| &data.unkept)
+        .chain([&raw.unkept])
+        .collect();
+    let mut dropped: Vec<String> = UNKEPT_FIELDS
+        .into_iter()
+        .enumerate()
+        .filter(|(position, _)| levels.iter().any(|level| level.held()[*position]))
+        .map(|(_, field)| field.to_owned())
+        .collect();
+    let extension_keys: BTreeSet<&String> = raw
+        .data
+        .iter()
+        .filter_map(|data| data.extensions.as_ref())
+        .flat_map(|extensions| &extensions.unkept)
+        .filter(|(_, value)| holds(value))
+        .map(|(key, _)| key)
+        .collect();
+    dropped.extend(extension_keys.into_iter().cloned());
+    dropped
+}
+
+/// Parses a character card from JSON like [`parse_card`], without its dropped fields.
+pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> {
+    parse_card(json_str).map(|parsed| parsed.card)
+}
+
+/// Parses a character card from JSON, accepting V1 (top-level fields), V2 and V3 (`data` object) formats.
 ///
 /// Fields in `data` take precedence over top-level fields. Returns an error if the
 /// card has no name or the JSON is malformed.
-pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> {
+pub fn parse_card(json_str: &str) -> Result<ParsedCard, CharacterError> {
     let raw: RawCard = serde_json::from_str(json_str)?;
+    let dropped = dropped_fields(&raw);
 
     let data = raw.data.as_ref();
     let pick = |data_field: Option<&str>, top_field: Option<&str>| -> String {
@@ -128,7 +275,7 @@ pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> 
         return Err(CharacterError::NoName);
     }
 
-    Ok(CharacterCard {
+    let card = CharacterCard {
         name,
         description: pick(
             data.and_then(|d| d.description.as_deref()),
@@ -175,19 +322,27 @@ pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> 
                     false,
                 )
             }),
-    })
+    };
+    Ok(ParsedCard { card, dropped })
 }
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
-/// Extracts a base64-encoded character card JSON from a PNG `tEXt` chunk with keyword "chara".
+const V3_KEYWORD: &[u8] = b"ccv3";
+const V2_KEYWORD: &[u8] = b"chara";
+
+/// Extracts a base64-encoded character card JSON from a PNG `tEXt` chunk with keyword "ccv3" (a V3 card),
+/// else "chara" (a V1 or V2 card).
 ///
-/// Returns the decoded JSON string, or an error if the PNG has no `chara` chunk.
+/// Returns the decoded JSON string, or an error if the PNG has neither chunk. A `ccv3` chunk that
+/// does not decode is an error, never a reason to read `chara` instead.
 pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
     if png_bytes.len() < 8 || png_bytes[..8] != PNG_SIGNATURE {
         return Err(CharacterError::InvalidPng);
     }
 
+    let mut v3: Option<&[u8]> = None;
+    let mut v2: Option<&[u8]> = None;
     let mut offset = 8;
     while offset + 12 <= png_bytes.len() {
         let length = u32::from_be_bytes([
@@ -206,16 +361,11 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
         if chunk_type == b"tEXt" {
             let data = &png_bytes[data_start..data_end];
             if let Some(null_pos) = data.iter().position(|&b| b == 0) {
-                let keyword = std::str::from_utf8(&data[..null_pos]).unwrap_or("");
-                if keyword == "chara" {
-                    let b64_bytes = &data[null_pos + 1..];
-                    let b64_str =
-                        std::str::from_utf8(b64_bytes).map_err(CharacterError::CharaUtf8)?;
-                    let decoded = STANDARD
-                        .decode(b64_str)
-                        .map_err(CharacterError::CharaBase64)?;
-                    let json = String::from_utf8(decoded).map_err(CharacterError::CardUtf8)?;
-                    return Ok(json);
+                let (keyword, text) = (&data[..null_pos], &data[null_pos + 1..]);
+                if keyword == V3_KEYWORD {
+                    v3.get_or_insert(text);
+                } else if keyword == V2_KEYWORD {
+                    v2.get_or_insert(text);
                 }
             }
         }
@@ -223,7 +373,12 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
         offset = data_end + 4;
     }
 
-    Err(CharacterError::NoCharaChunk)
+    let b64_bytes = v3.or(v2).ok_or(CharacterError::NoCharaChunk)?;
+    let b64_str = std::str::from_utf8(b64_bytes).map_err(CharacterError::CharaUtf8)?;
+    let decoded = STANDARD
+        .decode(b64_str)
+        .map_err(CharacterError::CharaBase64)?;
+    String::from_utf8(decoded).map_err(CharacterError::CardUtf8)
 }
 
 /// Converts a display name to a lowercase URL-safe slug (e.g. "Hello World" -> "hello-world").
@@ -426,5 +581,126 @@ mod tests {
         let note = card.author_note.expect("author_note should be Some");
         assert_eq!(note.text, "p");
         assert_eq!(note.depth, 2);
+    }
+
+    /// A PNG of tEXt chunks, each holding `(keyword, text)` verbatim.
+    fn png_with_text_chunks(chunks: &[(&str, &str)]) -> Vec<u8> {
+        let mut png = PNG_SIGNATURE.to_vec();
+        for (keyword, text) in chunks {
+            let mut data = keyword.as_bytes().to_vec();
+            data.push(0);
+            data.extend(text.as_bytes());
+            png.extend((data.len() as u32).to_be_bytes());
+            png.extend(b"tEXt");
+            png.extend(&data);
+            png.extend([0; 4]);
+        }
+        png
+    }
+
+    #[test]
+    fn a_ccv3_chunk_wins_over_chara_whatever_their_order() {
+        let v3 = r#"{"spec":"chara_card_v3","data":{"name":"Ada V3"}}"#;
+        let v2 = r#"{"spec":"chara_card_v2","data":{"name":"Ada V2"}}"#;
+
+        let (v2, v3) = (STANDARD.encode(v2), STANDARD.encode(v3));
+        for chunks in [
+            [("chara", &v2), ("ccv3", &v3)],
+            [("ccv3", &v3), ("chara", &v2)],
+        ] {
+            let chunks = chunks.map(|(keyword, text)| (keyword, text.as_str()));
+            let json = extract_png_card(&png_with_text_chunks(&chunks)).unwrap();
+            assert_eq!(parse_card_json(&json).unwrap().name, "Ada V3");
+        }
+    }
+
+    #[test]
+    fn a_chara_only_png_still_reads_and_one_with_neither_chunk_is_refused() {
+        let v2 = r#"{"data":{"name":"Ada V2"}}"#;
+        let encoded = STANDARD.encode(v2);
+        let json = extract_png_card(&png_with_text_chunks(&[("chara", &encoded)])).unwrap();
+        assert_eq!(json, v2);
+
+        let error = extract_png_card(&png_with_text_chunks(&[("Comment", &encoded)])).unwrap_err();
+        assert!(matches!(error, CharacterError::NoCharaChunk), "{error:?}");
+    }
+
+    #[test]
+    fn a_broken_ccv3_chunk_is_refused_rather_than_falling_back_to_chara() {
+        let chara = STANDARD.encode(r#"{"name":"Ada"}"#);
+        let png = png_with_text_chunks(&[("chara", &chara), ("ccv3", "not base64!")]);
+
+        let error = extract_png_card(&png).unwrap_err();
+        assert!(matches!(error, CharacterError::CharaBase64(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_v3_card_reads_through_its_data_object_like_v2() {
+        let card = parse_card_json(
+            r#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"Ada",
+                "description":"d","first_mes":"Hi","alternate_greetings":["Hey"],
+                "creator_notes":"About Ada"}}"#,
+        )
+        .unwrap();
+        assert_eq!(card.name, "Ada");
+        assert_eq!(card.alternate_greetings, ["Hey"]);
+        assert_eq!(card.about(), Some("About Ada"));
+    }
+
+    fn dropped(json: &str) -> Vec<String> {
+        parse_card(json).unwrap().dropped
+    }
+
+    #[test]
+    fn dropped_fields_name_what_the_card_holds_that_is_not_kept() {
+        let json = r#"{"spec":"chara_card_v3","data":{"name":"Ada","creator_notes":"About",
+            "tags":["a"],"creator":"Someone","character_version":"1.2",
+            "character_book":{"entries":[]},
+            "extensions":{"talkativeness":"0.5","depth_prompt":{"prompt":"p","depth":4},
+                "fav":true}}}"#;
+        assert_eq!(
+            dropped(json),
+            [
+                "tags",
+                "creator",
+                "character version",
+                "character book",
+                "fav",
+                "talkativeness"
+            ]
+        );
+    }
+
+    #[test]
+    fn v3_creator_metadata_other_than_about_is_named_as_dropped() {
+        let json = r#"{"spec":"chara_card_v3","data":{"name":"Ada","creator_notes":"About",
+            "creator_notes_multilingual":{"fr":"Notes"},"source":["https://example.com"],
+            "creation_date":1700000000,"modification_date":1700000001}}"#;
+        assert_eq!(
+            dropped(json),
+            [
+                "multilingual creator notes",
+                "source",
+                "creation date",
+                "modification date"
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_fields_ignore_what_is_absent_empty_or_kept() {
+        for json in [
+            r#"{"name":"Ada"}"#,
+            r#"{"data":{"name":"Ada","tags":[],"creator":"","character_version":"",
+                "character_book":null,"extensions":{"depth_prompt":{"prompt":"p"},"world":""}}}"#,
+        ] {
+            assert_eq!(dropped(json), Vec::<String>::new(), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_field_held_at_both_levels_is_named_once() {
+        let json = r#"{"name":"Ada","tags":["a"],"data":{"name":"Ada","tags":["a"]}}"#;
+        assert_eq!(dropped(json), ["tags"]);
     }
 }

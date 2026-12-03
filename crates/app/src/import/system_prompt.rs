@@ -1,7 +1,6 @@
 //! The System prompt adapter: a text file whose stem names the prompt.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use adamantine_core::system_prompt::{
     ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt, SystemPromptFile,
@@ -24,11 +23,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
         name: file.name_from_stem()?,
         content: file.text()?.to_owned(),
     }))
-}
-
-/// A system prompt is keyed by UUID, so any non-empty name can be stored.
-pub(super) fn validate_name(_path: &Path, _name: &str) -> Result<(), ImportError> {
-    Ok(())
 }
 
 /// Names equal ignoring case and surrounding whitespace collide, as storage compares them.

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::NodeId;
 use uuid::Uuid;
 
@@ -68,13 +70,32 @@ pub enum DbError {
     #[error("cannot move a regex rule to index {index} of a list of {len}")]
     RegexRuleIndexOutOfRange { index: usize, len: usize },
 
-    /// The requested character was not found.
-    #[error("character not found: {slug}")]
-    CharacterNotFound { slug: String },
+    /// No Character card has this id, or the card is a deleted character, which can be read
+    /// but not changed.
+    #[error("character not found: {id}")]
+    CharacterNotFound { id: CharacterId },
 
-    /// The requested persona was not found.
-    #[error("persona not found: {slug}")]
-    PersonaNotFound { slug: String },
+    /// Another live Character card's name equals this one case-insensitively. `name` is that
+    /// card's name as stored.
+    #[error("a character named {name:?} already exists")]
+    CharacterNameInUse { name: String },
+
+    /// The name is empty or holds only whitespace.
+    #[error("a character needs a name")]
+    BlankCharacterName,
+
+    /// No Persona has this id.
+    #[error("persona not found: {id}")]
+    PersonaNotFound { id: PersonaId },
+
+    /// Another Persona's name equals this one case-insensitively. `name` is that persona's name
+    /// as stored.
+    #[error("a persona named {name:?} already exists")]
+    PersonaNameInUse { name: String },
+
+    /// The name is empty or holds only whitespace.
+    #[error("a persona needs a name")]
+    BlankPersonaName,
 
     /// No system prompt has this ID.
     #[error("system prompt not found: {id}")]

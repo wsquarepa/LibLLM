@@ -14,7 +14,7 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
     SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, character_option_selector,
+    WORLD_BOOKS_CHIP_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
@@ -138,18 +138,14 @@ async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppC
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     assert_eq!(
         composer_placeholder(&view, &visual),
         format!("Message Ada Lovelace\u{2026}{COMPOSER_HINTS}")
     );
 
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option_selector(None),
-    );
+    pick(&mut visual, CHARACTER_CHIP_SELECTOR, character_option(None));
     assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
 }
 
@@ -169,7 +165,7 @@ fn start_a_reply_from_ada(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     type_message(&mut visual, "Say hello");
     press_enter(&mut visual);
@@ -318,7 +314,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     for window in [

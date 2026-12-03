@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntry, PersonaEntry};
+use adamantine_core::persona::PersonaId;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels, Role,
     ScrollHandle, SharedString, Subscription, Window, div, prelude::*,
@@ -41,26 +42,31 @@ pub enum PersonaPick {
     Undecided,
     /// The chat has no persona.
     Without,
-    /// The persona with this slug.
-    Persona(String),
+    Persona(PersonaId),
 }
 
 /// What to say when the config's `default_persona` names no stored persona.
-pub(crate) fn missing_default_persona(slug: &str) -> String {
+pub(crate) fn missing_default_persona(default: &PersonaId) -> String {
     format!(
-        "default_persona \"{slug}\" in config.toml names no stored persona; \
+        "default_persona \"{default}\" in config.toml names no stored persona; \
          import it or change the setting"
     )
 }
 
 /// What the step starts on: the default persona, or none without a default. A default that is
 /// missing or unreadable leaves the choice open and says why.
-fn preselected(default: Option<&str>, personas: &[PersonaEntry]) -> (PersonaPick, Option<String>) {
-    let Some(slug) = default else {
+fn preselected(
+    default: Option<&PersonaId>,
+    personas: &[PersonaEntry],
+) -> (PersonaPick, Option<String>) {
+    let Some(default) = default else {
         return (PersonaPick::Without, None);
     };
-    match personas.iter().find(|persona| persona.slug == slug) {
-        None => (PersonaPick::Undecided, Some(missing_default_persona(slug))),
+    match personas.iter().find(|persona| persona.id == *default) {
+        None => (
+            PersonaPick::Undecided,
+            Some(missing_default_persona(default)),
+        ),
         Some(PersonaEntry {
             name,
             problem: Some(problem),
@@ -71,7 +77,7 @@ fn preselected(default: Option<&str>, personas: &[PersonaEntry]) -> (PersonaPick
                 "The default persona \"{name}\" cannot be read: {problem}"
             )),
         ),
-        Some(_) => (PersonaPick::Persona(slug.to_owned()), None),
+        Some(_) => (PersonaPick::Persona(default.clone()), None),
     }
 }
 
@@ -79,7 +85,7 @@ fn preselected(default: Option<&str>, personas: &[PersonaEntry]) -> (PersonaPick
 /// laid out; switch to the [`CardGrid`](crate::library::CardGrid) if that ever measures slow.
 struct PersonaCard<'a> {
     pick: PersonaPick,
-    slug: Option<&'a str>,
+    id: Option<&'a PersonaId>,
     name: &'a str,
     problem: Option<&'a str>,
     default: bool,
@@ -115,35 +121,38 @@ struct UnreadablePersona<'a> {
 }
 
 /// "No persona" and then each stored persona.
-fn persona_cards<'a>(default: Option<&str>, personas: &'a [PersonaEntry]) -> Vec<PersonaCard<'a>> {
+fn persona_cards<'a>(
+    default: Option<&PersonaId>,
+    personas: &'a [PersonaEntry],
+) -> Vec<PersonaCard<'a>> {
     let without = PersonaCard {
         pick: PersonaPick::Without,
-        slug: None,
+        id: None,
         name: WITHOUT_LABEL,
         problem: None,
         default: false,
     };
     let stored = personas.iter().map(|persona| PersonaCard {
-        pick: PersonaPick::Persona(persona.slug.clone()),
-        slug: Some(&persona.slug),
+        pick: PersonaPick::Persona(persona.id.clone()),
+        id: Some(&persona.id),
         name: &persona.name,
         problem: persona.problem.as_deref(),
-        default: default == Some(persona.slug.as_str()),
+        default: default == Some(&persona.id),
     });
     std::iter::once(without).chain(stored).collect()
 }
 
 pub(super) struct PersonaStep {
-    default: Option<String>,
+    default: Option<PersonaId>,
     pick: PersonaPick,
     /// Why the default persona is not preselected, until another choice is made.
     problem: Option<SharedString>,
-    pictures: HashMap<String, Arc<Image>>,
+    pictures: HashMap<PersonaId, Arc<Image>>,
     filter: Entity<InputState>,
     /// The cursor's position among the listed cards.
     cursor: Option<usize>,
-    /// The slug of the persona whose description `detail_text` holds.
-    described: Option<String>,
+    /// The persona whose description `detail_text` holds.
+    described: Option<PersonaId>,
     detail_text: DetailText,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -152,7 +161,7 @@ pub(super) struct PersonaStep {
 
 impl PersonaStep {
     pub(super) fn new(
-        default: Option<String>,
+        default: Option<PersonaId>,
         window: &mut Window,
         cx: &mut Context<NewChatWizard>,
     ) -> Self {
@@ -184,9 +193,9 @@ impl PersonaStep {
     pub(super) fn load(
         &mut self,
         personas: &[PersonaEntry],
-        pictures: HashMap<String, Arc<Image>>,
+        pictures: HashMap<PersonaId, Arc<Image>>,
     ) {
-        let (pick, problem) = preselected(self.default.as_deref(), personas);
+        let (pick, problem) = preselected(self.default.as_ref(), personas);
         self.pick = pick;
         self.problem = problem.map(Into::into);
         self.pictures = pictures;
@@ -211,7 +220,7 @@ impl PersonaStep {
         };
         personas
             .iter()
-            .find(|persona| persona.slug == *chosen)
+            .find(|persona| persona.id == *chosen)
             .map(|persona| persona.name.as_str())
     }
 
@@ -227,8 +236,8 @@ impl NewChatWizard {
     }
 
     /// The picture the persona's card shows. A persona without one draws a monogram.
-    pub fn persona_picture(&self, slug: &str) -> Option<&Arc<Image>> {
-        self.persona.pictures.get(slug)
+    pub fn persona_picture(&self, id: &PersonaId) -> Option<&Arc<Image>> {
+        self.persona.pictures.get(id)
     }
 
     /// The accessible labels of the persona cards the filter keeps, in order.
@@ -241,7 +250,7 @@ impl NewChatWizard {
 
     fn listed_personas(&self, cx: &App) -> Vec<PersonaCard<'_>> {
         let query = self.persona.filter.read(cx).value();
-        let mut listed = persona_cards(self.persona.default.as_deref(), self.personas());
+        let mut listed = persona_cards(self.persona.default.as_ref(), self.personas());
         listed.retain(|entry| name_matches(entry.name, &query));
         listed
     }
@@ -251,7 +260,7 @@ impl NewChatWizard {
     fn described_persona(&self, cx: &App) -> Option<PersonaCard<'_>> {
         match self.persona.cursor {
             Some(cursor) => self.listed_personas(cx).into_iter().nth(cursor),
-            None => persona_cards(self.persona.default.as_deref(), self.personas())
+            None => persona_cards(self.persona.default.as_ref(), self.personas())
                 .into_iter()
                 .find(|entry| entry.pick == self.persona.pick)
                 .or_else(|| self.listed_personas(cx).into_iter().next()),
@@ -259,21 +268,21 @@ impl NewChatWizard {
     }
 
     /// The stored fields of the persona the detail panel describes.
-    pub(super) fn described_persona_entry(&self) -> Option<&LibraryEntry> {
-        let described = self.persona.described.as_deref()?;
+    pub(super) fn described_persona_entry(&self) -> Option<&LibraryEntry<PersonaId>> {
+        let described = self.persona.described.as_ref()?;
         self.loaded()?
             .persona_entries
             .iter()
-            .find(|entry| entry.slug == described)
+            .find(|entry| entry.id == *described)
     }
 
     /// Parses the description of the persona the panel now shows, if it shows another one.
     pub(super) fn describe_persona(&mut self, cx: &mut Context<Self>) {
-        let slug = self
+        let described = self
             .described_persona(cx)
-            .and_then(|entry| entry.slug.map(str::to_owned));
-        if slug != self.persona.described {
-            self.persona.described = slug;
+            .and_then(|entry| entry.id.cloned());
+        if described != self.persona.described {
+            self.persona.described = described;
             let text = DetailText::of(self.described_persona_entry(), cx);
             self.persona.detail_text = text;
         }
@@ -428,7 +437,7 @@ impl NewChatWizard {
         entry: PersonaCard<'_>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let selector = new_chat_persona_selector(entry.slug);
+        let selector = new_chat_persona_selector(entry.id);
         let label = entry.label();
         let picked = entry.pick == self.persona.pick;
         let state = if picked {
@@ -439,8 +448,8 @@ impl NewChatWizard {
             CardState::Rest
         };
         let picture = entry
-            .slug
-            .and_then(|slug| self.persona.pictures.get(slug).cloned());
+            .id
+            .and_then(|id| self.persona.pictures.get(id).cloned());
         portrait_card(entry.name, picture, CARD_WIDTH, state, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -461,8 +470,8 @@ impl NewChatWizard {
             );
         };
         let picture = entry
-            .slug
-            .and_then(|slug| self.persona.pictures.get(slug).cloned());
+            .id
+            .and_then(|id| self.persona.pictures.get(id).cloned());
         let default_mark = entry.default.then(|| {
             div()
                 .text_size(SECONDARY_SIZE)
@@ -486,7 +495,7 @@ impl NewChatWizard {
                 .child(format!("This persona cannot be read: {problem}"))
                 .into_any_element()
         }));
-        let missing = match entry.slug {
+        let missing = match entry.id {
             Some(_) => NO_DESCRIPTION,
             None => WITHOUT_DESCRIPTION,
         };
@@ -504,7 +513,7 @@ impl NewChatWizard {
         side_panel(
             format!(
                 "new-chat-persona-detail-scroll-{}",
-                entry.slug.unwrap_or_default()
+                entry.id.map(PersonaId::to_string).unwrap_or_default()
             )
             .into(),
             contents,
@@ -516,40 +525,43 @@ impl NewChatWizard {
 #[cfg(test)]
 mod tests {
     use adamantine_app::characters::PersonaEntry;
+    use adamantine_core::persona::PersonaId;
 
     use super::{PersonaPick, persona_cards, preselected};
 
-    fn persona(slug: &str, problem: Option<&str>) -> PersonaEntry {
+    fn persona(name: &str, problem: Option<&str>) -> PersonaEntry {
         PersonaEntry {
-            slug: slug.to_owned(),
-            name: slug.to_uppercase(),
+            id: PersonaId::generate(),
+            name: name.to_owned(),
             problem: problem.map(str::to_owned),
         }
     }
 
     #[test]
     fn only_a_readable_default_is_preselected_and_any_other_default_says_why() {
-        let personas = [persona("ada", None), persona("bob", Some("bad text"))];
+        let personas = [persona("Ada", None), persona("Bob", Some("bad text"))];
+        let [ada, bob] = [&personas[0].id, &personas[1].id];
 
         assert_eq!(preselected(None, &personas), (PersonaPick::Without, None));
         assert_eq!(
-            preselected(Some("ada"), &personas),
-            (PersonaPick::Persona("ada".to_owned()), None)
+            preselected(Some(ada), &personas),
+            (PersonaPick::Persona(ada.clone()), None)
         );
-        let (pick, problem) = preselected(Some("bob"), &personas);
+        let (pick, problem) = preselected(Some(bob), &personas);
         assert_eq!(pick, PersonaPick::Undecided);
         assert_eq!(
             problem.as_deref(),
-            Some("The default persona \"BOB\" cannot be read: bad text")
+            Some("The default persona \"Bob\" cannot be read: bad text")
         );
-        let (pick, problem) = preselected(Some("ghost"), &personas);
+        let ghost = PersonaId::generate();
+        let (pick, problem) = preselected(Some(&ghost), &personas);
         assert_eq!(pick, PersonaPick::Undecided);
-        assert!(problem.is_some_and(|problem| problem.contains("\"ghost\"")));
+        assert!(problem.is_some_and(|problem| problem.contains(&ghost.to_string())));
     }
 
     #[test]
     fn picking_a_card_that_cannot_be_read_is_refused_with_the_reason() {
-        let personas = [persona("ada", Some("bad text")), persona("bob", None)];
+        let personas = [persona("Ada", Some("bad text")), persona("Bob", None)];
 
         let choices: Vec<_> = persona_cards(None, &personas)
             .iter()
@@ -563,7 +575,7 @@ mod tests {
                 Err(super::UnreadablePersona {
                     problem: "bad text"
                 }),
-                Ok(PersonaPick::Persona("bob".to_owned())),
+                Ok(PersonaPick::Persona(personas[1].id.clone())),
             ]
         );
     }

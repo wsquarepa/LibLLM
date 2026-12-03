@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
-use adamantine_core::character::{self, CharacterCard};
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
@@ -12,6 +12,7 @@ use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
+use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
@@ -28,7 +29,10 @@ use thiserror::Error;
 use crate::attachments::{
     Attachment, AttachmentError, AttachmentLimits, read_attachment, read_stdin_attachment,
 };
-use crate::characters::{CharacterImportError, import_character, read_character_card};
+use crate::characters::{
+    CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
+    start_with_greetings,
+};
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
@@ -73,6 +77,20 @@ pub enum OneShotError {
     ContinueWithoutDatabase { id: String },
     #[error("character not found: {name}")]
     CharacterNotFound { name: String },
+    /// The continued session's every character is a deleted character, and the run names no
+    /// other.
+    #[error("{0}")]
+    CharacterDeleted(DeletedCast),
+    #[error("persona not found: {name}")]
+    PersonaNotFound { name: String },
+    #[error(
+        "cannot use persona {name:?} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
+    )]
+    PersonaWithoutDatabase { name: String },
+    #[error(
+        "the config's default_persona {id} names no stored persona; choose another in the config"
+    )]
+    MissingDefaultPersona { id: PersonaId },
     #[error("could not inspect character path {path}")]
     CharacterPath {
         path: String,
@@ -100,7 +118,9 @@ pub enum OneShotError {
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
-/// The turn is saved in one transaction. Invalid inputs, a refused attachment, request and writer
+/// The turn is saved in one transaction. A continued session whose every character is a deleted
+/// character is refused with [`OneShotError::CharacterDeleted`] unless the run attaches
+/// characters of its own. Invalid inputs, a refused attachment, request and writer
 /// failures, empty replies, and database errors store none of the turn's messages; a Summary that
 /// condensing stored before such a failure stays stored.
 ///
@@ -150,13 +170,19 @@ pub async fn send_one_shot(
             .load_session(id)?,
         None => Session::default(),
     };
+    if overrides.characters.is_empty()
+        && let Some(db) = db.as_deref()
+        && let Some(cast) = deleted_cast(&session, db)?
+    {
+        return Err(OneShotError::CharacterDeleted(cast));
+    }
     let instruct = match overrides.template.as_deref() {
         Some(name) => presets.instruct_named(name)?,
         None => presets.instruct(config),
     };
     let instruct = &instruct.preset;
     let reasoning = &presets.reasoning(config).preset;
-    apply_session_overrides(&mut session, config, &overrides);
+    apply_session_overrides(&mut session, db.as_deref(), config, &overrides)?;
     let mut file_card = None;
     if !overrides.characters.is_empty() {
         file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
@@ -382,19 +408,43 @@ fn total_bytes(attachments: &[Attachment]) -> usize {
     attachments.iter().map(Attachment::byte_size).sum()
 }
 
-fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &CliOverrides) {
-    if let Some(persona) = &overrides.persona {
-        session.persona = Some(persona.clone());
-    } else if session.persona.is_none() && session.tree.head().is_none() {
-        session.persona = config.default_persona.clone();
+/// Gives `session` the persona `overrides` names, matched by name in any case, or else the
+/// config's default persona when the session has no persona and no messages yet. Without a
+/// database no default persona applies, since none could be read. Errors when the named persona
+/// is not stored or there is no database to look it up in, and when the default persona is not
+/// stored.
+fn apply_session_overrides(
+    session: &mut Session,
+    db: Option<&Database>,
+    config: &Config,
+    overrides: &CliOverrides,
+) -> Result<(), OneShotError> {
+    if let Some(name) = &overrides.persona {
+        let db = db.ok_or_else(|| OneShotError::PersonaWithoutDatabase { name: name.clone() })?;
+        let (id, _) = db
+            .find_persona(name)?
+            .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
+        session.persona = Some(id);
+    } else if let (Some(db), Some(default)) = (db, &config.default_persona)
+        && session.persona.is_none()
+        && session.tree.head().is_none()
+    {
+        if optional(db.load_persona(default))?.is_none() {
+            return Err(OneShotError::MissingDefaultPersona {
+                id: default.clone(),
+            });
+        }
+        session.persona = Some(default.clone());
     }
     if let Some(scenario) = &overrides.scenario {
         session.scenario = Some(scenario.clone());
     }
+    Ok(())
 }
 
-/// Attaches the characters `overrides` names to `session`, with their greetings when it has no
-/// messages yet, and returns the card of a single character. Without a database a card can only
+/// Attaches the characters `overrides` names to `session` and returns the card of a single
+/// character, whose greetings start the session when it has no messages yet. A group starts with
+/// none. Without a database a card can only
 /// come from a file, and the returned card is the only place it is kept.
 fn apply_characters(
     session: &mut Session,
@@ -417,8 +467,8 @@ fn apply_characters(
         .characters
         .iter()
         .zip(&cards)
-        .map(|(name, (slug, _))| {
-            let mut attachment = CharacterAttachment::new(slug.clone());
+        .map(|(name, (id, _))| {
+            let mut attachment = CharacterAttachment::new(id.clone());
             if let Some(value) = overrides.talkativeness.get(name) {
                 attachment.talkativeness = *value;
             }
@@ -426,27 +476,23 @@ fn apply_characters(
         })
         .collect();
     session.chat_mode = overrides.chat_mode.unwrap_or_default();
-    let single = cards.len() == 1;
-    if let [(slug, _)] = cards.as_slice() {
-        session.character = Some(slug.clone());
-    }
+    let Ok([(id, card)]) = <[_; 1]>::try_from(cards) else {
+        return Ok(None);
+    };
+    session.character = Some(id);
     if session.tree.head().is_none() {
-        for (slug, card) in &cards {
-            if !card.first_mes.is_empty() {
-                let mut greeting = Message::new(Role::Assistant, card.first_mes.clone());
-                greeting.speaker = (!single).then(|| slug.clone());
-                session.tree.push(session.tree.head(), greeting);
-            }
-        }
+        start_with_greetings(&mut session.tree, &card);
     }
-    let mut cards = cards.into_iter().map(|(_, card)| card);
-    Ok(if single { cards.next() } else { None })
+    Ok(Some(card))
 }
 
+/// The card `name` gives: the card file at that path, imported when there is a database, or else
+/// the live card whose name matches it in any case. Errors with
+/// [`OneShotError::CharacterNotFound`] when neither exists.
 fn resolve_character(
     name: &str,
     db: Option<&Database>,
-) -> Result<(String, CharacterCard), OneShotError> {
+) -> Result<(CharacterId, CharacterCard), OneShotError> {
     let path = Path::new(name);
     if path
         .try_exists()
@@ -459,15 +505,17 @@ fn resolve_character(
             Some(db) => Ok(import_character(db, path)?),
             None => {
                 let (card, _) = read_character_card(path).map_err(CharacterImportError::from)?;
-                Ok((card.name.clone(), card))
+                // Without a database the card is stored nowhere, so this run alone refers to it,
+                // by an id of its own; the chat names it by the card.
+                Ok((CharacterId::generate(), card))
             }
         };
     }
-    let slug = character::slugify(name);
     if let Some(db) = db
-        && let Some(card) = optional(db.load_character(&slug))?
+        && let Some((id, _)) = db.find_character(name)?
     {
-        return Ok((slug, card));
+        let card = db.load_character(&id)?;
+        return Ok((id, card));
     }
     Err(OneShotError::CharacterNotFound {
         name: name.to_owned(),
@@ -518,6 +566,23 @@ mod tests {
         db: Option<&mut Database>,
         sessionless_rules: Vec<RegexRule>,
     ) -> Result<SaveMode, OneShotError> {
+        run_with(
+            config,
+            save_mode,
+            db,
+            sessionless_rules,
+            CliOverrides::default(),
+        )
+        .await
+    }
+
+    async fn run_with(
+        config: &Config,
+        save_mode: SaveMode,
+        db: Option<&mut Database>,
+        sessionless_rules: Vec<RegexRule>,
+        overrides: CliOverrides,
+    ) -> Result<SaveMode, OneShotError> {
         let working_dir = tempfile::tempdir().unwrap();
         let request = OneShotRequest {
             text: "the secret colour".to_owned(),
@@ -525,7 +590,7 @@ mod tests {
             working_dir: working_dir.path(),
             config,
             environment: &Environment::from_lookup(|_| None),
-            overrides: CliOverrides::default(),
+            overrides,
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,
             sessionless_rules,
@@ -606,5 +671,80 @@ mod tests {
             "{}",
             prompt_sent(&server).await
         );
+    }
+
+    /// Runs a one-shot turn that starts a stored chat with the characters named `names`, and
+    /// returns the stored session.
+    async fn chat_started_with(db: &mut Database, names: &[&str]) -> Session {
+        let server = replying(&["ok"]).await;
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            ..Config::default()
+        };
+        let overrides = CliOverrides {
+            characters: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..CliOverrides::default()
+        };
+        let saved = run_with(
+            &config,
+            SaveMode::Database {
+                id: generate_session_id(),
+            },
+            Some(&mut *db),
+            Vec::new(),
+            overrides,
+        )
+        .await
+        .unwrap();
+        db.load_session(saved.id().unwrap()).unwrap()
+    }
+
+    fn store_card(db: &Database, name: &str, first_message: &str, alternates: &[&str]) {
+        db.insert_character(&CharacterCard {
+            name: name.to_owned(),
+            first_mes: first_message.to_owned(),
+            alternate_greetings: alternates.iter().map(|text| (*text).to_owned()).collect(),
+            ..CharacterCard::default()
+        })
+        .unwrap();
+    }
+
+    fn contents(session: &Session, ids: &[usize]) -> Vec<String> {
+        ids.iter()
+            .map(|id| session.tree.node(*id).unwrap().message.content.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_chat_with_one_character_starts_from_every_greeting_as_a_first_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_card(&db, "Ada", "", &["Hello, {{user}}.", " ", "Welcome back."]);
+
+        let session = chat_started_with(&mut db, &["ada"]).await;
+
+        let path = session.tree.current_branch_ids().to_vec();
+        assert_eq!(
+            contents(&session, &path),
+            ["Hello, {{user}}.", "the secret colour", "ok"]
+        );
+        assert_eq!(
+            contents(&session, &session.tree.siblings_of(path[0])),
+            ["Hello, {{user}}.", "Welcome back."]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_group_chat_starts_without_greetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_card(&db, "Ada", "Good day.", &["Hello."]);
+        store_card(&db, "Bob", "Hi there.", &[]);
+
+        let session = chat_started_with(&mut db, &["Ada", "Bob"]).await;
+
+        let path = session.tree.current_branch_ids().to_vec();
+        assert_eq!(contents(&session, &path), ["the secret colour", "ok"]);
+        assert_eq!(session.tree.node_count(), 2);
     }
 }

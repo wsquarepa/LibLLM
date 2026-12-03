@@ -92,7 +92,7 @@ fn store_chat(
     messages: &[(Role, &str)],
 ) -> String {
     let mut session = Session {
-        character: Some(ADA_SLUG.to_owned()),
+        character: Some(character_id(ADA_NAME)),
         worldbooks,
         ..Session::default()
     };

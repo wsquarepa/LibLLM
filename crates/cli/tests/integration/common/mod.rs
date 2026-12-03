@@ -6,9 +6,10 @@
 
 use std::path::Path;
 
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 
@@ -207,29 +208,40 @@ pub fn seed_search_db(rows: &[(&str, &str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// Opens (and migrates) a plaintext database at `db_path` and inserts one persona,
-/// slug `alice`, named `alice`, so subcommand tests have a row to dump, restore, or list.
-pub fn seed_persona_db(db_path: &Path) {
+/// Opens (and migrates) a plaintext database at `db_path` and inserts one persona named
+/// `alice`, so subcommand tests have a row to dump, restore, or list. Returns its id.
+pub fn seed_persona_db(db_path: &Path) -> PersonaId {
     let db = adamantine_storage::db::Database::open(db_path, None).expect("open plain db");
-    db.insert_persona(
-        "alice",
-        &PersonaFile {
-            name: "alice".to_owned(),
-            persona: "curious".to_owned(),
-        },
-    )
-    .expect("insert alice");
+    db.insert_persona(&PersonaFile {
+        name: "alice".to_owned(),
+        persona: "curious".to_owned(),
+    })
+    .expect("insert alice")
+}
+
+/// The id of the live card in `db` named `name` in any case.
+pub fn character_named(db: &adamantine_storage::db::Database, name: &str) -> CharacterId {
+    db.find_character(name)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no character is named {name:?}"))
+        .0
+}
+
+/// The id of the persona in `db` named `name` in any case.
+pub fn persona_named(db: &adamantine_storage::db::Database, name: &str) -> PersonaId {
+    db.find_persona(name)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no persona is named {name:?}"))
+        .0
 }
 
 /// Import a character card (minimal JSON) into `data_dir` using the CLI binary.
 ///
-/// Creates a temporary JSON file named `{slug}.json`, spawns the `import` subcommand, and
-/// asserts that it succeeds. The card name field is set to `name` so the slug stored in the
-/// database matches `slugify(name)`. Callers must ensure the file stem is the slugified form
-/// of `name` so that the slug stored in the DB matches what the test expects.
-pub fn import_card(data_dir: &std::path::Path, slug: &str, name: &str) {
+/// Creates a temporary JSON file named `{stem}.json` whose card is named `name`, spawns the
+/// `import` subcommand, and asserts that it succeeds.
+pub fn import_card(data_dir: &std::path::Path, stem: &str, name: &str) {
     let tmp = temp_dir();
-    let card_path = tmp.path().join(format!("{slug}.json"));
+    let card_path = tmp.path().join(format!("{stem}.json"));
     let json = format!(
         r#"{{"name":"{name}","description":"","personality":"","scenario":"","first_mes":"","mes_example":""}}"#
     );
@@ -246,18 +258,19 @@ pub fn import_card(data_dir: &std::path::Path, slug: &str, name: &str) {
         .expect("failed to spawn import");
     assert!(
         out.status.success(),
-        "import {slug} failed: {}",
+        "import {stem} failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
 
 /// Import a persona (plain-text file) into `data_dir` using the CLI binary.
 ///
-/// Creates a temporary `.txt` file named `{slug}.txt`, spawns `import --type persona`, and
-/// asserts success. The persona text is minimal; only the name matters for CLI validation tests.
-pub fn import_persona(data_dir: &std::path::Path, slug: &str, name: &str) {
+/// Creates a temporary `.txt` file named `{name}.txt`, spawns `import --type persona`, and
+/// asserts success, which stores a persona named `name`. The persona text is minimal; only the
+/// name matters for CLI validation tests.
+pub fn import_persona(data_dir: &std::path::Path, name: &str) {
     let tmp = temp_dir();
-    let persona_path = tmp.path().join(format!("{slug}.txt"));
+    let persona_path = tmp.path().join(format!("{name}.txt"));
     std::fs::write(&persona_path, format!("Name: {name}\nA test persona.\n")).unwrap();
     let out = std::process::Command::new(client_bin())
         .args([
@@ -273,7 +286,7 @@ pub fn import_persona(data_dir: &std::path::Path, slug: &str, name: &str) {
         .expect("failed to spawn import persona");
     assert!(
         out.status.success(),
-        "import persona {slug} failed: {}",
+        "import persona {name} failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

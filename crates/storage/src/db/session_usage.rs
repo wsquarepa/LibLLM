@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use rusqlite::{Connection, ToSql, types::Type};
 use uuid::Uuid;
 
@@ -28,23 +30,23 @@ fn to_count(count: i64, context: &str) -> Result<usize> {
     })
 }
 
-/// The sessions the character at `slug` leads or is in the cast of.
-pub fn with_character(conn: &Connection, slug: &str) -> Result<usize> {
+/// The sessions the character `id` leads or is in the cast of.
+pub fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     count(
         conn,
         "SELECT COUNT(*) FROM sessions
-         WHERE character = ?1
-            OR id IN (SELECT session_id FROM session_characters WHERE slug = ?1)",
-        &[&slug],
+         WHERE character_id = ?1
+            OR id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
+        &[&id.to_string()],
         "failed to count the sessions with a character",
     )
 }
 
-pub fn with_persona(conn: &Connection, slug: &str) -> Result<usize> {
+pub fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
     count(
         conn,
-        "SELECT COUNT(*) FROM sessions WHERE persona = ?1",
-        &[&slug],
+        "SELECT COUNT(*) FROM sessions WHERE persona_id = ?1",
+        &[&id.to_string()],
         "failed to count the sessions with a persona",
     )
 }

@@ -11,6 +11,7 @@ use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
     SummarizationConfig, resolve_auth,
 };
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
@@ -526,6 +527,9 @@ pub enum SettingChange {
     /// The preset of a kind that sessions use, stored by identity. Nothing outside the file sets
     /// it, so it is never refused as overridden.
     DefaultPreset(PresetKind, Uuid),
+    /// The persona new sessions start with, or none. Nothing outside the file sets it, so it is
+    /// never refused as overridden.
+    DefaultPersona(Option<PersonaId>),
     /// Whether backups are taken automatically. Nothing outside the file sets it, so it is never
     /// refused as overridden.
     BackupsEnabled(bool),
@@ -567,6 +571,7 @@ impl SettingChange {
             Self::SendWithEnter(_) => "composer.send_with_enter",
             Self::ShowThinking(_) => "messages.show_thinking",
             Self::DefaultPreset(kind, _) => kind.setting(),
+            Self::DefaultPersona(_) => "default_persona",
             Self::BackupsEnabled(_) => "backup.enabled",
             Self::Retention(number, _) => number.field(),
             Self::FilesEnabled(_) => "files.enabled",
@@ -592,6 +597,7 @@ impl SettingChange {
             Self::SendWithEnter(_)
             | Self::ShowThinking(_)
             | Self::DefaultPreset(..)
+            | Self::DefaultPersona(_)
             | Self::BackupsEnabled(_)
             | Self::Retention(..)
             | Self::FilesEnabled(_)
@@ -714,6 +720,7 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
                 PresetKind::Reasoning => cfg.reasoning_preset = choice,
             }
         }
+        SettingChange::DefaultPersona(persona) => cfg.default_persona = persona,
         SettingChange::BackupsEnabled(enabled) => cfg.backup.enabled = enabled,
         SettingChange::Retention(number, text) => {
             *number.slot(&mut cfg.backup) = checked_retention(number, &text)?;
@@ -770,6 +777,7 @@ pub fn write_settings(
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config};
+    use adamantine_core::persona::PersonaId;
     use uuid::Uuid;
 
     use super::*;
@@ -905,7 +913,8 @@ mod tests {
         let _dir = isolated_data_dir();
         let mut cfg = bearer_config();
         cfg.window.sidebar_collapsed = true;
-        cfg.default_persona = Some("me".to_owned());
+        let me = PersonaId::generate();
+        cfg.default_persona = Some(me.clone());
         adamantine_config::save(&cfg).unwrap();
 
         write_settings(
@@ -929,7 +938,7 @@ mod tests {
             }
         );
         assert!(saved.window.sidebar_collapsed);
-        assert_eq!(saved.default_persona.as_deref(), Some("me"));
+        assert_eq!(saved.default_persona, Some(me));
     }
 
     #[test]
@@ -1043,6 +1052,25 @@ mod tests {
         assert_eq!(saved.template_preset, Some(context.to_string()));
         assert_eq!(saved.reasoning_preset, Some(reasoning.to_string()));
         assert_eq!(saved.api_url.as_deref(), Some("http://file.test/v1"));
+    }
+
+    #[test]
+    fn the_default_persona_is_saved_as_its_uuid_and_cleared_with_none() {
+        let _dir = isolated_data_dir();
+        adamantine_config::save(&bearer_config()).unwrap();
+        let me = PersonaId::generate();
+        let write = |persona| {
+            write_settings(
+                &Environment::default(),
+                &CliOverrides::default(),
+                &[SettingChange::DefaultPersona(persona)],
+            )
+            .unwrap();
+            adamantine_config::load().unwrap().default_persona
+        };
+
+        assert_eq!(write(Some(me.clone())), Some(me));
+        assert_eq!(write(None), None);
     }
 
     #[test]

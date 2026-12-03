@@ -287,11 +287,19 @@ impl Library {
                     library.new_regex_rule(window, cx);
                 } else if library.browsing_world_books() {
                     library.new_world_book(window, cx);
+                } else if library.browsing_characters() {
+                    library.new_character(window, cx);
+                } else if library.browsing_personas() {
+                    library.new_persona(window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+                if library.browsing_characters() || library.browsing_personas() {
+                    library.duplicate_card_at_cursor(cx);
+                    return;
+                }
                 if library.browsing_system_prompts() {
                     if let Some(entry) = library.system_prompts.rows.selected() {
                         library.duplicate_system_prompt(entry.prompt.id, window, cx);

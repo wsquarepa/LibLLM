@@ -38,6 +38,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::attachments::Attachment;
 use crate::branches;
+use crate::characters::{DeletedCast, deleted_cast};
 use crate::presets::PresetLibrary;
 use crate::prompt::{Activation, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::{regex_rules, sampling_presets};
@@ -269,6 +270,10 @@ pub enum ChatError {
         node_id: NodeId,
         direction: Direction,
     },
+    /// Every character of the session is a deleted character, so no reply can be asked for
+    /// until another character is chosen for it.
+    #[error("{0}")]
+    CharacterDeleted(DeletedCast),
     #[error("chat storage failed")]
     Storage(#[source] DbError),
     #[error("the settings could not be read")]
@@ -317,7 +322,8 @@ pub struct Generation {
 /// while this call is still storing is not lost: a generation whose handle was already stopped
 /// ends as soon as it starts, with [`ChatEvent::Stopped`] and no reply. Errors with
 /// [`ChatError::EmptyMessage`] for a blank message, [`ChatError::SessionNotFound`] for an unknown
-/// session and [`ChatError::Storage`] when the database cannot be read or written.
+/// session, [`ChatError::CharacterDeleted`] for a session whose every character is a deleted
+/// character, and [`ChatError::Storage`] when the database cannot be read or written.
 pub fn send(
     ctx: &ChatContext,
     session_id: &str,
@@ -646,7 +652,8 @@ struct PreparedGeneration {
 }
 
 /// Builds the prompt of the reply to `target` in `session` as it is in memory, and resolves the
-/// sampling of `session_id`. Writes nothing.
+/// sampling of `session_id`. Writes nothing. Errors with [`ChatError::CharacterDeleted`] when
+/// every character of the session is a deleted character.
 fn prepare_generation(
     ctx: &ChatContext,
     db: &Database,
@@ -654,6 +661,9 @@ fn prepare_generation(
     session_id: &str,
     target: ReplyTarget,
 ) -> Result<PreparedGeneration, ChatError> {
+    if let Some(cast) = deleted_cast(session, db)? {
+        return Err(ChatError::CharacterDeleted(cast));
+    }
     let prompt = load_turn_prompt(ctx, db, session_id, session)?;
     let (prompt_head, parent, original, prompt, reasoning) = match target {
         ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
@@ -1409,25 +1419,22 @@ pub(crate) mod tests {
             first_mes: "Good day, {{user}}.".to_owned(),
             ..CharacterCard::default()
         };
-        store
+        let ada = store
             .reader
-            .insert_character("ada-lovelace", &card)
+            .insert_character(&card)
             .expect("card is stored");
-        store
+        let charles = store
             .reader
-            .insert_persona(
-                "charles",
-                &PersonaFile {
-                    name: "Charles".to_owned(),
-                    persona: "An inventor of engines.".to_owned(),
-                },
-            )
+            .insert_persona(&PersonaFile {
+                name: "Charles".to_owned(),
+                persona: "An inventor of engines.".to_owned(),
+            })
             .expect("persona is stored");
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: "ada-lovelace",
-                persona: Some("charles"),
+                character: &ada,
+                persona: Some(&charles),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
@@ -1473,32 +1480,29 @@ pub(crate) mod tests {
             first_mes: "Good day, {{user}}.".to_owned(),
             ..CharacterCard::default()
         };
-        store
+        let ada = store
             .reader
-            .insert_character("ada-lovelace", &card)
+            .insert_character(&card)
             .expect("card is stored");
-        for name in ["Charles", "Babbage"] {
+        let [charles, babbage] = ["Charles", "Babbage"].map(|name| {
             store
                 .reader
-                .insert_persona(
-                    &name.to_lowercase(),
-                    &PersonaFile {
-                        name: name.to_owned(),
-                        persona: String::new(),
-                    },
-                )
-                .expect("persona is stored");
-        }
+                .insert_persona(&PersonaFile {
+                    name: name.to_owned(),
+                    persona: String::new(),
+                })
+                .expect("persona is stored")
+        });
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: "ada-lovelace",
-                persona: Some("charles"),
+                character: &ada,
+                persona: Some(&charles),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
         .expect("session is created");
-        crate::characters::set_session_persona(&store.reader, &session_id, Some("babbage"))
+        crate::characters::set_session_persona(&store.reader, &session_id, Some(&babbage))
             .expect("persona is changed");
         let server =
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
@@ -1517,6 +1521,84 @@ pub(crate) mod tests {
         let prompt = body["prompt"].as_str().expect("prompt is text");
         assert!(prompt.contains("Good day, Babbage."), "prompt: {prompt}");
         assert!(!prompt.contains("{{user}}"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_chat_whose_character_was_deleted_refuses_to_send_until_another_card_is_chosen() {
+        let mut store = store();
+        let [ada, bob] = ["Ada Lovelace", "Bob"].map(|name| {
+            store
+                .reader
+                .insert_character(&CharacterCard {
+                    name: name.to_owned(),
+                    description: format!("{name} is here."),
+                    ..CharacterCard::default()
+                })
+                .expect("card is stored")
+        });
+        let session_id = sessions_store::create_chat(
+            &mut store.reader,
+            &NewChat {
+                character: &ada,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("session is created");
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = context(&store, &api_url(&server));
+        crate::characters::delete_character(&mut store.reader, &ada).expect("card is deleted");
+
+        let refused = send(&ctx, &session_id, "Hello?", &[], StopHandle::default())
+            .err()
+            .expect("the send is refused");
+
+        assert!(
+            matches!(&refused, ChatError::CharacterDeleted(cast) if cast.names == ["Ada Lovelace"]),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "this chat's character \"Ada Lovelace\" was deleted; choose another character to \
+             continue it"
+        );
+        assert!(
+            store
+                .reader
+                .load_session(&session_id)
+                .expect("session loads")
+                .tree
+                .nodes()
+                .is_empty(),
+            "nothing is stored"
+        );
+        let mut without_character = send(
+            &ctx,
+            &store.session_id,
+            "Anyone?",
+            &[],
+            StopHandle::default(),
+        )
+        .expect("a chat without a character still sends");
+        all_events(&mut without_character).await;
+
+        crate::characters::set_session_character(&mut store.reader, &session_id, Some(&bob))
+            .expect("the chat is relinked");
+        let mut generation = send(&ctx, &session_id, "Hello?", &[], StopHandle::default())
+            .expect("the relinked chat sends");
+        all_events(&mut generation).await;
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        assert_eq!(requests.len(), 2);
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[1].body).expect("request body is JSON");
+        let prompt = body["prompt"].as_str().expect("prompt is text");
+        assert!(prompt.contains("Bob is here."), "prompt: {prompt}");
+        assert!(!prompt.contains("Ada"), "prompt: {prompt}");
     }
 
     /// Sends `text` in `session_id` with a context `configure` adjusts and returns the prompt the
@@ -1543,16 +1625,13 @@ pub(crate) mod tests {
         body["prompt"].as_str().expect("prompt is text").to_owned()
     }
 
-    /// Stores `card` as `ada-lovelace` and a session with it, and returns the session's id.
+    /// Stores `card` and a session with it, and returns the session's id.
     fn character_session(store: &mut Store, card: &CharacterCard) -> String {
-        store
-            .reader
-            .insert_character("ada-lovelace", card)
-            .expect("card is stored");
+        let character = store.reader.insert_character(card).expect("card is stored");
         sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: "ada-lovelace",
+                character: &character,
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },

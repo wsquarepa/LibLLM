@@ -2,10 +2,13 @@
 //! pictures.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
@@ -14,39 +17,32 @@ use super::AppView;
 use super::worker::read_database;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
 use crate::library::{EditorStart, PresetDraft, SystemPromptEditorStart};
+use crate::portrait::PortraitId;
 
-/// Whose stored picture is read: a character's or a persona's.
-#[derive(Clone, Copy)]
-pub(super) enum PictureOwner {
-    Character,
-    Persona,
-}
-
-/// A stored picture read off the foreground: what it is shown for (a slug, or a session id), its
-/// content key, and its bytes or why they cannot be read.
-pub(super) struct StoredPicture {
-    shown_for: String,
+/// A stored picture read off the foreground: what it is shown for (a character, a persona, or a
+/// session id), its content key, and its bytes or why they cannot be read.
+pub(super) struct StoredPicture<K> {
+    shown_for: K,
     key: String,
     png: Result<Option<Vec<u8>>, SessionStoreError>,
 }
 
-impl StoredPicture {
-    /// Reads the bytes of the picture `key` of `owner`'s `slug`, unless `live` holds the key: a
-    /// key that had a live image as the read began takes its image from the cache.
+impl<K> StoredPicture<K> {
+    /// Reads the bytes of the picture `key` of `portrait`, unless `live` holds the key: a key
+    /// that had a live image as the read began takes its image from the cache.
     pub(super) fn read(
         db: &Database,
-        owner: PictureOwner,
-        slug: &str,
+        portrait: &PortraitId,
         key: String,
-        shown_for: String,
+        shown_for: K,
         live: &HashSet<String>,
     ) -> Self {
         let png = if live.contains(&key) {
             Ok(None)
         } else {
-            match owner {
-                PictureOwner::Character => characters::character_picture_for_key(db, slug, &key),
-                PictureOwner::Persona => characters::persona_picture_for_key(db, slug, &key),
+            match portrait {
+                PortraitId::Character(id) => characters::character_picture_for_key(db, id, &key),
+                PortraitId::Persona(id) => characters::persona_picture_for_key(db, id, &key),
             }
         };
         Self {
@@ -57,55 +53,47 @@ impl StoredPicture {
     }
 }
 
-/// The pictures of `owner`'s choices with these slugs, as [`StoredPicture::read`] reads them. A
-/// picture whose key cannot be read is logged and left out.
-pub(super) fn read_pictures<'a>(
+/// The pictures of the choices with these ids, as [`StoredPicture::read`] reads them. A picture
+/// whose key cannot be read is logged and left out.
+pub(super) fn read_pictures<'a, Id>(
     db: &Database,
-    owner: PictureOwner,
-    slugs: impl Iterator<Item = &'a str>,
+    ids: impl Iterator<Item = &'a Id>,
     live: &HashSet<String>,
-) -> Vec<StoredPicture> {
-    slugs
-        .filter_map(|slug| {
-            let key = match owner {
-                PictureOwner::Character => characters::character_picture_key(db, slug),
-                PictureOwner::Persona => characters::persona_picture_key(db, slug),
-            };
-            let key = match key {
-                Ok(key) => key?,
-                Err(error) => {
-                    tracing::warn!(slug = %slug, error = %error_chain(&error), "app_view.role_picture");
-                    return None;
-                }
-            };
-            Some(StoredPicture::read(db, owner, slug, key, slug.to_owned(), live))
-        })
-        .collect()
+) -> Vec<StoredPicture<Id>>
+where
+    Id: Clone + Into<PortraitId> + 'a,
+{
+    ids.filter_map(|id| {
+        let portrait: PortraitId = id.clone().into();
+        let key = match &portrait {
+            PortraitId::Character(id) => characters::character_picture_key(db, id),
+            PortraitId::Persona(id) => characters::persona_picture_key(db, id),
+        };
+        let key = match key {
+            Ok(key) => key?,
+            Err(error) => {
+                tracing::warn!(id = %portrait.uuid(), error = %error_chain(&error), "app_view.role_picture");
+                return None;
+            }
+        };
+        Some(StoredPicture::read(db, &portrait, key, id.clone(), live))
+    })
+    .collect()
 }
 
 /// The stored characters and personas with their pictures, as one read found them.
 struct RolesRead {
     cards: Vec<CharacterEntry>,
     personas: Vec<PersonaEntry>,
-    character_pictures: Vec<StoredPicture>,
-    persona_pictures: Vec<StoredPicture>,
+    character_pictures: Vec<StoredPicture<CharacterId>>,
+    persona_pictures: Vec<StoredPicture<PersonaId>>,
 }
 
 fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, SessionStoreError> {
     let cards = characters::list_characters(db)?;
     let personas = characters::list_personas(db)?;
-    let character_pictures = read_pictures(
-        db,
-        PictureOwner::Character,
-        cards.iter().map(|card| card.slug.as_str()),
-        live,
-    );
-    let persona_pictures = read_pictures(
-        db,
-        PictureOwner::Persona,
-        personas.iter().map(|persona| persona.slug.as_str()),
-        live,
-    );
+    let character_pictures = read_pictures(db, cards.iter().map(|card| &card.id), live);
+    let persona_pictures = read_pictures(db, personas.iter().map(|persona| &persona.id), live);
     Ok(RolesRead {
         cards,
         personas,
@@ -114,10 +102,10 @@ fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, Sessio
     })
 }
 
-/// A new character or persona for the open session, by slug, or none.
+/// A new character or persona for the open session, or none.
 enum RoleChange {
-    Character(Option<String>),
-    Persona(Option<String>),
+    Character(Option<CharacterId>),
+    Persona(Option<PersonaId>),
 }
 
 impl AppView {
@@ -167,10 +155,24 @@ impl AppView {
                 self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
-            // A stand-in until the character editor exists: this opens the Library's Characters
-            // view, not the card's own editor. Once v4-character-editor lands, open the editor of
-            // the session's card instead.
-            ChipEvent::EditCharacter => self.open_library(window, cx),
+            ChipEvent::EditCharacter => {
+                if let Some(character) = self
+                    .open
+                    .as_ref()
+                    .filter(|open| !open.chosen.deleted)
+                    .and_then(|open| open.chosen.character.clone())
+                {
+                    self.open_character_editor(character, window, cx);
+                }
+            }
+            ChipEvent::EditStoredCharacter(character) => {
+                self.open_character_editor(character, window, cx);
+            }
+            ChipEvent::NewCharacter => self.open_new_character_editor(window, cx),
+            ChipEvent::EditStoredPersona(persona) => {
+                self.open_persona_editor(persona, window, cx);
+            }
+            ChipEvent::NewPersona => self.open_new_persona_editor(window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }
@@ -192,11 +194,11 @@ impl AppView {
             "set_role",
             move |db| -> anyhow::Result<()> {
                 match change {
-                    RoleChange::Character(slug) => {
-                        characters::set_session_character(db, &id, slug.as_deref())?;
+                    RoleChange::Character(character) => {
+                        characters::set_session_character(db, &id, character.as_ref())?;
                     }
-                    RoleChange::Persona(slug) => {
-                        characters::set_session_persona(db, &id, slug.as_deref())?;
+                    RoleChange::Persona(persona) => {
+                        characters::set_session_persona(db, &id, persona.as_ref())?;
                     }
                 }
                 Ok(())
@@ -220,10 +222,10 @@ impl AppView {
     /// The images of `pictures` by what each is shown for, through the shared cache. A picture
     /// that cannot be read draws a monogram, as does one whose live image was dropped while it
     /// was read.
-    pub(super) fn cache_pictures(
+    pub(super) fn cache_pictures<K: Eq + Hash>(
         &mut self,
-        pictures: Vec<StoredPicture>,
-    ) -> HashMap<String, Arc<Image>> {
+        pictures: Vec<StoredPicture<K>>,
+    ) -> HashMap<K, Arc<Image>> {
         pictures
             .into_iter()
             .filter_map(

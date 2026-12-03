@@ -10,6 +10,8 @@ pub use tree::{MessageTree, Node, NodeId};
 
 use serde::{Deserialize, Serialize};
 
+use crate::character::CharacterId;
+use crate::persona::PersonaId;
 use crate::system_prompt::CharacterPresence;
 
 /// Controls whether and how a session is persisted to the database.
@@ -54,12 +56,12 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub character: Option<String>,
+    pub character: Option<CharacterId>,
     /// The World books the session attaches, in attaching order.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub persona: Option<String>,
+    pub persona: Option<PersonaId>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scenario: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -103,6 +105,7 @@ pub fn generate_session_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::character::CharacterId;
 
     #[test]
     fn save_mode_set_id_updates_database() {
@@ -129,7 +132,7 @@ mod tests {
     fn a_session_is_a_group_from_its_second_character() {
         let with = |count: usize| Session {
             characters: (0..count)
-                .map(|index| crate::group_chat::CharacterAttachment::new(index.to_string()))
+                .map(|_| crate::group_chat::CharacterAttachment::new(CharacterId::generate()))
                 .collect(),
             ..Default::default()
         };
@@ -144,13 +147,13 @@ mod tests {
         let s = Session {
             characters: vec![
                 crate::group_chat::CharacterAttachment {
-                    slug: "alice".to_owned(),
+                    id: CharacterId::generate(),
                     talkativeness: 0.7,
                     action_points: 0.3,
                     spoke_this_round: false,
                 },
                 crate::group_chat::CharacterAttachment {
-                    slug: "bob".to_owned(),
+                    id: CharacterId::generate(),
                     talkativeness: 0.4,
                     action_points: 0.0,
                     spoke_this_round: false,
@@ -162,7 +165,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.characters.len(), 2);
-        assert_eq!(back.characters[0].slug, "alice");
+        assert_eq!(back.characters[0].id, s.characters[0].id);
         assert!((back.characters[0].talkativeness - 0.7).abs() < f32::EPSILON);
         assert!((back.characters[0].action_points - 0.3).abs() < f32::EPSILON);
         assert!(matches!(

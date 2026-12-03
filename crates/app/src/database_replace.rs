@@ -210,18 +210,15 @@ mod tests {
 
     use super::*;
 
-    /// A plaintext copy at this build's schema version holding one persona, `slug`.
-    fn plaintext_copy(dir: &Path, slug: &str) -> PathBuf {
+    /// A plaintext copy at this build's schema version holding one persona, `name`.
+    fn plaintext_copy(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join("copy.db");
         let database = Database::open(&path, None).expect("the copy is created");
         database
-            .insert_persona(
-                slug,
-                &PersonaFile {
-                    name: slug.to_owned(),
-                    persona: "from the copy".to_owned(),
-                },
-            )
+            .insert_persona(&PersonaFile {
+                name: name.to_owned(),
+                persona: "from the copy".to_owned(),
+            })
             .expect("a persona is stored");
         path
     }

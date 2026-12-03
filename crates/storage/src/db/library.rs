@@ -1,13 +1,19 @@
 //! Library projections of authored objects and their session links.
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use rusqlite::Connection;
+use uuid::Uuid;
+
+use super::read_uuid;
 
 use crate::error::{DbError, Result};
 
-/// The stored fields the Library displays, read without parsing the prompt definition.
+/// The stored fields the Library displays, read without parsing the prompt definition. `Id` is
+/// the id type of the object's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryEntry {
-    pub slug: String,
+pub struct LibraryEntry<Id> {
+    pub id: Id,
     pub name: String,
     /// How many sessions are linked to the object.
     pub chat_count: u32,
@@ -18,44 +24,54 @@ pub struct LibraryEntry {
     pub picture_key: Option<String>,
 }
 
-pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry>> {
+pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry<CharacterId>>> {
     // A session's legacy `character` column counts only when it has no attachment rows, which is
     // how `load_session` reads it. UNION counts a session once per character.
     entries(
         conn,
         "WITH links AS (
-            SELECT slug, session_id FROM session_characters
+            SELECT character_id, session_id FROM session_characters
             UNION
-            SELECT character, id FROM sessions
-            WHERE character IS NOT NULL
+            SELECT character_id, id FROM sessions
+            WHERE character_id IS NOT NULL
               AND id NOT IN (SELECT session_id FROM session_characters)
-         ), counts AS (SELECT slug, COUNT(*) AS n FROM links GROUP BY slug)
-         SELECT c.slug, c.name, COALESCE(counts.n, 0), c.creator_notes, c.first_mes, c.picture_key
-         FROM characters c LEFT JOIN counts ON counts.slug = c.slug
-         ORDER BY c.name COLLATE NOCASE, c.slug",
+         ), counts AS (SELECT character_id, COUNT(*) AS n FROM links GROUP BY character_id)
+         SELECT c.id, c.name, COALESCE(counts.n, 0), c.creator_notes, c.first_mes, c.picture_key
+         FROM characters c LEFT JOIN counts ON counts.character_id = c.id
+         WHERE c.deleted_at IS NULL
+         ORDER BY c.name_key, c.name",
         "failed to list Library characters",
+        CharacterId::from_uuid,
     )
 }
 
-pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry>> {
+pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry<PersonaId>>> {
     entries(
         conn,
         "WITH counts AS (
-            SELECT persona, COUNT(*) AS n FROM sessions WHERE persona IS NOT NULL GROUP BY persona
+            SELECT persona_id, COUNT(*) AS n FROM sessions
+            WHERE persona_id IS NOT NULL GROUP BY persona_id
          )
-         SELECT p.slug, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
-         FROM personas p LEFT JOIN counts ON counts.persona = p.slug
-         ORDER BY p.name COLLATE NOCASE, p.slug",
+         SELECT p.id, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
+         FROM personas p LEFT JOIN counts ON counts.persona_id = p.id
+         ORDER BY p.name_key, p.name",
         "failed to list Library personas",
+        PersonaId::from_uuid,
     )
 }
 
-fn entries(conn: &Connection, sql: &str, context: &str) -> Result<Vec<LibraryEntry>> {
+/// The rows of `sql`, whose first column is the stored UUID that `id` turns into the object's id.
+fn entries<Id>(
+    conn: &Connection,
+    sql: &str,
+    context: &str,
+    id: fn(Uuid) -> Id,
+) -> Result<Vec<LibraryEntry<Id>>> {
     let query = || {
         conn.prepare(sql)?
             .query_map([], |row| {
                 Ok(LibraryEntry {
-                    slug: row.get(0)?,
+                    id: id(read_uuid(row, 0)?),
                     name: row.get(1)?,
                     chat_count: row.get(2)?,
                     about: row.get(3)?,

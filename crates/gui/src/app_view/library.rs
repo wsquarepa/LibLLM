@@ -1,34 +1,48 @@
 //! Opening the Library, and the database work behind what it asks for.
 
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
+use gpui::{App, Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
-    Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
-    PictureRequest, PictureTarget, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
+    Arrival, CardGridHost, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
+    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
+use crate::portrait::PortraitId;
 
 pub(super) enum LibraryStart {
     Browse,
     Preset(EditorStart),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     Theme(ThemeEditorStart),
+    /// The editor of a character or persona, which finishing leaves the Library from.
+    Card(CardStart),
+}
+
+/// The character or persona editor that a Library opened from outside starts on.
+pub(super) enum CardStart {
+    EditCharacter(CharacterId),
+    NewCharacter,
+    EditPersona(PersonaId),
+    NewPersona,
 }
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
-    target: PictureTarget,
+    target: PortraitId,
     picture: Option<Arc<Image>>,
     cx: &mut Context<H>,
 ) {
@@ -48,63 +62,102 @@ fn read_picture(
     request: &PictureRequest,
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
     let PictureRequest { target, key } = request;
-    match target.kind {
-        CardKind::Character => characters::character_picture_for_key(db, &target.slug, key),
-        CardKind::Persona => characters::persona_picture_for_key(db, &target.slug, key),
+    match target {
+        PortraitId::Character(id) => characters::character_picture_for_key(db, id, key),
+        PortraitId::Persona(id) => characters::persona_picture_for_key(db, id, key),
     }
 }
 
-fn read_stored(
-    db: &Database,
-    PictureTarget { kind, slug }: &PictureTarget,
-) -> Result<StoredPicture, SessionStoreError> {
-    let (key, png) = match kind {
-        CardKind::Character => (
-            characters::character_picture_key(db, slug)?,
-            characters::character_picture(db, slug)?,
+fn read_stored(db: &Database, target: &PortraitId) -> Result<StoredPicture, SessionStoreError> {
+    let (key, png) = match target {
+        PortraitId::Character(id) => (
+            characters::character_picture_key(db, id)?,
+            characters::character_picture(db, id)?,
         ),
-        CardKind::Persona => (
-            characters::persona_picture_key(db, slug)?,
-            characters::persona_picture(db, slug)?,
+        PortraitId::Persona(id) => (
+            characters::persona_picture_key(db, id)?,
+            characters::persona_picture(db, id)?,
         ),
     };
     Ok(StoredPicture { key, png })
+}
+
+/// The name of `file` as an error about it says it.
+fn file_name(file: &Path) -> String {
+    file.file_name().map_or_else(
+        || file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// What is shown when the picture file `name` cannot be used.
+fn picture_refused(name: &str, error: PictureError) -> anyhow::Error {
+    // The text shown leaves out the detected format and the decoder's own error, so these two
+    // keep only the picture error's own message.
+    match error {
+        PictureError::UnsupportedFormat { .. } => {
+            anyhow::Error::msg(format!("Could not use {name}: {error}."))
+        }
+        PictureError::Decode { .. } => anyhow::Error::msg(format!(
+            "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
+        )),
+        error => anyhow::Error::new(error).context(format!("Could not use {name}")),
+    }
+}
+
+/// The picture in `file` as the PNG a picture is stored as, for a draft that a save stores.
+/// Every error names the file, as the editor shows it.
+pub(super) fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
+    let name = file_name(file);
+    let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
+    characters::encode_picture(&bytes).map_err(|error| {
+        tracing::warn!(error = ?error, "app_view.draft_picture_rejected");
+        picture_refused(&name, error)
+    })
 }
 
 /// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
 /// the detail panel shows it.
 fn replace_picture(
     (path, key): DatabaseLocation,
-    target: &PictureTarget,
+    target: &PortraitId,
     file: &Path,
 ) -> anyhow::Result<StoredPicture> {
-    let name = file.file_name().map_or_else(
-        || file.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = file_name(file);
     let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
     let db =
         Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
-    let slug = &target.slug;
-    match target.kind {
-        CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
-        CardKind::Persona => characters::set_persona_picture(&db, slug, &bytes),
+    match target {
+        PortraitId::Character(id) => characters::set_character_picture(&db, id, &bytes),
+        PortraitId::Persona(id) => characters::set_persona_picture(&db, id, &bytes),
     }
     .map_err(|error| {
-        // The text shown leaves out the detected format and the decoder's own error, so these
-        // two keep only the picture error's own message.
-        tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
-        match error {
-            PictureError::UnsupportedFormat { .. } => {
-                anyhow::Error::msg(format!("Could not use {name}: {error}."))
-            }
-            PictureError::Decode { .. } => anyhow::Error::msg(format!(
-                "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
-            )),
-            error => anyhow::Error::new(error).context(format!("Could not use {name}")),
-        }
+        tracing::warn!(id = %target.uuid(), error = ?error, "app_view.picture_rejected");
+        picture_refused(&name, error)
     })?;
     read_stored(&db, target).with_context(|| format!("{name} was stored but could not be shown"))
+}
+
+/// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
+/// application crate decides which files it accepts. Resolves to `None` when the user chose
+/// none.
+pub(super) fn prompt_for_picture(
+    cx: &mut App,
+) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<> {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Change picture".into()),
+    });
+    async move {
+        let paths = match chosen.await {
+            Ok(chosen) => chosen,
+            Err(error) => Err(error.into()),
+        }
+        .context("The file dialog could not be opened")?;
+        Ok(paths.and_then(|paths| paths.into_iter().next()))
+    }
 }
 
 impl AppView {
@@ -126,6 +179,69 @@ impl AppView {
                 library.edit_preset_from_outside(start, window, cx);
             }),
             None => self.open_library_editing(LibraryStart::Preset(start), window, cx),
+        }
+    }
+
+    /// Opens the Library straight at the editor of the stored character `id`, so that finishing
+    /// there returns to where the user was. The Character chip's Edit and the Cast menu's use it.
+    pub(super) fn open_character_editor(
+        &mut self,
+        id: CharacterId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => self.edit_character(&library, id, Arrival::FromOutside, window, cx),
+            None => {
+                let start = LibraryStart::Card(CardStart::EditCharacter(id));
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of a new, unsaved character.
+    pub(super) fn open_new_character_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => library.update(cx, |library, cx| {
+                library.open_new_character(Arrival::FromOutside, window, cx);
+            }),
+            None => {
+                let start = LibraryStart::Card(CardStart::NewCharacter);
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of the stored persona `id`.
+    pub(super) fn open_persona_editor(
+        &mut self,
+        id: PersonaId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => self.edit_persona(&library, id, Arrival::FromOutside, window, cx),
+            None => {
+                let start = LibraryStart::Card(CardStart::EditPersona(id));
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of a new, unsaved persona.
+    pub(super) fn open_new_persona_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.library.clone() {
+            Some(library) => library.update(cx, |library, cx| {
+                library.open_new_persona(Arrival::FromOutside, window, cx);
+            }),
+            None => {
+                let start = LibraryStart::Card(CardStart::NewPersona);
+                self.open_library_editing(start, window, cx);
+            }
         }
     }
 
@@ -197,6 +313,15 @@ impl AppView {
                 LibraryEvent::ChangePicture(target) => {
                     view.change_picture(target.clone(), window, cx).detach();
                 }
+                LibraryEvent::DeleteCard(card) => {
+                    view.confirm_card_deletion(library, card.clone(), window, cx);
+                }
+                LibraryEvent::Character(request) => {
+                    view.library_character_request(library, request, window, cx);
+                }
+                LibraryEvent::Persona(request) => {
+                    view.library_persona_request(library, request, window, cx);
+                }
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
                 }
@@ -252,12 +377,14 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (preset, prompt, theme) = match start {
-            LibraryStart::Browse => (None, None, None),
-            LibraryStart::Preset(start) => (Some(start), None, None),
-            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved)), None),
-            LibraryStart::Theme(start) => (None, None, Some(start)),
-        };
+        let (mut preset, mut prompt, mut theme, mut card) = (None, None, None, None);
+        match start {
+            LibraryStart::Browse => {}
+            LibraryStart::Preset(start) => preset = Some(start),
+            LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
+            LibraryStart::Theme(start) => theme = Some(start),
+            LibraryStart::Card(start) => card = Some(start),
+        }
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
@@ -267,6 +394,21 @@ impl AppView {
             library.update(cx, |library, cx| {
                 library.edit_theme_from_outside(start, window, cx);
             });
+        }
+        match card {
+            Some(CardStart::EditCharacter(id)) => {
+                self.edit_character(&library, id, Arrival::FromOutside, window, cx);
+            }
+            Some(CardStart::NewCharacter) => library.update(cx, |library, cx| {
+                library.open_new_character(Arrival::FromOutside, window, cx);
+            }),
+            Some(CardStart::EditPersona(id)) => {
+                self.edit_persona(&library, id, Arrival::FromOutside, window, cx);
+            }
+            Some(CardStart::NewPersona) => library.update(cx, |library, cx| {
+                library.open_new_persona(Arrival::FromOutside, window, cx);
+            }),
+            None => {}
         }
         self.reload_library_entries(&library, cx);
         self.library = Some(library);
@@ -347,27 +489,17 @@ impl AppView {
         })
     }
 
-    /// Asks for a picture file with the platform's dialog, which cannot filter by type, so the
-    /// application crate decides which files it accepts.
+    /// Asks for a picture file and stores it for `target` at once.
     fn change_picture(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Change picture".into()),
-        });
+        let chosen = prompt_for_picture(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(chosen) => chosen,
-                Err(error) => Err(error.into()),
-            };
-            let outcome = match chosen {
-                Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
+            let outcome = match chosen.await {
+                Ok(file) => match file {
                     Some(file) => {
                         // The directory is looked up now, as its key may have changed while
                         // the file dialog was open.
@@ -386,7 +518,7 @@ impl AppView {
                     }
                     None => Ok(None),
                 },
-                Err(error) => Err(error.context("The file dialog could not be opened")),
+                Err(error) => Err(error),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_picture_change(target, outcome, window, cx)
@@ -399,7 +531,7 @@ impl AppView {
     /// whose Library has been closed is a toast.
     fn finish_picture_change(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         outcome: anyhow::Result<Option<StoredPicture>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -422,7 +554,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::warn!(
-                    slug = %target.slug,
+                    id = %target.uuid(),
                     error = %error_chain(error.as_ref()),
                     "app_view.change_picture"
                 );

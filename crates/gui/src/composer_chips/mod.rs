@@ -8,6 +8,7 @@
 mod menu;
 mod note;
 mod prompt;
+mod roles;
 mod sampling;
 mod world_books;
 
@@ -21,6 +22,8 @@ use adamantine_app::prompt::Activation;
 use adamantine_app::session_prompt::PromptChoices;
 use adamantine_app::worldbooks::SessionBook;
 use adamantine_core::author_note::AuthorNote;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
@@ -45,6 +48,10 @@ pub use self::prompt::{
     PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
     PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, prompt_option_selector,
 };
+pub use self::roles::{
+    CHARACTER_NEW_SELECTOR, PERSONA_NEW_SELECTOR, character_edit_selector, persona_edit_selector,
+};
+pub(crate) use self::roles::{EditChoice, NewChoice};
 pub(crate) use self::sampling::summary as sampling_summary;
 pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
 pub use self::sampling::{
@@ -55,7 +62,7 @@ pub use self::world_books::{
     ACTIVE_ENTRIES_SELECTOR, WORLD_BOOK_NEW_SELECTOR, active_entry_open_selector,
     world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
 };
-use crate::portrait::portrait;
+use crate::portrait::{PortraitId, portrait};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
@@ -69,7 +76,11 @@ pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 const NO_CHOICE: &str = "None";
+/// The chip label for a chosen character or persona that is not among the choices and whose name
+/// could not be read.
+const UNREADABLE_NAME: &str = "Unreadable name";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
+const DELETED_CHARACTER: &str = "Deleted character";
 const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
@@ -99,13 +110,19 @@ const CHIP_LABEL_OPACITY: f32 = 0.85;
 const CHIP_LABEL_MAX_WIDTH: Pixels = px(168.);
 
 /// Names a character menu entry (`None` for "no character") so headless tests can click it.
-pub fn character_option_selector(slug: Option<&str>) -> String {
-    format!("character-option-{}", slug.unwrap_or("none"))
+pub fn character_option_selector(id: Option<Uuid>) -> String {
+    id.map_or_else(
+        || "character-option-none".to_owned(),
+        |id| format!("character-option-{id}"),
+    )
 }
 
 /// Names a persona menu entry (`None` for "no persona") so headless tests can click it.
-pub fn persona_option_selector(slug: Option<&str>) -> String {
-    format!("persona-option-{}", slug.unwrap_or("none"))
+pub fn persona_option_selector(id: Option<Uuid>) -> String {
+    id.map_or_else(
+        || "persona-option-none".to_owned(),
+        |id| format!("persona-option-{id}"),
+    )
 }
 
 /// Names a chip's chevron, which points up while the chip's menu is open.
@@ -197,7 +214,7 @@ impl ChipKind {
     }
 }
 
-/// A character or a persona, which a session takes by slug or goes without.
+/// A character or a persona, which a session takes or goes without.
 #[derive(Clone, Copy)]
 enum RoleKind {
     Character,
@@ -213,17 +230,19 @@ impl RoleKind {
         }
     }
 
-    fn option_selector(self, slug: Option<&str>) -> String {
+    fn option_selector(self, id: Option<Uuid>) -> String {
         match self {
-            Self::Character => character_option_selector(slug),
-            Self::Persona => persona_option_selector(slug),
+            Self::Character => character_option_selector(id),
+            Self::Persona => persona_option_selector(id),
         }
     }
 
-    fn event(self, slug: Option<String>) -> ChipEvent {
-        match self {
-            Self::Character => ChipEvent::Character(slug),
-            Self::Persona => ChipEvent::Persona(slug),
+    fn event(self, choice: Option<PortraitId>) -> ChipEvent {
+        match (self, choice) {
+            (Self::Character, None) => ChipEvent::Character(None),
+            (Self::Persona, None) => ChipEvent::Persona(None),
+            (_, Some(PortraitId::Character(id))) => ChipEvent::Character(Some(id)),
+            (_, Some(PortraitId::Persona(id))) => ChipEvent::Persona(Some(id)),
         }
     }
 }
@@ -232,8 +251,8 @@ impl RoleKind {
 /// persona, or to manage the sampling presets, the system prompts or the character themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipEvent {
-    Character(Option<String>),
-    Persona(Option<String>),
+    Character(Option<CharacterId>),
+    Persona(Option<PersonaId>),
     SamplingPreset(Uuid),
     EditSamplingPreset(Uuid),
     DuplicateSamplingPreset(Uuid),
@@ -248,7 +267,14 @@ pub enum ChipEvent {
         session_id: String,
         note: AuthorNote,
     },
+    /// The editor of the session's own character, from the Prompt chip.
     EditCharacter,
+    /// The editor of the stored character, from its row in the Character chip's menu.
+    EditStoredCharacter(CharacterId),
+    NewCharacter,
+    /// The editor of the stored persona, from its row in the Persona chip's menu.
+    EditStoredPersona(PersonaId),
+    NewPersona,
     /// The open session attaches the World book itself, or stops.
     WorldBook {
         id: Uuid,
@@ -266,10 +292,19 @@ pub enum ChipEvent {
 /// The character and persona on record for the open session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chosen {
-    pub character: Option<String>,
-    pub persona: Option<String>,
+    pub character: Option<CharacterId>,
+    pub persona: Option<PersonaId>,
     /// Whether the session is a group chat, which has characters but no single `character`.
     pub group: bool,
+    /// The name stored for `character`, when it could be read. It labels the chip when the
+    /// character is not among the choices.
+    pub character_name: Option<String>,
+    /// Whether every character of the session is a deleted character, which the chip names
+    /// instead of any of them.
+    pub deleted: bool,
+    /// The name of `persona`, when it could be read. It labels the chip when the persona is not
+    /// among the choices.
+    pub persona_name: Option<String>,
 }
 
 impl Chosen {
@@ -277,24 +312,31 @@ impl Chosen {
         self.group || self.character.is_some()
     }
 
-    fn slug(&self, kind: RoleKind) -> Option<&str> {
+    fn portrait(&self, kind: RoleKind) -> Option<PortraitId> {
         match kind {
-            RoleKind::Character => self.character.as_deref(),
-            RoleKind::Persona => self.persona.as_deref(),
+            RoleKind::Character => self.character.clone().map(PortraitId::Character),
+            RoleKind::Persona => self.persona.clone().map(PortraitId::Persona),
+        }
+    }
+
+    fn name(&self, kind: RoleKind) -> Option<&str> {
+        match kind {
+            RoleKind::Character => self.character_name.as_deref(),
+            RoleKind::Persona => self.persona_name.as_deref(),
         }
     }
 }
 
-/// The stored pictures of the choices, by slug. A choice without one draws a monogram.
+/// The stored pictures of the choices. A choice without one draws a monogram.
 #[derive(Default)]
 pub struct RolePictures {
-    pub characters: HashMap<String, Arc<Image>>,
-    pub personas: HashMap<String, Arc<Image>>,
+    pub characters: HashMap<CharacterId, Arc<Image>>,
+    pub personas: HashMap<PersonaId, Arc<Image>>,
 }
 
 #[derive(Clone)]
 struct Choice {
-    slug: Option<String>,
+    id: Option<PortraitId>,
     label: SharedString,
     picture: Option<Arc<Image>>,
     /// Why the entry cannot be chosen, when it cannot.
@@ -437,14 +479,10 @@ impl ComposerChips {
         &self.personas
     }
 
-    pub fn picture(&self, kind: ChipKind, slug: &str) -> Option<&Arc<Image>> {
-        self.role_picture(kind.role()?, slug)
-    }
-
-    fn role_picture(&self, kind: RoleKind, slug: &str) -> Option<&Arc<Image>> {
-        match kind {
-            RoleKind::Character => self.pictures.characters.get(slug),
-            RoleKind::Persona => self.pictures.personas.get(slug),
+    pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
+        match portrait {
+            PortraitId::Character(id) => self.pictures.characters.get(id),
+            PortraitId::Persona(id) => self.pictures.personas.get(id),
         }
     }
 
@@ -488,9 +526,10 @@ impl ComposerChips {
         }
     }
 
-    /// The text on a chip: the choice's name, the stored slug when the card or persona is no
-    /// longer stored, why there is nothing to choose, or for the World books chip how many books
-    /// apply and how many entries are active.
+    /// The text on a chip: the choice's name, "Deleted character" when every character of the
+    /// session was deleted, the stored name when the card or persona is not among the choices,
+    /// why there is nothing to choose, or for the World books chip how many books apply and how
+    /// many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
         if self.needs_character(kind) {
             return CHOOSE_CHARACTER_FIRST.into();
@@ -522,13 +561,28 @@ impl ComposerChips {
                     |preset| preset.name.clone().into(),
                 );
         };
-        match self.chosen.as_ref().and_then(|chosen| chosen.slug(role)) {
+        let Some(chosen) = self.chosen.as_ref() else {
+            return role.nothing_chosen().into();
+        };
+        if matches!(role, RoleKind::Character) && chosen.deleted {
+            return DELETED_CHARACTER.into();
+        }
+        match chosen.portrait(role) {
             None => role.nothing_chosen().into(),
-            Some(slug) => self
+            Some(id) => self
                 .choices(role)
                 .into_iter()
-                .find(|choice| choice.slug.as_deref() == Some(slug))
-                .map_or_else(|| slug.to_owned().into(), |choice| choice.label),
+                .find(|choice| choice.id.as_ref() == Some(&id))
+                .map_or_else(
+                    || {
+                        chosen
+                            .name(role)
+                            .unwrap_or(UNREADABLE_NAME)
+                            .to_owned()
+                            .into()
+                    },
+                    |choice| choice.label,
+                ),
         }
     }
 
@@ -859,27 +913,27 @@ impl ComposerChips {
     /// "None" first, then one choice per stored character or persona.
     fn choices(&self, kind: RoleKind) -> Vec<Choice> {
         let none = Choice {
-            slug: None,
+            id: None,
             label: NO_CHOICE.into(),
             picture: None,
             problem: None,
         };
-        let stored = |slug: &str, name: &str, problem: Option<&str>| Choice {
-            slug: Some(slug.to_owned()),
+        let stored = |id: PortraitId, name: &str, problem: Option<&str>| Choice {
             label: name.to_owned().into(),
-            picture: self.role_picture(kind, slug).cloned(),
+            picture: self.picture(&id).cloned(),
             problem: problem.map(|problem| problem.to_owned().into()),
+            id: Some(id),
         };
         let entries: Vec<Choice> = match kind {
             RoleKind::Character => self
                 .characters
                 .iter()
-                .map(|e| stored(&e.slug, &e.name, e.problem.as_deref()))
+                .map(|e| stored(e.id.clone().into(), &e.name, e.problem.as_deref()))
                 .collect(),
             RoleKind::Persona => self
                 .personas
                 .iter()
-                .map(|e| stored(&e.slug, &e.name, e.problem.as_deref()))
+                .map(|e| stored(e.id.clone().into(), &e.name, e.problem.as_deref()))
                 .collect(),
         };
         std::iter::once(none).chain(entries).collect()
@@ -891,7 +945,7 @@ impl ComposerChips {
         match kind.role() {
             Some(role) => {
                 let choice = self.choices(role).into_iter().nth(row)?;
-                choice.problem.is_none().then(|| role.event(choice.slug))
+                choice.problem.is_none().then(|| role.event(choice.id))
             }
             None if kind == ChipKind::WorldBooks => self.toggled_world_book(row),
             None if kind == ChipKind::Prompt => self.prompt_at(row).map(ChipEvent::SystemPrompt),
@@ -946,8 +1000,7 @@ impl ComposerChips {
                 selected: self
                     .chosen
                     .as_ref()
-                    .and_then(|chosen| chosen.slug(role))
-                    .map(str::to_owned),
+                    .and_then(|chosen| chosen.portrait(role)),
             },
             None if kind == ChipKind::WorldBooks => MenuRows::WorldBooks {
                 books: self.world_books().unwrap_or_default().to_vec(),
@@ -1089,7 +1142,7 @@ enum MenuRows {
     Role {
         kind: RoleKind,
         choices: Vec<Choice>,
-        selected: Option<String>,
+        selected: Option<PortraitId>,
     },
     Sampling(SamplingChoices),
     WorldBooks {
@@ -1108,7 +1161,7 @@ impl MenuRows {
                 selected,
             } => choices
                 .iter()
-                .map(|choice| role_row(*kind, choice, choice.slug == *selected, cx))
+                .map(|choice| role_row(*kind, choice, choice.id == *selected, chips, cx))
                 .collect(),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
             Self::WorldBooks { books, .. } => world_books::rows(books, chips, cx),
@@ -1126,7 +1179,7 @@ fn menu_content(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let below = match rows {
-        MenuRows::Role { .. } => Vec::new(),
+        MenuRows::Role { kind, .. } => roles::below_rows(*kind, &chips, cx),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
         MenuRows::WorldBooks { active, .. } => world_books::below_rows(active, &chips, cx),
         MenuRows::Prompt(choices, note) => prompt::below_rows(choices, note.as_ref(), &chips, cx),
@@ -1149,9 +1202,8 @@ fn menu_content(
     }
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { .. } | MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => {
-            frame.into_any_element()
-        }
+        MenuRows::Role { kind, .. } => roles::with_actions(frame, *kind, &chips).into_any_element(),
+        MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
     let picking = chips.clone();
@@ -1209,8 +1261,14 @@ fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
         })
 }
 
-fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow {
-    let picture = match &choice.slug {
+fn role_row(
+    kind: RoleKind,
+    choice: &Choice,
+    checked: bool,
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> MenuRow {
+    let picture = match &choice.id {
         Some(_) => portrait(&choice.label, choice.picture.clone(), MENU_PORTRAIT_WIDTH),
         None => div().w(MENU_PORTRAIT_WIDTH).flex_shrink_0(),
     };
@@ -1222,11 +1280,21 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
         info: choice.info(),
         check: Check::when(checked),
         boxed: false,
-        selector: kind.option_selector(choice.slug.as_deref()),
-        content: vec![
+        selector: kind.option_selector(choice.id.as_ref().map(PortraitId::uuid)),
+        content: [
             picture.into_any_element(),
             row_text(choice.label.clone(), problem, cx).into_any_element(),
-        ],
+        ]
+        .into_iter()
+        // A card that cannot be read cannot open in the editor either.
+        .chain(
+            choice
+                .id
+                .clone()
+                .filter(|_| choice.problem.is_none())
+                .map(|id| roles::edit_action(id, &choice.label, chips, cx)),
+        )
+        .collect(),
     }
 }
 

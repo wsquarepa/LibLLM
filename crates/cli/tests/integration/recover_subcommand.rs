@@ -208,7 +208,7 @@ fn recover_restore_round_trip() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
 
     let config = BackupConfig::default();
     create_snapshot(data_dir, None, &config).expect("snapshot after seeding alice");
@@ -218,16 +218,13 @@ fn recover_restore_round_trip() {
     let snapshot_id = index.entries[0].id.clone();
 
     {
-        let db = Database::open(&db_path, None).expect("open db for mutation");
-        db.insert_persona(
-            "bob",
-            &PersonaFile {
-                name: "bob".to_owned(),
-                persona: "wise".to_owned(),
-            },
-        )
+        let mut db = Database::open(&db_path, None).expect("open db for mutation");
+        db.insert_persona(&PersonaFile {
+            name: "bob".to_owned(),
+            persona: "wise".to_owned(),
+        })
         .expect("insert bob");
-        db.delete_persona("alice").expect("delete alice");
+        db.delete_persona(&alice).expect("delete alice");
     }
 
     let output = Command::new(client_bin())
@@ -252,7 +249,7 @@ fn recover_restore_round_trip() {
     let personas = db.list_personas().expect("list personas");
     assert_eq!(
         personas,
-        vec![("alice".to_owned(), "alice".to_owned())],
+        vec![(alice, "alice".to_owned())],
         "restored db must match original state"
     );
 }
@@ -314,22 +311,19 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
 
     let config = BackupConfig::default();
     create_snapshot(data_dir, None, &config).expect("base snapshot");
 
-    {
+    let bob_persona_id = {
         let db = Database::open(&db_path, None).expect("open db for diff mutation");
-        db.insert_persona(
-            "bob",
-            &PersonaFile {
-                name: "bob".to_owned(),
-                persona: "wise".to_owned(),
-            },
-        )
-        .expect("insert bob");
-    }
+        db.insert_persona(&PersonaFile {
+            name: "bob".to_owned(),
+            persona: "wise".to_owned(),
+        })
+        .expect("insert bob")
+    };
 
     std::thread::sleep(std::time::Duration::from_secs(1));
     create_snapshot(data_dir, None, &config).expect("diff snapshot");
@@ -364,13 +358,10 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
 
     {
         let db = Database::open(&db_path, None).expect("open db for post-diff mutation");
-        db.insert_persona(
-            "carol",
-            &PersonaFile {
-                name: "carol".to_owned(),
-                persona: "calm".to_owned(),
-            },
-        )
+        db.insert_persona(&PersonaFile {
+            name: "carol".to_owned(),
+            persona: "calm".to_owned(),
+        })
         .expect("insert carol");
     }
 
@@ -397,8 +388,8 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     assert_eq!(
         personas,
         vec![
-            ("alice".to_owned(), "alice".to_owned()),
-            ("bob".to_owned(), "bob".to_owned()),
+            (alice, "alice".to_owned()),
+            (bob_persona_id, "bob".to_owned()),
         ],
         "restore after rebuild must preserve diff snapshot state"
     );
@@ -449,13 +440,10 @@ fn foreign_chain_dir() -> (tempfile::TempDir, tempfile::TempDir) {
     let db_path_a = data_dir_a.join("data.db");
     {
         let db = Database::open(&db_path_a, Some(key_a.db_key())).expect("open encrypted dir_a db");
-        db.insert_persona(
-            "alice",
-            &adamantine_core::persona::PersonaFile {
-                name: "alice".to_owned(),
-                persona: "curious".to_owned(),
-            },
-        )
+        db.insert_persona(&adamantine_core::persona::PersonaFile {
+            name: "alice".to_owned(),
+            persona: "curious".to_owned(),
+        })
         .expect("insert alice into dir_a db");
     }
     create_snapshot(data_dir_a, Some(&key_a), &BackupConfig::default()).expect("snapshot dir_a");
@@ -559,13 +547,10 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     {
         let db =
             Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
-        db.insert_persona(
-            "bob",
-            &PersonaFile {
-                name: "bob".to_owned(),
-                persona: "calm".to_owned(),
-            },
-        )
+        db.insert_persona(&PersonaFile {
+            name: "bob".to_owned(),
+            persona: "calm".to_owned(),
+        })
         .expect("insert bob");
     }
     create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
@@ -625,13 +610,10 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
     {
         let db =
             Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
-        db.insert_persona(
-            "carol",
-            &PersonaFile {
-                name: "carol".to_owned(),
-                persona: "wise".to_owned(),
-            },
-        )
+        db.insert_persona(&PersonaFile {
+            name: "carol".to_owned(),
+            persona: "wise".to_owned(),
+        })
         .expect("insert carol");
     }
     create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
@@ -674,17 +656,14 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
     let keys = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
         .expect("derive key set");
-    {
+    let alice_persona_id = {
         let db = Database::open(&db_path, Some(keys.db_key())).expect("open encrypted db");
-        db.insert_persona(
-            "alice",
-            &PersonaFile {
-                name: "alice".to_owned(),
-                persona: "curious".to_owned(),
-            },
-        )
-        .expect("insert alice");
-    }
+        db.insert_persona(&PersonaFile {
+            name: "alice".to_owned(),
+            persona: "curious".to_owned(),
+        })
+        .expect("insert alice")
+    };
     create_snapshot(data_dir, Some(&keys), &BackupConfig::default()).expect("snapshot");
     let snapshot_id = load_index(&data_dir.join("backups").join("index.json"))
         .expect("load index")
@@ -693,14 +672,12 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
         .clone();
 
     let live = Database::open(&db_path, Some(keys.db_key())).expect("reopen encrypted db");
-    live.insert_persona(
-        "bob",
-        &PersonaFile {
+    let bob_persona_id = live
+        .insert_persona(&PersonaFile {
             name: "bob".to_owned(),
             persona: "wise".to_owned(),
-        },
-    )
-    .expect("insert bob into the live wal");
+        })
+        .expect("insert bob into the live wal");
     let db_bytes = std::fs::read(&db_path).expect("read live db");
     let wal_bytes = std::fs::read(&wal_path).expect("live wal exists");
     assert!(!wal_bytes.is_empty(), "bob must live only in the wal");
@@ -761,14 +738,14 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     let db = Database::open(&db_path, Some(keys.db_key())).expect("open restored db with key");
     assert_eq!(
         db.list_personas().expect("list restored personas"),
-        vec![("alice".to_owned(), "alice".to_owned())]
+        vec![(alice_persona_id.clone(), "alice".to_owned())]
     );
     let safety = Database::open(safety_db, Some(keys.db_key())).expect("open safety db");
     assert_eq!(
         safety.list_personas().expect("list safety personas"),
         vec![
-            ("alice".to_owned(), "alice".to_owned()),
-            ("bob".to_owned(), "bob".to_owned()),
+            (alice_persona_id.clone(), "alice".to_owned()),
+            (bob_persona_id.clone(), "bob".to_owned()),
         ]
     );
 }

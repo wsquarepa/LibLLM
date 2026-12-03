@@ -16,7 +16,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::LIBRARY_SELECTOR;
-use adamantine_gui::new_chat::{NEW_CHAT_WIZARD_SELECTOR, new_chat_card_selector};
+use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
@@ -400,7 +400,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
     });
-    click(&mut visual, leak(new_chat_card_selector(ADA_SLUG)));
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
     for _ in 0..3 {
         keys(&mut visual, primary_enter());
     }

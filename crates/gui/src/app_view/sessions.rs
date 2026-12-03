@@ -5,35 +5,38 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::branches;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
+use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
 
 use super::AppView;
-use super::roles::{PictureOwner, StoredPicture};
+use super::roles::StoredPicture;
 use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
 use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
 use crate::composer_chips::Chosen;
 use crate::new_chat::missing_default_persona;
+use crate::portrait::PortraitId;
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
 /// persona that exists but cannot be read leaves the messages' macros as stored and gives the
-/// chat the reason to show above the composer.
+/// chat the reason to show above the composer, as do characters whose deletion cannot be read;
+/// a send then fails with that reason.
 fn load_open_session(
     db: &Database,
     id: String,
     display: &DisplaySettings,
 ) -> Result<OpenSession, SessionStoreError> {
     let session = sessions_store::open_session(db, &id)?;
-    let (authors, role_problem) = match MessageAuthors::of(&session, Some(db)) {
+    let (authors, mut role_problem) = match MessageAuthors::of(&session, db) {
         Ok(authors) => (authors, None),
         Err(error) => {
             tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_names");
@@ -46,6 +49,19 @@ fn load_open_session(
             )
         }
     };
+    let deleted = match characters::deleted_cast(&session, db) {
+        Ok(cast) => cast.is_some(),
+        Err(error) => {
+            tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_deleted_cast");
+            role_problem.get_or_insert_with(|| {
+                format!(
+                    "The characters of this session could not be read: {}",
+                    error_chain(&error)
+                )
+            });
+            false
+        }
+    };
     let names = authors.role_names();
     let shown = shown_branch(&session, names.as_ref(), display);
     Ok(OpenSession {
@@ -54,6 +70,9 @@ fn load_open_session(
             character: session.character.clone(),
             persona: session.persona.clone(),
             group: session.is_group(),
+            character_name: authors.character_name().map(str::to_owned),
+            deleted,
+            persona_name: authors.persona_name().map(str::to_owned),
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
@@ -106,7 +125,7 @@ impl Opening {
 /// reading opens no session.
 struct SessionsRead {
     sessions: Vec<SessionSummary>,
-    pictures: Vec<StoredPicture>,
+    pictures: Vec<StoredPicture<String>>,
     open: Option<Result<OpenSession, SessionStoreError>>,
 }
 
@@ -122,12 +141,11 @@ fn read_sessions(
     let pictures = sessions
         .iter()
         .filter_map(|session| {
-            let slug = session.character_slug.as_deref()?;
+            let character = session.character_id.clone()?;
             let key = session.character_picture_key.clone()?;
             Some(StoredPicture::read(
                 db,
-                PictureOwner::Character,
-                slug,
+                &PortraitId::Character(character),
                 key,
                 session.id.clone(),
                 live,
@@ -165,8 +183,8 @@ pub(super) struct SessionsReading {
 enum CreateError {
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("{}", missing_default_persona(.slug))]
-    DefaultPersonaMissing { slug: String },
+    #[error("{}", missing_default_persona(.persona))]
+    DefaultPersonaMissing { persona: PersonaId },
     #[error(transparent)]
     Store(#[from] SessionStoreError),
 }
@@ -178,12 +196,14 @@ fn create_session_from_config(
     config_path: &Path,
 ) -> Result<String, CreateError> {
     let saved = adamantine_config::load_at(config_path)?;
-    let persona = saved.default_persona.as_deref();
-    sessions_store::create_session_with(db, persona).map_err(|error| match error {
-        SessionStoreError::PersonaNotFound { slug } if persona == Some(slug.as_str()) => {
-            CreateError::DefaultPersonaMissing { slug }
+    let default = saved.default_persona;
+    sessions_store::create_session_with(db, default.as_ref()).map_err(|error| {
+        match (error, default) {
+            (SessionStoreError::PersonaNotFound { id }, Some(persona)) if persona == id => {
+                CreateError::DefaultPersonaMissing { persona }
+            }
+            (other, _) => CreateError::Store(other),
         }
-        other => CreateError::Store(other),
     })
 }
 
@@ -475,7 +495,7 @@ impl AppView {
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture>,
+        pictures: Vec<StoredPicture<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -509,7 +529,7 @@ impl AppView {
     fn show_in_sidebar(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture>,
+        pictures: Vec<StoredPicture<String>>,
         cx: &mut Context<Self>,
     ) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());

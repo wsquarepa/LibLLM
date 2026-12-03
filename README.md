@@ -40,7 +40,7 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Explain it more 
 admc -c character_name -p persona_name -m "hello"
 
 # Direct database inspection
-admc db sql "SELECT slug, name FROM personas;"
+admc db sql "SELECT id, name FROM personas;"
 ```
 
 ## Documentation

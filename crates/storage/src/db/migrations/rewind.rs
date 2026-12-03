@@ -9,7 +9,59 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 10] = [
+const UNDO: [(i64, &str); 11] = [
+    (
+        22,
+        "ALTER TABLE messages DROP COLUMN speaker_id;
+         ALTER TABLE messages ADD COLUMN speaker_slug TEXT;
+         ALTER TABLE sessions DROP COLUMN character_id;
+         ALTER TABLE sessions DROP COLUMN persona_id;
+         ALTER TABLE sessions ADD COLUMN character TEXT;
+         ALTER TABLE sessions ADD COLUMN persona TEXT;
+         DROP TABLE session_characters;
+         CREATE TABLE session_characters (
+             session_id     TEXT NOT NULL,
+             slug           TEXT NOT NULL,
+             attach_index   INTEGER NOT NULL,
+             talkativeness  REAL NOT NULL DEFAULT 0.5,
+             action_points  REAL NOT NULL DEFAULT 0.0,
+             PRIMARY KEY (session_id, slug),
+             FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+         );
+         CREATE INDEX idx_session_characters_session
+             ON session_characters(session_id, attach_index);
+         DROP TABLE characters;
+         CREATE TABLE characters (
+             slug TEXT PRIMARY KEY NOT NULL,
+             name TEXT NOT NULL,
+             description TEXT,
+             personality TEXT,
+             scenario TEXT,
+             first_mes TEXT,
+             mes_example TEXT,
+             system_prompt TEXT,
+             post_history_instructions TEXT,
+             alternate_greetings TEXT,
+             created_at TEXT NOT NULL,
+             updated_at TEXT NOT NULL,
+             author_note TEXT,
+             author_note_depth INTEGER NOT NULL DEFAULT 4,
+             author_note_at_top INTEGER NOT NULL DEFAULT 0,
+             creator_notes TEXT,
+             picture_key TEXT,
+             picture_png BLOB
+         );
+         DROP TABLE personas;
+         CREATE TABLE personas (
+             slug TEXT PRIMARY KEY NOT NULL,
+             name TEXT NOT NULL,
+             persona TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             updated_at TEXT NOT NULL,
+             picture_key TEXT,
+             picture_png BLOB
+         );",
+    ),
     (
         21,
         "DROP TABLE session_worldbooks;

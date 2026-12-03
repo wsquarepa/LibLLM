@@ -6,11 +6,17 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod card_deleting;
+mod character_editing;
+mod character_editor;
 mod colour_field;
 mod detail;
+mod draft_identity;
 mod editing;
 mod grid;
 mod importing;
+mod persona_editing;
+mod persona_editor;
 mod preset_detail;
 mod preset_list;
 mod rail;
@@ -41,15 +47,28 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
-    Window, actions, div, prelude::*, px, size,
+    AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
+    Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
 use uuid::Uuid;
 
+pub(crate) use self::character_editor::CharacterSave;
+pub use self::character_editor::{
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_ERROR_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
+    CHARACTER_EDITOR_GREETINGS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    CHARACTER_EDITOR_NAME_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR,
+    CHARACTER_EDITOR_SAVE_SELECTOR, CHARACTER_EDITOR_SELECTOR, CharacterEditor, CharacterField,
+    alternate_greeting_selector, remove_greeting_selector,
+};
 pub use self::colour_field::{
     colour_derived_selector, colour_error_selector, colour_field_selector,
 };
@@ -63,6 +82,14 @@ pub(crate) use self::grid::{
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
+pub(crate) use self::persona_editor::PersonaSave;
+pub use self::persona_editor::{
+    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
+    PERSONA_EDITOR_ERROR_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
+    PERSONA_EDITOR_NAME_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SAVE_SELECTOR, PERSONA_EDITOR_SELECTOR,
+    PersonaEditor,
+};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -129,7 +156,9 @@ use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 pub use crate::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
 };
+use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
+use crate::row_menu::RowMenu;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
 
@@ -138,6 +167,18 @@ pub const CLOSE_SELECTOR: &str = "library-close";
 pub const DETAIL_SELECTOR: &str = "library-detail";
 pub const BACK_SELECTOR: &str = "library-back";
 pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
+/// The details' Edit… of the character at the cursor.
+pub const CHARACTER_EDIT_SELECTOR: &str = "library-character-edit";
+/// The details' Duplicate of the character at the cursor.
+pub const CHARACTER_DUPLICATE_SELECTOR: &str = "library-character-duplicate";
+/// The details' Edit… of the persona at the cursor.
+pub const PERSONA_EDIT_SELECTOR: &str = "library-persona-edit";
+/// The details' Duplicate of the persona at the cursor.
+pub const PERSONA_DUPLICATE_SELECTOR: &str = "library-persona-duplicate";
+/// The details' Delete of the character at the cursor.
+pub const CHARACTER_DELETE_SELECTOR: &str = "library-character-delete";
+/// The details' Delete of the persona at the cursor.
+pub const PERSONA_DELETE_SELECTOR: &str = "library-persona-delete";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -175,6 +216,7 @@ actions!(
         CloseDetail,
         NewItem,
         DuplicateItem,
+        EditItem,
         RenameItem,
         DeleteItem,
         ToggleItem,
@@ -274,8 +316,8 @@ impl CardKind {
 }
 
 /// Names an object's grid card so headless tests can find it.
-pub fn card_selector(kind: Kind, slug: &str) -> String {
-    format!("library-{}-{slug}", kind.key())
+pub fn card_selector(kind: Kind, id: Uuid) -> String {
+    format!("library-{}-{id}", kind.key())
 }
 
 /// The width and height a modal's surface takes: the preferred ones, less a margin around it in
@@ -320,21 +362,14 @@ fn chat_count_label(count: u32) -> String {
     }
 }
 
-fn card_label(entry: &LibraryEntry) -> String {
+fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
     format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
-}
-
-/// The object a picture belongs to.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PictureTarget {
-    pub(crate) kind: CardKind,
-    pub(crate) slug: String,
 }
 
 /// A picture the grid is about to draw, with its stored content key.
 #[derive(Clone, Debug)]
 pub(crate) struct PictureRequest {
-    pub(crate) target: PictureTarget,
+    pub(crate) target: PortraitId,
     pub(crate) key: String,
 }
 
@@ -343,7 +378,12 @@ pub(crate) enum LibraryEvent {
     /// Ask the user for a new picture of this object and store it. Answered by
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or
     /// [`Library::cancel_picture_change`].
-    ChangePicture(PictureTarget),
+    ChangePicture(PortraitId),
+    Character(CharacterRequest),
+    Persona(PersonaRequest),
+    /// Delete this character or persona once the user confirms it. Answered by
+    /// [`Library::card_deleted`].
+    DeleteCard(PortraitId),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
@@ -360,6 +400,40 @@ pub(crate) enum LibraryEvent {
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind.
     ChooseImportFiles(ImportKind),
+}
+
+/// What the user asked of the stored characters.
+pub(crate) enum CharacterRequest {
+    /// Read the stored card and open the editor on it. Answered by
+    /// [`Library::open_character_editor`], or by a toast when the card cannot be read.
+    Edit(CharacterId),
+    /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
+    /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
+    Duplicate(CharacterId),
+    /// Ask for a picture for the character or persona draft of the editor form that is this
+    /// entity with the platform's
+    /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
+    /// may have left that draft for another before the picture is read.
+    ChoosePicture(EntityId),
+    /// Store the editor's draft, as a new character when it has no id. Answered by
+    /// [`Library::character_saved`], or, when it is not stored, by
+    /// [`Library::character_name_refused`] or [`Library::draft_save_failed`].
+    Save(Box<CharacterSave>),
+}
+
+/// What the user asked of the stored personas.
+pub(crate) enum PersonaRequest {
+    /// Read the stored persona and its picture and open the editor on it, reached from the list.
+    /// Answered by [`Library::open_persona_editor`], or by a toast when the persona cannot be
+    /// read.
+    Edit(PersonaId),
+    /// Read the stored persona and its picture and open the editor on an unsaved copy. Answered
+    /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
+    Duplicate(PersonaId),
+    /// Store the editor's draft, as a new persona when it has no id. Answered by
+    /// [`Library::persona_saved`], or, when it is not stored, by
+    /// [`Library::persona_name_refused`] or [`Library::draft_save_failed`].
+    Save(Box<PersonaSave>),
 }
 
 /// A change to the stored sampling presets that the user asked for.
@@ -441,12 +515,43 @@ pub(crate) enum WorldBookRequest {
 }
 
 struct PictureFailure {
-    target: PictureTarget,
+    target: PortraitId,
     message: SharedString,
 }
 
+/// The Library's characters and personas, each entry under the [`PortraitId`] its card shows.
+struct PortraitEntries {
+    characters: Vec<LibraryEntry<PortraitId>>,
+    personas: Vec<LibraryEntry<PortraitId>>,
+}
+
+impl PortraitEntries {
+    fn of(entries: LibraryEntries) -> Self {
+        Self {
+            characters: portrait_entries(entries.characters),
+            personas: portrait_entries(entries.personas),
+        }
+    }
+}
+
+fn portrait_entries<Id: Into<PortraitId>>(
+    entries: Vec<LibraryEntry<Id>>,
+) -> Vec<LibraryEntry<PortraitId>> {
+    entries
+        .into_iter()
+        .map(|entry| LibraryEntry {
+            id: entry.id.into(),
+            name: entry.name,
+            chat_count: entry.chat_count,
+            about: entry.about,
+            first_message: entry.first_message,
+            picture_key: entry.picture_key,
+        })
+        .collect()
+}
+
 pub struct Library {
-    entries: Option<Result<LibraryEntries, String>>,
+    entries: Option<Result<PortraitEntries, String>>,
     kind: Kind,
     filter: Entity<InputState>,
     grid: CardGrid,
@@ -469,6 +574,8 @@ pub struct Library {
     /// The bytes of each theme file as the themes were last listed.
     theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
     world_books: WorldBookList,
+    /// The context menu of a card.
+    card_menu: Entity<RowMenu>,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -529,6 +636,7 @@ impl Library {
             themes: ThemeList::new(cx),
             theme_contents: Rc::default(),
             world_books: WorldBookList::new(cx),
+            card_menu: cx.new(|_| RowMenu::default()),
             editor: None,
             import: None,
             held_import: None,
@@ -545,7 +653,11 @@ impl Library {
 
     /// Shows the stored objects, or why they could not be read.
     pub(crate) fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
-        self.entries = Some(entries.map_err(|error| format!("{error:#}")));
+        self.entries = Some(
+            entries
+                .map(PortraitEntries::of)
+                .map_err(|error| format!("{error:#}")),
+        );
         // The presets do not wait for these, so a selection among them is left alone.
         match self.kind.cards() {
             Some(_) => self.refilter(cx),
@@ -582,13 +694,13 @@ impl Library {
         }
     }
 
-    pub fn selected_slug(&self) -> Option<&str> {
-        self.selected().map(|entry| entry.slug.as_str())
+    pub fn selected_portrait(&self) -> Option<&PortraitId> {
+        self.selected().map(|entry| &entry.id)
     }
 
     /// The picture shown for the object, once it has arrived.
-    pub fn picture(&self, kind: Kind, slug: &str) -> Option<&Arc<Image>> {
-        self.grid.picture(kind.cards()?, slug)
+    pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
+        self.grid.picture(portrait)
     }
 
     /// Why the last picture change of the selected object failed.
@@ -602,7 +714,7 @@ impl Library {
 
     pub(crate) fn show_changed_picture(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
@@ -613,7 +725,7 @@ impl Library {
 
     pub(crate) fn fail_picture_change(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         message: String,
         cx: &mut Context<Self>,
     ) {
@@ -640,16 +752,20 @@ impl Library {
         cx.notify();
     }
 
-    fn selected(&self) -> Option<&LibraryEntry> {
+    fn selected(&self) -> Option<&LibraryEntry<PortraitId>> {
         self.cursor_card()
     }
 
-    fn selected_target(&self) -> Option<PictureTarget> {
-        let kind = self.kind.cards()?;
-        self.selected().map(|entry| PictureTarget {
-            kind,
-            slug: entry.slug.clone(),
-        })
+    fn selected_target(&self) -> Option<PortraitId> {
+        self.kind.cards().and(self.selected_portrait().cloned())
+    }
+
+    fn browsing_characters(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::Character
+    }
+
+    fn browsing_personas(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::Persona
     }
 
     fn browsing_presets(&self) -> bool {
@@ -713,6 +829,7 @@ impl Library {
         self.regex.settle(cx);
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
+        self.close_card_menu(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
@@ -755,7 +872,9 @@ impl Library {
         }
     }
 
-    fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Leaves the narrow layout's full-width details view and focuses what the kind's entries
+    /// are shown in, or the Library itself when the kind has none.
+    pub(crate) fn close_detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_view = false;
         window.focus(self.items_focus(), cx);
         cx.notify();
@@ -866,6 +985,16 @@ impl Library {
             // Lines the cards or rows up with the toolbar, outside the space their focus ring
             // reserves.
             .m(-GRID_RING)
+            .when(self.kind.cards().is_some(), |items| {
+                items.on_action(cx.listener(|library, _: &EditItem, _, cx| {
+                    library.edit_card_at_cursor(cx);
+                }))
+            })
+            .when(self.kind.cards().is_some(), |items| {
+                items.on_action(cx.listener(|library, _: &DeleteItem, _, cx| {
+                    library.delete_card_at_cursor(cx);
+                }))
+            })
             .map(|items| match self.kind {
                 Kind::Character | Kind::Persona => items.children(self.kind.cards().map(|cards| {
                     render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
@@ -882,9 +1011,7 @@ impl Library {
     /// The detail panel in `layout`, empty without anything at the cursor.
     fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
         let parts = match self.kind {
-            Kind::Character | Kind::Persona => self
-                .card_detail(layout, window, cx)
-                .map(|details| vec![details.into_any_element()]),
+            Kind::Character | Kind::Persona => self.card_detail(layout, window, cx),
             Kind::WorldBook => self.world_book_detail(layout, cx).map(Vec::from),
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
@@ -904,6 +1031,8 @@ impl Library {
 }
 
 impl CardGridHost for Library {
+    type Id = PortraitId;
+
     const SOURCE: &'static str = "the Library";
 
     fn card_grid(&self) -> &CardGrid {
@@ -914,7 +1043,7 @@ impl CardGridHost for Library {
         &mut self.grid
     }
 
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>> {
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<PortraitId>], &str>> {
         Some(match self.entries.as_ref()? {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
@@ -929,8 +1058,8 @@ impl CardGridHost for Library {
         })
     }
 
-    fn card_element_selector(&self, kind: CardKind, slug: &str) -> String {
-        card_selector(kind.kind(), slug)
+    fn card_element_selector(&self, kind: CardKind, id: &PortraitId) -> String {
+        card_selector(kind.kind(), id.uuid())
     }
 
     fn card_width(&self, state: CardState) -> Pixels {
@@ -964,6 +1093,16 @@ impl CardGridHost for Library {
             Layout::Wide => window.focus(self.grid.focus(), cx),
         }
         cx.notify();
+    }
+
+    fn show_card_menu(
+        &mut self,
+        position: usize,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_card_menu(position, at, window, cx);
     }
 
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
@@ -1037,6 +1176,7 @@ impl Render for Library {
             .child(self.regex.rows.row_menu.clone())
             .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
+            .child(self.card_menu.clone())
             .child(content)
             .children(overlay)
     }

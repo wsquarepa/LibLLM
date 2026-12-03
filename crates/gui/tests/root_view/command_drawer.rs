@@ -9,10 +9,7 @@ use adamantine_gui::chat_view::{
     REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR, drawer_category_selector,
     drawer_row_selector,
 };
-use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR, character_option_selector,
-    persona_option_selector,
-};
+use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::LIBRARY_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -492,9 +489,9 @@ async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAp
     }
 }
 
-/// Opens a chat whose character's card can no longer be read, which docks the banner about its
-/// roles. Returns the ids of that chat and of one without the problem.
-fn open_chat_with_unreadable_character(
+/// Opens a chat whose persona can no longer be read, which docks the banner about its roles.
+/// Returns the ids of that chat and of one without the problem.
+fn open_chat_with_unreadable_persona(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext, String, String) {
     let (startup, first) = startup_with_roles(&[]);
@@ -502,11 +499,16 @@ fn open_chat_with_unreadable_character(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some(ADA_NAME)),
+    );
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option(Some(CHARLES_NAME)),
     );
     new_blank_chat(&mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
-    corrupt_stored_card("ada-lovelace");
+    corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
     (view, visual, first, second)
 }
@@ -514,7 +516,7 @@ fn open_chat_with_unreadable_character(
 #[gpui::test]
 async fn the_banner_is_a_neutral_card_resting_on_the_composer_card(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (_view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
+    let (_view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
 
     assert_docked_on_the_card(&mut visual, DOCKED_BANNER_SELECTOR);
     let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
@@ -529,7 +531,7 @@ async fn the_banner_is_a_neutral_card_resting_on_the_composer_card(cx: &mut Test
 #[gpui::test]
 async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, first, second) = open_chat_with_unreadable_character(cx);
+    let (view, mut visual, first, second) = open_chat_with_unreadable_persona(cx);
 
     click(&mut visual, BANNER_DISMISS_SELECTOR);
 
@@ -551,19 +553,19 @@ async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut Te
 #[gpui::test]
 async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, first, _second) = open_chat_with_unreadable_character(cx);
+    let (view, mut visual, first, _second) = open_chat_with_unreadable_persona(cx);
     click(&mut visual, BANNER_DISMISS_SELECTOR);
 
-    // Choosing a persona reads the session again.
+    // Choosing a character reads the session again.
     pick(
         &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some(BOB_NAME)),
     );
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
-        chosen_roles(&view, &visual).and_then(|chosen| chosen.persona),
-        Some("charles".to_owned())
+        chosen_roles(&view, &visual).and_then(|chosen| chosen.character),
+        Some(character_id(BOB_NAME))
     );
     assert_eq!(
         rendered(&mut visual, DOCKED_BANNER_SELECTOR),
@@ -574,14 +576,14 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute(
-            "UPDATE characters SET alternate_greetings = '[1]' WHERE slug = 'ada-lovelace'",
-            [],
+            "UPDATE personas SET persona = CAST(x'41ff' AS TEXT) WHERE id = ?1",
+            [persona_id(CHARLES_NAME).to_string()],
         )
-        .expect("the card is corrupted differently");
+        .expect("the persona is corrupted differently");
     pick(
         &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option_selector(None),
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some(ADA_NAME)),
     );
 
     assert_eq!(open_id(&view, &visual), Some(first));
@@ -591,7 +593,7 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
 #[gpui::test]
 async fn the_open_drawer_takes_the_banners_place_on_the_card(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _first, _second) = open_chat_with_unreadable_character(cx);
+    let (view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
 
     open_drawer_with_keys(&view, &mut visual);
 
@@ -796,7 +798,7 @@ async fn slash_character_from_the_drawer_puts_the_focus_in_the_character_menu(
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
     type_into_focus(&mut visual, "bob");
     activate_focused(&mut visual);
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("bob-builder"));
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
     assert_eq!(composer_text(&view, &visual), "");
 }

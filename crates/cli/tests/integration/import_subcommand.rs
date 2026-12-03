@@ -32,7 +32,9 @@ fn import_persona_from_txt() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let persona = db.load_persona("alice").expect("load alice");
+    let persona = db
+        .load_persona(&common::persona_named(&db, "alice"))
+        .expect("load alice");
     assert_eq!(persona.name, "alice");
     assert_eq!(persona.persona, "A curious explorer.");
 }
@@ -72,10 +74,18 @@ fn import_character_from_json() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let card = db.load_character("testchar").expect("load testchar");
+    let card = db
+        .load_character(&common::character_named(&db, "testchar"))
+        .expect("load testchar");
     assert_eq!(card.name, "TestChar");
-    assert_eq!(character_picture(&db, "testchar").unwrap(), None);
-    assert_eq!(character_about(&db, "testchar").unwrap(), None);
+    assert_eq!(
+        character_picture(&db, &common::character_named(&db, "testchar")).unwrap(),
+        None
+    );
+    assert_eq!(
+        character_about(&db, &common::character_named(&db, "testchar")).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -99,15 +109,21 @@ fn import_character_from_png_keeps_the_original_picture_and_about_text() {
 
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();
     assert_eq!(
-        character_picture(&db, "ada").unwrap().as_deref(),
+        character_picture(&db, &common::character_named(&db, "ada"))
+            .unwrap()
+            .as_deref(),
         Some(original.as_slice())
     );
     assert_eq!(
-        character_about(&db, "ada").unwrap().as_deref(),
+        character_about(&db, &common::character_named(&db, "ada"))
+            .unwrap()
+            .as_deref(),
         Some("About Ada")
     );
     assert_eq!(
-        db.load_character("ada").unwrap().description,
+        db.load_character(&common::character_named(&db, "ada"))
+            .unwrap()
+            .description,
         "Definition for the model"
     );
 }
@@ -328,7 +344,9 @@ fn import_batch_two_json_files() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let card = db.load_character("batchchar").expect("load batchchar");
+    let card = db
+        .load_character(&common::character_named(&db, "batchchar"))
+        .expect("load batchchar");
     assert_eq!(card.name, "BatchChar");
 
     let worldbooks = db.list_worldbooks().expect("list worldbooks");
@@ -457,8 +475,91 @@ fn import_names_a_txt_item_by_its_trimmed_stem_verbatim() {
     );
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    let persona = db.load_persona("dr-who-v2").expect("load dr-who-v2");
+    let persona = db
+        .load_persona(&common::persona_named(&db, "Dr. Who? (v2)"))
+        .expect("load dr-who-v2");
     assert_eq!(persona.name, "Dr. Who? (v2)");
+}
+
+#[test]
+fn import_reads_a_png_with_both_chunks_from_ccv3() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let png_path = dir.path().join("ada.png");
+    let original = include_bytes!("../fixtures/ada-card-v3.png");
+    std::fs::write(&png_path, original).unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .arg(&png_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert_eq!(db.list_characters().unwrap().len(), 1);
+    let id = common::character_named(&db, "Ada V3");
+    assert_eq!(
+        db.load_character(&id).unwrap().description,
+        "Definition from ccv3"
+    );
+    assert_eq!(
+        character_about(&db, &id).unwrap().as_deref(),
+        Some("About Ada V3")
+    );
+    assert_eq!(
+        character_picture(&db, &id).unwrap().as_deref(),
+        Some(original.as_slice())
+    );
+}
+
+#[test]
+fn import_names_a_persona_by_a_non_ascii_stem_verbatim() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join("  Zoë – 日本語  .txt");
+    std::fs::write(&txt_path, "A traveller.").unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "persona"])
+        .arg(&txt_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    let persona = db
+        .load_persona(&common::persona_named(&db, "Zoë – 日本語"))
+        .unwrap();
+    assert_eq!(persona.name, "Zoë – 日本語");
+}
+
+#[test]
+fn import_rejects_a_persona_whose_stem_is_empty() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join("   .txt");
+    std::fs::write(&txt_path, "Nameless.").unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "persona"])
+        .arg(&txt_path)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("the Persona name is empty"), "{stderr}");
 }
 
 #[test]
@@ -537,8 +638,21 @@ fn import_fails_only_the_item_whose_name_is_taken() {
 
     assert!(!output.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("taken.json") && stderr.contains("already exists"),
+        "stderr: {stderr}"
+    );
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
-    assert_eq!(db.load_character("ada").expect("ada").description, "first");
-    assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
+    assert_eq!(
+        db.load_character(&common::character_named(&db, "ada"))
+            .expect("ada")
+            .description,
+        "first"
+    );
+    assert_eq!(
+        db.load_character(&common::character_named(&db, "bob"))
+            .expect("bob")
+            .name,
+        "Bob"
+    );
 }

@@ -12,7 +12,7 @@ use gpui::{Context, Entity, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::AppView;
-use super::roles::{PictureOwner, read_pictures};
+use super::roles::read_pictures;
 use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
@@ -33,7 +33,7 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
 fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionStoreError> {
     let chat = NewChat {
         character: &chosen.character,
-        persona: chosen.persona.as_deref(),
+        persona: chosen.persona.as_ref(),
         sampling_preset: chosen.sampling_preset,
     };
     sessions_store::create_chat(db, &chat)
@@ -83,12 +83,8 @@ impl AppView {
         let live = self.portraits.live_keys();
         let reading = read_database(cx, location, move |db| {
             let offer = read_offer(db)?;
-            let pictures = read_pictures(
-                db,
-                PictureOwner::Persona,
-                offer.personas.iter().map(|persona| persona.slug.as_str()),
-                &live,
-            );
+            let pictures =
+                read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
             Ok::<_, SessionStoreError>((offer, pictures))
         });
 

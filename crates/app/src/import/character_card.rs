@@ -1,15 +1,16 @@
-//! The Character card adapter: SillyTavern V1 and V2 cards from JSON or a PNG's `chara` chunk.
+//! The Character card adapter: SillyTavern V1, V2 and V3 cards from JSON or a PNG's `ccv3` or `chara` chunk.
 
 use std::collections::HashSet;
 use std::io::Cursor;
-use std::path::Path;
 
-use adamantine_core::character::{CharacterCard, extract_png_card, parse_card_json};
+use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card};
+use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use image::{ImageFormat, ImageReader};
+use uuid::Uuid;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 
 const KIND: ImportKind = ImportKind::CharacterCard;
 
@@ -56,14 +57,15 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
         source,
     };
     if file.extension != "png" {
-        let card = parse_card_json(file.text()?).map_err(card_error)?;
+        let parsed = parse_card(file.text()?).map_err(card_error)?;
         return Ok(ImportItem::CharacterCard {
-            card: Box::new(card),
+            card: Box::new(parsed.card),
             picture: None,
+            dropped: parsed.dropped,
         });
     }
     let json = extract_png_card(file.bytes).map_err(card_error)?;
-    let card = parse_card_json(&json).map_err(card_error)?;
+    let parsed = parse_card(&json).map_err(card_error)?;
     ImageReader::with_format(Cursor::new(file.bytes), ImageFormat::Png)
         .decode()
         .map_err(|source| ImportError::Picture {
@@ -71,41 +73,64 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
             source,
         })?;
     Ok(ImportItem::CharacterCard {
-        card: Box::new(card),
+        card: Box::new(parsed.card),
         picture: Some(file.bytes.to_vec()),
+        dropped: parsed.dropped,
     })
 }
 
-/// The card's greeting count: its first message and every alternate greeting that is not
-/// empty, as "0 greetings", "1 greeting" or "3 greetings".
-pub(super) fn preview(card: &CharacterCard) -> String {
-    let greetings = std::iter::once(&card.first_mes)
-        .chain(&card.alternate_greetings)
-        .filter(|greeting| !greeting.is_empty())
-        .count();
-    match greetings {
-        1 => "1 greeting".to_owned(),
-        count => format!("{count} greetings"),
+/// The card's greeting count, whether it has a picture and what it drops, as
+/// "3 greetings · picture" or "1 greeting · no picture · drops: tags, creator", counting the
+/// greetings a new chat with the card starts from.
+pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String]) -> String {
+    let greetings = card.greetings().count();
+    let mut parts = vec![
+        match greetings {
+            1 => "1 greeting".to_owned(),
+            count => format!("{count} greetings"),
+        },
+        if has_picture { "picture" } else { "no picture" }.to_owned(),
+    ];
+    if !dropped.is_empty() {
+        parts.push(format!("drops: {}", dropped.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+/// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
+pub(super) fn name_key(name: &str) -> String {
+    folded_name(name)
+}
+
+/// The card this adapter stored `stored` under.
+#[expect(
+    clippy::expect_used,
+    reason = "this adapter makes every card's key from its UUID"
+)]
+fn character_id(stored: &StoredItem) -> CharacterId {
+    CharacterId::from_uuid(Uuid::parse_str(stored.key()).expect("a card is keyed by its UUID"))
+}
+
+fn stored_item(id: &CharacterId, name: String) -> StoredItem {
+    StoredItem {
+        kind: KIND,
+        key: id.to_string(),
+        name,
     }
 }
 
-pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
-    slug_key::validate_name(path, KIND, name)
-}
-
-pub(super) fn name_key(name: &str) -> String {
-    slug_key::key(name)
-}
-
+/// The live card whose name equals `name` case-insensitively.
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(slug_key::find(KIND, db.list_characters()?, name))
+    Ok(db
+        .find_character(name)?
+        .map(|(id, name)| stored_item(&id, name)))
 }
 
 pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(db
         .list_characters()?
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(_, name)| folded_name(&name))
         .collect())
 }
 
@@ -119,25 +144,25 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
 
 /// The sessions the character leads or is in the cast of.
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    db.count_sessions_with_character(stored.key())
+    db.count_sessions_with_character(&character_id(stored))
 }
 
+/// Stores the card under a new UUIDv4.
 pub(super) fn insert(
     db: &Database,
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<StoredItem, DbError> {
-    slug_key::insert(KIND, &card.name, |key| {
-        db.insert_character_with_picture(key, card, picture)
-    })
+    let id = db.insert_character_with_picture(card, picture)?;
+    Ok(stored_item(&id, card.name.trim().to_owned()))
 }
 
-/// Overwrites every field, so a JSON card replacing a card with a picture clears the picture.
+/// Overwrites every field in place, keeping the UUID, so a JSON card replacing a card with a picture clears the picture.
 pub(super) fn replace(
     db: &mut Database,
     stored: &StoredItem,
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<(), DbError> {
-    db.replace_character(stored.key(), card, picture)
+    db.replace_character(&character_id(stored), card, picture)
 }

@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use chrono::{DateTime, Local, TimeZone};
 
-use crate::prompt::{RoleNames, character_display_name, persona_name};
+use crate::prompt::{RoleNames, persona_name};
 
 /// The name a message of `role` goes by when nobody is known to have written it: a message from
 /// a session's user who has no persona, a reply no character is known to have written, or a
@@ -23,11 +25,11 @@ pub fn role_name(role: Role) -> &'static str {
     }
 }
 
-/// Whose stored picture is a message's portrait, by slug.
+/// Whose stored picture is a message's portrait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortraitOf<'a> {
-    Character(&'a str),
-    Persona(&'a str),
+    Character(&'a CharacterId),
+    Persona(&'a PersonaId),
 }
 
 /// Who one message is from. A portrait of nobody is drawn from the name alone.
@@ -37,10 +39,10 @@ pub struct Author<'a> {
     pub portrait: Option<PortraitOf<'a>>,
 }
 
-/// A stored character or persona, by slug and the name it gives.
+/// A stored character or persona, by id and the name it gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Member {
-    slug: String,
+struct Member<Id> {
+    id: Id,
     name: String,
 }
 
@@ -48,50 +50,74 @@ struct Member {
 /// named by its role.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageAuthors {
-    persona: Option<Member>,
+    persona: Option<Member<PersonaId>>,
     /// The solo character.
-    character: Option<Member>,
-    /// The names of the characters that messages record as their speaker, by slug.
-    speakers: BTreeMap<String, String>,
+    character: Option<Member<CharacterId>>,
+    /// Whether the solo character is a deleted character, whose name fills no placeholder.
+    character_deleted: bool,
+    /// The names of the characters that messages record as their speaker.
+    speakers: BTreeMap<CharacterId, String>,
 }
 
 impl MessageAuthors {
-    /// The authors of `session`'s messages, on every branch. A card that no longer exists is
-    /// named by its slug and a persona that no longer exists as the unnamed user. Errors when a
-    /// card or persona exists but cannot be read.
-    pub fn of(session: &Session, db: Option<&Database>) -> Result<Self, DbError> {
-        let persona = match session.persona.as_deref() {
-            Some(slug) => Some(Member {
-                slug: slug.to_owned(),
-                name: persona_name(session, db)?,
+    /// The authors of `session`'s messages, on every branch. A character is named by the name
+    /// stored for it, live or deleted, and a persona that no longer exists as the unnamed user.
+    /// Errors when a name or persona cannot be read.
+    pub fn of(session: &Session, db: &Database) -> Result<Self, DbError> {
+        let persona = match session.persona.as_ref() {
+            Some(id) => Some(Member {
+                id: id.clone(),
+                name: persona_name(session, Some(db))?,
             }),
             None => None,
         };
-        let character = match session.character.as_deref() {
-            Some(slug) => Some(Member {
-                slug: slug.to_owned(),
-                name: character_display_name(slug, db)?,
-            }),
-            None => None,
+        let (character, character_deleted) = match session.character.as_ref() {
+            Some(id) => {
+                let resolved = db.resolve_character(id)?;
+                (
+                    Some(Member {
+                        id: id.clone(),
+                        name: resolved.name,
+                    }),
+                    resolved.deleted,
+                )
+            }
+            None => (None, false),
         };
         let mut speakers = BTreeMap::new();
         for node in session.tree.nodes() {
-            if let Some(slug) = node.message.speaker.as_deref()
-                && !speakers.contains_key(slug)
+            if let Some(id) = node.message.speaker.as_ref()
+                && !speakers.contains_key(id)
             {
-                speakers.insert(slug.to_owned(), character_display_name(slug, db)?);
+                speakers.insert(id.clone(), db.load_character_name(id)?);
             }
         }
         Ok(Self {
             persona,
             character,
+            character_deleted,
             speakers,
         })
     }
 
+    /// The name stored for the solo character, live or deleted. `None` for a session without one.
+    pub fn character_name(&self) -> Option<&str> {
+        self.character
+            .as_ref()
+            .map(|character| character.name.as_str())
+    }
+
+    /// The name of the session's persona. `None` for a session without one.
+    pub fn persona_name(&self) -> Option<&str> {
+        self.persona.as_ref().map(|persona| persona.name.as_str())
+    }
+
     /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
-    /// names read here: `None` for a session with no character.
+    /// names read here: `None` for a session with no character or with a deleted character.
     pub fn role_names(&self) -> Option<RoleNames> {
+        if self.character_deleted {
+            return None;
+        }
         let character = self.character.as_ref()?;
         let user = self
             .persona
@@ -102,8 +128,8 @@ impl MessageAuthors {
 
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
     /// written it, which a group chat's replies do; without one a reply is the solo
-    /// character's.
-    pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a str>) -> Author<'a> {
+    /// character's. A speaker none of the session's messages records goes by the role's name.
+    pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a CharacterId>) -> Author<'a> {
         let unknown = |name| Author {
             name,
             portrait: None,
@@ -113,19 +139,22 @@ impl MessageAuthors {
                 || unknown(role_name(role)),
                 |persona| Author {
                     name: &persona.name,
-                    portrait: Some(PortraitOf::Persona(&persona.slug)),
+                    portrait: Some(PortraitOf::Persona(&persona.id)),
                 },
             ),
             Role::Assistant => match speaker {
-                Some(slug) => Author {
-                    name: self.speakers.get(slug).map_or(slug, String::as_str),
-                    portrait: Some(PortraitOf::Character(slug)),
+                Some(id) => Author {
+                    name: self
+                        .speakers
+                        .get(id)
+                        .map_or(role_name(role), String::as_str),
+                    portrait: Some(PortraitOf::Character(id)),
                 },
                 None => self.character.as_ref().map_or_else(
                     || unknown(role_name(role)),
                     |character| Author {
                         name: &character.name,
-                        portrait: Some(PortraitOf::Character(&character.slug)),
+                        portrait: Some(PortraitOf::Character(&character.id)),
                     },
                 ),
             },
@@ -163,6 +192,8 @@ mod tests {
     use chrono::FixedOffset;
 
     use super::*;
+    use crate::characters::tests::import_card;
+    use adamantine_core::session::Message;
 
     fn two_hours_east(timestamp: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(timestamp)
@@ -201,7 +232,8 @@ mod tests {
 
     #[test]
     fn a_session_with_nobody_names_each_message_by_its_role() {
-        let authors = MessageAuthors::of(&Session::default(), None).unwrap();
+        let (_dir, db) = crate::characters::tests::database();
+        let authors = MessageAuthors::of(&Session::default(), &db).unwrap();
 
         for (role, name) in [
             (Role::User, "User"),
@@ -221,24 +253,30 @@ mod tests {
 
     #[test]
     fn a_recorded_speaker_is_the_author_of_a_reply_rather_than_the_solo_character() {
-        let session = Session {
-            character: Some("ada".to_owned()),
+        let (_dir, db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let mut session = Session {
+            character: Some(ada.clone()),
             ..Session::default()
         };
-        let authors = MessageAuthors::of(&session, None).unwrap();
+        let mut reply = Message::new(Role::Assistant, "Hello".to_owned());
+        reply.speaker = Some(bob.clone());
+        session.tree.push(None, reply);
+        let authors = MessageAuthors::of(&session, &db).unwrap();
 
         assert_eq!(
-            authors.author(Role::Assistant, Some("bob")),
+            authors.author(Role::Assistant, Some(&bob)),
             Author {
-                name: "bob",
-                portrait: Some(PortraitOf::Character("bob"))
+                name: "Bob",
+                portrait: Some(PortraitOf::Character(&bob))
             }
         );
         assert_eq!(
             authors.author(Role::Assistant, None),
             Author {
-                name: "ada",
-                portrait: Some(PortraitOf::Character("ada"))
+                name: "Ada",
+                portrait: Some(PortraitOf::Character(&ada))
             }
         );
     }

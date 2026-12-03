@@ -160,7 +160,7 @@ fn import_round_trip_unencrypted() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
 
     let dump_path = dir.path().join("dump.db");
     let output = Command::new(client_bin())
@@ -181,19 +181,16 @@ fn import_round_trip_unencrypted() {
         String::from_utf8_lossy(&output.stderr),
     );
 
-    {
-        let plain = Database::open(&dump_path, None).expect("open dump");
-        plain.delete_persona("alice").expect("delete alice in dump");
+    let carol = {
+        let mut plain = Database::open(&dump_path, None).expect("open dump");
+        plain.delete_persona(&alice).expect("delete alice in dump");
         plain
-            .insert_persona(
-                "carol",
-                &PersonaFile {
-                    name: "Carol".to_owned(),
-                    persona: "new".to_owned(),
-                },
-            )
-            .expect("insert carol in dump");
-    }
+            .insert_persona(&PersonaFile {
+                name: "Carol".to_owned(),
+                persona: "new".to_owned(),
+            })
+            .expect("insert carol in dump")
+    };
 
     let output = Command::new(client_bin())
         .args([
@@ -216,7 +213,7 @@ fn import_round_trip_unencrypted() {
 
     let after = Database::open(&db_path, None).expect("reopen data.db");
     let personas = after.list_personas().expect("list");
-    assert_eq!(personas, vec![("carol".to_owned(), "Carol".to_owned())]);
+    assert_eq!(personas, vec![(carol, "Carol".to_owned())]);
 }
 
 #[test]
@@ -345,13 +342,10 @@ fn import_creates_backup_first_encrypted() {
     let key = common::test_key(data_dir);
     {
         let db = Database::open(&db_path, Some(&key)).expect("open enc");
-        db.insert_persona(
-            "alice",
-            &PersonaFile {
-                name: "Alice".to_owned(),
-                persona: "curious".to_owned(),
-            },
-        )
+        db.insert_persona(&PersonaFile {
+            name: "Alice".to_owned(),
+            persona: "curious".to_owned(),
+        })
         .unwrap();
     }
 
@@ -589,7 +583,7 @@ fn sql_read_only_rejects_update() {
             "--no-encrypt",
             "db",
             "sql",
-            "UPDATE personas SET name = 'X' WHERE slug = 'alice';",
+            "UPDATE personas SET name = 'X' WHERE name = 'alice';",
         ])
         .output()
         .expect("spawn client");
@@ -606,7 +600,7 @@ fn sql_write_allows_update() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
 
     let output = Command::new(client_bin())
         .args([
@@ -616,7 +610,7 @@ fn sql_write_allows_update() {
             "db",
             "sql",
             "--write",
-            "UPDATE personas SET name = 'AliceX' WHERE slug = 'alice';",
+            "UPDATE personas SET name = 'AliceX' WHERE name = 'alice';",
         ])
         .output()
         .expect("spawn client");
@@ -628,7 +622,7 @@ fn sql_write_allows_update() {
     );
 
     let db = Database::open(&db_path, None).expect("open db");
-    let loaded = db.load_persona("alice").expect("load alice");
+    let loaded = db.load_persona(&alice).expect("load alice");
     assert_eq!(loaded.name, "AliceX");
 }
 
@@ -662,11 +656,11 @@ fn sql_emits_csv_format() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
     {
         let db = Database::open(&db_path, None).expect("open db");
         db.replace_persona(
-            "alice",
+            &alice,
             &PersonaFile {
                 name: "Alice Liddell".to_owned(),
                 persona: "curious".to_owned(),
@@ -684,7 +678,7 @@ fn sql_emits_csv_format() {
             "sql",
             "--format",
             "csv",
-            "SELECT slug, name FROM personas ORDER BY slug;",
+            "SELECT name, persona FROM personas ORDER BY name;",
         ])
         .output()
         .expect("spawn client");
@@ -694,7 +688,7 @@ fn sql_emits_csv_format() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout, "slug,name\nalice,Alice Liddell\n");
+    assert_eq!(stdout, "name,persona\nAlice Liddell,curious\n");
 }
 
 #[test]
@@ -703,17 +697,14 @@ fn dump_round_trip_encrypted() {
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
     let key = common::test_key(data_dir);
-    {
+    let bob = {
         let db = Database::open(&db_path, Some(&key)).expect("open enc");
-        db.insert_persona(
-            "bob",
-            &PersonaFile {
-                name: "Bob".to_owned(),
-                persona: "wise".to_owned(),
-            },
-        )
-        .expect("insert bob");
-    }
+        db.insert_persona(&PersonaFile {
+            name: "Bob".to_owned(),
+            persona: "wise".to_owned(),
+        })
+        .expect("insert bob")
+    };
 
     let dump_path = dir.path().join("dump.db");
 
@@ -737,7 +728,7 @@ fn dump_round_trip_encrypted() {
 
     let dumped = Database::open(&dump_path, None).expect("open dump as plain");
     let personas = dumped.list_personas().expect("list");
-    assert_eq!(personas, vec![("bob".to_owned(), "Bob".to_owned())]);
+    assert_eq!(personas, vec![(bob, "Bob".to_owned())]);
 }
 
 #[test]
@@ -745,7 +736,7 @@ fn dump_handles_output_path_with_tmp_extension() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
-    common::seed_persona_db(&db_path);
+    let alice = common::seed_persona_db(&db_path);
 
     // Output path that ends in `.tmp`, which would collide with the internal
     // tmp-file name if the dump computed it via `with_extension`.
@@ -772,7 +763,7 @@ fn dump_handles_output_path_with_tmp_extension() {
     let dumped = adamantine_storage::db::Database::open(&out, None).expect("open dump");
     let personas = dumped.list_personas().expect("list");
     assert_eq!(personas.len(), 1);
-    assert_eq!(personas[0].0, "alice");
+    assert_eq!(personas[0].0, alice);
 }
 
 #[test]
@@ -799,7 +790,7 @@ fn shell_runs_scripted_select() {
         let stdin = child.stdin.as_mut().expect("stdin");
         writeln!(stdin, ".mode pipe").unwrap();
         writeln!(stdin, ".headers off").unwrap();
-        writeln!(stdin, "SELECT slug FROM personas;").unwrap();
+        writeln!(stdin, "SELECT name FROM personas;").unwrap();
         writeln!(stdin, ".quit").unwrap();
     }
     let output = child.wait_with_output().expect("wait");
@@ -961,12 +952,16 @@ fn db_dump_import_round_trips_group_session() {
     let src_data = src.path();
     {
         let mut db = Database::open(&src_data.join("data.db"), None).expect("open src db");
+        let [alice, bob] = ["alice", "bob"].map(|name| {
+            db.insert_character(&common::simple_character(name, ""))
+                .expect("insert card")
+        });
         db.insert_session(
             "g1",
             &adamantine_core::session::Session {
                 characters: vec![
-                    CharacterAttachment::new("alice"),
-                    CharacterAttachment::new("bob"),
+                    CharacterAttachment::new(alice),
+                    CharacterAttachment::new(bob),
                 ],
                 chat_mode: ChatMode::WeightedRandom,
                 ..Default::default()
@@ -1044,7 +1039,8 @@ fn db_dump_import_round_trips_group_session() {
             "--no-encrypt",
             "db",
             "sql",
-            "SELECT slug FROM session_characters WHERE session_id = 'g1' ORDER BY attach_index;",
+            "SELECT c.name FROM session_characters sc JOIN characters c ON c.id = sc.character_id \
+             WHERE sc.session_id = 'g1' ORDER BY sc.attach_index;",
         ])
         .output()
         .expect("spawn db sql session_characters");

@@ -175,8 +175,8 @@ Options:
 Use `admc db` for direct database inspection and repair.
 
 ```sh
-admc db sql "SELECT slug, name FROM personas;"
-admc db sql --write "UPDATE personas SET name = 'Me' WHERE slug = 'me';"
+admc db sql "SELECT id, name FROM personas;"
+admc db sql --write "UPDATE personas SET name = 'Me', name_key = 'me' WHERE name_key = 'user';"
 admc db shell
 admc db shell --write
 admc db dump backup.db
@@ -185,7 +185,7 @@ admc db import edited.db
 admc db import --yes edited.db
 ```
 
-`sql` and `shell` are read-only unless you pass `--write`. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first, with your `[backup]` settings.
+`sql` and `shell` are read-only unless you pass `--write`. Characters and personas are keyed by UUID (`id`); their `name_key` is the trimmed, lowercased `name` that keeps names unique regardless of case, so a manual rename sets both. A deleted character keeps its row with `deleted_at` set. `dump` writes a decrypted SQLite copy. `import` replaces the live database from a plaintext SQLite file and creates a backup first, with your `[backup]` settings.
 
 Read-only database commands and `search` exit with code `1` on a missing database. Run a writing command or open the desktop app to create it first. An older schema exits with code `5`.
 

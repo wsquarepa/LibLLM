@@ -25,6 +25,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::identity::migrated_id;
+use crate::persona::{PERSONA_KIND, PersonaId};
 use crate::sampling::SamplingOverrides;
 
 /// Top-level application configuration, serialized as `config.toml` in the data directory.
@@ -58,8 +60,15 @@ pub struct Config {
     pub regex: Vec<crate::regex_rules::RegexRule>,
     #[serde(default)]
     pub tls_skip_verify: bool,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub default_persona: Option<String>,
+    /// The persona new sessions start with. A 4.0 slug stays here only until the config rewrite
+    /// after the Persona migration succeeds; until then it reads as the UUID that migration gave
+    /// the persona, so it resolves as the rewritten UUID will.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "persona_reference"
+    )]
+    pub default_persona: Option<PersonaId>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub macros: HashMap<String, String>,
     #[serde(default)]
@@ -84,6 +93,20 @@ pub struct Config {
     pub messages: MessagesConfig,
 }
 
+/// Reads a configured persona: its UUID, or a 4.0 slug as the UUID the Persona migration derives
+/// from it (ADR-0018).
+fn persona_reference<'de, D>(deserializer: D) -> Result<Option<PersonaId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let stored = Option::<String>::deserialize(deserializer)?;
+    Ok(stored.map(|stored| {
+        PersonaId::from_uuid(
+            uuid::Uuid::parse_str(&stored).unwrap_or_else(|_| migrated_id(PERSONA_KIND, &stored)),
+        )
+    }))
+}
+
 const DEFAULT_API_URL: &str = "http://localhost:5001/v1";
 
 impl Config {
@@ -95,6 +118,26 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_persona_reads_as_its_uuid_and_a_4_0_slug_as_the_uuid_its_migration_gives() {
+        let read = |value: &str| {
+            toml::from_str::<Config>(&format!("default_persona = {value:?}"))
+                .unwrap()
+                .default_persona
+                .map(|id| id.to_string())
+        };
+
+        assert_eq!(
+            read("9b5f2a8e-0f40-4b4e-9e57-1f1d2a3c4b5d").as_deref(),
+            Some("9b5f2a8e-0f40-4b4e-9e57-1f1d2a3c4b5d")
+        );
+        // UUIDv5 of the application namespace and "persona:charles".
+        assert_eq!(
+            read("charles").as_deref(),
+            Some("86e96f1f-b3a5-516e-a143-a804a939a200")
+        );
+    }
 
     #[test]
     fn api_url_defaults_when_empty() {

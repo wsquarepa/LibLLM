@@ -18,16 +18,19 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
+    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR,
+    PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
-    SystemPromptEditorStart, card_selector, rail_count_selector, rail_selector,
+    SystemPromptEditorStart, rail_count_selector, rail_selector,
 };
+use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
@@ -48,20 +51,32 @@ fn many_characters_startup(count: usize) -> Startup {
             name: format!("Card {index:03}"),
             ..Default::default()
         };
-        db.insert_character(&format!("card-{index:03}"), &card)
-            .expect("the card is stored");
+        db.insert_character(&card).expect("the card is stored");
     }
     drop(db);
     launch::acquire(&Target::explicit(&dir))
 }
 
-fn character_card(slug: &str) -> &'static str {
-    leak(card_selector(Kind::Character, slug))
+fn card_portrait(kind: Kind, name: &str) -> PortraitId {
+    match kind {
+        Kind::Character => PortraitId::Character(character_id(name)),
+        Kind::Persona => PortraitId::Persona(persona_id(name)),
+        other => panic!("{other:?} cards have no pictures"),
+    }
 }
 
+fn character_card(name: &str) -> &'static str {
+    leak(library_card(Kind::Character, name))
+}
+
+/// The name of the character or persona whose card is selected.
 fn selected_card(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, _| {
-        library.selected_slug().map(str::to_owned)
+    let selected =
+        library(view, visual).read_with(visual, |library, _| library.selected_portrait().cloned());
+    let db = stored_database();
+    selected.map(|portrait| match portrait {
+        PortraitId::Character(id) => db.load_character_name(&id).expect("the name is read"),
+        PortraitId::Persona(id) => db.load_persona(&id).expect("the persona is read").name,
     })
 }
 
@@ -163,7 +178,7 @@ async fn library_opens_with_the_cursor_on_the_first_card_and_shows_its_about(
         library(view, visual).read_with(visual, |library, _| library.about())
     };
 
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_SLUG));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_NAME));
     assert_eq!(
         about(&view, &visual),
         Some("A **pioneer** of computing.".to_owned())
@@ -172,13 +187,13 @@ async fn library_opens_with_the_cursor_on_the_first_card_and_shows_its_about(
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_some());
 
     type_text(&mut visual, "bob");
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_SLUG));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_NAME));
     type_text(&mut visual, "zzz");
     assert_eq!(selected_card(&view, &visual), None);
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some(CHARLES_SLUG));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(CHARLES_NAME));
     assert_eq!(
         about(&view, &visual),
         Some("An inventor of engines.".to_owned())
@@ -267,7 +282,7 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_presets(
+async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_what_has_an_editor(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -275,8 +290,8 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     for (kind, placeholder, creates, imports) in [
-        (Kind::Character, "Filter characters", false, true),
-        (Kind::Persona, "Filter personas", false, true),
+        (Kind::Character, "Filter characters", true, true),
+        (Kind::Persona, "Filter personas", true, true),
         (Kind::SystemPrompt, "Filter system prompts", true, true),
         (Kind::SamplingPreset, "Filter sampling presets", true, false),
     ] {
@@ -299,7 +314,9 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
 }
 
 #[gpui::test]
-async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestAppContext) {
+async fn an_empty_library_kind_shows_its_message_and_new_in_place_of_its_cards(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
 
@@ -307,12 +324,11 @@ async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestA
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
     for selector in [LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR] {
-        assert_eq!(rendered(&mut visual, selector), None, "{selector}");
+        assert!(rendered(&mut visual, selector).is_some(), "{selector}");
     }
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
-    // The filter, the toolbar's Import, the rail and Close: the empty space offers no import of
-    // its own.
-    assert_eq!(tab_stop_count(&mut visual), 4);
+    // The filter, the toolbar's Import and New, the empty space's New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 6);
 }
 
 #[gpui::test]
@@ -378,9 +394,9 @@ async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestA
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    click(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
 
-    let card = bounds_of(&mut visual, leak(card_selector(Kind::Character, ADA_SLUG)));
+    let card = bounds_of(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
     let (ring, radius) = visual.update(|_, cx| (Theme::global(cx).ring, Theme::global(cx).radius));
     let corners = visual.update(|window, _| {
         let card = card.scale(window.scale_factor());
@@ -400,7 +416,7 @@ async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
+async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -410,7 +426,24 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
         PRESET_DELETE_SELECTOR,
     ];
 
-    for kind in [Kind::Character, Kind::Persona] {
+    // The filter, Import, New, the rail, Close, the grid, Change picture, Edit…, Duplicate and
+    // Delete, for a character and a persona alike.
+    for (kind, tab_stops, edit, duplicate, delete) in [
+        (
+            Kind::Character,
+            10,
+            CHARACTER_EDIT_SELECTOR,
+            CHARACTER_DUPLICATE_SELECTOR,
+            CHARACTER_DELETE_SELECTOR,
+        ),
+        (
+            Kind::Persona,
+            10,
+            PERSONA_EDIT_SELECTOR,
+            PERSONA_DUPLICATE_SELECTOR,
+            PERSONA_DELETE_SELECTOR,
+        ),
+    ] {
         click(&mut visual, leak(rail_selector(kind)));
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -422,9 +455,10 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
                 "{selector} for {kind:?}"
             );
         }
-        // The filter, Import, the rail, Close, the grid and Change picture: a card cannot be
-        // edited, duplicated or deleted from its details.
-        assert_eq!(tab_stop_count(&mut visual), 6, "{kind:?}");
+        for selector in [edit, duplicate, delete] {
+            assert!(rendered(&mut visual, selector).is_some(), "{selector}");
+        }
+        assert_eq!(tab_stop_count(&mut visual), tab_stops, "{kind:?}");
     }
 
     show_presets(&mut visual);
@@ -446,8 +480,8 @@ async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    let at_cursor = bounds_of(&mut visual, character_card(ADA_SLUG));
-    let at_rest = bounds_of(&mut visual, character_card(BOB_SLUG));
+    let at_cursor = bounds_of(&mut visual, character_card(ADA_NAME));
+    let at_rest = bounds_of(&mut visual, character_card(BOB_NAME));
 
     assert_eq!(at_cursor.size, size(px(92.), px(152.)));
     assert_eq!(at_rest.size, size(px(90.), px(150.)));
@@ -464,7 +498,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     );
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
-    let card = rendered(&mut visual, character_card(ADA_SLUG)).expect("the grid stays beside it");
+    let card = rendered(&mut visual, character_card(ADA_NAME)).expect("the grid stays beside it");
     assert!(detail.left() >= card.right());
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
@@ -472,7 +506,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     );
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_some());
 
-    click(&mut visual, character_card(BOB_SLUG));
+    click(&mut visual, character_card(BOB_NAME));
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("No description".to_owned())
@@ -500,8 +534,8 @@ async fn a_long_tag_kept_as_written_wraps_in_the_library_details(cx: &mut TestAp
             .to_string()
     };
     let db = stored_database();
-    let kept = import_card(&db, &card("Kept", format!("Before {tag} after")));
-    let written = import_card(
+    import_card(&db, &card("Kept", format!("Before {tag} after")));
+    import_card(
         &db,
         &card(
             "Written",
@@ -510,16 +544,16 @@ async fn a_long_tag_kept_as_written_wraps_in_the_library_details(cx: &mut TestAp
     );
     drop(db);
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let first_message_height = |visual: &mut VisualTestContext, slug: &str| {
-        click(visual, character_card(slug));
+    let first_message_height = |visual: &mut VisualTestContext, name: &str| {
+        click(visual, character_card(name));
         rendered(visual, LIBRARY_FIRST_MESSAGE_SELECTOR)
             .expect("the first message shows")
             .size
             .height
     };
 
-    let kept = first_message_height(&mut visual, &kept);
-    let written = first_message_height(&mut visual, &written);
+    let kept = first_message_height(&mut visual, "Kept");
+    let written = first_message_height(&mut visual, "Written");
 
     assert_near(kept, written.as_f32(), "the tag wraps");
 }
@@ -530,17 +564,17 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     let _data_dir = isolated_data_dir();
     let (window, view, mut visual) = open_library(cx, many_characters_startup(CARDS), WIDE_WINDOW);
     let columns = |visual: &mut VisualTestContext| {
-        let top = rendered(visual, character_card("card-000"))
+        let top = rendered(visual, character_card("Card 000"))
             .expect("the first card is drawn")
             .top();
         (0..10)
             .filter(|index| {
-                rendered(visual, character_card(&format!("card-{index:03}")))
+                rendered(visual, character_card(&format!("Card {index:03}")))
                     .is_some_and(|card| card.top() == top)
             })
             .count()
     };
-    let last = character_card("card-119");
+    let last = character_card("Card 119");
     assert!(
         rendered(&mut visual, last).is_none(),
         "off-screen cards are not drawn"
@@ -555,16 +589,16 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     assert!(widths[0] > widths[1], "columns reflow: {widths:?}");
     let per_row = widths[1];
 
-    // From the filter, past Import…, to the grid.
-    keys(&mut visual, "tab tab");
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some("card-000"));
+    // From the filter, past Import… and New, to the grid.
+    keys(&mut visual, "tab tab tab");
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some("Card 000"));
     keys(&mut visual, "right down");
     assert_eq!(
         selected_card(&view, &visual),
-        Some(format!("card-{:03}", per_row + 1))
+        Some(format!("Card {:03}", per_row + 1))
     );
     keys(&mut visual, "up left left up");
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some("card-000"));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some("Card 000"));
 
     for _ in 0..CARDS.div_ceil(per_row) {
         keys(&mut visual, "down");
@@ -572,12 +606,12 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     for _ in 1..per_row {
         keys(&mut visual, "right");
     }
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some("card-119"));
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some("Card 119"));
     assert!(
         rendered(&mut visual, last).is_some(),
         "the cursor stays in view"
     );
-    assert!(rendered(&mut visual, character_card("card-000")).is_none());
+    assert!(rendered(&mut visual, character_card("Card 000")).is_none());
 }
 
 #[gpui::test]
@@ -586,10 +620,10 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
     type_text(&mut visual, "bUiL");
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
-    assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_none());
+    assert!(rendered(&mut visual, character_card(BOB_NAME)).is_some());
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_none());
 
-    keys(&mut visual, "tab tab right");
+    keys(&mut visual, "tab tab tab right");
     assert!(
         rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none(),
         "moving the cursor keeps the grid"
@@ -599,12 +633,12 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("Enter opens the details");
     let modal = rendered(&mut visual, LIBRARY_SELECTOR).expect("the Library is open");
     assert!(detail.size.width > modal.size.width * 0.9);
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_none());
+    assert!(rendered(&mut visual, character_card(BOB_NAME)).is_none());
 
     activate_focused(&mut visual);
     visual.run_until_parked();
     assert!(
-        rendered(&mut visual, character_card(BOB_SLUG)).is_some(),
+        rendered(&mut visual, character_card(BOB_NAME)).is_some(),
         "Back holds focus, so Enter activates it"
     );
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none());
@@ -612,7 +646,7 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     press_enter(&mut visual);
     visual.run_until_parked();
     click(&mut visual, LIBRARY_BACK_SELECTOR);
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
+    assert!(rendered(&mut visual, character_card(BOB_NAME)).is_some());
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -621,8 +655,8 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
         dialog_open(&mut visual),
         "Escape closes the detail view first"
     );
-    assert!(rendered(&mut visual, character_card(BOB_SLUG)).is_some());
-    assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_SLUG));
+    assert!(rendered(&mut visual, character_card(BOB_NAME)).is_some());
+    assert_eq!(selected_card(&view, &visual).as_deref(), Some(BOB_NAME));
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -650,7 +684,7 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     type_text(&mut visual, "ada");
     assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
 
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, character_card(ADA_NAME));
     press_enter(&mut visual);
     visual.run_until_parked();
     assert!(
@@ -659,7 +693,7 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     );
     visual.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     visual.run_until_parked();
-    assert!(rendered(&mut visual, character_card(ADA_SLUG)).is_some());
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_some());
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
     assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_none());
     assert!(
@@ -672,30 +706,29 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
 }
 
 #[gpui::test]
-async fn a_library_card_has_no_menu_and_ignores_the_keys_that_change_presets(
+async fn a_persona_card_asks_before_it_is_deleted_from_its_menu_or_the_delete_key(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
     let cards = card_labels(&view, &visual);
 
-    right_click(&mut visual, character_card(ADA_SLUG));
-    assert_eq!(preset_menu(&view, &visual), None);
-    click(&mut visual, character_card(ADA_SLUG));
-    for key in ["shift-f10", "f2", "delete", DUPLICATE_ITEM_KEYS] {
-        press(&mut visual, key);
-        settle_stored_work(&mut visual);
+    let charles = leak(library_card(Kind::Persona, CHARLES_NAME));
+    right_click(&mut visual, charles);
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    press(&mut visual, "escape");
+    click(&mut visual, charles);
+    press(&mut visual, "delete");
+    settle_stored_work(&mut visual);
 
-        assert_eq!(preset_menu(&view, &visual), None, "{key}");
-        assert_eq!(
-            rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
-            None,
-            "{key}"
-        );
-        assert_eq!(card_labels(&view, &visual), cards, "{key}");
-        assert_eq!(stored_preset_names(), ["Default"], "{key}");
-    }
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    press(&mut visual, "escape");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(card_labels(&view, &visual), cards);
 }
 
 #[gpui::test]
@@ -764,7 +797,9 @@ fn library_picture(
     slug: &str,
 ) -> Option<Vec<u8>> {
     library(view, visual).read_with(visual, |library, _| {
-        library.picture(kind, slug).map(|image| image.bytes.clone())
+        library
+            .picture(&card_portrait(kind, slug))
+            .map(|image| image.bytes.clone())
     })
 }
 
@@ -775,7 +810,9 @@ fn chip_picture(
     slug: &str,
 ) -> Option<Vec<u8>> {
     chips_value(view, visual, |chips| {
-        chips.picture(kind, slug).map(|image| image.bytes.clone())
+        chips
+            .picture(&chip_portrait(kind, slug))
+            .map(|image| image.bytes.clone())
     })
 }
 
@@ -803,12 +840,12 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     let data_dir = isolated_data_dir();
     let (startup, session_id) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, character_card(ADA_NAME));
     let stored = |view: &Entity<AppView>, visual: &VisualTestContext| {
         view.read_with(visual, |view, _| {
             adamantine_app::characters::character_picture(
                 view.database().expect("the database is open"),
-                ADA_SLUG,
+                &character_id(ADA_NAME),
             )
             .expect("the picture is read")
         })
@@ -827,13 +864,13 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         std::fs::write(&path, source).expect("the picture file is written");
         choose_picture(&mut visual, Some(&path));
         wait_until(&mut visual, |visual| {
-            let shown = library_picture(&view, visual, Kind::Character, ADA_SLUG);
+            let shown = library_picture(&view, visual, Kind::Character, ADA_NAME);
             shown.is_some() && shown != previous
         });
 
         let png = stored(&view, &visual).expect("a picture is stored");
         assert_eq!(
-            library_picture(&view, &visual, Kind::Character, ADA_SLUG).as_ref(),
+            library_picture(&view, &visual, Kind::Character, ADA_NAME).as_ref(),
             Some(&png)
         );
         assert_eq!(
@@ -841,10 +878,10 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
             Some(&png)
         );
         assert_eq!(
-            chip_picture(&view, &visual, ChipKind::Character, ADA_SLUG).as_ref(),
+            chip_picture(&view, &visual, ChipKind::Character, ADA_NAME).as_ref(),
             Some(&png)
         );
-        assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_SLUG));
+        assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_NAME));
         previous = Some(png);
     }
 
@@ -878,18 +915,20 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         assert_eq!(stored(&view, &visual), previous);
     }
 
-    click(&mut visual, character_card(BOB_SLUG));
+    click(&mut visual, character_card(BOB_NAME));
     assert_eq!(picture_error(&view, &visual), None);
 
     keys(&mut visual, "escape");
     submit(&mut visual, "/library");
     wait_until(&mut visual, |visual| {
         library(&view, visual).read_with(visual, |library, _| {
-            library.picture(Kind::Character, ADA_SLUG).is_some()
+            library
+                .picture(&card_portrait(Kind::Character, ADA_NAME))
+                .is_some()
         })
     });
     assert_eq!(
-        library_picture(&view, &visual, Kind::Character, ADA_SLUG),
+        library_picture(&view, &visual, Kind::Character, ADA_NAME),
         previous,
         "a stored picture is shown when the Library opens again"
     );
@@ -903,10 +942,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    click(
-        &mut visual,
-        leak(card_selector(Kind::Persona, CHARLES_SLUG)),
-    );
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
     let path = data_dir.path().join("charles.png");
     std::fs::write(
         &path,
@@ -923,21 +959,21 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     );
     visual.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     wait_until(&mut visual, |visual| {
-        library_picture(&view, visual, Kind::Persona, CHARLES_SLUG).is_some()
+        library_picture(&view, visual, Kind::Persona, CHARLES_NAME).is_some()
     });
     let stored = view.read_with(&visual, |view, _| {
         adamantine_app::characters::persona_picture(
             view.database().expect("the database is open"),
-            CHARLES_SLUG,
+            &persona_id(CHARLES_NAME),
         )
         .expect("the picture is read")
     });
     assert_eq!(
-        library_picture(&view, &visual, Kind::Persona, CHARLES_SLUG),
+        library_picture(&view, &visual, Kind::Persona, CHARLES_NAME),
         stored
     );
     assert_eq!(
-        chip_picture(&view, &visual, ChipKind::Persona, CHARLES_SLUG),
+        chip_picture(&view, &visual, ChipKind::Persona, CHARLES_NAME),
         stored
     );
 
@@ -948,7 +984,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     });
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     wait_until(&mut visual, |visual| {
-        library_picture(&view, visual, Kind::Persona, CHARLES_SLUG) == stored
+        library_picture(&view, visual, Kind::Persona, CHARLES_NAME) == stored
     });
 }
 
@@ -963,19 +999,21 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_character_picture(db, ADA_SLUG, picture)
+        adamantine_app::characters::set_character_picture(db, &character_id(ADA_NAME), picture)
             .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(db, CHARLES_SLUG, picture)
+        adamantine_app::characters::set_persona_picture(db, &persona_id(CHARLES_NAME), picture)
             .expect("the persona picture is stored");
     });
     new_blank_chat(&mut visual);
     let chip_pictures = [
-        (Kind::Character, ChipKind::Character, ADA_SLUG),
-        (Kind::Persona, ChipKind::Persona, CHARLES_SLUG),
+        (Kind::Character, ChipKind::Character, ADA_NAME),
+        (Kind::Persona, ChipKind::Persona, CHARLES_NAME),
     ]
     .map(|(kind, chip, slug)| {
-        let shown = chips_value(&view, &visual, |chips| chips.picture(chip, slug).cloned())
-            .expect("the chips have the picture");
+        let shown = chips_value(&view, &visual, |chips| {
+            chips.picture(&chip_portrait(chip, slug)).cloned()
+        })
+        .expect("the chips have the picture");
         (kind, slug, shown)
     });
     // Bytes that change under the same content key show up only if they are read again.
@@ -999,7 +1037,9 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         wait_until(&mut visual, |visual| {
             library_picture(&view, visual, kind, slug).is_some()
         });
-        let shown = opened.read_with(&visual, |library, _| library.picture(kind, slug).cloned());
+        let shown = opened.read_with(&visual, |library, _| {
+            library.picture(&card_portrait(kind, slug)).cloned()
+        });
         assert!(
             shown.is_some_and(|shown| Arc::ptr_eq(&shown, &chip_picture)),
             "{slug}"
@@ -1013,7 +1053,7 @@ async fn library_picture_failure_after_closing_is_a_toast_with_details(cx: &mut 
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let shown = capture_feedback(cx);
-    click(&mut visual, character_card(ADA_SLUG));
+    click(&mut visual, character_card(ADA_NAME));
     let path = data_dir.path().join("animation.gif");
     std::fs::write(&path, b"GIF89a").expect("the file is written");
     click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -1037,14 +1077,13 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
     let db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
         .database;
-    for slug in ["first", "second"] {
+    for name in ["first", "second"] {
         let card = adamantine_core::character::CharacterCard {
-            name: slug.to_owned(),
+            name: name.to_owned(),
             first_mes: "A paragraph of the greeting.\n\n".repeat(60),
             ..Default::default()
         };
-        db.insert_character(slug, &card)
-            .expect("the card is stored");
+        db.insert_character(&card).expect("the card is stored");
     }
     drop(db);
     let (_window, _view, mut visual) =
@@ -1171,12 +1210,11 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     let mut db = set_up_plaintext(&dir).unwrap().database;
     db.insert_system_prompt(id, "Alpha", "**Talk.**").unwrap();
     db.insert_system_prompt(other, "Zeta", "").unwrap();
+    let ada = import_card(&db, ADA_CARD);
+    let bob = import_card(&db, BOB_CARD);
     db.insert_session("plain", &Session::default()).unwrap();
     let group = Session {
-        characters: vec![
-            CharacterAttachment::new("ada".to_owned()),
-            CharacterAttachment::new("bob".to_owned()),
-        ],
+        characters: vec![CharacterAttachment::new(ada), CharacterAttachment::new(bob)],
         ..Session::default()
     };
     db.insert_session("group", &group).unwrap();

@@ -764,7 +764,16 @@ impl Library {
                 form.update(cx, |form, cx| form.collapse(window, cx))
             }
             Some(EditorForm::Macro(form)) => form.update(cx, |form, cx| form.collapse(window, cx)),
-            _ => false,
+            Some(
+                EditorForm::Sampling(_)
+                | EditorForm::Instruct(_)
+                | EditorForm::Context(_)
+                | EditorForm::Reasoning(_)
+                | EditorForm::SystemPrompt(_)
+                | EditorForm::Regex(_)
+                | EditorForm::Theme(_),
+            )
+            | None => false,
         };
         if collapsed {
             return false;

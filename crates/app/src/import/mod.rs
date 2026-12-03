@@ -142,9 +142,7 @@ impl ImportKind {
             Self::Persona => persona::EXTENSIONS,
             Self::SystemPrompt => system_prompt::EXTENSIONS,
             Self::Theme => theme::EXTENSIONS,
-            Self::Instruct => instruct::EXTENSIONS,
-            Self::Context => context::EXTENSIONS,
-            Self::Reasoning => reasoning::EXTENSIONS,
+            Self::Instruct | Self::Context | Self::Reasoning => preset::EXTENSIONS,
             Self::Sampling => sampling::EXTENSIONS,
             Self::Macro => macro_file::EXTENSIONS,
         }
@@ -158,9 +156,7 @@ impl ImportKind {
             Self::Persona => persona::SIZE_CAP,
             Self::SystemPrompt => system_prompt::SIZE_CAP,
             Self::Theme => theme::SIZE_CAP,
-            Self::Instruct => instruct::SIZE_CAP,
-            Self::Context => context::SIZE_CAP,
-            Self::Reasoning => reasoning::SIZE_CAP,
+            Self::Instruct | Self::Context | Self::Reasoning => preset::SIZE_CAP,
             Self::Sampling => sampling::SIZE_CAP,
             Self::Macro => macro_file::SIZE_CAP,
         }

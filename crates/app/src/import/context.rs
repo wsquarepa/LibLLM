@@ -6,10 +6,6 @@ use super::{FileContent, ImportError, ImportItem, ImportKind, counted, preset};
 
 const KIND: ImportKind = ImportKind::Context;
 
-pub(super) const EXTENSIONS: &[&str] = &["json"];
-
-pub(super) const SIZE_CAP: u64 = 1024 * 1024;
-
 /// A JSON object with a `story_string`.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
     file.json_object

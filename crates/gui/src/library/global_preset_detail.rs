@@ -49,7 +49,14 @@ impl Library {
                 .rows
                 .selected()
                 .map(|entry| PresetDraft::from(entry.preset.clone())),
-            _ => None,
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Macro
+            | Kind::Theme => None,
         };
         if let Some(draft) = draft {
             self.detail_preview

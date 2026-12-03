@@ -15,6 +15,10 @@ use uuid::Uuid;
 use super::{FileContent, ImportError, ImportKind, StoredItem};
 use crate::preset_store::{self, GlobalPreset};
 
+pub(super) const EXTENSIONS: &[&str] = &["json"];
+
+pub(super) const SIZE_CAP: u64 = 1024 * 1024;
+
 const NAME_KEY: &str = "name";
 
 /// The preset `object` holds, its name trimmed, and named by the file stem when `object` has no

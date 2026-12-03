@@ -4,9 +4,7 @@
 
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, StopSequence};
 use adamantine_core::regex_rules::RegexRule;
-use adamantine_core::sample_conversation::{
-    SAMPLE_THOUGHT_SECONDS, sample_character, sample_persona, sample_reply,
-};
+use adamantine_core::sample_conversation::{SAMPLE_THOUGHT_SECONDS, sample_reply};
 use adamantine_core::segmented_text::SegmentedText;
 use adamantine_core::session::{NodeId, Role};
 use adamantine_core::thought::resolve_thought_seconds;
@@ -21,6 +19,24 @@ pub enum PresetDraft {
     Instruct(Box<InstructPreset>),
     Context(ContextPreset),
     Reasoning(ReasoningPreset),
+}
+
+impl From<InstructPreset> for PresetDraft {
+    fn from(preset: InstructPreset) -> Self {
+        Self::Instruct(Box::new(preset))
+    }
+}
+
+impl From<ContextPreset> for PresetDraft {
+    fn from(preset: ContextPreset) -> Self {
+        Self::Context(preset)
+    }
+}
+
+impl From<ReasoningPreset> for PresetDraft {
+    fn from(preset: ReasoningPreset) -> Self {
+        Self::Reasoning(preset)
+    }
 }
 
 impl PresetDraft {
@@ -150,7 +166,7 @@ impl PreviewRead {
 /// The sample reply under `preset`, shown as the chat shows a stored reply under `rules`.
 fn split_sample_reply(preset: &ReasoningPreset, rules: &[RegexRule]) -> SampleReply {
     let text = sample_reply(preset);
-    let names = RoleNames::new(sample_character().name, sample_persona().name);
+    let names = RoleNames::sample();
     let shown = DisplaySettings::new(rules, Some(preset.clone())).shown(
         Role::Assistant,
         &text,

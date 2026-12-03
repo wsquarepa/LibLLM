@@ -1332,6 +1332,7 @@ fn instruct_preview(
             .instruct_editor()
             .expect("the instruct editor is open")
             .read(cx)
+            .form()
             .preview()
             .clone()
     })
@@ -1542,7 +1543,7 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
         let editor = library
             .context_editor()
             .expect("the context editor is open");
-        editor.read(cx).error().map(str::to_owned)
+        editor.read(cx).form().error().map(str::to_owned)
     });
     assert_eq!(refusal.as_deref(), Some(BLOCKED_STORY_STRING));
     assert!(rendered(&mut visual, CONTEXT_EDITOR_ERROR_SELECTOR).is_some());
@@ -2092,7 +2093,7 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
 
     let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
         let editor = library.instruct_editor().expect("the editor stays open");
-        editor.read(cx).error().map(str::to_owned)
+        editor.read(cx).form().error().map(str::to_owned)
     });
     assert_eq!(
         refusal.as_deref(),

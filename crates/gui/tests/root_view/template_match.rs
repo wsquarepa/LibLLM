@@ -463,7 +463,7 @@ async fn a_best_guess_states_its_similarity_and_compare_opens_the_presets_editor
     let preview = view.read_with(&visual, |view, cx| {
         let library = view.library().expect("the Library is open").read(cx);
         let editor = library.instruct_editor().expect("the editor is open");
-        editor.read(cx).preview().clone()
+        editor.read(cx).form().preview().clone()
     });
     wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
         source == Some(PreviewSourceKind::CurrentChat)

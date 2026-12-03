@@ -11,6 +11,7 @@ use adamantine_storage::db::Database;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::preset::preset_id;
 use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 use crate::sampling_presets::{self, SamplingDocument};
 
@@ -82,14 +83,6 @@ fn stored_item(id: Uuid, name: String) -> StoredItem {
         key: id.to_string(),
         name,
     }
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "this adapter makes every sampling preset's key from its UUID"
-)]
-fn preset_id(stored: &StoredItem) -> Uuid {
-    Uuid::parse_str(stored.key()).expect("a sampling preset is keyed by its UUID")
 }
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {

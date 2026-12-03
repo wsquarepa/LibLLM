@@ -138,6 +138,29 @@ fn changed<R, T: LibraryPreset>(db: &Database, config: &Config, outcome: R) -> C
     (outcome, list(db, config), PresetLibrary::load(db))
 }
 
+/// Logs that `operation` failed on a preset of kind `T`.
+fn log_failure<T: LibraryPreset>(operation: &'static str, error: &anyhow::Error) {
+    tracing::warn!(
+        kind = T::KIND,
+        operation,
+        error = %error_chain(error.as_ref()),
+        "app_view.preset_failed"
+    );
+}
+
+/// Logs that `operation` failed on a preset of kind `T` and says so in a notification titled
+/// `title`.
+fn report_failure<T: LibraryPreset>(
+    operation: &'static str,
+    title: &'static str,
+    error: &anyhow::Error,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
+    log_failure::<T>(operation, error);
+    feedback::failure(title, format!("{error:#}"), window, cx);
+}
+
 /// What a delete confirmation says: the preset, and, for the one Settings uses, the preset that
 /// takes its place.
 fn deletion_consequence(kind: &str, name: &str, fallback: Option<&str>) -> String {
@@ -306,7 +329,7 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_save");
+                    log_failure::<T>("save", &error);
                     library.update(cx, |library, cx| {
                         library.draft_save_failed(format!("{error:#}"), window, cx);
                     });
@@ -331,7 +354,8 @@ impl AppView {
             &GLOBAL_PRESET_WORK,
             GlobalPresetWork::Rename(T::PRESET_KIND, id, name.clone()),
             move |db| {
-                db.rename_preset::<T>(id, &name).map(|()| changed::<_, T>(db, &config, ()))
+                db.rename_preset::<T>(id, &name)
+                    .map(|()| changed::<_, T>(db, &config, ()))
             },
             move |view, renamed, window, cx| match renamed {
                 Ok(((), listed, presets)) => {
@@ -342,7 +366,7 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_rename");
+                    log_failure::<T>("rename", &error);
                     library.update(cx, |library, cx| {
                         library.fail_global_rename::<T>(format!("{error:#}"), cx);
                     });
@@ -371,13 +395,15 @@ impl AppView {
             move |view, duplicated, window, cx| match duplicated {
                 Ok((copy, listed, presets)) => {
                     view.global_presets_changed(&library, listed, presets, window, cx);
-                    library.update(cx, |library, cx| library.select_global_preset::<T>(copy, cx));
+                    library.update(cx, |library, cx| {
+                        library.select_global_preset::<T>(copy, cx)
+                    });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_duplicate");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "duplicate",
                         "Could not duplicate the preset",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );
@@ -470,10 +496,10 @@ impl AppView {
                     view.global_presets_changed(&library, listed, presets, window, cx);
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_delete");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "delete",
                         "Could not delete the preset",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );
@@ -546,7 +572,7 @@ impl AppView {
                     library.update(cx, |library, cx| library.show_global_note::<T>(None, cx));
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_restore");
+                    log_failure::<T>("restore", &error);
                     match error.downcast_ref::<PresetRestoreError>() {
                         Some(
                             refusal @ (PresetRestoreError::NameTaken(_)
@@ -588,7 +614,12 @@ impl AppView {
             },
             move |view, restored, window, cx| match restored {
                 Ok((outcome, listed, presets)) => {
-                    tracing::info!(kind = T::KIND, restored = outcome.restored.len(), refused = outcome.refused.len(), "app_view.preset_restore_deleted");
+                    tracing::info!(
+                        kind = T::KIND,
+                        restored = outcome.restored.len(),
+                        refused = outcome.refused.len(),
+                        "app_view.preset_restore_deleted"
+                    );
                     view.global_presets_changed(&library, listed, presets, window, cx);
                     let refusals: Vec<String> =
                         outcome.refused.iter().map(ToString::to_string).collect();
@@ -600,10 +631,10 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_restore_deleted");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "restore_deleted",
                         "Could not restore the built-in presets",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );

@@ -38,17 +38,17 @@ impl Library {
                 .instruct
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Instruct(Box::new(entry.preset.clone()))),
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
             Kind::ContextPreset => self
                 .context
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Context(entry.preset.clone())),
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
             Kind::ReasoningPreset => self
                 .reasoning
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Reasoning(entry.preset.clone())),
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
             _ => None,
         };
         if let Some(draft) = draft {

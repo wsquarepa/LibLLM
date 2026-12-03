@@ -51,7 +51,7 @@ fn stored_item<T: GlobalPreset>(kind: ImportKind, id: Uuid, preset: &T) -> Store
 
 #[expect(
     clippy::expect_used,
-    reason = "this adapter makes every preset's key from its UUID"
+    reason = "the preset adapters make every preset's key from its UUID"
 )]
 pub(super) fn preset_id(stored: &StoredItem) -> Uuid {
     Uuid::parse_str(stored.key()).expect("a preset is keyed by its UUID")

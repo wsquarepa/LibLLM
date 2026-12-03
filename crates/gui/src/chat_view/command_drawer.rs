@@ -28,7 +28,7 @@ use gpui_kit_assets::IconName;
 use super::dock::docked_surface;
 use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
 use crate::command_suggestions::{
-    AcceptKey, Acceptance, MACRO_COMMAND, MacroEntry, Suggestions, macro_name_prefix,
+    AcceptKey, Acceptance, Entries, MACRO_COMMAND, MacroEntry, Suggestions, macro_name_prefix,
 };
 use crate::slash_commands;
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
@@ -324,7 +324,7 @@ impl ChatView {
             suggestions.select(index);
         }
         window.focus(&self.composer_focus(cx), cx);
-        self.accept_suggestion(AcceptKey::Tab, window, cx);
+        self.accept_suggestion(AcceptKey::Fill, window, cx);
     }
 
     /// Acts on an accepted suggestion that is not a command to run: Fill puts its text in the
@@ -364,34 +364,35 @@ impl ChatView {
                 .rounded(ROW_RADIUS)
                 .when(index == selected, |row| row.bg(cx.theme().accent))
         };
-        let (label, rows) = if suggestions.macros().is_empty() {
-            let rows = suggestions
-                .commands()
-                .iter()
-                .enumerate()
-                .map(|(index, &command)| {
-                    row(index)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.run_drawer_row(index, window, cx);
-                        }))
-                        .child(row_content(command, cx))
-                })
-                .collect::<Vec<_>>();
-            (HEADING, rows)
-        } else {
-            let rows = suggestions
-                .macros()
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    row(index)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.pick_macro_row(index, window, cx);
-                        }))
-                        .child(macro_row_content(entry, cx))
-                })
-                .collect::<Vec<_>>();
-            (MACRO_HEADING, rows)
+        let (label, rows) = match suggestions.entries() {
+            Entries::Commands(items) => {
+                let rows = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &command)| {
+                        row(index)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.run_drawer_row(index, window, cx);
+                            }))
+                            .child(row_content(command, cx))
+                    })
+                    .collect::<Vec<_>>();
+                (HEADING, rows)
+            }
+            Entries::Macros(entries) => {
+                let rows = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        row(index)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.pick_macro_row(index, window, cx);
+                            }))
+                            .child(macro_row_content(entry, cx))
+                    })
+                    .collect::<Vec<_>>();
+                (MACRO_HEADING, rows)
+            }
         };
         Some(
             docked_surface()

@@ -2399,7 +2399,7 @@ impl ChatView {
             return;
         }
         if !matches!(
-            self.accept_suggestion(AcceptKey::Enter, window, cx),
+            self.accept_suggestion(AcceptKey::Submit, window, cx),
             None | Some(Acceptance::Run)
         ) {
             cx.stop_propagation();
@@ -2411,7 +2411,10 @@ impl ChatView {
     }
 
     fn tab_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.accept_suggestion(AcceptKey::Tab, window, cx).is_some() {
+        if self
+            .accept_suggestion(AcceptKey::Fill, window, cx)
+            .is_some()
+        {
             cx.stop_propagation();
         }
     }

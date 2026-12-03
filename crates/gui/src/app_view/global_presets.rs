@@ -331,7 +331,7 @@ impl AppView {
             &GLOBAL_PRESET_WORK,
             GlobalPresetWork::Rename(T::PRESET_KIND, id, name.clone()),
             move |db| {
-                preset_store::rename::<T>(db, id, &name).map(|()| changed::<_, T>(db, &config, ()))
+                db.rename_preset::<T>(id, &name).map(|()| changed::<_, T>(db, &config, ()))
             },
             move |view, renamed, window, cx| match renamed {
                 Ok(((), listed, presets)) => {

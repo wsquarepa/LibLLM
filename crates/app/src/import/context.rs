@@ -1,12 +1,8 @@
 //! The context preset adapter: SillyTavern's context template JSON.
 
-use std::collections::HashSet;
-
 use adamantine_core::preset::ContextPreset;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, counted, preset};
+use super::{FileContent, ImportError, ImportItem, ImportKind, counted, preset};
 
 const KIND: ImportKind = ImportKind::Context;
 
@@ -40,28 +36,4 @@ pub(super) fn from_object(
 
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     from_object(file, file.object()?)
-}
-
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    preset::find::<ContextPreset>(KIND, db, name)
-}
-
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    preset::keys::<ContextPreset>(db)
-}
-
-pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
-    preset::names::<ContextPreset>(db)
-}
-
-pub(super) fn insert(db: &Database, preset: &ContextPreset) -> Result<StoredItem, DbError> {
-    preset::insert(KIND, db, preset)
-}
-
-pub(super) fn replace(
-    db: &Database,
-    stored: &StoredItem,
-    preset: &ContextPreset,
-) -> Result<(), DbError> {
-    preset::replace(db, stored, preset)
 }

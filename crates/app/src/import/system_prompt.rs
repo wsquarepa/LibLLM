@@ -26,10 +26,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
 }
 
 /// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 fn stored_item(prompt: SystemPrompt) -> StoredItem {
     StoredItem {
         kind: KIND,
@@ -47,11 +43,11 @@ fn prompt_id(stored: &StoredItem) -> Uuid {
 }
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    let key = name_key(name);
+    let key = folded_name(name);
     Ok(db
         .list_system_prompts()?
         .into_iter()
-        .find(|prompt| name_key(&prompt.name) == key)
+        .find(|prompt| folded_name(&prompt.name) == key)
         .map(stored_item))
 }
 
@@ -59,7 +55,7 @@ pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(db
         .list_system_prompts()?
         .iter()
-        .map(|prompt| name_key(&prompt.name))
+        .map(|prompt| folded_name(&prompt.name))
         .collect())
 }
 

@@ -335,7 +335,7 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 
     fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(preset_store::get::<T>(db, id)?.preset.name().to_owned())
+        Ok(db.get_preset::<T>(id)?.preset.name().to_owned())
     }
 
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
@@ -353,7 +353,7 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 
     fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()> {
-        Ok(preset_store::rename::<T>(db, id, name)?)
+        Ok(db.rename_preset::<T>(id, name)?)
     }
 
     fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid> {

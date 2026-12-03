@@ -1169,7 +1169,8 @@ fn instruct_editor_stops(view: &Entity<AppView>, visual: &VisualTestContext) -> 
 }
 
 fn stored_instruct(id: Uuid) -> InstructPreset {
-    preset_store::get::<InstructPreset>(&stored_database(), id)
+    stored_database()
+        .get_preset::<InstructPreset>(id)
         .expect("the preset is stored")
         .preset
 }
@@ -1437,13 +1438,15 @@ fn reasoning_diagnostics(
 }
 
 fn stored_context(id: Uuid) -> ContextPreset {
-    preset_store::get::<ContextPreset>(&stored_database(), id)
+    stored_database()
+        .get_preset::<ContextPreset>(id)
         .expect("the preset is stored")
         .preset
 }
 
 fn stored_reasoning(id: Uuid) -> ReasoningPreset {
-    preset_store::get::<ReasoningPreset>(&stored_database(), id)
+    stored_database()
+        .get_preset::<ReasoningPreset>(id)
         .expect("the preset is stored")
         .preset
 }
@@ -1810,7 +1813,11 @@ async fn restore_deleted_built_ins_reports_each_refusal_and_stays_while_one_is_m
 
     assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
     assert!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR).is_some());
-    assert!(preset_store::get::<InstructPreset>(&stored_database(), chatml_id()).is_err());
+    assert!(
+        stored_database()
+            .get_preset::<InstructPreset>(chatml_id())
+            .is_err()
+    );
 }
 
 /// Exports the preset `id` of `kind` from its details and returns what the file holds. The toast
@@ -2046,11 +2053,19 @@ async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mu
                 .into(),
         })
     );
-    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_ok());
+    assert!(
+        stored_database()
+            .get_preset::<InstructPreset>(alpaca_id())
+            .is_ok()
+    );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
-    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_err());
+    assert!(
+        stored_database()
+            .get_preset::<InstructPreset>(alpaca_id())
+            .is_err()
+    );
     assert!(
         !instruct_rows(&view, &visual)
             .iter()

@@ -41,10 +41,6 @@ pub(super) fn from_object<T: DeserializeOwned>(
     })
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 fn stored_item<T: GlobalPreset>(kind: ImportKind, id: Uuid, preset: &T) -> StoredItem {
     StoredItem {
         kind,
@@ -66,11 +62,11 @@ pub(super) fn find<T: GlobalPreset>(
     db: &Database,
     name: &str,
 ) -> Result<Option<StoredItem>, DbError> {
-    let key = name_key(name);
+    let key = folded_name(name);
     Ok(db
         .list_presets::<T>()?
         .into_iter()
-        .find(|row| name_key(row.preset.name()) == key)
+        .find(|row| folded_name(row.preset.name()) == key)
         .map(|row| stored_item(kind, row.id, &row.preset)))
 }
 
@@ -78,7 +74,7 @@ pub(super) fn keys<T: GlobalPreset>(db: &Database) -> Result<HashSet<String>, Db
     Ok(db
         .list_presets::<T>()?
         .iter()
-        .map(|row| name_key(row.preset.name()))
+        .map(|row| folded_name(row.preset.name()))
         .collect())
 }
 

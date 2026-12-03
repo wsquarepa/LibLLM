@@ -76,10 +76,6 @@ pub(super) fn preview(preset: &SamplingDocument) -> String {
     )
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 fn stored_item(id: Uuid, name: String) -> StoredItem {
     StoredItem {
         kind: KIND,
@@ -97,17 +93,17 @@ fn preset_id(stored: &StoredItem) -> Uuid {
 }
 
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    let key = name_key(name);
+    let key = folded_name(name);
     Ok(sampling_presets::list(db)?
         .into_iter()
-        .find(|preset| name_key(&preset.name) == key)
+        .find(|preset| folded_name(&preset.name) == key)
         .map(|preset| stored_item(preset.id, preset.name)))
 }
 
 pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(sampling_presets::list(db)?
         .iter()
-        .map(|preset| name_key(&preset.name))
+        .map(|preset| folded_name(&preset.name))
         .collect())
 }
 

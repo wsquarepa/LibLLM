@@ -158,11 +158,6 @@ pub fn list<T: GlobalPreset>(db: &Database, config: &Config) -> Result<Vec<Prese
     Ok(entries)
 }
 
-/// The preset `id`. Errors with [`DbError::PresetNotFound`].
-pub fn get<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Stored<T>> {
-    db.get_preset(id)
-}
-
 /// Why a preset's JSON file could not be made.
 #[derive(Debug, Error)]
 pub enum PresetExportError {
@@ -180,7 +175,7 @@ pub fn export<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
 ) -> std::result::Result<ExportFile, PresetExportError> {
-    let preset = get::<T>(db, id)?.preset;
+    let preset = db.get_preset::<T>(id)?.preset;
     Ok(ExportFile::new(
         preset.name().to_owned(),
         serde_json::to_string_pretty(&preset)?,
@@ -240,17 +235,11 @@ pub fn save<T: GlobalPreset>(
     Ok(db.save_preset(id, preset)?)
 }
 
-/// Changes only the name of preset `id`. Errors with [`DbError::LockedPreset`],
-/// [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`] or [`DbError::PresetNotFound`].
-pub fn rename<T: GlobalPreset>(db: &Database, id: Uuid, name: &str) -> Result<()> {
-    db.rename_preset::<T>(id, name)
-}
-
 /// Stores a copy of preset `id` at once, under the first of "`name` copy", "`name` copy 2" and so
 /// on that no preset of the kind has in any case, and returns its UUID. A copy of a locked preset
 /// is an ordinary one. Errors with [`DbError::PresetNotFound`].
 pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
-    let mut copy = get::<T>(db, id)?.preset;
+    let mut copy = db.get_preset::<T>(id)?.preset;
     let taken: Vec<String> = db
         .list_presets::<T>()?
         .iter()
@@ -319,7 +308,7 @@ pub fn restore<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
 ) -> std::result::Result<(), PresetRestoreError> {
-    let stored = get::<T>(db, id)?;
+    let stored = db.get_preset::<T>(id)?;
     let bundled = T::built_ins()
         .into_iter()
         .find(|built_in| built_in.id == id)

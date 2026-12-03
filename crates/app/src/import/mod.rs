@@ -34,6 +34,7 @@ use adamantine_core::macros::{Macro, MacroError, MacroNameError};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
+use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -41,7 +42,7 @@ use serde_json::{Map, Value};
 
 use crate::presets::PresetKind;
 use crate::sampling_presets::SamplingDocument;
-use crate::theme_store::{ThemeStoreError, ThemeWriteError};
+use crate::theme_store::{ThemeStoreError, ThemeWriteError, theme_name_key};
 
 pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, Taken, resolve};
 pub use self::commit::{CommitError, CommitRow, commit};
@@ -186,14 +187,16 @@ impl ImportKind {
     /// The key the adapter compares names under: two names with one key collide.
     fn name_key(self, name: &str) -> String {
         match self {
-            Self::CharacterCard => character_card::name_key(name),
-            Self::WorldBook => world_book::name_key(name),
-            Self::Persona => persona::name_key(name),
-            Self::SystemPrompt => system_prompt::name_key(name),
-            Self::Theme => theme::name_key(name),
-            Self::Instruct | Self::Context | Self::Reasoning => preset::name_key(name),
-            Self::Sampling => sampling::name_key(name),
-            Self::Macro => macro_file::name_key(name),
+            Self::CharacterCard
+            | Self::WorldBook
+            | Self::Persona
+            | Self::SystemPrompt
+            | Self::Instruct
+            | Self::Context
+            | Self::Reasoning
+            | Self::Sampling
+            | Self::Macro => folded_name(name),
+            Self::Theme => theme_name_key(name),
         }
     }
 
@@ -961,9 +964,9 @@ pub fn find_by_name(
         ImportKind::WorldBook => world_book::find(db, name),
         ImportKind::Persona => persona::find(db, name),
         ImportKind::SystemPrompt => system_prompt::find(db, name),
-        ImportKind::Instruct => instruct::find(db, name),
-        ImportKind::Context => context::find(db, name),
-        ImportKind::Reasoning => reasoning::find(db, name),
+        ImportKind::Instruct => preset::find::<InstructPreset>(kind, db, name),
+        ImportKind::Context => preset::find::<ContextPreset>(kind, db, name),
+        ImportKind::Reasoning => preset::find::<ReasoningPreset>(kind, db, name),
         ImportKind::Sampling => sampling::find(db, name),
         ImportKind::Macro => macro_file::find(db, name),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
@@ -981,9 +984,9 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::WorldBook => world_book::names(db),
         ImportKind::Persona => persona::names(db),
         ImportKind::SystemPrompt => system_prompt::names(db),
-        ImportKind::Instruct => instruct::names(db),
-        ImportKind::Context => context::names(db),
-        ImportKind::Reasoning => reasoning::names(db),
+        ImportKind::Instruct => preset::names::<InstructPreset>(db),
+        ImportKind::Context => preset::names::<ContextPreset>(db),
+        ImportKind::Reasoning => preset::names::<ReasoningPreset>(db),
         ImportKind::Sampling => sampling::names(db),
         ImportKind::Macro => macro_file::names(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
@@ -1002,9 +1005,9 @@ fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, Impor
         ImportKind::WorldBook => world_book::keys(db),
         ImportKind::Persona => persona::keys(db),
         ImportKind::SystemPrompt => system_prompt::keys(db),
-        ImportKind::Instruct => instruct::keys(db),
-        ImportKind::Context => context::keys(db),
-        ImportKind::Reasoning => reasoning::keys(db),
+        ImportKind::Instruct => preset::keys::<InstructPreset>(db),
+        ImportKind::Context => preset::keys::<ContextPreset>(db),
+        ImportKind::Reasoning => preset::keys::<ReasoningPreset>(db),
         ImportKind::Sampling => sampling::keys(db),
         ImportKind::Macro => macro_file::keys(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
@@ -1050,9 +1053,9 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
         ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
             system_prompt::insert(db, prompt)
         }
-        ImportItem::Instruct(preset) => instruct::insert(db, preset),
-        ImportItem::Context(preset) => context::insert(db, preset),
-        ImportItem::Reasoning(preset) => reasoning::insert(db, preset),
+        ImportItem::Instruct(preset) => preset::insert(ImportKind::Instruct, db, preset.as_ref()),
+        ImportItem::Context(preset) => preset::insert(ImportKind::Context, db, preset),
+        ImportItem::Reasoning(preset) => preset::insert(ImportKind::Reasoning, db, preset),
         ImportItem::Sampling(preset) => sampling::insert(db, preset),
         ImportItem::Macro(stored) => macro_file::insert(db, stored),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
@@ -1085,9 +1088,9 @@ pub fn replace(
         ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
             system_prompt::replace(db, stored, prompt)
         }
-        ImportItem::Instruct(preset) => instruct::replace(db, stored, preset),
-        ImportItem::Context(preset) => context::replace(db, stored, preset),
-        ImportItem::Reasoning(preset) => reasoning::replace(db, stored, preset),
+        ImportItem::Instruct(preset) => preset::replace(db, stored, preset.as_ref()),
+        ImportItem::Context(preset) => preset::replace(db, stored, preset),
+        ImportItem::Reasoning(preset) => preset::replace(db, stored, preset),
         ImportItem::Sampling(preset) => sampling::replace(db, stored, preset),
         ImportItem::Macro(item) => macro_file::replace(db, stored, item),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),

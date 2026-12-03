@@ -43,10 +43,6 @@ pub(super) fn preview(book: &WorldBook) -> String {
     }
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 /// The UUID this adapter stored `stored` under.
 #[expect(
     clippy::expect_used,

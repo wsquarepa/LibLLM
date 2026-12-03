@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -27,8 +28,16 @@ pub(super) enum LibraryStart {
     Preset(EditorStart),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     Theme(ThemeEditorStart),
-    /// The editor of the stored persona, which finishing leaves the Library from.
-    Persona(PersonaId),
+    /// The editor of a character or persona, which finishing leaves the Library from.
+    Card(CardStart),
+}
+
+/// The character or persona editor that a Library opened from outside starts on.
+pub(super) enum CardStart {
+    EditCharacter(CharacterId),
+    NewCharacter,
+    EditPersona(PersonaId),
+    NewPersona,
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -173,6 +182,69 @@ impl AppView {
         }
     }
 
+    /// Opens the Library straight at the editor of the stored character `id`, so that finishing
+    /// there returns to where the user was. The Character chip's Edit and the Cast menu's use it.
+    pub(super) fn open_character_editor(
+        &mut self,
+        id: CharacterId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => self.edit_character(&library, id, Arrival::FromOutside, window, cx),
+            None => {
+                let start = LibraryStart::Card(CardStart::EditCharacter(id));
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of a new, unsaved character.
+    pub(super) fn open_new_character_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => library.update(cx, |library, cx| {
+                library.open_new_character(Arrival::FromOutside, window, cx);
+            }),
+            None => {
+                let start = LibraryStart::Card(CardStart::NewCharacter);
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of the stored persona `id`.
+    pub(super) fn open_persona_editor(
+        &mut self,
+        id: PersonaId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.library.clone() {
+            Some(library) => self.edit_persona(&library, id, Arrival::FromOutside, window, cx),
+            None => {
+                let start = LibraryStart::Card(CardStart::EditPersona(id));
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
+    /// Opens the Library straight at the editor of a new, unsaved persona.
+    pub(super) fn open_new_persona_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.library.clone() {
+            Some(library) => library.update(cx, |library, cx| {
+                library.open_new_persona(Arrival::FromOutside, window, cx);
+            }),
+            None => {
+                let start = LibraryStart::Card(CardStart::NewPersona);
+                self.open_library_editing(start, window, cx);
+            }
+        }
+    }
+
     /// Closes the Library at its own request. Closing the dialog this way runs none of its
     /// close handlers, so the view is let go here.
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,13 +377,13 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (mut preset, mut prompt, mut theme, mut persona) = (None, None, None, None);
+        let (mut preset, mut prompt, mut theme, mut card) = (None, None, None, None);
         match start {
             LibraryStart::Browse => {}
             LibraryStart::Preset(start) => preset = Some(start),
             LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
             LibraryStart::Theme(start) => theme = Some(start),
-            LibraryStart::Persona(id) => persona = Some(id),
+            LibraryStart::Card(start) => card = Some(start),
         }
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
@@ -323,8 +395,20 @@ impl AppView {
                 library.edit_theme_from_outside(start, window, cx);
             });
         }
-        if let Some(id) = persona {
-            self.edit_persona(&library, id, Arrival::FromOutside, window, cx);
+        match card {
+            Some(CardStart::EditCharacter(id)) => {
+                self.edit_character(&library, id, Arrival::FromOutside, window, cx);
+            }
+            Some(CardStart::NewCharacter) => library.update(cx, |library, cx| {
+                library.open_new_character(Arrival::FromOutside, window, cx);
+            }),
+            Some(CardStart::EditPersona(id)) => {
+                self.edit_persona(&library, id, Arrival::FromOutside, window, cx);
+            }
+            Some(CardStart::NewPersona) => library.update(cx, |library, cx| {
+                library.open_new_persona(Arrival::FromOutside, window, cx);
+            }),
+            None => {}
         }
         self.reload_library_entries(&library, cx);
         self.library = Some(library);

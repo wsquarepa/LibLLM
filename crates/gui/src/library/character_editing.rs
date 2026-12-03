@@ -11,7 +11,7 @@ use gpui_component::menu::PopupMenuItem;
 use super::character_editor::{CharacterDraft, CharacterEditor};
 use super::draft_identity::shown_picture;
 use super::editing::EditorForm;
-use super::{Arrival, CardGridHost as _, CharacterRequest, Library, LibraryEvent};
+use super::{Arrival, CardGridHost as _, CharacterRequest, Kind, Library, LibraryEvent};
 use crate::portrait::PortraitId;
 
 impl Library {
@@ -53,12 +53,24 @@ impl Library {
 
     /// Opens the editor on an empty new character, which nothing stores until it is saved.
     pub(super) fn new_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_character(Arrival::FromList, window, cx);
+    }
+
+    /// Opens the editor on an empty new character, which nothing stores until it is saved.
+    /// Finishing leads where `arrival` says. Does nothing while another editor or an import is
+    /// open.
+    pub(crate) fn open_new_character(
+        &mut self,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let blank = CharacterDraft {
             id: None,
             card: CharacterCard::default(),
             picture: None,
         };
-        self.open_character_draft(blank, window, cx);
+        self.open_character_draft(blank, arrival, window, cx);
     }
 
     /// Asks for a copy of the stored card `id` to be read and opened in the editor.
@@ -76,11 +88,13 @@ impl Library {
     }
 
     /// Opens the editor on the stored card `id`, which reads as `card`, with the Name field
-    /// ready. Finishing returns to the list. Does nothing while another editor is open.
+    /// ready. Finishing leads where `arrival` says: back to the list, or out of the Library.
+    /// Does nothing while another editor is open.
     pub(crate) fn open_character_editor(
         &mut self,
         id: CharacterId,
         card: CharacterCard,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -90,7 +104,7 @@ impl Library {
             card,
             picture,
         };
-        self.open_character_draft(draft, window, cx);
+        self.open_character_draft(draft, arrival, window, cx);
     }
 
     /// Opens the editor on a copy `card` of a character, with its PNG `picture_png`, which
@@ -107,24 +121,26 @@ impl Library {
             card,
             picture: picture_png.map(shown_picture),
         };
-        self.open_character_draft(draft, window, cx);
+        self.open_character_draft(draft, Arrival::FromList, window, cx);
     }
 
     fn open_character_draft(
         &mut self,
         draft: CharacterDraft,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.holds_editor_or_import() {
             return;
         }
+        self.switch_kind(Kind::Character, window, cx);
         self.close_card_menu(cx);
         let form = cx.new(|cx| CharacterEditor::new(draft, window, cx));
         let subscription = self.subscribe_to_form(&form, window, cx);
         self.open_editor(
             EditorForm::Character(form),
-            Arrival::FromList,
+            arrival,
             None,
             subscription,
             window,

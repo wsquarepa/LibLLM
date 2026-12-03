@@ -13,7 +13,7 @@ use super::library::{prompt_for_picture, read_picture_file};
 use super::worker::{WorkSlot, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{CharacterRequest, CharacterSave, Library};
+use crate::library::{Arrival, CharacterRequest, CharacterSave, Library};
 use crate::portrait::PortraitId;
 
 static CHARACTER_WORK: WorkSlot<CharacterWork> = WorkSlot {
@@ -113,7 +113,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
-            CharacterRequest::Edit(id) => self.edit_character(library, id.clone(), window, cx),
+            CharacterRequest::Edit(id) => {
+                self.edit_character(library, id.clone(), Arrival::FromList, window, cx)
+            }
             CharacterRequest::Duplicate(id) => {
                 self.duplicate_character(library, id.clone(), window, cx)
             }
@@ -126,11 +128,12 @@ impl AppView {
         }
     }
 
-    /// Reads the card `id` and opens the editor on it.
-    fn edit_character(
+    /// Reads the card `id` and opens the editor on it, leaving for where `arrival` says.
+    pub(super) fn edit_character(
         &mut self,
         library: &Entity<Library>,
         id: CharacterId,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -142,7 +145,7 @@ impl AppView {
             move |db| db.load_character(&read),
             move |_, loaded, window, cx| match loaded {
                 Ok(card) => library.update(cx, |library, cx| {
-                    library.open_character_editor(id, card, window, cx);
+                    library.open_character_editor(id, card, arrival, window, cx);
                 }),
                 Err(error) => {
                     tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_edit");

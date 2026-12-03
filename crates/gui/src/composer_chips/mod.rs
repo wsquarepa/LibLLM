@@ -8,6 +8,7 @@
 mod menu;
 mod note;
 mod prompt;
+mod roles;
 mod sampling;
 mod world_books;
 
@@ -46,6 +47,9 @@ pub use self::note::{
 pub use self::prompt::{
     PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
     PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, prompt_option_selector,
+};
+pub use self::roles::{
+    CHARACTER_NEW_SELECTOR, PERSONA_NEW_SELECTOR, character_edit_selector, persona_edit_selector,
 };
 pub(crate) use self::sampling::summary as sampling_summary;
 pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
@@ -262,7 +266,14 @@ pub enum ChipEvent {
         session_id: String,
         note: AuthorNote,
     },
+    /// The editor of the session's own character, from the Prompt chip.
     EditCharacter,
+    /// The editor of the stored character, from its row in the Character chip's menu.
+    EditStoredCharacter(CharacterId),
+    NewCharacter,
+    /// The editor of the stored persona, from its row in the Persona chip's menu.
+    EditStoredPersona(PersonaId),
+    NewPersona,
     /// The open session attaches the World book itself, or stops.
     WorldBook {
         id: Uuid,
@@ -1149,7 +1160,7 @@ impl MenuRows {
                 selected,
             } => choices
                 .iter()
-                .map(|choice| role_row(*kind, choice, choice.id == *selected, cx))
+                .map(|choice| role_row(*kind, choice, choice.id == *selected, chips, cx))
                 .collect(),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
             Self::WorldBooks { books, .. } => world_books::rows(books, chips, cx),
@@ -1167,7 +1178,7 @@ fn menu_content(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let below = match rows {
-        MenuRows::Role { .. } => Vec::new(),
+        MenuRows::Role { kind, .. } => roles::below_rows(*kind, &chips, cx),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
         MenuRows::WorldBooks { active, .. } => world_books::below_rows(active, &chips, cx),
         MenuRows::Prompt(choices, note) => prompt::below_rows(choices, note.as_ref(), &chips, cx),
@@ -1250,7 +1261,13 @@ fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
         })
 }
 
-fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow {
+fn role_row(
+    kind: RoleKind,
+    choice: &Choice,
+    checked: bool,
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> MenuRow {
     let picture = match &choice.id {
         Some(_) => portrait(&choice.label, choice.picture.clone(), MENU_PORTRAIT_WIDTH),
         None => div().w(MENU_PORTRAIT_WIDTH).flex_shrink_0(),
@@ -1264,10 +1281,20 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
         check: Check::when(checked),
         boxed: false,
         selector: kind.option_selector(choice.id.as_ref().map(PortraitId::uuid)),
-        content: vec![
+        content: [
             picture.into_any_element(),
             row_text(choice.label.clone(), problem, cx).into_any_element(),
-        ],
+        ]
+        .into_iter()
+        // A card that cannot be read cannot open in the editor either.
+        .chain(
+            choice
+                .id
+                .clone()
+                .filter(|_| choice.problem.is_none())
+                .map(|id| roles::edit_action(id, &choice.label, chips, cx)),
+        )
+        .collect(),
     }
 }
 

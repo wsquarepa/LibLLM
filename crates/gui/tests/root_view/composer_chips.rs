@@ -1492,8 +1492,14 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
         character_option(Some("Grace Hopper")),
     );
     click(&mut visual, PROMPT_CHIP_SELECTOR);
+    allow_library_reads(&visual);
     click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
     wait_until(&mut visual, |visual| !library_closed(&view, visual));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / Grace Hopper"),
+        "the editor of the session's own card opens, not the list"
+    );
 }
 
 #[gpui::test]

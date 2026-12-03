@@ -8,7 +8,7 @@ use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
-use super::library::LibraryStart;
+use super::library::{CardStart, LibraryStart};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::worker::read_database;
 use super::{AppView, Screen, feedback};
@@ -228,7 +228,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_settings(window, cx);
-        self.open_library_editing(LibraryStart::Persona(id), window, cx);
+        self.open_library_editing(LibraryStart::Card(CardStart::EditPersona(id)), window, cx);
     }
 
     pub(super) fn publish_presets(

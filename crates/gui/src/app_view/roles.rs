@@ -155,10 +155,23 @@ impl AppView {
                 self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
-            // A stand-in until the character editor exists: this opens the Library's Characters
-            // view, not the card's own editor. Once v4-character-editor lands, open the editor of
-            // the session's card instead.
-            ChipEvent::EditCharacter => self.open_library(window, cx),
+            ChipEvent::EditCharacter => {
+                if let Some(character) = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.chosen.character.clone())
+                {
+                    self.open_character_editor(character, window, cx);
+                }
+            }
+            ChipEvent::EditStoredCharacter(character) => {
+                self.open_character_editor(character, window, cx);
+            }
+            ChipEvent::NewCharacter => self.open_new_character_editor(window, cx),
+            ChipEvent::EditStoredPersona(persona) => {
+                self.open_persona_editor(persona, window, cx);
+            }
+            ChipEvent::NewPersona => self.open_new_persona_editor(window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }

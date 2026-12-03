@@ -10,7 +10,10 @@ use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::chat_view::{CHOOSE_CHARACTER_SELECTOR, DOCKED_BANNER_SELECTOR};
-use adamantine_gui::composer_chips::ChipKind;
+use adamantine_gui::composer_chips::{
+    CHARACTER_CHIP_SELECTOR, CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, ChipKind,
+    character_edit_selector,
+};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
@@ -1027,4 +1030,112 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
+}
+
+/// Opens a chat whose character is Ada, with her chip's menu closed.
+fn open_chat_with_ada(
+    cx: &mut TestAppContext,
+    server: &wiremock::MockServer,
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let (view, mut visual, id) = open_chat_showing(cx, server, Config::default(), &[]);
+    allow_library_reads(&visual);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some(ADA_NAME)),
+    );
+    (view, visual, id)
+}
+
+fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    library_closed(view, visual)
+        && !dialog_open(visual)
+        && chip_focused(view, visual, ChipKind::Character)
+}
+
+#[gpui::test]
+async fn editing_from_the_character_chip_returns_to_the_chat_and_applies_from_the_next_turn(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat_with_ada(cx, &server);
+    let ada = character_id(ADA_NAME);
+    send_message(&view, &mut visual, "Hello");
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, leak(character_edit_selector(ada.uuid())));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / Ada Lovelace")
+    );
+    assert_eq!(open_menu(&view, &visual), None);
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Ada King");
+    save(&mut visual);
+
+    assert!(back_in_the_chat(&view, &mut visual));
+    assert_eq!(stored_card(&ada).name, "Ada King");
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Ada King");
+    send_message(&view, &mut visual, "Again");
+    let prompts = completion_prompts(&runtime, &server);
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[0].contains("Ada King"), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("Ada King is a mathematician"),
+        "the saved card is read for the next turn: {}",
+        prompts[1]
+    );
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, leak(character_edit_selector(ada.uuid())));
+    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    assert!(back_in_the_chat(&view, &mut visual), "Cancel returns too");
+    assert_eq!(stored_card(&ada).name, "Ada King");
+}
+
+#[gpui::test]
+async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_with_ada(cx, &server);
+    let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert!(rendered(&mut visual, leak(character_edit_selector(ada.uuid()))).is_some());
+    assert!(rendered(&mut visual, leak(character_edit_selector(bob.uuid()))).is_some());
+    // The row for no character has nothing to edit.
+    assert!(rendered(&mut visual, leak(character_option(None))).is_some());
+    let new = rendered(&mut visual, CHARACTER_NEW_SELECTOR).expect("New renders");
+    let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
+    assert!(menu.contains(&new.bottom_right()), "{new:?} in {menu:?}");
+
+    // Past Edit of Ada and of Bob, the filter having the focus first.
+    press(&mut visual, "tab tab tab");
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / New character")
+    );
+    type_into_focus(&mut visual, "Grace Hopper");
+    save(&mut visual);
+
+    assert!(back_in_the_chat(&view, &mut visual));
+    let grace = stored_named("Grace Hopper").expect("Save stores the character");
+    assert_eq!(stored_card(&grace).name, "Grace Hopper");
+    assert_eq!(
+        stored_roles(&id).0.as_deref(),
+        Some(ADA_NAME),
+        "New leaves the chat's character as it was"
+    );
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert!(rendered(&mut visual, leak(character_option(Some("Grace Hopper")))).is_some());
 }

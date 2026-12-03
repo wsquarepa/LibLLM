@@ -22,6 +22,18 @@ impl Library {
 
     /// Opens the editor on an empty new persona, which nothing stores until it is saved.
     pub(super) fn new_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_persona(Arrival::FromList, window, cx);
+    }
+
+    /// Opens the editor on an empty new persona, which nothing stores until it is saved.
+    /// Finishing leads where `arrival` says. Does nothing while another editor or an import is
+    /// open.
+    pub(crate) fn open_new_persona(
+        &mut self,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let blank = PersonaDraft {
             id: None,
             persona: PersonaFile {
@@ -30,7 +42,7 @@ impl Library {
             },
             picture: None,
         };
-        self.open_persona_draft(blank, Arrival::FromList, window, cx);
+        self.open_persona_draft(blank, arrival, window, cx);
     }
 
     /// Asks for a copy of the stored persona `id` to be read and opened in the editor.

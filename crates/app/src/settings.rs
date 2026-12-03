@@ -19,7 +19,7 @@ use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::presets::PresetKind;
+use adamantine_core::preset::PresetKind;
 
 const SUMMARY_API_URL_FIELD: &str = "summarization.api_url";
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";

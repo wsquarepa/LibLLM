@@ -1576,7 +1576,7 @@ fn an_imported_preset_gets_a_new_uuid_and_replace_keeps_it() {
 
     replace(&mut db, &found, &only_item(&renamed, None)).unwrap();
 
-    let row = preset_store::get::<InstructPreset>(&db, id).unwrap();
+    let row = db.get_preset::<InstructPreset>(id).unwrap();
     assert_eq!(row.preset.name, "FIXTURE CHATML");
     assert_eq!(row.preset.input_sequence, "NEW:");
     assert_eq!(row.preset.output_sequence, "", "every field is overwritten");
@@ -1621,7 +1621,9 @@ fn a_story_string_with_diagnostics_is_stored_as_given() {
 
     let stored = insert(&db, &only_item(&path, None)).unwrap();
 
-    let row = preset_store::get::<ContextPreset>(&db, stored.key().parse().unwrap()).unwrap();
+    let row = db
+        .get_preset::<ContextPreset>(stored.key().parse().unwrap())
+        .unwrap();
     assert_eq!(row.preset.story_string, "{{#if system}}{{unknown}}");
 }
 

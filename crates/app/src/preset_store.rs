@@ -7,7 +7,7 @@ use std::path::Path;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
-    ContextPreset, InstructPreset, ReasoningPreset, Severity, Stored, blocks_save,
+    ContextPreset, InstructPreset, PresetKind, ReasoningPreset, Severity, Stored, blocks_save,
 };
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
@@ -18,27 +18,17 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::export_file::ExportFile;
-use crate::presets::PresetKind;
 use crate::sampling_presets::first_free_copy_name;
 
 /// A preset kind that is global (ADR-0029): Settings › Generation holds the one default every
-/// session uses.
-pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {
-    /// The Settings default of the kind.
-    const PRESET_KIND: PresetKind;
-}
+/// session uses, under [`adamantine_core::preset::NamedPreset::KIND`]'s setting.
+pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {}
 
-impl GlobalPreset for InstructPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Instruct;
-}
+impl GlobalPreset for InstructPreset {}
 
-impl GlobalPreset for ContextPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Context;
-}
+impl GlobalPreset for ContextPreset {}
 
-impl GlobalPreset for ReasoningPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Reasoning;
-}
+impl GlobalPreset for ReasoningPreset {}
 
 /// Where a stored preset came from, as a built-in preset is a row with one of the fixed built-in
 /// UUIDs.
@@ -85,7 +75,7 @@ pub enum PresetSaveError {
     /// as an error.
     #[error("the {kind} preset cannot be saved until its errors are fixed: {}", .errors.join(" "))]
     Blocked {
-        kind: &'static str,
+        kind: PresetKind,
         errors: Vec<String>,
     },
 }
@@ -109,7 +99,7 @@ pub enum PresetRestoreError {
     /// The preset is not a built-in, or is one that is as bundled, so there is nothing to put
     /// back.
     #[error("the {kind} preset {name} is not an edited built-in, so there is nothing to restore")]
-    NotEdited { kind: &'static str, name: String },
+    NotEdited { kind: PresetKind, name: String },
 }
 
 /// What restoring the deleted built-ins of a kind did.
@@ -131,7 +121,7 @@ fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
 
 /// The preset of `rows` that Settings uses under `config`.
 fn in_use<T: GlobalPreset>(rows: &[Stored<T>], config: &Config) -> Uuid {
-    T::PRESET_KIND
+    T::KIND
         .choice(config)
         .and_then(|choice| Uuid::parse_str(choice).ok())
         .filter(|id| rows.iter().any(|row| row.id == *id))
@@ -158,11 +148,6 @@ pub fn list<T: GlobalPreset>(db: &Database, config: &Config) -> Result<Vec<Prese
     Ok(entries)
 }
 
-/// The preset `id`. Errors with [`DbError::PresetNotFound`].
-pub fn get<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Stored<T>> {
-    db.get_preset(id)
-}
-
 /// Why a preset's JSON file could not be made.
 #[derive(Debug, Error)]
 pub enum PresetExportError {
@@ -180,7 +165,7 @@ pub fn export<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
 ) -> std::result::Result<ExportFile, PresetExportError> {
-    let preset = get::<T>(db, id)?.preset;
+    let preset = db.get_preset::<T>(id)?.preset;
     Ok(ExportFile::new(
         preset.name().to_owned(),
         serde_json::to_string_pretty(&preset)?,
@@ -240,17 +225,11 @@ pub fn save<T: GlobalPreset>(
     Ok(db.save_preset(id, preset)?)
 }
 
-/// Changes only the name of preset `id`. Errors with [`DbError::LockedPreset`],
-/// [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`] or [`DbError::PresetNotFound`].
-pub fn rename<T: GlobalPreset>(db: &Database, id: Uuid, name: &str) -> Result<()> {
-    db.rename_preset::<T>(id, name)
-}
-
 /// Stores a copy of preset `id` at once, under the first of "`name` copy", "`name` copy 2" and so
 /// on that no preset of the kind has in any case, and returns its UUID. A copy of a locked preset
 /// is an ordinary one. Errors with [`DbError::PresetNotFound`].
 pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
-    let mut copy = get::<T>(db, id)?.preset;
+    let mut copy = db.get_preset::<T>(id)?.preset;
     let taken: Vec<String> = db
         .list_presets::<T>()?
         .iter()
@@ -259,6 +238,15 @@ pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
     let name = first_free_copy_name(copy.name(), |name| taken.contains(&folded_name(name)));
     copy.set_name(name);
     create(db, &copy)
+}
+
+/// What deleting a preset did to the Settings default of its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsDefault {
+    /// `config.toml` named the deleted preset and now names the kind's default.
+    Replaced,
+    /// `config.toml` named another preset, or there is no `config.toml`.
+    Unchanged,
 }
 
 /// Deletes preset `id`. When `config.toml` at `config_path` names it as the Settings default, the
@@ -270,16 +258,23 @@ pub fn delete<T: GlobalPreset>(
     db: &mut Database,
     config_path: &Path,
     id: Uuid,
-) -> std::result::Result<(), PresetDeleteError> {
+) -> std::result::Result<SettingsDefault, PresetDeleteError> {
     let fallback = T::DEFAULT_ID.to_string();
+    let mut settings_default = SettingsDefault::Unchanged;
     db.delete_preset::<T, PresetDeleteError>(id, || {
         adamantine_config::rewrite_config(config_path, |document| {
-            adamantine_config::replace_string(document, T::PRESET_KIND.setting(), |choice| {
-                (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
-            })
+            let replaced =
+                adamantine_config::replace_string(document, T::KIND.setting(), |choice| {
+                    (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
+                });
+            if replaced {
+                settings_default = SettingsDefault::Replaced;
+            }
+            replaced
         })
         .map_err(PresetDeleteError::Config)
-    })
+    })?;
+    Ok(settings_default)
 }
 
 /// The result of a write of a built-in's bundled copy: a name another row holds is a refusal to
@@ -303,7 +298,7 @@ pub fn restore<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
 ) -> std::result::Result<(), PresetRestoreError> {
-    let stored = get::<T>(db, id)?;
+    let stored = db.get_preset::<T>(id)?;
     let bundled = T::built_ins()
         .into_iter()
         .find(|built_in| built_in.id == id)

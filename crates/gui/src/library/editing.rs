@@ -250,9 +250,9 @@ impl EditorForm {
             Self::Character(form) => form.read(cx).title().to_owned(),
             Self::Persona(form) => form.read(cx).title().to_owned(),
             Self::Sampling(form) => form.read(cx).title().to_owned(),
-            Self::Instruct(form) => form.read(cx).title().to_owned(),
-            Self::Context(form) => form.read(cx).title().to_owned(),
-            Self::Reasoning(form) => form.read(cx).title().to_owned(),
+            Self::Instruct(form) => form.read(cx).form().title().to_owned(),
+            Self::Context(form) => form.read(cx).form().title().to_owned(),
+            Self::Reasoning(form) => form.read(cx).form().title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
             Self::Macro(form) => form.read(cx).title().to_owned(),
@@ -283,9 +283,9 @@ impl EditorForm {
             Self::Character(form) => form.read(cx).name_focus(cx),
             Self::Persona(form) => form.read(cx).name_focus(cx),
             Self::Sampling(form) => form.read(cx).name_focus(cx),
-            Self::Instruct(form) => form.read(cx).name_focus(cx),
-            Self::Context(form) => form.read(cx).name_focus(cx),
-            Self::Reasoning(form) => form.read(cx).name_focus(cx),
+            Self::Instruct(form) => form.read(cx).form().name_focus(cx),
+            Self::Context(form) => form.read(cx).form().name_focus(cx),
+            Self::Reasoning(form) => form.read(cx).form().name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
             Self::Macro(form) => form.read(cx).initial_focus(cx),
@@ -300,9 +300,9 @@ impl EditorForm {
             Self::Character(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Persona(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
-            Self::Instruct(form) => form.update(cx, |form, cx| form.fail(message, cx)),
-            Self::Context(form) => form.update(cx, |form, cx| form.fail(message, cx)),
-            Self::Reasoning(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Instruct(form) => form.update(cx, |form, cx| form.form_mut().fail(message, cx)),
+            Self::Context(form) => form.update(cx, |form, cx| form.form_mut().fail(message, cx)),
+            Self::Reasoning(form) => form.update(cx, |form, cx| form.form_mut().fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Macro(form) => form.update(cx, |form, cx| form.fail(message, false, cx)),
@@ -314,9 +314,9 @@ impl EditorForm {
     /// The turn prompt preview of an instruct, context or reasoning preset's editor.
     fn turn_prompt_preview(&self, cx: &App) -> Option<Entity<TurnPromptPreviewPane>> {
         match self {
-            Self::Instruct(form) => Some(form.read(cx).preview().clone()),
-            Self::Context(form) => Some(form.read(cx).preview().clone()),
-            Self::Reasoning(form) => Some(form.read(cx).preview().clone()),
+            Self::Instruct(form) => Some(form.read(cx).form().preview().clone()),
+            Self::Context(form) => Some(form.read(cx).form().preview().clone()),
+            Self::Reasoning(form) => Some(form.read(cx).form().preview().clone()),
             Self::Character(_)
             | Self::Persona(_)
             | Self::Sampling(_)
@@ -762,7 +762,16 @@ impl Library {
                 form.update(cx, |form, cx| form.collapse(window, cx))
             }
             Some(EditorForm::Macro(form)) => form.update(cx, |form, cx| form.collapse(window, cx)),
-            _ => false,
+            Some(
+                EditorForm::Sampling(_)
+                | EditorForm::Instruct(_)
+                | EditorForm::Context(_)
+                | EditorForm::Reasoning(_)
+                | EditorForm::SystemPrompt(_)
+                | EditorForm::Regex(_)
+                | EditorForm::Theme(_),
+            )
+            | None => false,
         };
         if collapsed {
             return false;

@@ -24,10 +24,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
 }
 
 /// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 /// The persona this adapter stored `stored` under.
 #[expect(
     clippy::expect_used,

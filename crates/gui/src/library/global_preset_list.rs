@@ -5,8 +5,8 @@
 use adamantine_app::preset_store::{GlobalPreset, Origin, PresetEntry};
 use adamantine_core::preset::{ContextPreset, InstructPreset, NamedPreset, ReasoningPreset};
 use gpui::{
-    AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, Stateful, Subscription, Window,
-    div, prelude::*,
+    AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*,
 };
 use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
@@ -74,8 +74,6 @@ pub(crate) trait LibraryPreset: GlobalPreset + Default + Send + 'static {
     const LIBRARY_KIND: Kind;
     /// What the list holds, in lower case, as its status line names it.
     const PLURAL: &'static str;
-    /// Why the kind's built-in default has no Delete.
-    const DEFAULT_KEPT: &'static str;
 
     fn shelf(library: &Library) -> &PresetShelf<Self>;
     fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self>;
@@ -92,7 +90,6 @@ pub(crate) trait LibraryPreset: GlobalPreset + Default + Send + 'static {
 impl LibraryPreset for InstructPreset {
     const LIBRARY_KIND: Kind = Kind::InstructPreset;
     const PLURAL: &'static str = "instruct presets";
-    const DEFAULT_KEPT: &'static str = "The built-in instruct default cannot be deleted";
 
     fn shelf(library: &Library) -> &PresetShelf<Self> {
         &library.instruct
@@ -121,7 +118,6 @@ impl LibraryPreset for InstructPreset {
 impl LibraryPreset for ContextPreset {
     const LIBRARY_KIND: Kind = Kind::ContextPreset;
     const PLURAL: &'static str = "context presets";
-    const DEFAULT_KEPT: &'static str = "The built-in context default cannot be deleted";
 
     fn shelf(library: &Library) -> &PresetShelf<Self> {
         &library.context
@@ -150,7 +146,6 @@ impl LibraryPreset for ContextPreset {
 impl LibraryPreset for ReasoningPreset {
     const LIBRARY_KIND: Kind = Kind::ReasoningPreset;
     const PLURAL: &'static str = "reasoning presets";
-    const DEFAULT_KEPT: &'static str = "The built-in reasoning default cannot be deleted";
 
     fn shelf(library: &Library) -> &PresetShelf<Self> {
         &library.reasoning
@@ -194,11 +189,11 @@ pub(super) fn badges<T>(entry: &PresetEntry<T>) -> Vec<&'static str> {
 }
 
 /// Why the preset cannot be deleted, for the kind's default and its locked preset.
-pub(super) fn kept_reason<T: LibraryPreset>(entry: &PresetEntry<T>) -> Option<&'static str> {
+pub(super) fn kept_reason<T: LibraryPreset>(entry: &PresetEntry<T>) -> Option<SharedString> {
     if entry.locked {
-        Some("A locked preset cannot be changed or deleted")
+        Some("A locked preset cannot be changed or deleted".into())
     } else if entry.id == T::DEFAULT_ID {
-        Some(T::DEFAULT_KEPT)
+        Some(format!("The built-in {} default cannot be deleted", T::KIND).into())
     } else {
         None
     }
@@ -504,7 +499,7 @@ impl Library {
         else {
             return false;
         };
-        shelf.note = Some(reason.into());
+        shelf.note = Some(reason);
         cx.notify();
         true
     }
@@ -576,7 +571,7 @@ impl Library {
     ) {
         let shelf = T::shelf_mut(self);
         if let Some(reason) = shelf.rows.get(id).and_then(kept_reason) {
-            shelf.note = Some(reason.into());
+            shelf.note = Some(reason);
             cx.notify();
             return;
         }

@@ -2,14 +2,13 @@
 //! authentication.
 
 use adamantine_app::data_dir::DEV_CHANNEL;
-use adamantine_app::preset_store;
-use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{
     Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeMode,
 };
+use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     InstructPreset, OFF_REASONING_PRESET_ID, builtin_instruct_presets,
@@ -565,12 +564,12 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
 async fn a_long_preset_name_stays_on_one_line_inside_its_option(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
-    preset_store::rename::<InstructPreset>(
-        &stored_database(),
-        DEFAULT_INSTRUCT_PRESET_ID,
-        "A preset name far longer than the select Mistral V3-Tekken",
-    )
-    .expect("the name is lengthened");
+    stored_database()
+        .rename_preset::<InstructPreset>(
+            DEFAULT_INSTRUCT_PRESET_ID,
+            "A preset name far longer than the select Mistral V3-Tekken",
+        )
+        .expect("the name is lengthened");
     let (_view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::Generation);
 
@@ -2298,7 +2297,8 @@ async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_
 
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
     assert_eq!(
-        preset_store::get::<InstructPreset>(&stored_database(), DEFAULT_INSTRUCT_PRESET_ID)
+        stored_database()
+            .get_preset::<InstructPreset>(DEFAULT_INSTRUCT_PRESET_ID)
             .expect("the default is stored")
             .preset
             .name,

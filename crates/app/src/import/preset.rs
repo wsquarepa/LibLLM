@@ -15,6 +15,10 @@ use uuid::Uuid;
 use super::{FileContent, ImportError, ImportKind, StoredItem};
 use crate::preset_store::{self, GlobalPreset};
 
+pub(super) const EXTENSIONS: &[&str] = &["json"];
+
+pub(super) const SIZE_CAP: u64 = 1024 * 1024;
+
 const NAME_KEY: &str = "name";
 
 /// The preset `object` holds, its name trimmed, and named by the file stem when `object` has no
@@ -41,10 +45,6 @@ pub(super) fn from_object<T: DeserializeOwned>(
     })
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 fn stored_item<T: GlobalPreset>(kind: ImportKind, id: Uuid, preset: &T) -> StoredItem {
     StoredItem {
         kind,
@@ -55,7 +55,7 @@ fn stored_item<T: GlobalPreset>(kind: ImportKind, id: Uuid, preset: &T) -> Store
 
 #[expect(
     clippy::expect_used,
-    reason = "this adapter makes every preset's key from its UUID"
+    reason = "the preset adapters make every preset's key from its UUID"
 )]
 pub(super) fn preset_id(stored: &StoredItem) -> Uuid {
     Uuid::parse_str(stored.key()).expect("a preset is keyed by its UUID")
@@ -66,11 +66,11 @@ pub(super) fn find<T: GlobalPreset>(
     db: &Database,
     name: &str,
 ) -> Result<Option<StoredItem>, DbError> {
-    let key = name_key(name);
+    let key = folded_name(name);
     Ok(db
         .list_presets::<T>()?
         .into_iter()
-        .find(|row| name_key(row.preset.name()) == key)
+        .find(|row| folded_name(row.preset.name()) == key)
         .map(|row| stored_item(kind, row.id, &row.preset)))
 }
 
@@ -78,7 +78,7 @@ pub(super) fn keys<T: GlobalPreset>(db: &Database) -> Result<HashSet<String>, Db
     Ok(db
         .list_presets::<T>()?
         .iter()
-        .map(|row| name_key(row.preset.name()))
+        .map(|row| folded_name(row.preset.name()))
         .collect())
 }
 

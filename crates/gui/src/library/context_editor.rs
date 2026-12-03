@@ -2,20 +2,20 @@
 //! story string's diagnostics under it, and the draft they spell. An error blocks Save; a warning
 //! does not.
 
-use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Subscription,
+    Window, div, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent};
 use gpui_component::v_flex;
 
 use super::editing::{
     EditorEvent, FooterSelectors, FormState, editor_diagnostics, editor_error, editor_footer,
 };
 use super::global_preset_list::GlobalDraft;
-use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
+use super::preset_form::PresetForm;
+use super::turn_prompt_preview::beside_preview;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
@@ -34,15 +34,9 @@ const STORY_SELECTORS: LongTextSelectors = LongTextSelectors::new(
     CONTEXT_EDITOR_STORY_SELECTOR,
     CONTEXT_EDITOR_EXPAND_SELECTOR,
 );
-const NEW_PRESET_TITLE: &str = "New preset";
-
 pub struct ContextEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
-    original: GlobalDraft<ContextPreset>,
-    name: Entity<InputState>,
+    form: PresetForm<ContextPreset>,
     story: Entity<LongTextField>,
-    error: Option<SharedString>,
-    preview: Entity<TurnPromptPreviewPane>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -55,10 +49,6 @@ impl ContextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
-        name.update(cx, |name, cx| {
-            name.set_value(original.preset.name.clone(), window, cx);
-        });
         let story = cx.new(|cx| {
             LongTextField::new(
                 &original.preset.story_string,
@@ -69,11 +59,15 @@ impl ContextEditor {
                 cx,
             )
         });
-        let name_changed = cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                editor.draft_changed(cx);
-            }
-        });
+        let (form, relay) = PresetForm::new(original, window, cx);
+        let name_changed = cx.subscribe(
+            form.name_input(),
+            |editor: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    editor.draft_changed(cx);
+                }
+            },
+        );
         let story_changed =
             cx.subscribe(&story, |editor: &mut Self, _, event: &LongTextEvent, cx| {
                 if matches!(event, LongTextEvent::Changed) {
@@ -81,48 +75,25 @@ impl ContextEditor {
                 }
                 cx.notify();
             });
-        let (preview, relay) =
-            editor_preview(PresetDraft::Context(original.preset.clone()), window, cx);
         Self {
-            original,
-            name,
+            form,
             story,
-            error: None,
-            preview,
             _subscriptions: [name_changed, story_changed, relay],
         }
     }
 
-    /// Clears the refusal of the last save and previews the changed draft.
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        let draft = PresetDraft::Context(self.draft(cx).preset);
-        self.preview
-            .update(cx, |preview, cx| preview.set_draft(draft, cx));
-        cx.notify();
+        let preset = self.preset(cx);
+        self.form.draft_changed(preset, cx);
     }
 
-    /// The turn prompt preview beside the form.
-    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
-        &self.preview
+    /// The name field, the refusal of the last save and the preview.
+    pub fn form(&self) -> &PresetForm<ContextPreset> {
+        &self.form
     }
 
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new preset when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.original.preset.name.is_empty() {
-            NEW_PRESET_TITLE
-        } else {
-            &self.original.preset.name
-        }
-    }
-
-    /// The text the name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
+    pub(super) fn form_mut(&mut self) -> &mut PresetForm<ContextPreset> {
+        &mut self.form
     }
 
     /// The text the story string field holds.
@@ -130,34 +101,26 @@ impl ContextEditor {
         self.story.read(cx).value(cx)
     }
 
-    /// Why the last save was refused.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// The preset the form spells.
+    fn preset(&self, cx: &App) -> ContextPreset {
+        ContextPreset {
+            name: self.form.name(cx),
+            story_string: self.story_string(cx),
+        }
     }
 
-    /// What the form spells.
+    /// What a save stores.
     pub(super) fn draft(&self, cx: &App) -> GlobalDraft<ContextPreset> {
-        GlobalDraft {
-            id: self.original.id,
-            preset: ContextPreset {
-                name: self.name(cx),
-                story_string: self.story_string(cx),
-            },
-        }
+        self.form.draft(self.preset(cx))
     }
 
     /// What is wrong with the story string as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
-        self.draft(cx).preset.diagnostics()
+        self.preset(cx).diagnostics()
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.draft(cx).preset != self.original.preset
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
+        self.form.is_dirty(&self.preset(cx))
     }
 }
 
@@ -173,7 +136,7 @@ impl Render for ContextEditor {
                     v_flex().gap_1().child(div().child("Name")).child(
                         div()
                             .debug_selector(|| CONTEXT_EDITOR_NAME_SELECTOR.to_owned())
-                            .child(Input::new(&self.name).aria_label("Name")),
+                            .child(Input::new(self.form.name_input()).aria_label("Name")),
                     ),
                 )
             })
@@ -181,14 +144,14 @@ impl Render for ContextEditor {
             .children(editor_diagnostics(&diagnostics, cx))
             .children(editor_error(
                 CONTEXT_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
+                self.form.error().map(SharedString::new),
                 cx,
             ));
         v_flex()
             .debug_selector(|| CONTEXT_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .child(beside_preview(form, &self.preview))
+            .child(beside_preview(form, self.form.preview()))
             .when(!expanded, |editor| {
                 editor.child(editor_footer(
                     FOOTER_SELECTORS,

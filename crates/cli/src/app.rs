@@ -11,6 +11,8 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::WriterLock;
+use adamantine_core::regex_rules::RegexRule;
+use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session;
 use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
@@ -287,18 +289,22 @@ pub async fn run() -> anyhow::Result<()> {
         adamantine_config::load()?
     };
 
-    let (presets, sessionless_sampling, sessionless_rules, not_upgraded) = match db.as_ref() {
-        Some(db) => (PresetLibrary::load(db)?, None, Vec::new(), false),
+    let TurnLibrary {
+        presets,
+        sessionless_sampling,
+        sessionless_rules,
+        not_upgraded,
+    } = match db.as_ref() {
+        Some(db) => TurnLibrary {
+            presets: PresetLibrary::load(db)?,
+            sessionless_sampling: None,
+            sessionless_rules: Vec::new(),
+            not_upgraded: false,
+        },
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
-            let sessionless = sessionless::resolve(sources, default_directory, &cfg);
-            (
-                sessionless.presets,
-                Some(sessionless.sampling),
-                sessionless.regex_rules,
-                sessionless.not_upgraded,
-            )
+            sessionless::resolve(sources, default_directory, &cfg).into()
         }
     };
     // The upgrade rewrites the preset names a 3.x config holds. Until a directory has been
@@ -491,6 +497,27 @@ fn infer_run_mode(args: &Args) -> &'static str {
 }
 
 type TurnDatabase = (SaveMode, Option<Database>, Option<KeySet>);
+
+/// The presets a one-shot turn resolves its config against, and what it reads in place of a
+/// session database when it runs without one.
+struct TurnLibrary {
+    presets: PresetLibrary,
+    sessionless_sampling: Option<SamplingParams>,
+    sessionless_rules: Vec<RegexRule>,
+    /// Whether the config may still name its presets as a 3.x config did.
+    not_upgraded: bool,
+}
+
+impl From<sessionless::Sessionless> for TurnLibrary {
+    fn from(sessionless: sessionless::Sessionless) -> Self {
+        Self {
+            presets: sessionless.presets,
+            sessionless_sampling: Some(sessionless.sampling),
+            sessionless_rules: sessionless.regex_rules,
+            not_upgraded: sessionless.not_upgraded,
+        }
+    }
+}
 
 fn open_turn_database(
     args: &Args,

@@ -26,7 +26,7 @@ mod verify;
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
-use adamantine_app::presets::{PresetKind, PresetLibrary};
+use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
@@ -35,6 +35,7 @@ use adamantine_app::settings::{
 use adamantine_app::theme_store::{Mode, same_theme_name};
 use adamantine_core::config::{AuthKind, Config, ServerTemplateMatch, ThemeMode};
 use adamantine_core::persona::PersonaId;
+use adamantine_core::preset::PresetKind;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,

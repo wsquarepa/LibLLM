@@ -26,6 +26,7 @@ mod macro_list;
 mod persona_editing;
 mod persona_editor;
 mod preset_detail;
+mod preset_form;
 mod preset_list;
 mod rail;
 mod reasoning_editor;

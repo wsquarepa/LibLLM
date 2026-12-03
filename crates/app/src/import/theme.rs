@@ -77,14 +77,14 @@ pub(super) fn preview(theme: &Value) -> String {
     }
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    theme_name_key(name)
-}
-
 /// The comparison keys of the names the themes folder takes. Errors when the folder exists and
 /// cannot be listed.
 pub(super) fn stored_keys(store: &ThemeStore) -> Result<HashSet<String>, ThemeStoreError> {
-    Ok(store.names()?.iter().map(|name| name_key(name)).collect())
+    Ok(store
+        .names()?
+        .iter()
+        .map(|name| theme_name_key(name))
+        .collect())
 }
 
 /// The comparison keys of the built-in themes' names, which an import never replaces.
@@ -92,7 +92,7 @@ pub(super) fn built_in_keys(store: &ThemeStore) -> HashSet<String> {
     store
         .built_in_names()
         .iter()
-        .map(|name| name_key(name))
+        .map(|name| theme_name_key(name))
         .collect()
 }
 

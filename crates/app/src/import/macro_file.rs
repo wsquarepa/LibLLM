@@ -60,10 +60,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     }))
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 /// Checks the Macro name rule beyond the emptiness every kind's name is checked for. Errors with
 /// [`ImportError::InvalidMacroName`] when the name holds whitespace.
 pub(super) fn check_name(path: &Path, name: &str) -> Result<(), ImportError> {
@@ -97,7 +93,7 @@ pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(db
         .list_macros()?
         .iter()
-        .map(|stored| name_key(&stored.name))
+        .map(|stored| folded_name(&stored.name))
         .collect())
 }
 

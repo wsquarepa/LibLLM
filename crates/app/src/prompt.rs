@@ -62,6 +62,11 @@ impl RoleNames {
         }
     }
 
+    /// The names of the sample conversation's character and persona.
+    pub(crate) fn sample() -> Self {
+        Self::new(sample_character().name, sample_persona().name)
+    }
+
     /// The names of `session`'s current character and persona, or `None` for a session with no
     /// character or with a deleted character, whose messages keep their placeholders raw. The
     /// character is named by the name stored for it, and a persona that no longer exists as the
@@ -393,10 +398,9 @@ impl TurnPrompt {
     pub(crate) fn sample(regex: &[RegexRule], presets: &TurnPresets<'_>) -> Self {
         let card = sample_character();
         let persona = sample_persona();
-        let names = RoleNames::new(card.name.clone(), persona.name.clone());
         let read = TurnReads {
             persona: Some(persona),
-            names: Some(names),
+            names: Some(RoleNames::sample()),
             worldbooks: RuntimeWorldBooks {
                 loaded: Vec::new(),
                 missing: Vec::new(),

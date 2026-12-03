@@ -20,8 +20,6 @@ pub struct ContextVars {
     pub scenario: String,
     pub persona: String,
     pub mes_examples: String,
-    pub characters_block: String,
-    pub roster_block: String,
     pub active_speaker: String,
     pub other_speakers: String,
 }
@@ -108,11 +106,9 @@ enum StoryVariable {
     Scenario,
     Persona,
     MesExamples,
-    CharactersBlock,
-    RosterBlock,
     ActiveSpeaker,
     OtherSpeakers,
-    /// Accepted for SillyTavern compatibility, and always empty.
+    /// Accepted for compatibility with SillyTavern and older presets, and always empty.
     Empty,
     /// Kept as written for the turn prompt's single substitution pass.
     Placeholder,
@@ -126,13 +122,13 @@ impl StoryVariable {
             "personality" => Self::Personality,
             "scenario" => Self::Scenario,
             "persona" => Self::Persona,
-            // World book entries inject only by depth (ADR-0027).
-            "wiBefore" | "wi_before" | "wiAfter" | "wi_after" => Self::Empty,
+            // World book entries inject only by depth (ADR-0027), and the group chat's XML
+            // character and roster blocks were replaced by the speaker variables.
+            "wiBefore" | "wi_before" | "wiAfter" | "wi_after" | "characters_block"
+            | "charactersBlock" | "roster_block" | "rosterBlock" => Self::Empty,
             "mesExamples" | "mes_examples" | "mesExamplesRaw" | "dialogueExamples" => {
                 Self::MesExamples
             }
-            "characters_block" | "charactersBlock" => Self::CharactersBlock,
-            "roster_block" | "rosterBlock" => Self::RosterBlock,
             "active_speaker" | "activeSpeaker" => Self::ActiveSpeaker,
             "other_speakers" | "otherSpeakers" => Self::OtherSpeakers,
             // The turn prompt's single substitution pass fills these, and only in a session with
@@ -150,8 +146,6 @@ impl StoryVariable {
             Self::Scenario => vars.scenario.clone(),
             Self::Persona => vars.persona.clone(),
             Self::MesExamples => vars.mes_examples.clone(),
-            Self::CharactersBlock => vars.characters_block.clone(),
-            Self::RosterBlock => vars.roster_block.clone(),
             Self::ActiveSpeaker => vars.active_speaker.clone(),
             Self::OtherSpeakers => vars.other_speakers.clone(),
             Self::Empty => String::new(),
@@ -294,8 +288,6 @@ mod tests {
             scenario: String::new(),
             persona: persona.to_owned(),
             mes_examples: String::new(),
-            characters_block: String::new(),
-            roster_block: String::new(),
             active_speaker: String::new(),
             other_speakers: String::new(),
         };
@@ -357,8 +349,6 @@ mod tests {
             scenario: "ScenarioText".to_string(),
             persona: "PersonaText".to_string(),
             mes_examples: "ExampleText".to_string(),
-            characters_block: String::new(),
-            roster_block: String::new(),
             active_speaker: String::new(),
             other_speakers: String::new(),
         };
@@ -390,8 +380,6 @@ mod tests {
             scenario: String::new(),
             persona: String::new(),
             mes_examples: String::new(),
-            characters_block: String::new(),
-            roster_block: String::new(),
             active_speaker: String::new(),
             other_speakers: String::new(),
         };
@@ -404,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn render_story_string_resolves_group_chat_vars() {
+    fn render_story_string_resolves_the_speaker_vars_and_leaves_the_legacy_blocks_empty() {
         let preset = ContextPreset {
             name: "test".to_owned(),
             story_string:
@@ -418,15 +406,10 @@ mod tests {
             scenario: String::new(),
             persona: String::new(),
             mes_examples: String::new(),
-            characters_block: "<characters>...</characters>".to_owned(),
-            roster_block: "<roster>...</roster>".to_owned(),
             active_speaker: "Alice".to_owned(),
             other_speakers: "Bob, Charlie".to_owned(),
         };
         let out = preset.render_story_string(&vars);
-        assert_eq!(
-            out,
-            "<characters>...</characters>|<roster>...</roster>|Alice|Bob, Charlie"
-        );
+        assert_eq!(out, "||Alice|Bob, Charlie");
     }
 }

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_app::presets::PresetKind;
 use adamantine_core::config::{Config, ServerTemplateMatch};
+use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, builtin_instruct_presets};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, ModelStatus};
@@ -463,7 +463,7 @@ async fn a_best_guess_states_its_similarity_and_compare_opens_the_presets_editor
     let preview = view.read_with(&visual, |view, cx| {
         let library = view.library().expect("the Library is open").read(cx);
         let editor = library.instruct_editor().expect("the editor is open");
-        editor.read(cx).preview().clone()
+        editor.read(cx).form().preview().clone()
     });
     wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
         source == Some(PreviewSourceKind::CurrentChat)

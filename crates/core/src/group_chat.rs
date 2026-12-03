@@ -335,10 +335,6 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
             scenario: subst(&scenario),
             persona: subst(user_text),
             mes_examples: subst(&mes_examples),
-            // Legacy XML slots intentionally left empty: pre-rewrite presets that
-            // referenced {{characters_block}} / {{roster_block}} now resolve to nothing.
-            characters_block: String::new(),
-            roster_block: String::new(),
             active_speaker: active_name.to_owned(),
             other_speakers: other_names.join(", "),
         };

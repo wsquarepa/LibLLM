@@ -1,18 +1,10 @@
 //! The instruct preset adapter: SillyTavern's instruct template JSON.
 
-use std::collections::HashSet;
-
 use adamantine_core::preset::InstructPreset;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, counted, preset};
+use super::{FileContent, ImportError, ImportItem, ImportKind, counted, preset};
 
 const KIND: ImportKind = ImportKind::Instruct;
-
-pub(super) const EXTENSIONS: &[&str] = &["json"];
-
-pub(super) const SIZE_CAP: u64 = 1024 * 1024;
 
 /// A JSON object with an `input_sequence` or an `output_sequence`.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
@@ -39,28 +31,4 @@ pub(super) fn from_object(
 
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     from_object(file, file.object()?)
-}
-
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    preset::find::<InstructPreset>(KIND, db, name)
-}
-
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    preset::keys::<InstructPreset>(db)
-}
-
-pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
-    preset::names::<InstructPreset>(db)
-}
-
-pub(super) fn insert(db: &Database, preset: &InstructPreset) -> Result<StoredItem, DbError> {
-    preset::insert(KIND, db, preset)
-}
-
-pub(super) fn replace(
-    db: &Database,
-    stored: &StoredItem,
-    preset: &InstructPreset,
-) -> Result<(), DbError> {
-    preset::replace(db, stored, preset)
 }

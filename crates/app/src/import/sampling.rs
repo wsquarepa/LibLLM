@@ -11,6 +11,7 @@ use adamantine_storage::db::Database;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::preset::preset_id;
 use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 use crate::sampling_presets::{self, SamplingDocument};
 
@@ -76,10 +77,6 @@ pub(super) fn preview(preset: &SamplingDocument) -> String {
     )
 }
 
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 fn stored_item(id: Uuid, name: String) -> StoredItem {
     StoredItem {
         kind: KIND,
@@ -88,26 +85,18 @@ fn stored_item(id: Uuid, name: String) -> StoredItem {
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "this adapter makes every sampling preset's key from its UUID"
-)]
-fn preset_id(stored: &StoredItem) -> Uuid {
-    Uuid::parse_str(stored.key()).expect("a sampling preset is keyed by its UUID")
-}
-
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    let key = name_key(name);
+    let key = folded_name(name);
     Ok(sampling_presets::list(db)?
         .into_iter()
-        .find(|preset| name_key(&preset.name) == key)
+        .find(|preset| folded_name(&preset.name) == key)
         .map(|preset| stored_item(preset.id, preset.name)))
 }
 
 pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
     Ok(sampling_presets::list(db)?
         .iter()
-        .map(|preset| name_key(&preset.name))
+        .map(|preset| folded_name(&preset.name))
         .collect())
 }
 

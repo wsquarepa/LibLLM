@@ -1,20 +1,19 @@
 //! The reasoning preset editor's form: a name, the prefix that ends the turn prompt and the
 //! suffix that closes a thinking block, with the draft's diagnostics under them.
 
-use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{Diagnostic, NamedPreset as _, ReasoningPreset};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, Context, Entity, EventEmitter, Render, SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_component::v_flex;
 
 use super::editing::{
     EditorEvent, FooterSelectors, FormState, editor_diagnostics, editor_error, editor_footer,
 };
 use super::global_preset_list::GlobalDraft;
-use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
+use super::preset_form::{PresetForm, text_input};
+use super::turn_prompt_preview::beside_preview;
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_NAME_SELECTOR: &str = "reasoning-editor-name";
@@ -28,17 +27,10 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     cancel: REASONING_EDITOR_CANCEL_SELECTOR,
     save: REASONING_EDITOR_SAVE_SELECTOR,
 };
-const NEW_PRESET_TITLE: &str = "New preset";
-const FIELD_LINES: (usize, usize) = (1, 4);
-
 pub struct ReasoningEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
-    original: GlobalDraft<ReasoningPreset>,
-    name: Entity<InputState>,
+    form: PresetForm<ReasoningPreset>,
     prefix: Entity<TextareaState>,
     suffix: Entity<TextareaState>,
-    error: Option<SharedString>,
-    preview: Entity<TurnPromptPreviewPane>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -51,76 +43,37 @@ impl ReasoningEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
-        name.update(cx, |name, cx| {
-            name.set_value(original.preset.name.clone(), window, cx);
-        });
-        let prefix = Self::text_input(&original.preset.prefix, window, cx);
-        let suffix = Self::text_input(&original.preset.suffix, window, cx);
-        let (preview, relay) =
-            editor_preview(PresetDraft::Reasoning(original.preset.clone()), window, cx);
+        let prefix = text_input(&original.preset.prefix, window, cx);
+        let suffix = text_input(&original.preset.suffix, window, cx);
+        let (form, relay) = PresetForm::new(original, window, cx);
         let subscriptions = [
-            cx.subscribe(&name, Self::draft_changed),
+            cx.subscribe(form.name_input(), Self::draft_changed),
             cx.subscribe(&prefix, Self::draft_changed),
             cx.subscribe(&suffix, Self::draft_changed),
             relay,
         ];
         Self {
-            original,
-            name,
+            form,
             prefix,
             suffix,
-            error: None,
-            preview,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Clears the refusal of the last save and previews the changed draft.
     fn draft_changed<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
         if matches!(event, InputEvent::Change) {
-            self.error = None;
-            let draft = PresetDraft::Reasoning(self.draft(cx).preset);
-            self.preview
-                .update(cx, |preview, cx| preview.set_draft(draft, cx));
-            cx.notify();
+            let preset = self.preset(cx);
+            self.form.draft_changed(preset, cx);
         }
     }
 
-    /// The turn prompt preview beside the form.
-    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
-        &self.preview
+    /// The name field, the refusal of the last save and the preview.
+    pub fn form(&self) -> &PresetForm<ReasoningPreset> {
+        &self.form
     }
 
-    fn text_input(
-        value: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<TextareaState> {
-        let (min, max) = FIELD_LINES;
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(min, max));
-        input.update(cx, |input, cx| {
-            input.set_value(value.to_owned(), window, cx);
-        });
-        input
-    }
-
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new preset when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.original.preset.name.is_empty() {
-            NEW_PRESET_TITLE
-        } else {
-            &self.original.preset.name
-        }
-    }
-
-    /// The text the name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
+    pub(super) fn form_mut(&mut self) -> &mut PresetForm<ReasoningPreset> {
+        &mut self.form
     }
 
     /// The text the prefix field holds.
@@ -133,35 +86,27 @@ impl ReasoningEditor {
         self.suffix.read(cx).value().to_string()
     }
 
-    /// Why the last save was refused.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// The preset the form spells.
+    fn preset(&self, cx: &App) -> ReasoningPreset {
+        ReasoningPreset {
+            name: self.form.name(cx),
+            prefix: self.prefix(cx),
+            suffix: self.suffix(cx),
+        }
     }
 
-    /// What the form spells.
+    /// What a save stores.
     pub(super) fn draft(&self, cx: &App) -> GlobalDraft<ReasoningPreset> {
-        GlobalDraft {
-            id: self.original.id,
-            preset: ReasoningPreset {
-                name: self.name(cx),
-                prefix: self.prefix(cx),
-                suffix: self.suffix(cx),
-            },
-        }
+        self.form.draft(self.preset(cx))
     }
 
     /// What is wrong with the prefix and suffix as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
-        self.draft(cx).preset.diagnostics()
+        self.preset(cx).diagnostics()
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.draft(cx).preset != self.original.preset
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
+        self.form.is_dirty(&self.preset(cx))
     }
 
     fn field(
@@ -194,7 +139,7 @@ impl Render for ReasoningEditor {
                         v_flex().gap_1().child(div().child("Name")).child(
                             div()
                                 .debug_selector(|| REASONING_EDITOR_NAME_SELECTOR.to_owned())
-                                .child(Input::new(&self.name).aria_label("Name")),
+                                .child(Input::new(self.form.name_input()).aria_label("Name")),
                         ),
                     )
                     .child(Self::field(
@@ -211,14 +156,14 @@ impl Render for ReasoningEditor {
             .children(editor_diagnostics(&diagnostics, cx))
             .children(editor_error(
                 REASONING_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
+                self.form.error().map(SharedString::new),
                 cx,
             ));
         v_flex()
             .debug_selector(|| REASONING_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .child(beside_preview(form, &self.preview))
+            .child(beside_preview(form, self.form.preview()))
             .child(editor_footer(
                 FOOTER_SELECTORS,
                 None,

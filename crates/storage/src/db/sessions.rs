@@ -1695,8 +1695,8 @@ mod tests {
         insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
         conn.execute_batch(
             "INSERT INTO sampling_presets
-             SELECT 'other-preset', 'Other', temperature, top_k, top_p, min_p, repeat_last_n,
-                    repeat_penalty, max_tokens
+             SELECT 'other-preset', 'Other', 'other', temperature, top_k, top_p, min_p,
+                    repeat_last_n, repeat_penalty, max_tokens
              FROM sampling_presets;
              UPDATE sessions SET sampling_preset_id = 'other-preset', scenario = 'A cave.',
                     chat_mode = 'directed', author_note = 'Terse.', author_note_depth = 2,

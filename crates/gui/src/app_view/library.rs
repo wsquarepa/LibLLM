@@ -39,6 +39,51 @@ pub(super) enum LibraryStart {
     NewMacro,
 }
 
+/// A [`LibraryStart`] split by the section that opens it, each of which waits for its own
+/// listing before it opens the editor.
+#[derive(Default)]
+struct StartParts {
+    preset: Option<EditorStart>,
+    global: Option<PendingEditor>,
+    prompt: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
+    theme: Option<(ThemeEditorStart, Arrival)>,
+    card: Option<(CardStart, Arrival)>,
+    new_macro: bool,
+}
+
+impl From<LibraryStart> for StartParts {
+    fn from(start: LibraryStart) -> Self {
+        let none = Self::default();
+        match start {
+            LibraryStart::Browse => none,
+            LibraryStart::Preset(start) => Self {
+                preset: Some(start),
+                ..none
+            },
+            LibraryStart::GlobalPreset(pending) => Self {
+                global: Some(pending),
+                ..none
+            },
+            LibraryStart::Prompt(start, on_saved) => Self {
+                prompt: Some((start, on_saved)),
+                ..none
+            },
+            LibraryStart::Theme(start, arrival) => Self {
+                theme: Some((start, arrival)),
+                ..none
+            },
+            LibraryStart::Card(start, arrival) => Self {
+                card: Some((start, arrival)),
+                ..none
+            },
+            LibraryStart::NewMacro => Self {
+                new_macro: true,
+                ..none
+            },
+        }
+    }
+}
+
 /// The character or persona editor that a Library opened from outside starts on.
 pub(super) enum CardStart {
     EditCharacter(CharacterId),
@@ -404,18 +449,14 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (mut preset, mut global, mut prompt, mut theme, mut card) =
-            (None, None, None, None, None);
-        let mut new_macro = false;
-        match start {
-            LibraryStart::Browse => {}
-            LibraryStart::Preset(start) => preset = Some(start),
-            LibraryStart::GlobalPreset(pending) => global = Some(pending),
-            LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
-            LibraryStart::Theme(start, arrival) => theme = Some((start, arrival)),
-            LibraryStart::Card(start, arrival) => card = Some((start, arrival)),
-            LibraryStart::NewMacro => new_macro = true,
-        }
+        let StartParts {
+            preset,
+            mut global,
+            prompt,
+            theme,
+            card,
+            new_macro,
+        } = StartParts::from(start);
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
         self.show_library_global_presets::<ContextPreset>(&library, &mut global, window, cx);

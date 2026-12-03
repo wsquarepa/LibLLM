@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::session::NodeId;
 use uuid::Uuid;
 
@@ -60,27 +61,27 @@ pub enum DbError {
 
     /// No instruct, context or reasoning preset of this kind has this UUID.
     #[error("{kind} preset not found: {id}")]
-    PresetNotFound { kind: &'static str, id: Uuid },
+    PresetNotFound { kind: PresetKind, id: Uuid },
 
     /// Another preset of the kind has this name, ignoring case.
     #[error("another {kind} preset is named {name:?}")]
-    PresetNameInUse { kind: &'static str, name: String },
+    PresetNameInUse { kind: PresetKind, name: String },
 
     /// The name is empty or holds only whitespace.
     #[error("the {kind} preset needs a name")]
-    BlankPresetName { kind: &'static str },
+    BlankPresetName { kind: PresetKind },
 
     /// Raw and Off mean "nothing", so they are never changed (ADR-0029).
     #[error("the {kind} preset {name} is locked and cannot be changed")]
-    LockedPreset { kind: &'static str, name: String },
+    LockedPreset { kind: PresetKind, name: String },
 
     /// A kind's default, and its locked preset, are what every choice falls back on.
     #[error("the {kind} preset {name} cannot be deleted")]
-    KeptPreset { kind: &'static str, name: String },
+    KeptPreset { kind: PresetKind, name: String },
 
     /// A preset table is missing the row every other choice falls back on.
     #[error("the {kind} presets are missing their default {id}")]
-    DefaultPresetMissing { kind: &'static str, id: Uuid },
+    DefaultPresetMissing { kind: PresetKind, id: Uuid },
 
     /// The regex rule ID does not exist.
     #[error("regex rule not found: {id}")]

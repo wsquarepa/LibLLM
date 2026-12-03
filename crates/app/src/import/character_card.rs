@@ -98,10 +98,6 @@ pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String
 }
 
 /// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
-pub(super) fn name_key(name: &str) -> String {
-    folded_name(name)
-}
-
 /// The card this adapter stored `stored` under.
 #[expect(
     clippy::expect_used,

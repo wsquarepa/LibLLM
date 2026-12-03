@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::preset_store::{
     self, NameTaken, Origin, PresetDeleteError, PresetEntry, PresetRestoreError, PresetSaveError,
+    SettingsDefault,
 };
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
     ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
     DEFAULT_INSTRUCT_PRESET_ID, Diagnostic, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID,
-    RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
+    PresetKind, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
     builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets,
 };
 use adamantine_storage::DbError;
@@ -69,7 +70,8 @@ impl DataDir {
     }
 
     fn name(&self, id: Uuid) -> String {
-        preset_store::get::<InstructPreset>(&self.db, id)
+        self.db
+            .get_preset::<InstructPreset>(id)
             .unwrap()
             .preset
             .name
@@ -123,7 +125,7 @@ fn assert_name_in_use<T: std::fmt::Debug>(result: Result<T, DbError>, taken: &st
     assert!(
         matches!(
             &result,
-            Err(DbError::PresetNameInUse { kind: "instruct", name }) if name == taken
+            Err(DbError::PresetNameInUse { kind: PresetKind::Instruct, name }) if name == taken
         ),
         "{result:?}"
     );
@@ -133,7 +135,7 @@ fn assert_locked<T: std::fmt::Debug>(result: Result<T, DbError>) {
     assert!(
         matches!(
             &result,
-            Err(DbError::LockedPreset { kind: "instruct", name }) if name == "Raw"
+            Err(DbError::LockedPreset { kind: PresetKind::Instruct, name }) if name == "Raw"
         ),
         "{result:?}"
     );
@@ -194,7 +196,9 @@ fn the_default_badge_falls_back_to_mistral_when_the_config_names_no_preset() {
 #[test]
 fn a_built_in_saved_unchanged_is_not_edited_whatever_form_its_stop_sequence_takes() {
     let data = DataDir::new();
-    let mut chatml = preset_store::get::<InstructPreset>(&data.db, CHATML_ID)
+    let mut chatml = data
+        .db
+        .get_preset::<InstructPreset>(CHATML_ID)
         .unwrap()
         .preset;
     chatml.stop_sequence = StopSequence::Multiple(chatml.stop_sequence.as_vec());
@@ -210,7 +214,7 @@ fn a_new_preset_stores_every_field_under_its_trimmed_name() {
 
     let id = preset_store::create(&data.db, &full_preset("  Spaced  ")).unwrap();
 
-    let stored = preset_store::get::<InstructPreset>(&data.db, id).unwrap();
+    let stored = data.db.get_preset::<InstructPreset>(id).unwrap();
     assert_eq!(stored.preset, full_preset("Spaced"));
     assert_eq!(
         stored.preset.stop_sequence.as_vec(),
@@ -227,7 +231,12 @@ fn a_name_must_be_given_and_unique_regardless_of_case() {
     for blank in ["", "  \t "] {
         let result = preset_store::create(&data.db, &named(blank));
         assert!(
-            matches!(result, Err(DbError::BlankPresetName { kind: "instruct" })),
+            matches!(
+                result,
+                Err(DbError::BlankPresetName {
+                    kind: PresetKind::Instruct
+                })
+            ),
             "{result:?}"
         );
     }
@@ -240,10 +249,7 @@ fn a_name_must_be_given_and_unique_regardless_of_case() {
         )),
         "MISTRAL v3-tekken",
     );
-    assert_name_in_use(
-        preset_store::rename::<InstructPreset>(&data.db, mine, "phi"),
-        "phi",
-    );
+    assert_name_in_use(data.db.rename_preset::<InstructPreset>(mine, "phi"), "phi");
     assert_eq!(data.name(mine), "Mine");
 }
 
@@ -253,9 +259,11 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
     let id = data.create("Draft");
 
     preset_store::save(&data.db, id, &full_preset("Final")).unwrap();
-    preset_store::rename::<InstructPreset>(&data.db, id, " Renamed ").unwrap();
+    data.db
+        .rename_preset::<InstructPreset>(id, " Renamed ")
+        .unwrap();
 
-    let stored = preset_store::get::<InstructPreset>(&data.db, id).unwrap();
+    let stored = data.db.get_preset::<InstructPreset>(id).unwrap();
     assert_eq!(stored.preset, full_preset("Renamed"));
     let missing = database(preset_store::save(
         &data.db,
@@ -266,7 +274,7 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
         matches!(
             missing,
             Err(DbError::PresetNotFound {
-                kind: "instruct",
+                kind: PresetKind::Instruct,
                 ..
             })
         ),
@@ -278,7 +286,8 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
 fn the_built_in_default_can_be_edited_and_renamed_but_raw_is_locked() {
     let data = DataDir::new();
 
-    preset_store::rename::<InstructPreset>(&data.db, DEFAULT_INSTRUCT_PRESET_ID, "Mistral (mine)")
+    data.db
+        .rename_preset::<InstructPreset>(DEFAULT_INSTRUCT_PRESET_ID, "Mistral (mine)")
         .unwrap();
     assert_eq!(data.name(DEFAULT_INSTRUCT_PRESET_ID), "Mistral (mine)");
     assert_eq!(
@@ -291,13 +300,13 @@ fn the_built_in_default_can_be_edited_and_renamed_but_raw_is_locked() {
         RAW_INSTRUCT_PRESET_ID,
         &full_preset("Raw"),
     )));
-    assert_locked(preset_store::rename::<InstructPreset>(
-        &data.db,
-        RAW_INSTRUCT_PRESET_ID,
-        "Plain",
-    ));
+    assert_locked(
+        data.db
+            .rename_preset::<InstructPreset>(RAW_INSTRUCT_PRESET_ID, "Plain"),
+    );
     assert_eq!(
-        preset_store::get::<InstructPreset>(&data.db, RAW_INSTRUCT_PRESET_ID)
+        data.db
+            .get_preset::<InstructPreset>(RAW_INSTRUCT_PRESET_ID)
             .unwrap()
             .preset,
         InstructPreset::raw()
@@ -313,12 +322,12 @@ fn duplicating_stores_a_copy_at_once_under_the_first_free_copy_name() {
     let raw = preset_store::duplicate::<InstructPreset>(&data.db, RAW_INSTRUCT_PRESET_ID).unwrap();
 
     assert_eq!(data.name(first), "ChatML copy 2");
-    let original = preset_store::get::<InstructPreset>(&data.db, CHATML_ID)
+    let original = data
+        .db
+        .get_preset::<InstructPreset>(CHATML_ID)
         .unwrap()
         .preset;
-    let copy = preset_store::get::<InstructPreset>(&data.db, first)
-        .unwrap()
-        .preset;
+    let copy = data.db.get_preset::<InstructPreset>(first).unwrap().preset;
     assert_eq!(
         copy,
         InstructPreset {
@@ -332,16 +341,16 @@ fn duplicating_stores_a_copy_at_once_under_the_first_free_copy_name() {
     preset_store::save(&data.db, raw, &full_preset("Raw copy")).unwrap();
 }
 
-fn delete(data: &mut DataDir, id: Uuid) -> Result<(), PresetDeleteError> {
+fn delete(data: &mut DataDir, id: Uuid) -> Result<SettingsDefault, PresetDeleteError> {
     let path = data.config_path();
     preset_store::delete::<InstructPreset>(&mut data.db, &path, id)
 }
 
-fn assert_kept(result: Result<(), PresetDeleteError>, kept: &str) {
+fn assert_kept(result: Result<SettingsDefault, PresetDeleteError>, kept: &str) {
     assert!(
         matches!(
             &result,
-            Err(PresetDeleteError::Database(DbError::KeptPreset { kind: "instruct", name }))
+            Err(PresetDeleteError::Database(DbError::KeptPreset { kind: PresetKind::Instruct, name }))
                 if name == kept
         ),
         "{result:?}"
@@ -448,7 +457,7 @@ fn thinking(name: &str, prefix: &str, suffix: &str) -> ReasoningPreset {
     }
 }
 
-fn kept_error<T: std::fmt::Debug>(result: Result<T, PresetDeleteError>) -> (&'static str, String) {
+fn kept_error<T: std::fmt::Debug>(result: Result<T, PresetDeleteError>) -> (PresetKind, String) {
     match result {
         Err(PresetDeleteError::Database(DbError::KeptPreset { kind, name })) => (kind, name),
         other => panic!("expected a kept preset, got {other:?}"),
@@ -477,40 +486,43 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
 
     let id = preset_store::create(&data.db, &story("  Mine  ", "{{description}}")).unwrap();
     assert_eq!(
-        preset_store::get::<ContextPreset>(&data.db, id)
-            .unwrap()
-            .preset,
+        data.db.get_preset::<ContextPreset>(id).unwrap().preset,
         story("Mine", "{{description}}")
     );
     let clash = preset_store::create(&data.db, &story("DEFAULT", ""));
     assert!(
-        matches!(&clash, Err(DbError::PresetNameInUse { kind: "context", name }) if name == "DEFAULT"),
+        matches!(&clash, Err(DbError::PresetNameInUse { kind: PresetKind::Context, name }) if name == "DEFAULT"),
         "{clash:?}"
     );
     let blank = preset_store::create(&data.db, &story(" ", ""));
     assert!(
-        matches!(blank, Err(DbError::BlankPresetName { kind: "context" })),
+        matches!(
+            blank,
+            Err(DbError::BlankPresetName {
+                kind: PresetKind::Context
+            })
+        ),
         "{blank:?}"
     );
 
     preset_store::save(&data.db, id, &story("Final", "{{persona}}")).unwrap();
-    preset_store::rename::<ContextPreset>(&data.db, id, " Renamed ").unwrap();
+    data.db
+        .rename_preset::<ContextPreset>(id, " Renamed ")
+        .unwrap();
     assert_eq!(
-        preset_store::get::<ContextPreset>(&data.db, id)
-            .unwrap()
-            .preset,
+        data.db.get_preset::<ContextPreset>(id).unwrap().preset,
         story("Renamed", "{{persona}}")
     );
 
-    preset_store::rename::<ContextPreset>(&data.db, default, "Mine (default)").unwrap();
+    data.db
+        .rename_preset::<ContextPreset>(default, "Mine (default)")
+        .unwrap();
     let edited = preset_store::list::<ContextPreset>(&data.db, &Config::default()).unwrap();
     let edited = edited.iter().find(|entry| entry.id == default).unwrap();
     assert_eq!(edited.origin, Origin::EditedBuiltIn);
 
     let copy = preset_store::duplicate::<ContextPreset>(&data.db, id).unwrap();
-    let copied = preset_store::get::<ContextPreset>(&data.db, copy)
-        .unwrap()
-        .preset;
+    let copied = data.db.get_preset::<ContextPreset>(copy).unwrap().preset;
     assert_eq!(copied, story("Renamed copy", "{{persona}}"));
 }
 
@@ -527,20 +539,28 @@ fn the_context_default_cannot_be_deleted_and_deleting_the_chosen_one_restores_it
             &path,
             DEFAULT_CONTEXT_PRESET_ID
         )),
-        ("context", "Default".to_owned())
+        (PresetKind::Context, "Default".to_owned())
     );
-    preset_store::delete::<ContextPreset>(&mut data.db, &path, mine).unwrap();
+    let other = preset_store::create(&data.db, &story("Other", "")).unwrap();
+    assert_eq!(
+        preset_store::delete::<ContextPreset>(&mut data.db, &path, other).unwrap(),
+        SettingsDefault::Unchanged
+    );
+    assert_eq!(
+        preset_store::delete::<ContextPreset>(&mut data.db, &path, mine).unwrap(),
+        SettingsDefault::Replaced
+    );
 
     assert_eq!(
         data.config().template_preset,
         Some(DEFAULT_CONTEXT_PRESET_ID.to_string())
     );
-    let missing = preset_store::get::<ContextPreset>(&data.db, mine);
+    let missing = data.db.get_preset::<ContextPreset>(mine);
     assert!(
         matches!(
             missing,
             Err(DbError::PresetNotFound {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             })
         ),
@@ -555,7 +575,7 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
 
     let locked = |result: Result<(), DbError>| {
         assert!(
-            matches!(&result, Err(DbError::LockedPreset { kind: "reasoning", name }) if name == "Off"),
+            matches!(&result, Err(DbError::LockedPreset { kind: PresetKind::Reasoning, name }) if name == "Off"),
             "{result:?}"
         );
     };
@@ -564,18 +584,17 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
         OFF_REASONING_PRESET_ID,
         &thinking("Off", "<think>", "</think>"),
     )));
-    locked(preset_store::rename::<ReasoningPreset>(
-        &data.db,
-        OFF_REASONING_PRESET_ID,
-        "Quiet",
-    ));
+    locked(
+        data.db
+            .rename_preset::<ReasoningPreset>(OFF_REASONING_PRESET_ID, "Quiet"),
+    );
     assert_eq!(
         kept_error(preset_store::delete::<ReasoningPreset>(
             &mut data.db,
             &path,
             OFF_REASONING_PRESET_ID
         )),
-        ("reasoning", "Off".to_owned())
+        (PresetKind::Reasoning, "Off".to_owned())
     );
 
     let entries = preset_store::list::<ReasoningPreset>(&data.db, &Config::default()).unwrap();
@@ -588,9 +607,7 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
     let copy =
         preset_store::duplicate::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap();
     assert_eq!(
-        preset_store::get::<ReasoningPreset>(&data.db, copy)
-            .unwrap()
-            .preset,
+        data.db.get_preset::<ReasoningPreset>(copy).unwrap().preset,
         thinking("Off copy", "", "")
     );
     preset_store::save(&data.db, copy, &thinking("Off copy", "<a>", "</a>")).unwrap();
@@ -650,7 +667,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
 
     match refused {
         Err(PresetSaveError::Blocked {
-            kind: "context",
+            kind: PresetKind::Context,
             errors,
         }) => {
             assert_eq!(errors.len(), 1, "{errors:?}");
@@ -668,9 +685,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
          string is not rendered as written."
     );
     assert_eq!(
-        preset_store::get::<ContextPreset>(&data.db, id)
-            .unwrap()
-            .preset,
+        data.db.get_preset::<ContextPreset>(id).unwrap().preset,
         story("Mine", "{{description}}")
     );
 
@@ -681,7 +696,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
         matches!(
             missing,
             Err(PresetSaveError::Database(DbError::PresetNotFound {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             }))
         ),
@@ -702,7 +717,7 @@ fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it
         matches!(
             &refused,
             Err(PresetSaveError::Blocked {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             })
         ),
@@ -716,9 +731,7 @@ fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it
     );
     let id = preset_store::create_checked(&data.db, &story("Mine", "{{bogus}}")).unwrap();
     assert_eq!(
-        preset_store::get::<ContextPreset>(&data.db, id)
-            .unwrap()
-            .preset,
+        data.db.get_preset::<ContextPreset>(id).unwrap().preset,
         story("Mine", "{{bogus}}")
     );
     preset_store::create(&data.db, &story("Broken", "{{/if}}")).unwrap();
@@ -868,7 +881,7 @@ fn restoring_deleted_built_ins_restores_the_free_ones_and_reports_each_clash() {
     assert_eq!(data.entry(alpaca.id).preset, alpaca.preset);
     assert_eq!(data.name(squatter), "chatml");
     assert!(
-        preset_store::get::<InstructPreset>(&data.db, CHATML_ID).is_err(),
+        data.db.get_preset::<InstructPreset>(CHATML_ID).is_err(),
         "the refused built-in stays missing"
     );
 }
@@ -896,7 +909,8 @@ fn context_and_reasoning_built_ins_restore_like_instruct_ones() {
     .unwrap();
     preset_store::restore::<ContextPreset>(&data.db, DEFAULT_CONTEXT_PRESET_ID).unwrap();
     assert_eq!(
-        preset_store::get::<ContextPreset>(&data.db, DEFAULT_CONTEXT_PRESET_ID)
+        data.db
+            .get_preset::<ContextPreset>(DEFAULT_CONTEXT_PRESET_ID)
             .unwrap()
             .preset,
         builtin_context_presets().remove(0).preset
@@ -912,7 +926,8 @@ fn context_and_reasoning_built_ins_restore_like_instruct_ones() {
     let outcome = preset_store::restore_deleted::<ReasoningPreset>(&data.db).unwrap();
     assert_eq!(outcome.restored, ["DeepSeek"]);
     assert_eq!(
-        preset_store::get::<ReasoningPreset>(&data.db, DEEPSEEK_REASONING_PRESET_ID)
+        data.db
+            .get_preset::<ReasoningPreset>(DEEPSEEK_REASONING_PRESET_ID)
             .unwrap()
             .preset,
         deepseek.preset
@@ -947,7 +962,7 @@ fn a_failed_restore_of_deleted_built_ins_restores_none_of_them() {
     assert!(matches!(error, DbError::Query { .. }), "{error:?}");
     for id in [CHATML_ID, alpaca] {
         assert!(
-            preset_store::get::<InstructPreset>(&data.db, id).is_err(),
+            data.db.get_preset::<InstructPreset>(id).is_err(),
             "neither built-in is restored"
         );
     }

@@ -118,7 +118,7 @@ fn base_name(name: &str) -> &str {
 
 /// The name each of `rows`, given in name order with whether it is a built-in, is stored under, as
 /// the module describes.
-fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
+pub(super) fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
     let existing: HashSet<String> = rows
         .iter()
         .map(|&(name, _)| folded_name(base_name(name)))

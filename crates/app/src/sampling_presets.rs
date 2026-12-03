@@ -3,7 +3,7 @@
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams, SamplingPreset,
 };
-use adamantine_core::text::first_free_name;
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 use serde::{Deserialize, Serialize};
@@ -42,16 +42,18 @@ pub fn get(db: &Database, id: Uuid) -> Result<SamplingPreset> {
     db.get_sampling_preset(id)
 }
 
-/// Creates a preset under a new UUID. Returns `SamplingPresetNameInUse` for a duplicate exact
-/// name, or `NonFiniteSamplingParameter` for a nonfinite value.
+/// Creates a preset under a new UUID, its name trimmed. Returns `BlankSamplingPresetName`,
+/// `SamplingPresetNameInUse` when another preset has the name in any case, or
+/// `NonFiniteSamplingParameter` for a nonfinite value.
 pub fn create(db: &Database, name: &str, params: &SamplingParams) -> Result<Uuid> {
     let id = Uuid::new_v4();
     db.insert_sampling_preset(id, name, params)?;
     Ok(id)
 }
 
-/// Changes only the name. Returns `SamplingPresetNotFound` for a missing ID or
-/// `SamplingPresetNameInUse` when another preset has that exact name.
+/// Changes only the name, trimmed. Returns `SamplingPresetNotFound` for a missing ID,
+/// `BlankSamplingPresetName`, or `SamplingPresetNameInUse` when another preset has the name in
+/// any case.
 pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<()> {
     db.rename_sampling_preset(id, name)
 }
@@ -72,10 +74,11 @@ pub(crate) fn first_free_copy_name(source: &str, taken: impl Fn(&str) -> bool) -
     )
 }
 
-/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not in
-/// `taken`.
+/// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that no name in
+/// `taken` equals in any case.
 fn copy_name(source: &str, taken: &[&str]) -> String {
-    first_free_copy_name(source, |name| taken.contains(&name))
+    let taken: Vec<String> = taken.iter().map(|name| folded_name(name)).collect();
+    first_free_copy_name(source, |name| taken.contains(&folded_name(name)))
 }
 
 /// The name and parameters a copy of the preset starts with: a copy of its name that no preset
@@ -154,6 +157,7 @@ mod tests {
             "Creative copy 3"
         );
         assert_eq!(copy_name("Creative", &["Creative copy 2"]), "Creative copy");
+        assert_eq!(copy_name("Creative", &["CREATIVE COPY"]), "Creative copy 2");
     }
 
     #[test]

@@ -5,9 +5,12 @@
 
 use std::sync::Arc;
 
-use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry, PresetRestoreError};
-use adamantine_app::presets::{PresetKind, PresetLibrary};
+use adamantine_app::preset_store::{
+    self, PresetDeleteError, PresetEntry, PresetRestoreError, SettingsDefault,
+};
+use adamantine_app::presets::PresetLibrary;
 use adamantine_core::config::Config;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -61,7 +64,7 @@ impl PendingEditor {
     /// The editor of preset `id` of kind `T`, reached by `arrival`.
     pub(super) fn new<T: LibraryPreset>(id: Uuid, arrival: Arrival) -> Self {
         Self {
-            kind: T::PRESET_KIND,
+            kind: T::KIND,
             open: Library::edit_global_from_outside::<T>,
             id,
             arrival,
@@ -123,22 +126,61 @@ type Listed<T> = Result<Vec<PresetEntry<T>>, DbError>;
 
 /// What a change hands back: its own outcome, the kind listed again, and the preset library
 /// read again.
-type Changed<R, T> = (R, Listed<T>, Result<PresetLibrary, DbError>);
+struct Changed<R, T> {
+    outcome: R,
+    listed: Listed<T>,
+    presets: Result<PresetLibrary, DbError>,
+}
+
+/// What came of restoring a built-in that the database could be asked about.
+enum Restore<T> {
+    Restored(Box<Changed<(), T>>),
+    /// Why the preset was left as it is: it is not an edited built-in, or its bundled name is
+    /// taken.
+    Refused(String),
+}
 
 fn list<T: LibraryPreset>(db: &Database, config: &Config) -> Listed<T> {
     preset_store::list(db, config).inspect_err(|error| {
-        tracing::error!(kind = T::KIND, error = %error_chain(error), "app_view.list_presets");
+        tracing::error!(kind = T::KIND.as_str(), error = %error_chain(error), "app_view.list_presets");
     })
 }
 
 /// `outcome` with the kind and the preset library as `db` now holds them.
 fn changed<R, T: LibraryPreset>(db: &Database, config: &Config, outcome: R) -> Changed<R, T> {
-    (outcome, list(db, config), PresetLibrary::load(db))
+    Changed {
+        outcome,
+        listed: list(db, config),
+        presets: PresetLibrary::load(db),
+    }
+}
+
+/// Logs that `operation` failed on a preset of kind `T`.
+fn log_failure<T: LibraryPreset>(operation: &'static str, error: &anyhow::Error) {
+    tracing::warn!(
+        kind = T::KIND.as_str(),
+        operation,
+        error = %error_chain(error.as_ref()),
+        "app_view.preset_failed"
+    );
+}
+
+/// Logs that `operation` failed on a preset of kind `T` and says so in a notification titled
+/// `title`.
+fn report_failure<T: LibraryPreset>(
+    operation: &'static str,
+    title: &'static str,
+    error: &anyhow::Error,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
+    log_failure::<T>(operation, error);
+    feedback::failure(title, format!("{error:#}"), window, cx);
 }
 
 /// What a delete confirmation says: the preset, and, for the one Settings uses, the preset that
 /// takes its place.
-fn deletion_consequence(kind: &str, name: &str, fallback: Option<&str>) -> String {
+fn deletion_consequence(kind: PresetKind, name: &str, fallback: Option<&str>) -> String {
     let fallback = fallback.map_or_else(String::new, |fallback| {
         format!(" It is the default in Settings; the default becomes \u{201c}{fallback}\u{201d}.")
     });
@@ -147,7 +189,7 @@ fn deletion_consequence(kind: &str, name: &str, fallback: Option<&str>) -> Strin
 
 /// What a restore confirmation says: the preset, the `bundled` name it takes back when it was
 /// renamed, and that the edits made to it are lost.
-fn restoration_consequence(kind: &str, name: &str, bundled: &str) -> String {
+fn restoration_consequence(kind: PresetKind, name: &str, bundled: &str) -> String {
     let bundled_name = if name == bundled {
         "name".to_owned()
     } else {
@@ -177,7 +219,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = PendingEditor::take_for(pending, T::PRESET_KIND);
+        let pending = PendingEditor::take_for(pending, T::KIND);
         let Some(location) = self.database_location() else {
             library.update(cx, |library, cx| {
                 library.show_global_presets::<T>(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
@@ -193,11 +235,11 @@ impl AppView {
                 if let Some(library) = library.upgrade() {
                     view.show_listed_global_presets(&library, listed, window, cx);
                 }
-                view.global_presets.kind_mut(T::PRESET_KIND).reading = None;
+                view.global_presets.kind_mut(T::KIND).reading = None;
             })
             .ok();
         });
-        let kind = self.global_presets.kind_mut(T::PRESET_KIND);
+        let kind = self.global_presets.kind_mut(T::KIND);
         kind.pending_editor = pending;
         kind.reading = Some(task);
     }
@@ -210,11 +252,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self
-            .global_presets
-            .kind_mut(T::PRESET_KIND)
-            .pending_editor
-            .take();
+        let pending = self.global_presets.kind_mut(T::KIND).pending_editor.take();
         let refused = library.update(cx, |library, cx| {
             library.show_global_presets(listed, cx);
             let pending = pending?;
@@ -236,7 +274,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         // A reading of this kind still under way may predate the change.
-        self.global_presets.kind_mut(T::PRESET_KIND).reading = None;
+        self.global_presets.kind_mut(T::KIND).reading = None;
         self.show_listed_global_presets(library, listed.map_err(Into::into), window, cx);
         match presets {
             Ok(presets) => self.use_presets(Arc::new(presets), cx),
@@ -288,7 +326,7 @@ impl AppView {
         let GlobalDraft { id, preset } = draft;
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Save(T::PRESET_KIND, id),
+            GlobalPresetWork::Save(T::KIND, id),
             move |db| {
                 let saved = match id {
                     Some(id) => preset_store::save(db, id, &preset).map(|()| id),
@@ -297,14 +335,18 @@ impl AppView {
                 saved.map(|id| changed::<_, T>(db, &config, id))
             },
             move |view, saved, window, cx| match saved {
-                Ok((id, listed, presets)) => {
+                Ok(Changed {
+                    outcome: id,
+                    listed,
+                    presets,
+                }) => {
                     view.global_presets_changed(&library, listed, presets, window, cx);
                     library.update(cx, |library, cx| {
                         library.global_preset_saved::<T>(id, window, cx);
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_save");
+                    log_failure::<T>("save", &error);
                     library.update(cx, |library, cx| {
                         library.draft_save_failed(format!("{error:#}"), window, cx);
                     });
@@ -327,12 +369,15 @@ impl AppView {
         let config = self.saved_config.clone();
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Rename(T::PRESET_KIND, id, name.clone()),
+            GlobalPresetWork::Rename(T::KIND, id, name.clone()),
             move |db| {
-                preset_store::rename::<T>(db, id, &name).map(|()| changed::<_, T>(db, &config, ()))
+                db.rename_preset::<T>(id, &name)
+                    .map(|()| changed::<_, T>(db, &config, ()))
             },
             move |view, renamed, window, cx| match renamed {
-                Ok(((), listed, presets)) => {
+                Ok(Changed {
+                    listed, presets, ..
+                }) => {
                     view.global_presets_changed(&library, listed, presets, window, cx);
                     library.update(cx, |library, cx| {
                         library.finish_global_rename::<T>(window, cx);
@@ -340,7 +385,7 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_rename");
+                    log_failure::<T>("rename", &error);
                     library.update(cx, |library, cx| {
                         library.fail_global_rename::<T>(format!("{error:#}"), cx);
                     });
@@ -362,20 +407,26 @@ impl AppView {
         let config = self.saved_config.clone();
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Duplicate(T::PRESET_KIND, id),
+            GlobalPresetWork::Duplicate(T::KIND, id),
             move |db| {
                 preset_store::duplicate::<T>(db, id).map(|copy| changed::<_, T>(db, &config, copy))
             },
             move |view, duplicated, window, cx| match duplicated {
-                Ok((copy, listed, presets)) => {
+                Ok(Changed {
+                    outcome: copy,
+                    listed,
+                    presets,
+                }) => {
                     view.global_presets_changed(&library, listed, presets, window, cx);
-                    library.update(cx, |library, cx| library.select_global_preset::<T>(copy, cx));
+                    library.update(cx, |library, cx| {
+                        library.select_global_preset::<T>(copy, cx)
+                    });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_duplicate");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "duplicate",
                         "Could not duplicate the preset",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );
@@ -396,7 +447,7 @@ impl AppView {
     ) {
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Export(T::PRESET_KIND, id),
+            GlobalPresetWork::Export(T::KIND, id),
             move |db| preset_store::export::<T>(db, id),
             move |view, exported, window, cx| match exported {
                 Ok(export) => view.save_export(export, PRESET_EXPORT_FAILED, None, window, cx),
@@ -452,24 +503,30 @@ impl AppView {
         let config = self.saved_config.clone();
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Delete(T::PRESET_KIND, id),
+            GlobalPresetWork::Delete(T::KIND, id),
             // The listing marks the kind's default as the one in use in place of the deleted
             // preset whether or not the config named it, as the rewrite does.
             move |db| -> Result<_, PresetDeleteError> {
-                preset_store::delete::<T>(db, &config_path, id)?;
-                Ok(changed::<_, T>(db, &config, ()))
+                let settings_default = preset_store::delete::<T>(db, &config_path, id)?;
+                Ok(changed::<_, T>(db, &config, settings_default))
             },
             move |view, deleted, window, cx| match deleted {
-                Ok(((), listed, presets)) => {
-                    tracing::info!(kind = T::KIND, preset = %id, "app_view.preset_delete");
-                    view.refresh_effective_settings(window, cx);
+                Ok(Changed {
+                    outcome: settings_default,
+                    listed,
+                    presets,
+                }) => {
+                    tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_delete");
+                    if settings_default == SettingsDefault::Replaced {
+                        view.refresh_effective_settings(window, cx);
+                    }
                     view.global_presets_changed(&library, listed, presets, window, cx);
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_delete");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "delete",
                         "Could not delete the preset",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );
@@ -530,37 +587,32 @@ impl AppView {
         let config = self.saved_config.clone();
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::Restore(T::PRESET_KIND, id),
-            move |db| {
-                preset_store::restore::<T>(db, id)?;
-                Ok::<_, PresetRestoreError>(changed::<_, T>(db, &config, ()))
+            GlobalPresetWork::Restore(T::KIND, id),
+            move |db| match preset_store::restore::<T>(db, id) {
+                Ok(()) => Ok(Restore::Restored(Box::new(changed::<_, T>(db, &config, ())))),
+                Err(PresetRestoreError::Database(error)) => Err(error),
+                Err(refusal) => Ok(Restore::Refused(refusal.to_string())),
             },
             move |view, restored, window, cx| match restored {
-                Ok(((), listed, presets)) => {
-                    tracing::info!(kind = T::KIND, preset = %id, "app_view.preset_restore");
+                Ok(Restore::Restored(changed)) => {
+                    let Changed { listed, presets, .. } = *changed;
+                    tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore");
                     view.global_presets_changed(&library, listed, presets, window, cx);
                     library.update(cx, |library, cx| library.show_global_note::<T>(None, cx));
                 }
-                Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_restore");
-                    match error.downcast_ref::<PresetRestoreError>() {
-                        Some(
-                            refusal @ (PresetRestoreError::NameTaken(_)
-                            | PresetRestoreError::NotEdited { .. }),
-                        ) => {
-                            let message = refusal.to_string();
-                            library.update(cx, |library, cx| {
-                                library.show_global_note::<T>(Some(message), cx);
-                            });
-                        }
-                        _ => feedback::failure(
-                            "Could not restore the preset",
-                            format!("{error:#}"),
-                            window,
-                            cx,
-                        ),
-                    }
+                Ok(Restore::Refused(refusal)) => {
+                    tracing::warn!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore_refused");
+                    library.update(cx, |library, cx| {
+                        library.show_global_note::<T>(Some(refusal), cx);
+                    });
                 }
+                Err(error) => report_failure::<T>(
+                    "restore",
+                    "Could not restore the preset",
+                    &error,
+                    window,
+                    cx,
+                ),
             },
             window,
             cx,
@@ -577,14 +629,23 @@ impl AppView {
         let config = self.saved_config.clone();
         self.request_work(
             &GLOBAL_PRESET_WORK,
-            GlobalPresetWork::RestoreDeleted(T::PRESET_KIND),
+            GlobalPresetWork::RestoreDeleted(T::KIND),
             move |db| {
                 preset_store::restore_deleted::<T>(db)
                     .map(|outcome| changed::<_, T>(db, &config, outcome))
             },
             move |view, restored, window, cx| match restored {
-                Ok((outcome, listed, presets)) => {
-                    tracing::info!(kind = T::KIND, restored = outcome.restored.len(), refused = outcome.refused.len(), "app_view.preset_restore_deleted");
+                Ok(Changed {
+                    outcome,
+                    listed,
+                    presets,
+                }) => {
+                    tracing::info!(
+                        kind = T::KIND.as_str(),
+                        restored = outcome.restored.len(),
+                        refused = outcome.refused.len(),
+                        "app_view.preset_restore_deleted"
+                    );
                     view.global_presets_changed(&library, listed, presets, window, cx);
                     let refusals: Vec<String> =
                         outcome.refused.iter().map(ToString::to_string).collect();
@@ -596,10 +657,10 @@ impl AppView {
                     });
                 }
                 Err(error) => {
-                    tracing::warn!(kind = T::KIND, error = %error_chain(error.as_ref()), "app_view.preset_restore_deleted");
-                    feedback::failure(
+                    report_failure::<T>(
+                        "restore_deleted",
                         "Could not restore the built-in presets",
-                        format!("{error:#}"),
+                        &error,
                         window,
                         cx,
                     );
@@ -643,9 +704,7 @@ impl AppView {
                 return;
             }
         };
-        let id = chat_library
-            .presets
-            .chosen_id(T::PRESET_KIND, &self.saved_config);
+        let id = chat_library.presets.chosen_id(T::KIND, &self.saved_config);
         let pending = PendingEditor::new::<T>(id, Arrival::Settings(Section::Generation));
         self.close_settings(window, cx);
         self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
@@ -672,7 +731,7 @@ fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut Context<
 
 #[cfg(test)]
 mod tests {
-    use adamantine_app::presets::PresetKind;
+    use adamantine_core::preset::PresetKind;
     use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, InstructPreset};
     use gpui::Task;
 
@@ -733,12 +792,12 @@ mod tests {
     #[test]
     fn a_restore_confirmation_names_the_bundled_name_only_for_a_renamed_built_in() {
         assert_eq!(
-            restoration_consequence("instruct", "ChatML", "ChatML"),
+            restoration_consequence(PresetKind::Instruct, "ChatML", "ChatML"),
             "Reset the instruct preset \u{201c}ChatML\u{201d} to its bundled name and content? \
              Your changes to it are lost. This cannot be undone."
         );
         assert_eq!(
-            restoration_consequence("instruct", "Mine", "ChatML"),
+            restoration_consequence(PresetKind::Instruct, "Mine", "ChatML"),
             "Reset the instruct preset \u{201c}Mine\u{201d} to its bundled name, \
              \u{201c}ChatML\u{201d}, and content? Your changes to it are lost. This cannot be \
              undone."
@@ -748,11 +807,11 @@ mod tests {
     #[test]
     fn a_delete_confirmation_names_the_fallback_only_for_the_settings_default() {
         assert_eq!(
-            deletion_consequence("instruct", "Mine", None),
+            deletion_consequence(PresetKind::Instruct, "Mine", None),
             "Delete the instruct preset \u{201c}Mine\u{201d}? This cannot be undone."
         );
         assert_eq!(
-            deletion_consequence("instruct", "Mine", Some("Mistral V3-Tekken")),
+            deletion_consequence(PresetKind::Instruct, "Mine", Some("Mistral V3-Tekken")),
             "Delete the instruct preset \u{201c}Mine\u{201d}? It is the default in Settings; the \
              default becomes \u{201c}Mistral V3-Tekken\u{201d}. This cannot be undone."
         );

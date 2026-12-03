@@ -12,13 +12,34 @@ pub(super) const EXTENSIONS: &[&str] = &["json"];
 
 pub(super) const SIZE_CAP: u64 = 1024 * 1024;
 
-const INSTRUCT_KEY: &str = "instruct";
-const CONTEXT_KEY: &str = "context";
-const SYSTEM_PROMPT_KEY: &str = "sysprompt";
-const REASONING_KEY: &str = "reasoning";
+/// An object an export holds.
+#[derive(Clone, Copy)]
+enum Member {
+    Instruct,
+    Context,
+    SystemPrompt,
+    Reasoning,
+}
 
-/// The keys of the objects an export holds, in the order its items are listed.
-const MEMBER_KEYS: [&str; 4] = [INSTRUCT_KEY, CONTEXT_KEY, SYSTEM_PROMPT_KEY, REASONING_KEY];
+impl Member {
+    /// Every member, in the order an export's items are listed.
+    const ALL: [Self; 4] = [
+        Self::Instruct,
+        Self::Context,
+        Self::SystemPrompt,
+        Self::Reasoning,
+    ];
+
+    /// The key the export holds the member under.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Instruct => "instruct",
+            Self::Context => "context",
+            Self::SystemPrompt => "sysprompt",
+            Self::Reasoning => "reasoning",
+        }
+    }
+}
 
 fn member<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
     object.get(key).and_then(Value::as_object)
@@ -27,9 +48,11 @@ fn member<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Map<Strin
 /// A JSON object with at least one of `instruct`, `context`, `sysprompt` and `reasoning` whose
 /// value is an object.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
-    file.json_object
-        .as_ref()
-        .is_some_and(|object| MEMBER_KEYS.iter().any(|key| member(object, key).is_some()))
+    file.json_object.as_ref().is_some_and(|object| {
+        Member::ALL
+            .iter()
+            .any(|kind| member(object, kind.key()).is_some())
+    })
 }
 
 /// The `sysprompt` object of an export.
@@ -68,14 +91,14 @@ fn system_prompt(
 /// [`ImportError::InvalidPreset`] when one of the objects holds the wrong kind of value.
 pub(super) fn parse(file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
     let object = file.object()?;
-    MEMBER_KEYS
-        .iter()
-        .filter_map(|key| member(&object, key).map(|member| (*key, member)))
-        .map(|(key, member)| match key {
-            INSTRUCT_KEY => instruct::from_object(file, member.clone()),
-            CONTEXT_KEY => context::from_object(file, member.clone()),
-            REASONING_KEY => reasoning::from_object(file, member.clone()),
-            _ => system_prompt(file, member),
+    Member::ALL
+        .into_iter()
+        .filter_map(|kind| member(&object, kind.key()).map(|member| (kind, member)))
+        .map(|(kind, member)| match kind {
+            Member::Instruct => instruct::from_object(file, member.clone()),
+            Member::Context => context::from_object(file, member.clone()),
+            Member::SystemPrompt => system_prompt(file, member),
+            Member::Reasoning => reasoning::from_object(file, member.clone()),
         })
         .collect()
 }

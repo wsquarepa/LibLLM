@@ -38,18 +38,25 @@ impl Library {
                 .instruct
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Instruct(Box::new(entry.preset.clone()))),
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
             Kind::ContextPreset => self
                 .context
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Context(entry.preset.clone())),
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
             Kind::ReasoningPreset => self
                 .reasoning
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::Reasoning(entry.preset.clone())),
-            _ => None,
+                .map(|entry| PresetDraft::from(entry.preset.clone())),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Macro
+            | Kind::Theme => None,
         };
         if let Some(draft) = draft {
             self.detail_preview
@@ -89,7 +96,7 @@ impl Library {
                     .into_any_element(),
             );
         }
-        if let Some(reason) = kept {
+        if let Some(reason) = kept.clone() {
             contents.push(detail_panel::hint(reason, cx).into_any_element());
         }
         contents.push(self.detail_preview.clone().into_any_element());

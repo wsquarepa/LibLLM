@@ -2,20 +2,20 @@
 //! wraps, the first and last overrides, the separator, the stop sequences as ordered rows, and
 //! the two switches, and the draft they spell.
 
-use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{InstructPreset, StopSequence};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::global_preset_list::GlobalDraft;
-use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
+use super::preset_form::{PresetForm, text_input};
+use super::turn_prompt_preview::beside_preview;
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -32,8 +32,6 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     cancel: INSTRUCT_EDITOR_CANCEL_SELECTOR,
     save: INSTRUCT_EDITOR_SAVE_SELECTOR,
 };
-const NEW_PRESET_TITLE: &str = "New preset";
-const FIELD_LINES: (usize, usize) = (1, 4);
 
 /// A text field of an instruct preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,9 +200,7 @@ struct StopRow {
 }
 
 pub struct InstructEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
-    original: GlobalDraft<InstructPreset>,
-    name: Entity<InputState>,
+    form: PresetForm<InstructPreset>,
     fields: [Entity<TextareaState>; InstructField::COUNT],
     stops: Vec<StopRow>,
     stop_list: Entity<OrderedList>,
@@ -212,8 +208,6 @@ pub struct InstructEditor {
     add_stop_focus: FocusHandle,
     system_same_as_user: bool,
     sequences_as_stop_strings: bool,
-    error: Option<SharedString>,
-    preview: Entity<TurnPromptPreviewPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -226,16 +220,14 @@ impl InstructEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let preset = &original.preset;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
-        name.update(cx, |name, cx| {
-            name.set_value(preset.name.clone(), window, cx);
-        });
-        let (preview, relay) =
-            editor_preview(PresetDraft::Instruct(Box::new(preset.clone())), window, cx);
-        let mut subscriptions = vec![relay, cx.subscribe(&name, Self::changed_on_input)];
+        let (form, relay) = PresetForm::new(original, window, cx);
+        let preset = form.original().clone();
+        let mut subscriptions = vec![
+            relay,
+            cx.subscribe(form.name_input(), Self::changed_on_input),
+        ];
         let fields = InstructField::ALL.map(|field| {
-            let input = Self::text_input(field.value(preset), window, cx);
+            let input = text_input(field.value(&preset), window, cx);
             subscriptions.push(cx.subscribe(&input, Self::changed_on_input));
             input
         });
@@ -251,34 +243,18 @@ impl InstructEditor {
         let mut editor = Self {
             system_same_as_user: preset.system_same_as_user,
             sequences_as_stop_strings: preset.sequences_as_stop_strings,
-            name,
+            form,
             fields,
             stops: Vec::new(),
             stop_list,
             stop_scroll: ScrollHandle::new(),
             add_stop_focus: cx.focus_handle().tab_stop(true),
-            error: None,
-            preview,
             _subscriptions: subscriptions,
-            original,
         };
-        for stop in editor.original.preset.stop_sequence.as_vec() {
+        for stop in preset.stop_sequence.as_vec() {
             editor.push_stop(stop, window, cx);
         }
         editor
-    }
-
-    fn text_input(
-        value: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<TextareaState> {
-        let (min, max) = FIELD_LINES;
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(min, max));
-        input.update(cx, |input, cx| {
-            input.set_value(value.to_owned(), window, cx)
-        });
-        input
     }
 
     fn changed_on_input<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -288,7 +264,7 @@ impl InstructEditor {
     }
 
     fn push_stop(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = Self::text_input(&value, window, cx);
+        let input = text_input(&value, window, cx);
         self.stops.push(StopRow {
             focus: cx.focus_handle().tab_stop(true),
             _changes: cx.subscribe(&input, Self::changed_on_input),
@@ -296,22 +272,13 @@ impl InstructEditor {
         });
     }
 
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
+    /// The name field, the refusal of the last save and the preview.
+    pub fn form(&self) -> &PresetForm<InstructPreset> {
+        &self.form
     }
 
-    /// The name the draft started with, or that it is a new preset when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.original.preset.name.is_empty() {
-            NEW_PRESET_TITLE
-        } else {
-            &self.original.preset.name
-        }
-    }
-
-    /// The text the name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
+    pub(super) fn form_mut(&mut self) -> &mut PresetForm<InstructPreset> {
+        &mut self.form
     }
 
     /// The text `field` holds.
@@ -327,15 +294,10 @@ impl InstructEditor {
             .collect()
     }
 
-    /// Why the last save was refused.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    /// What the form spells.
-    pub(super) fn draft(&self, cx: &App) -> GlobalDraft<InstructPreset> {
+    /// The preset the form spells.
+    fn preset(&self, cx: &App) -> InstructPreset {
         let mut preset = InstructPreset {
-            name: self.name(cx),
+            name: self.form.name(cx),
             stop_sequence: stop_sequences(self.stop_rows(cx)),
             system_same_as_user: self.system_same_as_user,
             sequences_as_stop_strings: self.sequences_as_stop_strings,
@@ -344,34 +306,21 @@ impl InstructEditor {
         for field in InstructField::ALL {
             *field.slot(&mut preset) = self.value(field, cx);
         }
-        GlobalDraft {
-            id: self.original.id,
-            preset,
-        }
+        preset
+    }
+
+    /// What a save stores.
+    pub(super) fn draft(&self, cx: &App) -> GlobalDraft<InstructPreset> {
+        self.form.draft(self.preset(cx))
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.draft(cx).preset != self.original.preset
+        self.form.is_dirty(&self.preset(cx))
     }
 
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
-    }
-
-    /// Clears the refusal of the last save and previews the changed draft.
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
-            cx.notify();
-        }
-        let draft = PresetDraft::Instruct(Box::new(self.draft(cx).preset));
-        self.preview
-            .update(cx, |preview, cx| preview.set_draft(draft, cx));
-    }
-
-    /// The turn prompt preview beside the form.
-    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
-        &self.preview
+        let preset = self.preset(cx);
+        self.form.draft_changed(preset, cx);
     }
 
     fn add_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,7 +492,7 @@ impl Render for InstructEditor {
                 v_flex().gap_1().child(div().text_sm().child("Name")).child(
                     div()
                         .debug_selector(|| INSTRUCT_EDITOR_NAME_SELECTOR.to_owned())
-                        .child(Input::new(&self.name).aria_label("Name")),
+                        .child(Input::new(self.form.name_input()).aria_label("Name")),
                 ),
             )
             .children(
@@ -559,14 +508,14 @@ impl Render for InstructEditor {
             .child(fields)
             .children(editor_error(
                 INSTRUCT_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
+                self.form.error().map(SharedString::new),
                 cx,
             ));
         v_flex()
             .debug_selector(|| INSTRUCT_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .child(beside_preview(form, &self.preview))
+            .child(beside_preview(form, self.form.preview()))
             .child(editor_footer(
                 FOOTER_SELECTORS,
                 None,

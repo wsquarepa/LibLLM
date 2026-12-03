@@ -4,12 +4,15 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
-use adamantine_gui::keyboard::{EXPAND_FIELD_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::{
+    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
+};
 use adamantine_gui::library::{
-    CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
-    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
-    CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor, CharacterField, Kind,
+    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
+    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor,
+    CharacterField, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -99,8 +102,8 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let ada = character_id(ADA_NAME);
 
-    // From the filter, past Import…, to the grid, whose cursor starts on Ada.
-    press(&mut visual, "tab tab f2");
+    // From the filter, past Import… and New, to the grid, whose cursor starts on Ada.
+    press(&mut visual, "tab tab tab f2");
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -496,4 +499,237 @@ async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
     save(&mut visual);
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_card(&ada).author_note, None, "blank text is no note");
+}
+
+fn stored_names() -> Vec<String> {
+    stored_database()
+        .list_characters()
+        .expect("the cards are listed")
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
+}
+
+fn stored_named(name: &str) -> Option<CharacterId> {
+    stored_database()
+        .find_character(name)
+        .expect("the cards are read")
+        .map(|(id, _)| id)
+}
+
+const ADA_PICTURE: &[u8] = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+
+#[gpui::test]
+async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    // From the filter, past Import… and New, to the grid.
+    press(&mut visual, "tab tab tab");
+    press(&mut visual, NEW_ITEM_KEYS);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / New character")
+    );
+    assert_eq!(
+        stored_names(),
+        [ADA_NAME, BOB_NAME],
+        "nothing is stored yet"
+    );
+    type_into_focus(&mut visual, "Grace Hopper");
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.name(cx)),
+        "Grace Hopper",
+        "New puts the focus in Name"
+    );
+    press(&mut visual, "tab");
+    type_into_focus(&mut visual, "Admiral of the compiler.");
+    save(&mut visual);
+
+    assert!(!editor_open(&view, &visual));
+    let grace = stored_named("Grace Hopper").expect("Save stores the character");
+    let stored = stored_card(&grace);
+    assert_eq!(stored.about(), Some("Admiral of the compiler."));
+    assert_eq!(stored_picture(&grace), None);
+    assert_eq!(
+        card_labels(&view, &visual),
+        [
+            "Ada Lovelace, In 2 sessions",
+            "Bob Builder, In 0 sessions",
+            "Grace Hopper, In 0 sessions"
+        ]
+    );
+    assert_eq!(
+        library(&view, &visual)
+            .read_with(&visual, |library, _| library.selected_portrait().cloned()),
+        Some(PortraitId::Character(grace)),
+        "the cursor is on the new card"
+    );
+}
+
+#[gpui::test]
+async fn new_is_offered_in_the_toolbar_and_the_empty_state_and_an_abandoned_draft_stores_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, NEW_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / New character")
+    );
+    press(&mut visual, "escape");
+    assert!(
+        !editor_open(&view, &visual),
+        "an untouched draft closes at once"
+    );
+
+    for route in [Route::Back, Route::Cancel, Route::Escape] {
+        click(&mut visual, NEW_SELECTOR);
+        type_into_focus(&mut visual, "Grace Hopper");
+        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        assert!(guard_open(&mut visual), "{route:?}");
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+        assert!(!editor_open(&view, &visual), "{route:?}");
+        assert_eq!(stored_names(), [ADA_NAME, BOB_NAME], "{route:?}");
+    }
+    assert_eq!(card_labels(&view, &visual).len(), 2);
+}
+
+#[gpui::test]
+async fn new_in_an_empty_characters_list_opens_an_unsaved_draft(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
+    assert!(rendered(&mut visual, EMPTY_NEW_SELECTOR).is_some());
+
+    click(&mut visual, EMPTY_NEW_SELECTOR);
+    assert!(editor_open(&view, &visual));
+    type_into_focus(&mut visual, "Grace Hopper");
+    save(&mut visual);
+
+    assert!(!editor_open(&view, &visual));
+    assert_eq!(stored_names(), ["Grace Hopper"]);
+    assert_eq!(card_labels(&view, &visual), ["Grace Hopper, In 0 sessions"]);
+}
+
+#[gpui::test]
+async fn a_new_character_is_refused_an_empty_or_taken_name(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let name_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        in_editor(view, visual, |editor, _| {
+            editor.name_error().map(str::to_owned)
+        })
+    };
+
+    click(&mut visual, NEW_SELECTOR);
+    save(&mut visual);
+    assert_eq!(
+        name_error(&view, &visual).as_deref(),
+        Some("Name is required")
+    );
+    type_into_focus(&mut visual, "ada lovelace");
+    save(&mut visual);
+    assert_eq!(
+        name_error(&view, &visual).as_deref(),
+        Some("A character named Ada Lovelace already exists")
+    );
+    assert!(editor_open(&view, &visual));
+    assert_eq!(stored_names(), [ADA_NAME, BOB_NAME]);
+}
+
+#[gpui::test]
+async fn a_duplicate_opens_as_an_unsaved_copy_of_every_field_and_the_picture(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let ada = {
+        let db = stored_database();
+        let ada = db
+            .find_character(ADA_NAME)
+            .expect("read")
+            .expect("stored")
+            .0;
+        adamantine_app::characters::set_character_picture(&db, &ada, ADA_PICTURE)
+            .expect("the picture is stored");
+        ada
+    };
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let copy_breadcrumb = |name: &str| Some(format!("Library / Characters / {name}"));
+
+    click(&mut visual, ada_card());
+    click(&mut visual, CHARACTER_DUPLICATE_SELECTOR);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        copy_breadcrumb("Ada Lovelace (copy)")
+    );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| (
+            editor.name(cx),
+            editor.value(CharacterField::About, cx),
+            editor.value(CharacterField::Description, cx),
+            editor.value(CharacterField::FirstMessage, cx),
+            editor.picture().is_some(),
+        )),
+        (
+            "Ada Lovelace (copy)".to_owned(),
+            "A **pioneer** of computing.".to_owned(),
+            "The model-facing definition.".to_owned(),
+            "Good day. Shall we *compute*?".to_owned(),
+            true,
+        )
+    );
+    assert_eq!(
+        stored_names(),
+        [ADA_NAME, BOB_NAME],
+        "nothing is stored yet"
+    );
+    press(&mut visual, "escape");
+    assert!(
+        !editor_open(&view, &visual),
+        "an untouched copy closes at once"
+    );
+    assert_eq!(stored_names(), [ADA_NAME, BOB_NAME]);
+
+    // Ctrl/Cmd+D from the grid, then the cursor's card is copied again under the next free name.
+    click(&mut visual, ada_card());
+    press(&mut visual, DUPLICATE_ITEM_KEYS);
+    save(&mut visual);
+    assert!(!editor_open(&view, &visual));
+    let first = stored_named("Ada Lovelace (copy)").expect("the copy is stored");
+    assert_ne!(first, ada);
+    assert_eq!(
+        stored_card(&first).description,
+        "The model-facing definition."
+    );
+    assert_eq!(
+        stored_picture(&first),
+        stored_picture(&ada),
+        "the copy has the picture"
+    );
+
+    click(&mut visual, ada_card());
+    press(&mut visual, DUPLICATE_ITEM_KEYS);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        copy_breadcrumb("Ada Lovelace (copy 2)")
+    );
+    press(&mut visual, "escape");
+
+    // The card's menu offers it too, below Edit….
+    right_click(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
+    press(&mut visual, "down down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        copy_breadcrumb("Bob Builder (copy)")
+    );
+    assert_eq!(stored_names().len(), 3);
 }

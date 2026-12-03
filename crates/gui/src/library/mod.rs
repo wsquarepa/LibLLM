@@ -154,6 +154,8 @@ pub const BACK_SELECTOR: &str = "library-back";
 pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
 /// The details' Edit… of the character at the cursor.
 pub const CHARACTER_EDIT_SELECTOR: &str = "library-character-edit";
+/// The details' Duplicate of the character at the cursor.
+pub const CHARACTER_DUPLICATE_SELECTOR: &str = "library-character-duplicate";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -378,11 +380,14 @@ pub(crate) enum CharacterRequest {
     /// Read the stored card and open the editor on it. Answered by
     /// [`Library::open_character_editor`], or by a toast when the card cannot be read.
     Edit(CharacterId),
+    /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
+    /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
+    Duplicate(CharacterId),
     /// Ask for a picture for the draft of the editor form that is this entity with the platform's
     /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
     /// may have left that draft for another before the picture is read.
     ChoosePicture(EntityId),
-    /// Store the editor's draft. Answered by [`Library::character_saved`], or, when it is not
+    /// Store the editor's draft, as a new character when it has no id. Answered by [`Library::character_saved`], or, when it is not
     /// stored, by [`Library::character_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<CharacterSave>),
 }
@@ -420,7 +425,7 @@ pub(crate) enum RegexRequest {
         id: Uuid,
         enabled: bool,
     },
-    /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
+    /// Store the editor's draft, as a new character when it has no id. Answered by [`Library::regex_rule_saved`] or, when it is not
     /// stored, by [`Library::regex_change_failed`], which says why in the editor.
     Save(RegexDraft),
     Duplicate(Uuid),
@@ -706,6 +711,10 @@ impl Library {
 
     fn selected_target(&self) -> Option<PortraitId> {
         self.kind.cards().and(self.selected_portrait().cloned())
+    }
+
+    fn browsing_characters(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::Character
     }
 
     fn browsing_presets(&self) -> bool {

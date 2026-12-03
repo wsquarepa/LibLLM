@@ -1,12 +1,13 @@
 //! The characters and personas a session can use, and choosing them for a stored session. Every
 //! operation is persisted before it returns.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Role};
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
 
@@ -189,6 +190,68 @@ pub enum CharacterSaveError {
         #[source]
         source: DbError,
     },
+    /// The database failed while storing a new character.
+    #[error("failed to store the new character")]
+    NotStored {
+        #[source]
+        source: DbError,
+    },
+}
+
+/// Stores `card` as a new live card under a new UUID, and returns its id. `picture_png`, from
+/// [`encode_picture`], is stored with it in the same write.
+///
+/// Errors with [`CharacterSaveError`] for a blank name, a name a live card has in any case, or a
+/// storage failure; nothing is stored then.
+pub fn create_character(
+    db: &Database,
+    card: &CharacterCard,
+    picture_png: Option<&[u8]>,
+) -> Result<CharacterId, CharacterSaveError> {
+    db.insert_character_with_picture(card, picture_png)
+        .map_err(|error| match error {
+            DbError::BlankCharacterName => CharacterSaveError::NameRequired,
+            DbError::CharacterNameInUse { name } => CharacterSaveError::NameTaken { name },
+            source => CharacterSaveError::NotStored { source },
+        })
+}
+
+/// An unsaved copy of a stored character: what the editor opens on, and a save stores.
+#[derive(Debug, Clone)]
+pub struct CharacterDuplicate {
+    /// Every field of the source, named by [`copy_name`].
+    pub card: CharacterCard,
+    /// The source's uncropped PNG picture, if it has one.
+    pub picture_png: Option<Vec<u8>>,
+}
+
+/// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on that no
+/// name in `taken` equals, ignoring case and surrounding whitespace as character names are.
+pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: HashSet<String> = taken.into_iter().map(folded_name).collect();
+    first_free_name(
+        format!("{source} (copy)"),
+        |number| format!("{source} (copy {number})"),
+        |name| taken.contains(&folded_name(name)),
+    )
+}
+
+/// Reads the live card `id` and its picture as an unsaved copy named against the live names.
+/// Nothing is stored: a save of the copy does that, through [`create_character`].
+///
+/// Errors with [`SessionStoreError::CharacterNotFound`] for an unknown or deleted card, or
+/// another [`SessionStoreError`] when the database cannot be read.
+pub fn duplicate_character(
+    db: &Database,
+    id: &CharacterId,
+) -> Result<CharacterDuplicate, SessionStoreError> {
+    let source = require_character(db, id)?;
+    let live = db.list_characters()?;
+    let name = copy_name(&source.name, live.iter().map(|(_, name)| name.as_str()));
+    Ok(CharacterDuplicate {
+        card: CharacterCard { name, ..source },
+        picture_png: db.load_character_picture(id)?,
+    })
 }
 
 /// Overwrites every field of the live card `id` with `card`, in place, so that a changed name
@@ -823,6 +886,117 @@ pub(crate) mod tests {
             Some(replacement)
         );
         assert!(encode_picture(b"GIF89a").is_err());
+    }
+
+    #[test]
+    fn a_copy_takes_the_first_copy_name_no_live_card_has_in_any_capitalisation() {
+        assert_eq!(copy_name("Ada", []), "Ada (copy)");
+        assert_eq!(copy_name("Ada", ["Bob (copy)"]), "Ada (copy)");
+        assert_eq!(copy_name("Ada", ["ADA (Copy)"]), "Ada (copy 2)");
+        assert_eq!(
+            copy_name("Ada", ["Ada (copy)", "ada (COPY 2)", "Ada (copy 4)"]),
+            "Ada (copy 3)"
+        );
+        assert_eq!(copy_name("Ada", ["Ada (copy 2)"]), "Ada (copy)");
+    }
+
+    #[test]
+    fn a_duplicate_is_an_unsaved_copy_of_every_field_and_the_picture_under_a_free_name() {
+        let (_dir, db) = database();
+        let source = CharacterCard {
+            name: "Ada".to_owned(),
+            description: "Counts.".to_owned(),
+            creator_notes: Some("A pioneer.".to_owned()),
+            personality: "Curious".to_owned(),
+            scenario: "A study".to_owned(),
+            first_mes: "Good day.".to_owned(),
+            mes_example: "<START>".to_owned(),
+            system_prompt: "Be Ada.".to_owned(),
+            post_history_instructions: "Stay in voice.".to_owned(),
+            alternate_greetings: vec!["Hello.".to_owned(), "Well met.".to_owned()],
+            author_note: Some(adamantine_core::author_note::AuthorNote {
+                text: "Formal.".to_owned(),
+                depth: 2,
+                at_top: true,
+            }),
+        };
+        let ada = db.insert_character(&source).expect("stored");
+        let picture = png_of(2, 2);
+        set_character_picture(&db, &ada, &picture).expect("the picture is stored");
+
+        let first = duplicate_character(&db, &ada).expect("duplicated");
+
+        assert_eq!(first.card.name, "Ada (copy)");
+        assert_eq!(
+            serde_json::to_value(CharacterCard {
+                name: "Ada".to_owned(),
+                ..first.card.clone()
+            })
+            .expect("serialized"),
+            serde_json::to_value(&source).expect("serialized"),
+            "every field but the name is copied"
+        );
+        assert_eq!(first.picture_png, Some(picture));
+        assert_eq!(
+            db.list_characters().expect("listed").len(),
+            1,
+            "a duplicate stores nothing until it is saved"
+        );
+
+        create_character(&db, &first.card, first.picture_png.as_deref()).expect("saved");
+        let second = duplicate_character(&db, &ada).expect("duplicated");
+        assert_eq!(second.card.name, "Ada (copy 2)");
+
+        let renamed = CharacterCard {
+            name: "ADA (COPY 2)".to_owned(),
+            ..source.clone()
+        };
+        create_character(&db, &renamed, None).expect("saved");
+        let third = duplicate_character(&db, &ada).expect("duplicated");
+        assert_eq!(third.card.name, "Ada (copy 3)");
+
+        let ghost = CharacterId::generate();
+        assert!(matches!(
+            duplicate_character(&db, &ghost),
+            Err(SessionStoreError::CharacterNotFound { id }) if id == ghost
+        ));
+    }
+
+    #[test]
+    fn a_created_character_is_stored_with_its_picture_or_refused_for_its_name() {
+        let (_dir, db) = database();
+        import_card(&db, "Bob", "", "");
+        let named = |name: &str| CharacterCard {
+            name: name.to_owned(),
+            description: "Writes programs.".to_owned(),
+            ..CharacterCard::default()
+        };
+        let picture = encode_picture(&png_of(3, 2)).expect("a PNG is a picture");
+
+        let ada = create_character(&db, &named("Ada"), Some(&picture)).expect("stored");
+
+        assert_eq!(
+            db.load_character(&ada).expect("read").description,
+            "Writes programs."
+        );
+        assert_eq!(character_picture(&db, &ada).expect("read"), Some(picture));
+        for blank in ["", "  "] {
+            let error = create_character(&db, &named(blank), None).expect_err("refused");
+            assert!(
+                matches!(error, CharacterSaveError::NameRequired),
+                "{error:?}"
+            );
+        }
+        let error = create_character(&db, &named(" bob "), None).expect_err("refused");
+        assert!(
+            matches!(&error, CharacterSaveError::NameTaken { name } if name == "Bob"),
+            "{error:?}"
+        );
+        assert_eq!(
+            db.list_characters().expect("listed").len(),
+            2,
+            "a refused name stores nothing"
+        );
     }
 
     fn png_of(width: u32, height: u32) -> Vec<u8> {

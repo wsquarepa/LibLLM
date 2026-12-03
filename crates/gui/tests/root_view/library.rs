@@ -18,10 +18,10 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDIT_SELECTOR,
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
-    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR,
+    CHARACTER_EDIT_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR,
+    EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
@@ -281,7 +281,7 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_presets(
+async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_what_has_an_editor(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -289,7 +289,7 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     for (kind, placeholder, creates, imports) in [
-        (Kind::Character, "Filter characters", false, true),
+        (Kind::Character, "Filter characters", true, true),
         (Kind::Persona, "Filter personas", false, true),
         (Kind::SystemPrompt, "Filter system prompts", true, true),
         (Kind::SamplingPreset, "Filter sampling presets", true, false),
@@ -424,10 +424,10 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
         PRESET_DELETE_SELECTOR,
     ];
 
-    // The filter, Import, the rail, Close, the grid and Change picture, and for a character
-    // Edit…: a persona cannot be edited from its details yet, and no card can be duplicated or
-    // deleted there.
-    for (kind, tab_stops) in [(Kind::Character, 7), (Kind::Persona, 6)] {
+    // The filter, Import, the rail, Close, the grid and Change picture, and for a character New,
+    // Edit… and Duplicate: a persona cannot be created, edited or duplicated from the Library
+    // yet, and no card can be deleted there.
+    for (kind, tab_stops) in [(Kind::Character, 9), (Kind::Persona, 6)] {
         click(&mut visual, leak(rail_selector(kind)));
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -441,6 +441,11 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
         }
         assert_eq!(
             rendered(&mut visual, CHARACTER_EDIT_SELECTOR).is_some(),
+            kind == Kind::Character,
+            "{kind:?}"
+        );
+        assert_eq!(
+            rendered(&mut visual, CHARACTER_DUPLICATE_SELECTOR).is_some(),
             kind == Kind::Character,
             "{kind:?}"
         );
@@ -575,8 +580,8 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
     assert!(widths[0] > widths[1], "columns reflow: {widths:?}");
     let per_row = widths[1];
 
-    // From the filter, past Import…, to the grid.
-    keys(&mut visual, "tab tab");
+    // From the filter, past Import… and New, to the grid.
+    keys(&mut visual, "tab tab tab");
     assert_eq!(selected_card(&view, &visual).as_deref(), Some("Card 000"));
     keys(&mut visual, "right down");
     assert_eq!(
@@ -609,7 +614,7 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
     assert!(rendered(&mut visual, character_card(BOB_NAME)).is_some());
     assert!(rendered(&mut visual, character_card(ADA_NAME)).is_none());
 
-    keys(&mut visual, "tab tab right");
+    keys(&mut visual, "tab tab tab right");
     assert!(
         rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_none(),
         "moving the cursor keeps the grid"

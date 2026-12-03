@@ -12,8 +12,8 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_EDIT_SELECTOR, FIRST_MESSAGE_SELECTOR, Kind,
-    Layout, Library, PICTURE_ERROR_SELECTOR, chat_count_label,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
+    FIRST_MESSAGE_SELECTOR, Kind, Layout, Library, PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -157,7 +157,17 @@ impl Library {
         )
         .secondary()
         .on_click(cx.listener(|library, _, _, cx| library.edit_character_at_cursor(cx)));
-        detail_panel::footer().child(marked(CHARACTER_EDIT_SELECTOR, edit))
+        let duplicate = labelled_button(
+            CHARACTER_DUPLICATE_SELECTOR,
+            Some(IconName::Copy),
+            "Duplicate",
+            None,
+        )
+        .secondary()
+        .on_click(cx.listener(|library, _, _, cx| library.duplicate_character_at_cursor(cx)));
+        detail_panel::footer()
+            .child(marked(CHARACTER_EDIT_SELECTOR, edit))
+            .child(marked(CHARACTER_DUPLICATE_SELECTOR, duplicate))
     }
 
     fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {

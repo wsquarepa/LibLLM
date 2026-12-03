@@ -36,8 +36,8 @@ fn toolbar_button(
 }
 
 impl Library {
-    /// New, for a kind the Library can create. Characters and Personas have no editor here, so
-    /// they have none until the Library gains one.
+    /// New, for a kind the Library can create. Personas have no editor here, so they have none
+    /// until the Library gains one.
     fn new_button(
         &self,
         selector: &'static str,
@@ -45,7 +45,8 @@ impl Library {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         match self.kind {
-            Kind::WorldBook
+            Kind::Character
+            | Kind::WorldBook
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
@@ -63,11 +64,12 @@ impl Library {
                             Kind::SamplingPreset => library.new_preset(window, cx),
                             Kind::WorldBook => library.new_world_book(window, cx),
                             Kind::Theme => library.new_theme(window, cx),
-                            Kind::Character | Kind::Persona => {}
+                            Kind::Character => library.new_character(window, cx),
+                            Kind::Persona => {}
                         }))
                 },
             )),
-            Kind::Character | Kind::Persona => None,
+            Kind::Persona => None,
         }
     }
 

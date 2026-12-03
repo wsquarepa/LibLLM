@@ -46,6 +46,7 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
 const PICTURE_WIDTH: Pixels = px(80.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
+const NEW_CHARACTER_TITLE: &str = "New character";
 const NO_ALTERNATE_GREETINGS: &str = "No alternate greetings";
 
 /// A multiline field of the card, each the shared long-text field.
@@ -153,24 +154,26 @@ impl CharacterField {
     }
 }
 
-/// What the editor opens on: a stored card, and the picture shown for it.
+/// What the editor opens on: a card and the picture shown for it. `id` is the stored card it
+/// edits, or `None` for a new one that only a save stores, with its `picture`.
 pub(crate) struct CharacterDraft {
-    pub(crate) id: CharacterId,
+    pub(crate) id: Option<CharacterId>,
     pub(crate) card: CharacterCard,
     pub(crate) picture: Option<Arc<Image>>,
 }
 
 /// What a save stores: the card, and a picture chosen in the editor as PNG bytes, which
-/// replaces the stored one. Without one the stored picture stays.
+/// replaces the stored one. Without one the stored picture stays. `id` is the stored card to
+/// overwrite, or `None` to store a new one.
 #[derive(Clone, Debug)]
 pub(crate) struct CharacterSave {
-    pub(crate) id: CharacterId,
+    pub(crate) id: Option<CharacterId>,
     pub(crate) card: CharacterCard,
     pub(crate) picture_png: Option<Vec<u8>>,
 }
 
 pub struct CharacterEditor {
-    id: CharacterId,
+    id: Option<CharacterId>,
     /// The card as it started, which the form is compared with to tell whether it changed.
     original: CharacterCard,
     stored_picture: Option<Arc<Image>>,
@@ -259,9 +262,14 @@ impl CharacterEditor {
         self.name.read(cx).focus_handle(cx)
     }
 
-    /// The name the draft started with, which the breadcrumb and the unsaved-changes guard use.
+    /// The name the draft started with, or that it is a new character when it started unnamed.
+    /// The breadcrumb and the unsaved-changes guard use it.
     pub(super) fn title(&self) -> &str {
-        &self.original.name
+        if self.original.name.is_empty() {
+            NEW_CHARACTER_TITLE
+        } else {
+            &self.original.name
+        }
     }
 
     /// The text the Name field holds.
@@ -378,12 +386,19 @@ impl CharacterEditor {
                 self.pinned,
             ),
         };
+        // A new card has no stored picture to keep, so the one it started with is stored.
+        let started_with = self
+            .id
+            .is_none()
+            .then_some(self.stored_picture.as_ref())
+            .flatten();
         Ok(CharacterSave {
             id: self.id.clone(),
             card,
             picture_png: self
                 .chosen_picture
                 .as_ref()
+                .or(started_with)
                 .map(|picture| picture.bytes.clone()),
         })
     }

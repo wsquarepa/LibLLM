@@ -1,7 +1,7 @@
 //! The database work behind the Library's characters: reading a card into the editor, the
 //! picture chosen for its draft, and storing the draft.
 
-use adamantine_app::characters::{self, CharacterSaveError};
+use adamantine_app::characters::{self, CharacterDuplicate, CharacterSaveError};
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, EntityId, Window};
@@ -21,7 +21,11 @@ static CHARACTER_WORK: WorkSlot<CharacterWork> = WorkSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CharacterWork {
     Edit(CharacterId),
+    Duplicate(CharacterId),
+    /// Overwriting the stored card.
     Save(CharacterId),
+    /// Storing a new card.
+    Create,
 }
 
 /// What the editor says at its Name field about a save that refused the name, or `None` when
@@ -32,7 +36,9 @@ fn name_refusal(error: &anyhow::Error) -> Option<String> {
         CharacterSaveError::NameTaken { name } => {
             Some(format!("A character named {name} already exists"))
         }
-        CharacterSaveError::NotFound { .. } | CharacterSaveError::Storage { .. } => None,
+        CharacterSaveError::NotFound { .. }
+        | CharacterSaveError::Storage { .. }
+        | CharacterSaveError::NotStored { .. } => None,
     }
 }
 
@@ -52,6 +58,9 @@ impl AppView {
     ) {
         match request {
             CharacterRequest::Edit(id) => self.edit_character(library, id.clone(), window, cx),
+            CharacterRequest::Duplicate(id) => {
+                self.duplicate_character(library, id.clone(), window, cx)
+            }
             CharacterRequest::ChoosePicture(requester) => {
                 self.choose_draft_picture(library, *requester, window, cx)
             }
@@ -83,6 +92,41 @@ impl AppView {
                     tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_edit");
                     feedback::failure(
                         "Could not open the character",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Reads the card `id` and its picture and opens the editor on an unsaved copy of them.
+    fn duplicate_character(
+        &mut self,
+        library: &Entity<Library>,
+        id: CharacterId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let source = id.clone();
+        self.request_work(
+            &CHARACTER_WORK,
+            CharacterWork::Duplicate(id.clone()),
+            move |db| characters::duplicate_character(db, &source),
+            move |_, copy, window, cx| match copy {
+                Ok(CharacterDuplicate { card, picture_png }) => {
+                    library.update(cx, |library, cx| {
+                        library.open_duplicate_editor(card, picture_png, window, cx);
+                    })
+                }
+                Err(error) => {
+                    tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_duplicate");
+                    feedback::failure(
+                        "Could not duplicate the character",
                         format!("{error:#}"),
                         window,
                         cx,
@@ -131,9 +175,10 @@ impl AppView {
         .detach();
     }
 
-    /// Stores the draft in place. The Library then lists the characters as the save left them,
-    /// and the sidebar its sessions, which a rename names anew. A refused name is shown at the
-    /// editor's Name field, and the editor stays open.
+    /// Stores the draft: over its stored card, or as a new one when it has none. The Library then
+    /// lists the characters as the save left them, with the cursor on the character, and the
+    /// sidebar its sessions, which a rename names anew. A refused name is shown at the editor's
+    /// Name field, and the editor stays open.
     fn save_character(
         &mut self,
         library: &Entity<Library>,
@@ -147,21 +192,31 @@ impl AppView {
             card,
             picture_png,
         } = draft;
-        let stored = id.clone();
+        let asked = match &id {
+            Some(id) => CharacterWork::Save(id.clone()),
+            None => CharacterWork::Create,
+        };
         let png = picture_png.clone();
+        let saving = id.clone();
         self.request_work(
             &CHARACTER_WORK,
-            CharacterWork::Save(id.clone()),
+            asked,
             move |db| -> anyhow::Result<_> {
-                characters::update_character(db, &stored, &card, picture_png.as_deref())?;
+                let stored = match id {
+                    Some(id) => {
+                        characters::update_character(db, &id, &card, picture_png.as_deref())?;
+                        id
+                    }
+                    None => characters::create_character(db, &card, picture_png.as_deref())?,
+                };
                 let picture_key = match picture_png {
                     Some(_) => characters::character_picture_key(db, &stored)?,
                     None => None,
                 };
-                Ok((characters::list_library(db)?, picture_key))
+                Ok((stored, characters::list_library(db)?, picture_key))
             },
             move |view, saved, window, cx| match saved {
-                Ok((entries, picture_key)) => {
+                Ok((id, entries, picture_key)) => {
                     if let (Some(key), Some(png)) = (picture_key, png) {
                         let picture = view.portraits.get_or_load(&key, || Ok(Some(png)));
                         let target = PortraitId::Character(id.clone());
@@ -175,7 +230,7 @@ impl AppView {
                     view.relist_sessions(cx);
                 }
                 Err(error) => {
-                    tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_save");
+                    tracing::warn!(id = ?saving, error = %error_chain(error.as_ref()), "app_view.character_save");
                     library.update(cx, |library, cx| match name_refusal(&error) {
                         Some(message) => library.character_name_refused(message, window, cx),
                         None => library.draft_save_failed(format!("{error:#}"), window, cx),

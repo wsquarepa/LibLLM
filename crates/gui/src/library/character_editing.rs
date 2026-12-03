@@ -1,9 +1,11 @@
-//! Opening the character editor, from the details, the card's menu or F2, and what its Save
-//! leads to.
+//! Opening the character editor, on a stored card from the details, the card's menu or F2, or on
+//! a new or duplicated one that only a save stores, and what its Save leads to.
+
+use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::{CharacterCard, CharacterId};
-use gpui::{AppContext as _, Context, EntityId, Pixels, Point, Window};
+use gpui::{AppContext as _, Context, EntityId, Image, ImageFormat, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
@@ -37,6 +39,30 @@ impl Library {
         }
     }
 
+    /// Opens the editor on an empty new character, which nothing stores until it is saved.
+    pub(super) fn new_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = CharacterDraft {
+            id: None,
+            card: CharacterCard::default(),
+            picture: None,
+        };
+        self.open_character_draft(blank, window, cx);
+    }
+
+    /// Asks for a copy of the stored card `id` to be read and opened in the editor.
+    pub(super) fn duplicate_character(&mut self, id: CharacterId, cx: &mut Context<Self>) {
+        if !self.holds_editor_or_import() {
+            cx.emit(LibraryEvent::Character(CharacterRequest::Duplicate(id)));
+        }
+    }
+
+    /// Opens the editor on a copy of the character at the cursor, as Ctrl/Cmd+D asks.
+    pub(super) fn duplicate_character_at_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.character_at_cursor() {
+            self.duplicate_character(id, cx);
+        }
+    }
+
     /// Opens the editor on the stored card `id`, which reads as `card`, with the Name field
     /// ready. Finishing returns to the list. Does nothing while another editor is open.
     pub(crate) fn open_character_editor(
@@ -46,12 +72,42 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.is_some() {
+        let picture = self.picture(&PortraitId::Character(id.clone())).cloned();
+        let draft = CharacterDraft {
+            id: Some(id),
+            card,
+            picture,
+        };
+        self.open_character_draft(draft, window, cx);
+    }
+
+    /// Opens the editor on a copy `card` of a character, with its PNG `picture_png`, which
+    /// nothing stores until it is saved. Does nothing while another editor or an import is open.
+    pub(crate) fn open_duplicate_editor(
+        &mut self,
+        card: CharacterCard,
+        picture_png: Option<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = CharacterDraft {
+            id: None,
+            card,
+            picture: picture_png.map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+        };
+        self.open_character_draft(draft, window, cx);
+    }
+
+    fn open_character_draft(
+        &mut self,
+        draft: CharacterDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.holds_editor_or_import() {
             return;
         }
         self.close_card_menu(cx);
-        let picture = self.picture(&PortraitId::Character(id.clone())).cloned();
-        let draft = CharacterDraft { id, card, picture };
         let form = cx.new(|cx| CharacterEditor::new(draft, window, cx));
         let subscription = self.subscribe_to_form(&form, window, cx);
         self.open_editor(
@@ -81,7 +137,7 @@ impl Library {
         }
     }
 
-    /// Records that the draft of the character `id` was stored, leaves for where the save was
+    /// Records that the draft was stored as the character `id`, leaves for where the save was
     /// headed, and lists `entries` as the save left them with the cursor on the character.
     pub(crate) fn character_saved(
         &mut self,
@@ -132,13 +188,24 @@ impl Library {
             return;
         };
         let library = cx.weak_entity();
-        let edit = PopupMenuItem::new("Edit\u{2026}").on_click(move |_, _, cx| {
+        let edit = PopupMenuItem::new("Edit\u{2026}").on_click({
+            let (library, id) = (library.clone(), id.clone());
+            move |_, _, cx| {
+                library
+                    .update(cx, |library, cx| library.edit_character(id.clone(), cx))
+                    .ok();
+            }
+        });
+        let duplicate = PopupMenuItem::new("Duplicate").on_click(move |_, _, cx| {
             library
-                .update(cx, |library, cx| library.edit_character(id.clone(), cx))
+                .update(cx, |library, cx| {
+                    library.duplicate_character(id.clone(), cx)
+                })
                 .ok();
         });
-        self.card_menu
-            .update(cx, |menu, cx| menu.open(at, vec![edit], window, cx));
+        self.card_menu.update(cx, |menu, cx| {
+            menu.open(at, vec![edit, duplicate], window, cx)
+        });
     }
 
     /// Moves the cursor onto the card of `target`, when the filter lists it.

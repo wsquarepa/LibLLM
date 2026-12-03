@@ -387,8 +387,9 @@ pub(crate) enum CharacterRequest {
     /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
     /// may have left that draft for another before the picture is read.
     ChoosePicture(EntityId),
-    /// Store the editor's draft, as a new character when it has no id. Answered by [`Library::character_saved`], or, when it is not
-    /// stored, by [`Library::character_name_refused`] or [`Library::draft_save_failed`].
+    /// Store the editor's draft, as a new character when it has no id. Answered by
+    /// [`Library::character_saved`], or, when it is not stored, by
+    /// [`Library::character_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<CharacterSave>),
 }
 
@@ -425,7 +426,7 @@ pub(crate) enum RegexRequest {
         id: Uuid,
         enabled: bool,
     },
-    /// Store the editor's draft, as a new character when it has no id. Answered by [`Library::regex_rule_saved`] or, when it is not
+    /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
     /// stored, by [`Library::regex_change_failed`], which says why in the editor.
     Save(RegexDraft),
     Duplicate(Uuid),

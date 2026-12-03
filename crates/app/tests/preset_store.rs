@@ -378,6 +378,25 @@ fn deleting_the_settings_default_points_the_config_at_mistral() {
 }
 
 #[test]
+fn deleting_the_settings_default_rewrites_the_config_however_its_uuid_is_spelled() {
+    let mut data = DataDir::new();
+    let mine = data.create("Mine");
+    let braced = format!("{{{}}}", mine.to_string().to_uppercase());
+    std::fs::write(
+        data.config_path(),
+        format!("instruct_preset = \"{braced}\"\n"),
+    )
+    .unwrap();
+
+    delete(&mut data, mine).unwrap();
+
+    assert_eq!(
+        data.config().instruct_preset,
+        Some(DEFAULT_INSTRUCT_PRESET_ID.to_string())
+    );
+}
+
+#[test]
 fn deleting_another_preset_leaves_the_config_as_it_was() {
     let mut data = DataDir::new();
     let mine = data.create("Mine");

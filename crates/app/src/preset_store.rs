@@ -260,12 +260,11 @@ pub fn delete<T: GlobalPreset>(
     config_path: &Path,
     id: Uuid,
 ) -> std::result::Result<(), PresetDeleteError> {
-    let deleted = id.to_string();
     let fallback = T::DEFAULT_ID.to_string();
     db.delete_preset::<T, PresetDeleteError>(id, || {
         adamantine_config::rewrite_config(config_path, |document| {
             adamantine_config::replace_string(document, T::PRESET_KIND.setting(), |choice| {
-                (choice == deleted).then(|| fallback.clone())
+                (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
             })
         })
         .map_err(PresetDeleteError::Config)

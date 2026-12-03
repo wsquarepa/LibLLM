@@ -1,5 +1,5 @@
-//! Stores per-template-hash dismissals so the auto-template-detect popup
-//! does not re-prompt the user about a template they've already declined.
+//! Stores per-template-hash dismissals so the server template banner does not ask again about a
+//! template the user already dismissed.
 
 use rusqlite::{Connection, params};
 
@@ -54,6 +54,21 @@ pub fn clear_all(conn: &Connection) -> Result<u64> {
     })
 }
 
+/// How many server templates are dismissed.
+pub fn count(conn: &Connection) -> Result<u64> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM dismissed_template_prompts",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to count dismissed_template_prompts".to_owned(),
+            source,
+        })?;
+    Ok(count.unsigned_abs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +111,18 @@ mod tests {
         let removed = clear_all(&conn).unwrap();
         assert_eq!(removed, 3);
         assert!(!is_dismissed(&conn, "h1").unwrap());
+    }
+
+    #[test]
+    fn count_follows_records_and_clearing() {
+        let conn = fresh_conn();
+        assert_eq!(count(&conn).unwrap(), 0);
+        record_dismissal(&conn, "h1").unwrap();
+        record_dismissal(&conn, "h2").unwrap();
+        record_dismissal(&conn, "h2").unwrap();
+        assert_eq!(count(&conn).unwrap(), 2);
+        clear_all(&conn).unwrap();
+        assert_eq!(count(&conn).unwrap(), 0);
     }
 
     #[test]

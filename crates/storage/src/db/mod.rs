@@ -854,6 +854,10 @@ impl Database {
         dismissed_templates::clear_all(&self.conn)
     }
 
+    pub fn count_dismissed_templates(&self) -> Result<u64> {
+        dismissed_templates::count(&self.conn)
+    }
+
     fn purge_table_in_txn(&self, table_name: &'static str, sql: &'static str) -> Result<u64> {
         self.conn
             .execute_batch("BEGIN IMMEDIATE")

@@ -7,7 +7,6 @@ use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
-use super::global_presets::default_editor;
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
@@ -380,11 +379,7 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             SettingsEvent::EditTheme(mode) => self.edit_theme_from_settings(mode, window, cx),
-            SettingsEvent::EditPreset(kind) => {
-                if let Some(edit) = default_editor(kind) {
-                    edit(self, window, cx);
-                }
-            }
+            SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ForgetDismissedTemplates => {
                 self.forget_dismissed_templates(window, cx);

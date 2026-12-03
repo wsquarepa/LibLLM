@@ -108,18 +108,6 @@ impl GlobalPresets {
     }
 }
 
-/// The kinds Settings › Generation offers Edit… for, each with how its editor is opened on the
-/// preset Settings uses.
-pub(crate) fn default_editor(
-    kind: PresetKind,
-) -> Option<fn(&mut AppView, &mut Window, &mut Context<AppView>)> {
-    match kind {
-        PresetKind::Instruct => Some(AppView::edit_default_preset::<InstructPreset>),
-        PresetKind::Context => Some(AppView::edit_default_preset::<ContextPreset>),
-        PresetKind::Reasoning => Some(AppView::edit_default_preset::<ReasoningPreset>),
-    }
-}
-
 /// The presets of kind `T` as the Library lists them, or why they could not be listed.
 type Listed<T> = Result<Vec<PresetEntry<T>>, DbError>;
 
@@ -599,9 +587,24 @@ impl AppView {
         );
     }
 
+    /// Opens the editor of the preset of `kind` Settings uses, in place of Settings, which
+    /// finishing the editor opens again.
+    pub(super) fn edit_default_preset_of(
+        &mut self,
+        kind: PresetKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            PresetKind::Instruct => self.edit_default_preset::<InstructPreset>(window, cx),
+            PresetKind::Context => self.edit_default_preset::<ContextPreset>(window, cx),
+            PresetKind::Reasoning => self.edit_default_preset::<ReasoningPreset>(window, cx),
+        }
+    }
+
     /// Opens the editor of the kind `T` preset Settings uses, in place of Settings, which
     /// finishing the editor opens again.
-    pub(super) fn edit_default_preset<T: LibraryPreset>(
+    fn edit_default_preset<T: LibraryPreset>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

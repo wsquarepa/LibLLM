@@ -76,7 +76,6 @@ pub use self::feedback::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::global_presets::GlobalPresets;
-pub(crate) use self::global_presets::default_editor;
 use self::hourly_backup::HourlyBackupTimer;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::presets::StoredLibrary;

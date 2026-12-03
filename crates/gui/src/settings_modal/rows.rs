@@ -28,7 +28,6 @@ use super::{
     settings_row_selector, theme_slot_edit_selector, theme_slot_marker_selector,
     theme_slot_selector, unresolved_warning,
 };
-use crate::app_view::default_editor;
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -289,24 +288,22 @@ impl SettingsModal {
                         .child(unresolved_warning(used))
                         .into_any_element()
                 });
-                let edit = default_editor(kind).map(|_| {
-                    let selector = preset_edit_selector(kind);
-                    button(
-                        selector,
-                        Button::new(selector)
-                            .label("Edit…")
-                            .accessibility_label(format!("Edit the {title}"))
-                            .disabled(preset.locked)
-                            .tooltip(if preset.locked {
-                                "A locked preset cannot be edited"
-                            } else {
-                                "Edit in the Library"
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SettingsEvent::EditPreset(kind));
-                            })),
-                    )
-                });
+                let selector = preset_edit_selector(kind);
+                let edit = button(
+                    selector,
+                    Button::new(selector)
+                        .label("Edit…")
+                        .accessibility_label(format!("Edit the {title}"))
+                        .disabled(preset.locked)
+                        .tooltip(if preset.locked {
+                            "A locked preset cannot be edited"
+                        } else {
+                            "Edit in the Library"
+                        })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SettingsEvent::EditPreset(kind));
+                        })),
+                );
                 (
                     warning,
                     h_flex()
@@ -316,7 +313,7 @@ impl SettingsModal {
                             SELECT_WIDTH,
                             Select::new(&preset.select).accessibility_label(title),
                         ))
-                        .children(edit)
+                        .child(edit)
                         .into_any_element(),
                 )
             }

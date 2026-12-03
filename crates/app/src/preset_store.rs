@@ -13,6 +13,7 @@ use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, PresetRow};
 use adamantine_storage::error::Result;
+use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -159,6 +160,24 @@ pub fn list<T: GlobalPreset>(db: &Database, config: &Config) -> Result<Vec<Prese
 /// The preset `id`. Errors with [`DbError::PresetNotFound`].
 pub fn get<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Stored<T>> {
     db.get_preset(id)
+}
+
+/// Why a preset's JSON file could not be made.
+#[derive(Debug, Error)]
+pub enum PresetExportError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("failed to write the preset as JSON")]
+    Serialize(#[from] serde_json::Error),
+}
+
+/// The JSON file of preset `id`: the SillyTavern-compatible shape of the kind with `name` set to
+/// the row's name. Errors with [`DbError::PresetNotFound`] or a serialization failure.
+pub fn export_json<T: GlobalPreset + Serialize>(
+    db: &Database,
+    id: Uuid,
+) -> std::result::Result<String, PresetExportError> {
+    Ok(serde_json::to_string_pretty(&get::<T>(db, id)?.preset)?)
 }
 
 /// Stores `preset` under a new UUID, its name trimmed, and returns the UUID. Errors with

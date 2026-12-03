@@ -171,6 +171,26 @@ const IF_CLOSE: &str = "{{/if}}";
 const TRIM_TAG: &str = "{{trim}}";
 
 impl ContextPreset {
+    /// The distinct names the story string refers to, in order of first use: those of its
+    /// `{{name}}` and `{{#if name}}` tags, but not the `{{trim}}` and `{{/if}}` tags.
+    pub fn variable_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        let mut rest = self.story_string.as_str();
+        while let Some(open) = rest.find("{{") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                break;
+            };
+            let tag = after[..close].trim();
+            let name = tag.strip_prefix("#if ").map_or(tag, str::trim);
+            if name != "trim" && !name.starts_with(['/', '#']) && !names.contains(&name) {
+                names.push(name);
+            }
+            rest = &after[close + 2..];
+        }
+        names
+    }
+
     /// What would stop the story string rendering as written. An `{{#if}}` with no `{{/if}}`, a
     /// `{{/if}}` with no `{{#if}}` and an `{{#if}}` inside another are errors, since the renderer
     /// closes a block at the first `{{/if}}` and drops the rest. A name that is no variable is

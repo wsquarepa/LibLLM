@@ -6,7 +6,29 @@ use adamantine_core::sampling::{
 use adamantine_core::text::first_free_name;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::preset_store::PresetExportError;
+
+/// A sampling preset as a JSON file holds it: one flat object of its `name` and its seven
+/// parameters, which is what `admc preset show` prints and an export writes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SamplingDocument {
+    pub name: String,
+    #[serde(flatten)]
+    pub params: SamplingParams,
+}
+
+/// The JSON file of preset `id`, as [`SamplingDocument`] writes it. Errors with
+/// `SamplingPresetNotFound` for a missing preset, or a serialization failure.
+pub fn export_json(db: &Database, id: Uuid) -> std::result::Result<String, PresetExportError> {
+    let preset = get(db, id)?;
+    Ok(serde_json::to_string_pretty(&SamplingDocument {
+        name: preset.name,
+        params: preset.params,
+    })?)
+}
 
 /// Lists sampling presets ordered by name. Returns a database error if the rows cannot be read.
 pub fn list(db: &Database) -> Result<Vec<SamplingPreset>> {

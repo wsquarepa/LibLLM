@@ -1,0 +1,14 @@
+{
+  "name": "Fixture ChatML",
+  "input_sequence": "<|im_start|>user\n",
+  "output_sequence": "<|im_start|>assistant\n",
+  "system_sequence": "<|im_start|>system\n",
+  "input_suffix": "<|im_end|>\n",
+  "output_suffix": "<|im_end|>\n",
+  "system_suffix": "<|im_end|>\n",
+  "stop_sequence": ["<|im_end|>", "<|im_start|>"],
+  "wrap": true,
+  "macro": true,
+  "names_behavior": "force",
+  "activation_regex": ""
+}

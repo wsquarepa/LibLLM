@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
+use adamantine_app::preset_store;
+use adamantine_app::sampling_presets;
 use adamantine_app::import::{
     BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit, find_by_name,
@@ -17,6 +19,7 @@ use adamantine_app::theme_store::ThemeStore;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_core::system_prompt::{ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt};
@@ -32,7 +35,8 @@ fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
 }
 
 fn detected_kind(path: &Path) -> Result<ImportKind, ImportError> {
-    read_file(path, None, ImportSurface::DesktopApp).map(|parsed| parsed.kind())
+    read_file(path, None, ImportSurface::DesktopApp)
+        .map(|parsed| parsed.kind().expect("the file is of one kind"))
 }
 
 #[test]
@@ -45,23 +49,6 @@ fn a_named_json_object_without_a_card_signature_is_not_a_character_card() {
     );
 
     let error = detected_kind(&macro_file).unwrap_err();
-
-    assert!(
-        matches!(error, ImportError::KindNotDetected { .. }),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn a_preset_json_is_not_a_character_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let preset = write(
-        &dir,
-        "ChatML.json",
-        br#"{"name": "ChatML", "input_sequence": "<|im_start|>user", "output_sequence": "<|im_start|>assistant"}"#,
-    );
-
-    let error = detected_kind(&preset).unwrap_err();
 
     assert!(
         matches!(error, ImportError::KindNotDetected { .. }),
@@ -133,7 +120,7 @@ fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
 
     let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
 
-    assert_eq!(parsed.kind(), ImportKind::CharacterCard);
+    assert_eq!(parsed.kind(), Some(ImportKind::CharacterCard));
     let [ImportItem::CharacterCard { card, picture }] = parsed.items() else {
         panic!("expected one card, got {:?}", parsed.items());
     };
@@ -196,7 +183,7 @@ fn a_forced_kind_skips_the_signature_check() {
     )
     .unwrap();
 
-    assert_eq!(parsed.kind(), ImportKind::CharacterCard);
+    assert_eq!(parsed.kind(), Some(ImportKind::CharacterCard));
     assert_eq!(parsed.items()[0].name(), "Odd");
 }
 
@@ -1240,4 +1227,421 @@ fn a_name_is_taken_exactly_when_find_by_name_finds_it_even_where_a_key_is_not_it
             .is_some()
     );
     assert_eq!(resolutions, [stored("Dana"), renamed("Muse (2)")]);
+}
+
+const INSTRUCT_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-instruct.json");
+const CONTEXT_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-context.json");
+const REASONING_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-reasoning.json");
+const SAMPLING_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-sampling.json");
+const MASTER_EXPORT_FIXTURE: &str =
+    include_str!("../../cli/tests/fixtures/preset-master-export.json");
+
+const PRESET_KINDS: [ImportKind; 4] = [
+    ImportKind::Instruct,
+    ImportKind::Context,
+    ImportKind::Reasoning,
+    ImportKind::Sampling,
+];
+
+fn preset_fixtures() -> [(&'static str, ImportKind); 4] {
+    [
+        (INSTRUCT_FIXTURE, ImportKind::Instruct),
+        (CONTEXT_FIXTURE, ImportKind::Context),
+        (REASONING_FIXTURE, ImportKind::Reasoning),
+        (SAMPLING_FIXTURE, ImportKind::Sampling),
+    ]
+}
+
+#[test]
+fn each_preset_signature_is_detected_as_its_kind_and_never_as_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+
+    for (json, kind) in preset_fixtures() {
+        let path = write(&dir, &format!("{kind}.json"), json.as_bytes());
+        assert_eq!(detected_kind(&path).unwrap(), kind, "{kind}");
+        let admc = read_file(&path, None, ImportSurface::Admc).unwrap();
+        assert_eq!(admc.kind(), Some(kind), "{kind} on admc");
+    }
+}
+
+#[test]
+fn the_smallest_file_of_each_signature_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let signatures = [
+        (r#"{"input_sequence": ""}"#, ImportKind::Instruct),
+        (r#"{"output_sequence": ""}"#, ImportKind::Instruct),
+        (r#"{"story_string": ""}"#, ImportKind::Context),
+        (r#"{"prefix": "", "suffix": ""}"#, ImportKind::Reasoning),
+        (r#"{"temperature": 1, "top_k": 4}"#, ImportKind::Sampling),
+        (r#"{"temperature": 1, "top_p": 1}"#, ImportKind::Sampling),
+        (r#"{"temperature": 1, "min_p": 1}"#, ImportKind::Sampling),
+        (
+            r#"{"temperature": 1, "repeat_last_n": 1}"#,
+            ImportKind::Sampling,
+        ),
+        (
+            r#"{"temperature": 1, "repeat_penalty": 1}"#,
+            ImportKind::Sampling,
+        ),
+        (r#"{"temperature": 1, "max_tokens": 1}"#, ImportKind::Sampling),
+    ];
+
+    for (index, (json, kind)) in signatures.into_iter().enumerate() {
+        let path = write(&dir, &format!("signature-{index}.json"), json.as_bytes());
+        assert_eq!(detected_kind(&path).unwrap(), kind, "{json}");
+    }
+}
+
+#[test]
+fn one_key_of_a_two_key_signature_is_no_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let lone = [
+        r#"{"name": "Half", "prefix": "<think>"}"#,
+        r#"{"name": "Half", "suffix": "</think>"}"#,
+        r#"{"name": "Half", "temperature": 0.5}"#,
+        r#"{"name": "Half", "top_p": 0.5}"#,
+    ];
+
+    for (index, json) in lone.into_iter().enumerate() {
+        let path = write(&dir, &format!("lone-{index}.json"), json.as_bytes());
+        let error = detected_kind(&path).unwrap_err();
+        assert!(
+            matches!(error, ImportError::KindNotDetected { .. }),
+            "{json}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_a_master_key_that_is_no_object_is_no_master_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "nope.json", br#"{"instruct": "text", "context": null}"#);
+
+    let error = detected_kind(&path).unwrap_err();
+
+    assert!(
+        matches!(error, ImportError::KindNotDetected { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_master_export_yields_one_item_per_contained_object_with_its_own_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "master.json", MASTER_EXPORT_FIXTURE.as_bytes());
+
+    let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
+
+    assert_eq!(parsed.kind(), None);
+    let items: Vec<(ImportKind, &str, String)> = parsed
+        .items()
+        .iter()
+        .map(|item| (item.kind(), item.name(), item.preview()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (
+                ImportKind::Instruct,
+                "Master ChatML",
+                "Instruct \u{b7} 1 stop sequence".to_owned()
+            ),
+            (
+                ImportKind::Context,
+                "Master Story",
+                "Context \u{b7} story string, 2 variables".to_owned()
+            ),
+            (
+                ImportKind::SystemPrompt,
+                "Master Prompt",
+                "System prompt \u{b7} 28 characters".to_owned()
+            ),
+            (
+                ImportKind::Reasoning,
+                "Master Think",
+                "Reasoning \u{b7} <think>\u{2026}</think>".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_master_exports_system_prompt_is_stored_as_a_system_prompt_row() {
+    let (dir, db) = database();
+    let path = write(&dir, "master.json", MASTER_EXPORT_FIXTURE.as_bytes());
+
+    let results = import_without_overwrite(&db, &path, None).unwrap();
+
+    assert!(results.iter().all(|result| result.outcome.is_ok()), "{results:?}");
+    let prompt = db
+        .list_system_prompts()
+        .unwrap()
+        .into_iter()
+        .find(|prompt| prompt.name == "Master Prompt")
+        .expect("the system prompt is stored");
+    assert_eq!(prompt.content, "You are a careful assistant.");
+    assert!(!prompt.builtin);
+    let instruct = db
+        .list_presets::<InstructPreset>()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.preset.name == "Master ChatML")
+        .expect("the instruct preset is stored");
+    assert_eq!(
+        instruct.preset.stop_sequence.as_vec(),
+        ["<|im_end|>".to_owned()]
+    );
+}
+
+#[test]
+fn a_forced_preset_kind_skips_detection() {
+    let dir = tempfile::tempdir().unwrap();
+    let nameless = write(&dir, "Loose.json", br#"{"note": "no signature"}"#);
+    let sampling_file = write(&dir, "creative.json", SAMPLING_FIXTURE.as_bytes());
+
+    for kind in PRESET_KINDS {
+        let item = only_item(&nameless, Some(kind));
+        assert_eq!((item.kind(), item.name()), (kind, "Loose"));
+    }
+    let forced = only_item(&sampling_file, Some(ImportKind::Instruct));
+    assert_eq!(forced.kind(), ImportKind::Instruct);
+    assert_eq!(forced.name(), "Fixture Creative");
+}
+
+#[test]
+fn a_forced_preset_kind_reports_a_file_that_is_no_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = write(&dir, "list.json", b"[1, 2]");
+
+    let error = read_file(&list, Some(ImportKind::Context), ImportSurface::Admc).unwrap_err();
+
+    assert!(matches!(error, ImportError::NotJsonObject { .. }), "{error:?}");
+}
+
+#[test]
+fn unknown_keys_are_ignored_missing_keys_default_and_a_missing_name_takes_the_file_stem() {
+    let (dir, db) = database();
+    let instruct = write(&dir, "Plain Instruct.json", br#"{"input_sequence": "U:", "wrap": true}"#);
+    let sampling = write(
+        &dir,
+        "Cool.json",
+        br#"{"temperature": 0.3, "top_k": 10, "rep_pen_range": 9}"#,
+    );
+
+    let item = only_item(&instruct, None);
+    let stored = insert(&db, &item).unwrap();
+    let row = db
+        .get_preset::<InstructPreset>(stored.key().parse().unwrap())
+        .unwrap();
+    assert_eq!(row.preset.name, "Plain Instruct");
+    assert_eq!(row.preset.input_sequence, "U:");
+    assert_eq!(row.preset.output_sequence, "");
+
+    let stored = insert(&db, &only_item(&sampling, None)).unwrap();
+    let row = sampling_presets::get(&db, stored.key().parse().unwrap()).unwrap();
+    assert_eq!(row.name, "Cool");
+    assert!((row.params.temperature - 0.3).abs() < f64::EPSILON);
+    assert_eq!(row.params.top_k, 10);
+    let defaults = adamantine_core::sampling::SamplingParams::default();
+    assert!((row.params.top_p - defaults.top_p).abs() < f64::EPSILON);
+    assert_eq!(row.params.max_tokens, defaults.max_tokens);
+}
+
+#[test]
+fn each_preset_kind_previews_its_content_in_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let previews = [
+        (INSTRUCT_FIXTURE, "Instruct \u{b7} 2 stop sequences"),
+        (CONTEXT_FIXTURE, "Context \u{b7} story string, 3 variables"),
+        (REASONING_FIXTURE, "Reasoning \u{b7} <think>\u{2026}</think>"),
+        (SAMPLING_FIXTURE, "Sampling \u{b7} temperature 1.2, top-p 0.9"),
+    ];
+
+    for (json, preview) in previews {
+        let path = write(&dir, "preview.json", json.as_bytes());
+        assert_eq!(only_item(&path, None).preview(), preview);
+    }
+}
+
+#[test]
+fn a_preset_file_over_one_mebibyte_is_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = sized(&dir, "big.json", MIB + 1);
+
+    for kind in PRESET_KINDS {
+        let error = read_file(&big, Some(kind), ImportSurface::Admc).unwrap_err();
+        assert_eq!(limit_of(error), MIB, "{kind}");
+    }
+}
+
+#[test]
+fn a_detected_preset_is_held_to_one_mebibyte_though_other_json_may_be_larger() {
+    let dir = tempfile::tempdir().unwrap();
+    let padding = " ".repeat(usize::try_from(MIB).unwrap());
+    let preset = write(
+        &dir,
+        "padded.json",
+        format!(r#"{{"story_string": "x"{padding}}}"#).as_bytes(),
+    );
+
+    let error = read_file(&preset, None, ImportSurface::Admc).unwrap_err();
+
+    assert_eq!(limit_of(error), MIB);
+}
+
+#[test]
+fn an_imported_preset_gets_a_new_uuid_and_replace_keeps_it() {
+    let (dir, mut db) = database();
+    let first = write(&dir, "first.json", INSTRUCT_FIXTURE.as_bytes());
+    let renamed = write(
+        &dir,
+        "second.json",
+        br#"{"name": "FIXTURE CHATML", "input_sequence": "NEW:"}"#,
+    );
+
+    let stored = insert(&db, &only_item(&first, None)).unwrap();
+    let id: Uuid = stored.key().parse().unwrap();
+    assert_eq!(id.get_version_num(), 4);
+    assert_ne!(
+        id,
+        adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID,
+        "an import never takes a built-in's identity"
+    );
+    let found = find_by_name(&db, ImportKind::Instruct, "fixture chatml")
+        .unwrap()
+        .expect("found by name in any case");
+    assert_eq!(found, stored);
+    assert_eq!(session_count(&db, &found).unwrap(), 0);
+
+    replace(&mut db, &found, &only_item(&renamed, None)).unwrap();
+
+    let row = preset_store::get::<InstructPreset>(&db, id).unwrap();
+    assert_eq!(row.preset.name, "FIXTURE CHATML");
+    assert_eq!(row.preset.input_sequence, "NEW:");
+    assert_eq!(row.preset.output_sequence, "", "every field is overwritten");
+    assert!(list_names(&db, ImportKind::Instruct)
+        .unwrap()
+        .contains(&"FIXTURE CHATML".to_owned()));
+}
+
+#[test]
+fn replacing_a_sampling_preset_keeps_its_identity_and_the_sessions_that_link_it() {
+    let (dir, mut db) = database();
+    let first = write(&dir, "first.json", SAMPLING_FIXTURE.as_bytes());
+    let second = write(
+        &dir,
+        "second.json",
+        br#"{"name": "fixture creative", "temperature": 0.1, "top_p": 0.2}"#,
+    );
+    let stored = insert(&db, &only_item(&first, None)).unwrap();
+    let id: Uuid = stored.key().parse().unwrap();
+    let session = create_session_with(&mut db, None).unwrap();
+    sampling_presets::set_for_session(&db, &session, id).unwrap();
+    assert_eq!(session_count(&db, &stored).unwrap(), 1);
+
+    replace(&mut db, &stored, &only_item(&second, None)).unwrap();
+
+    let row = sampling_presets::get(&db, id).unwrap();
+    assert_eq!(row.name, "fixture creative");
+    assert!((row.params.temperature - 0.1).abs() < f64::EPSILON);
+    assert_eq!(sampling_presets::for_session(&db, &session).unwrap().id, id);
+}
+
+#[test]
+fn a_story_string_with_diagnostics_is_stored_as_given() {
+    let (dir, db) = database();
+    let path = write(
+        &dir,
+        "odd.json",
+        br#"{"name": "Odd", "story_string": "{{#if system}}{{unknown}}"}"#,
+    );
+
+    let stored = insert(&db, &only_item(&path, None)).unwrap();
+
+    let row = preset_store::get::<ContextPreset>(&db, stored.key().parse().unwrap()).unwrap();
+    assert_eq!(row.preset.story_string, "{{#if system}}{{unknown}}");
+}
+
+#[test]
+fn a_colliding_preset_fails_without_overwriting_and_the_rest_of_a_master_export_is_stored() {
+    let (dir, db) = database();
+    let own = write(&dir, "own.json", INSTRUCT_FIXTURE.as_bytes());
+    import_without_overwrite(&db, &own, None).unwrap();
+    let master = write(
+        &dir,
+        "master.json",
+        br#"{"instruct": {"name": "fixture chatml"}, "reasoning": {"name": "Only Think", "prefix": "<a>", "suffix": "</a>"}}"#,
+    );
+
+    let results = import_without_overwrite(&db, &master, None).unwrap();
+
+    assert!(
+        matches!(&results[0].outcome, Err(ImportError::NameTaken { .. })),
+        "{:?}",
+        results[0].outcome
+    );
+    assert!(results[1].outcome.is_ok(), "{:?}", results[1].outcome);
+}
+
+#[test]
+fn a_preset_exported_and_imported_again_is_the_same_preset() {
+    let (dir, db) = database();
+    for (json, kind) in preset_fixtures() {
+        let source = write(&dir, "source.json", json.as_bytes());
+        let stored = insert(&db, &only_item(&source, None)).unwrap();
+        let id: Uuid = stored.key().parse().unwrap();
+        let exported = match kind {
+            ImportKind::Instruct => preset_store::export_json::<InstructPreset>(&db, id),
+            ImportKind::Context => preset_store::export_json::<ContextPreset>(&db, id),
+            ImportKind::Reasoning => preset_store::export_json::<ReasoningPreset>(&db, id),
+            _ => sampling_presets::export_json(&db, id),
+        }
+        .unwrap();
+        let path = write(&dir, "exported.json", exported.as_bytes());
+
+        let (second, other) = database();
+        let again = only_item(&path, None);
+        assert_eq!(again.kind(), kind);
+        assert_eq!(again.name(), only_item(&source, None).name());
+        let reimported = insert(&other, &again).unwrap();
+        let reexported = {
+            let id: Uuid = reimported.key().parse().unwrap();
+            match kind {
+                ImportKind::Instruct => preset_store::export_json::<InstructPreset>(&other, id),
+                ImportKind::Context => preset_store::export_json::<ContextPreset>(&other, id),
+                ImportKind::Reasoning => preset_store::export_json::<ReasoningPreset>(&other, id),
+                _ => sampling_presets::export_json(&other, id),
+            }
+            .unwrap()
+        };
+        assert_eq!(reexported, exported, "{kind}");
+        drop((second, other));
+    }
+}
+
+#[test]
+fn a_sampling_export_is_one_flat_object_of_its_name_and_seven_parameters() {
+    let (dir, db) = database();
+    let source = write(&dir, "source.json", SAMPLING_FIXTURE.as_bytes());
+    let stored = insert(&db, &only_item(&source, None)).unwrap();
+
+    let exported = sampling_presets::export_json(&db, stored.key().parse().unwrap()).unwrap();
+
+    let object: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&exported).unwrap();
+    let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "name",
+            "temperature",
+            "top_k",
+            "top_p",
+            "min_p",
+            "repeat_last_n",
+            "repeat_penalty",
+            "max_tokens"
+        ]
+    );
+    assert_eq!(object["name"], "Fixture Creative");
 }

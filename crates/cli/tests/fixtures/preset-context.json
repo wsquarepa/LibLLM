@@ -1,0 +1,7 @@
+{
+  "name": "Fixture Story",
+  "story_string": "{{#if system}}{{system}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}{{#if persona}}{{persona}}\n{{/if}}{{trim}}",
+  "example_separator": "***",
+  "chat_start": "***",
+  "story_string_position": 0
+}

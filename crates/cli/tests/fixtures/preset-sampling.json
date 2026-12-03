@@ -1,0 +1,7 @@
+{
+  "name": "Fixture Creative",
+  "temperature": 1.2,
+  "top_p": 0.9,
+  "rep_pen_range": 1024,
+  "genamt": 300
+}

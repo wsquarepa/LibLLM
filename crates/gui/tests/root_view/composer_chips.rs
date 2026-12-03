@@ -30,6 +30,7 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::{CHARACTER_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_CANCEL_SELECTOR};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
@@ -2227,4 +2228,62 @@ async fn a_close_asked_for_again_while_the_note_is_stored_closes_at_once(cx: &mu
 
     settle_stored_work(&mut visual);
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+#[gpui::test]
+async fn f2_edits_the_highlighted_row_and_new_item_keys_start_a_new_one_in_the_character_and_persona_menus(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some("Ada Lovelace")),
+    );
+
+    for (chip, kind, cancel, edited, new) in [
+        (
+            CHARACTER_CHIP_SELECTOR,
+            ChipKind::Character,
+            CHARACTER_EDITOR_CANCEL_SELECTOR,
+            "Library / Characters / Ada Lovelace",
+            "Library / Characters / New character",
+        ),
+        (
+            PERSONA_CHIP_SELECTOR,
+            ChipKind::Persona,
+            PERSONA_EDITOR_CANCEL_SELECTOR,
+            "Library / Personas / Charles",
+            "Library / Personas / New persona",
+        ),
+    ] {
+        click(&mut visual, chip);
+        // The row for no choice has nothing to edit.
+        press(&mut visual, "down f2");
+        assert_eq!(open_menu(&view, &visual), Some(kind), "{kind:?}");
+        assert!(library_closed(&view, &visual), "{kind:?}");
+
+        press(&mut visual, "down f2");
+        assert_eq!(
+            editor_breadcrumb(&view, &visual).as_deref(),
+            Some(edited),
+            "{kind:?}"
+        );
+        assert_eq!(open_menu(&view, &visual), None, "{kind:?}");
+        click(&mut visual, cancel);
+        assert!(library_closed(&view, &visual), "{kind:?}");
+
+        click(&mut visual, chip);
+        press(&mut visual, NEW_ITEM_KEYS);
+        assert_eq!(
+            editor_breadcrumb(&view, &visual).as_deref(),
+            Some(new),
+            "{kind:?}"
+        );
+        click(&mut visual, cancel);
+        assert!(library_closed(&view, &visual), "{kind:?}");
+    }
 }

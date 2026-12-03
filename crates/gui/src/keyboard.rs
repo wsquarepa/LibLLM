@@ -7,7 +7,7 @@ use crate::app_view::{
     ATTACH_FILES_KEYS, AttachFiles, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
     OpenCommandDrawer, OpenSettings, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
 };
-use crate::composer_chips::{DuplicatePreset, EditPreset, NewPreset};
+use crate::composer_chips::{DuplicatePreset, EditChoice, EditPreset, NewChoice, NewPreset};
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
     EditItem, FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu, ToggleItem,
@@ -40,6 +40,7 @@ pub(crate) const CHIP_CONTEXT: &str = "Chip";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
+pub(crate) const ROLE_MENU_CONTEXT: &str = "RoleMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
 
@@ -223,6 +224,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some(SAMPLING_MENU_CONTEXT),
         ),
         KeyBinding::new(NEW_ITEM_KEYS, NewPreset, Some(SAMPLING_MENU_CONTEXT)),
+        KeyBinding::new("f2", EditChoice, Some(ROLE_MENU_CONTEXT)),
+        KeyBinding::new(NEW_ITEM_KEYS, NewChoice, Some(ROLE_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
     ]);
     // Only macOS shows the app menu that Quit is in.

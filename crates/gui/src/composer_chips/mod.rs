@@ -51,6 +51,7 @@ pub use self::prompt::{
 pub use self::roles::{
     CHARACTER_NEW_SELECTOR, PERSONA_NEW_SELECTOR, character_edit_selector, persona_edit_selector,
 };
+pub(crate) use self::roles::{EditChoice, NewChoice};
 pub(crate) use self::sampling::summary as sampling_summary;
 pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
 pub use self::sampling::{
@@ -1201,9 +1202,8 @@ fn menu_content(
     }
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { .. } | MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => {
-            frame.into_any_element()
-        }
+        MenuRows::Role { kind, .. } => roles::with_actions(frame, *kind, &chips).into_any_element(),
+        MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
     let picking = chips.clone();

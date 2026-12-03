@@ -38,6 +38,10 @@ impl ContextPreset {
     }
 }
 
+const IF_OPEN: &str = "{{#if ";
+const IF_CLOSE: &str = "{{/if}}";
+const TRIM_TAG: &str = "{{trim}}";
+
 fn render_handlebars_template(template: &str, vars: &ContextVars) -> SegmentedText {
     let mut result = SegmentedText::default();
     let mut cursor = 0;
@@ -47,26 +51,25 @@ fn render_handlebars_template(template: &str, vars: &ContextVars) -> SegmentedTe
             let abs_pos = cursor + pos;
             result.push_preset(&template[cursor..abs_pos]);
 
-            if template[abs_pos..].starts_with("{{#if ") {
+            if template[abs_pos..].starts_with(IF_OPEN) {
                 if let Some(block_end) = parse_if_block(&template[abs_pos..]) {
                     let (var_name, body) = block_end;
                     let value = lookup_var(vars, var_name);
                     if !value.is_empty() {
                         result.extend(&render_handlebars_template(body, vars));
                     }
-                    let close_tag = "{{/if}}";
                     let skip = template[abs_pos..]
-                        .find(close_tag)
-                        .map(|p| p + close_tag.len())
+                        .find(IF_CLOSE)
+                        .map(|p| p + IF_CLOSE.len())
                         .unwrap_or(template.len() - abs_pos);
                     cursor = abs_pos + skip;
                 } else {
                     result.push_preset("{{");
                     cursor = abs_pos + 2;
                 }
-            } else if template[abs_pos..].starts_with("{{trim}}") {
+            } else if template[abs_pos..].starts_with(TRIM_TAG) {
                 result.trim_end();
-                cursor = abs_pos + "{{trim}}".len();
+                cursor = abs_pos + TRIM_TAG.len();
             } else if let Some(close) = template[abs_pos + 2..].find("}}") {
                 let var_name = &template[abs_pos + 2..abs_pos + 2 + close];
                 let value = lookup_var(vars, var_name);
@@ -86,16 +89,11 @@ fn render_handlebars_template(template: &str, vars: &ContextVars) -> SegmentedTe
 }
 
 fn parse_if_block(s: &str) -> Option<(&str, &str)> {
-    let prefix = "{{#if ";
-    if !s.starts_with(prefix) {
-        return None;
-    }
-    let after_prefix = &s[prefix.len()..];
+    let after_prefix = s.strip_prefix(IF_OPEN)?;
     let close_brace = after_prefix.find("}}")?;
     let var_name = after_prefix[..close_brace].trim();
-    let body_start = prefix.len() + close_brace + 2;
-    let close_tag = "{{/if}}";
-    let body_end = s[body_start..].find(close_tag)?;
+    let body_start = IF_OPEN.len() + close_brace + 2;
+    let body_end = s[body_start..].find(IF_CLOSE)?;
     let body = &s[body_start..body_start + body_end];
     Some((var_name, body))
 }
@@ -166,10 +164,6 @@ fn lookup_var(vars: &ContextVars, name: &str) -> String {
     StoryVariable::parse(name).map_or_else(String::new, |variable| variable.value(vars, name))
 }
 
-const IF_OPEN: &str = "{{#if ";
-const IF_CLOSE: &str = "{{/if}}";
-const TRIM_TAG: &str = "{{trim}}";
-
 impl ContextPreset {
     /// The distinct names the story string refers to, in order of first use: those of its
     /// `{{name}}` and `{{#if name}}` tags, but not the `{{trim}}` and `{{/if}}` tags.
@@ -192,8 +186,10 @@ impl ContextPreset {
     }
 
     /// What would stop the story string rendering as written. An `{{#if}}` with no `{{/if}}`, a
-    /// `{{/if}}` with no `{{#if}}` and an `{{#if}}` inside another are errors, since the renderer
-    /// closes a block at the first `{{/if}}` and drops the rest. A name that is no variable is
+    /// `{{/if}}` with no `{{#if}}` and an `{{#if}}` inside another are errors: the renderer shows
+    /// an unclosed `{{#if}}` literally and a stray `{{/if}}` as nothing, and closes a block at the
+    /// first `{{/if}}`, so an inner `{{#if}}` renders literally and the text after that first
+    /// `{{/if}}` renders whether or not the outer condition holds. A name that is no variable is
     /// a warning, as it renders as nothing.
     pub fn story_string_diagnostics(&self) -> Vec<Diagnostic> {
         let template = self.story_string.as_str();
@@ -260,6 +256,35 @@ mod tests {
         let json = r#"{"name": "Legacy", "story_string_position": 1, "story_string_depth": 2, "story_string_role": 3}"#;
         let preset: ContextPreset = serde_json::from_str(json).expect("unknown keys are ignored");
         assert_eq!(preset.name, "Legacy");
+    }
+
+    #[test]
+    fn malformed_if_blocks_render_as_the_diagnostics_say() {
+        let vars = |persona: &str| ContextVars {
+            system: String::new(),
+            description: String::new(),
+            personality: String::new(),
+            scenario: String::new(),
+            persona: persona.to_owned(),
+            mes_examples: String::new(),
+            characters_block: String::new(),
+            roster_block: String::new(),
+            active_speaker: String::new(),
+            other_speakers: String::new(),
+        };
+        let render = |story: &str, persona: &str| {
+            ContextPreset {
+                name: "Story".to_owned(),
+                story_string: story.to_owned(),
+            }
+            .render_story_string(&vars(persona))
+        };
+        let nested = "{{#if persona}}A{{#if system}}B{{/if}}C{{/if}}";
+
+        assert_eq!(render(nested, "P"), "A{{#if system}}BC");
+        assert_eq!(render(nested, ""), "C");
+        assert_eq!(render("{{#if persona}}X", "P"), "{{#if persona}}X");
+        assert_eq!(render("X{{/if}}Y", "P"), "XY");
     }
 
     #[test]

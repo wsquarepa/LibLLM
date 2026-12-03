@@ -2020,3 +2020,68 @@ async fn restoring_a_built_in_restored_elsewhere_meanwhile_says_there_is_nothing
     );
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
 }
+
+fn alpaca_id() -> Uuid {
+    builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "Alpaca")
+        .expect("Alpaca is built in")
+        .id
+}
+
+#[gpui::test]
+async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(alpaca_id()));
+
+    click(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR);
+
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Delete preset",
+            body: "Delete the instruct preset \u{201c}Alpaca\u{201d}? This cannot be undone."
+                .into(),
+        })
+    );
+    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_ok());
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_err());
+    assert!(
+        !instruct_rows(&view, &visual)
+            .iter()
+            .any(|row| row.starts_with("Alpaca")),
+        "{:?}",
+        instruct_rows(&view, &visual)
+    );
+}
+
+#[gpui::test]
+async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, INSTRUCT_EDITOR_NAME_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "alpaca");
+
+    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
+        let editor = library.instruct_editor().expect("the editor stays open");
+        editor.read(cx).error().map(str::to_owned)
+    });
+    assert_eq!(
+        refusal.as_deref(),
+        Some("another instruct preset is named \"alpaca\"")
+    );
+    assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
+}

@@ -1,6 +1,8 @@
 //! Sampling presets in the Library: the list, the editor, the unsaved draft guard and the
 //! ways in from the sampling chip.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::data_operation::DataOperation;
@@ -1674,6 +1676,60 @@ async fn restore_built_in_shows_only_on_an_edited_built_in_and_clears_its_badge_
         instruct_rows(&view, &visual)
     );
     assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+}
+
+/// The title of the confirmation the menu entry `downs` presses of the down key reach on the
+/// row of instruct preset `id` asks for, which the confirmation's Cancel then closes.
+fn confirmation_from_the_row_menu(
+    visual: &mut VisualTestContext,
+    shown: &Rc<RefCell<Vec<FeedbackText>>>,
+    id: Uuid,
+    downs: usize,
+) -> &'static str {
+    right_click(visual, instruct_row(id));
+    press(visual, &vec!["down"; downs].join(" "));
+    activate_focused(visual);
+    assert!(rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    let title = match shown.borrow().last() {
+        Some(FeedbackText::Question { title, .. }) => *title,
+        other => panic!("no confirmation: {other:?}"),
+    };
+    click(visual, CONFIRM_CANCEL_SELECTOR);
+    title
+}
+
+#[gpui::test]
+async fn a_preset_rows_menu_holds_export_and_restore_built_in_on_an_edited_built_in(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_instruct_library_after(cx, |db| {
+        preset_store::save(db, chatml_id(), &edited_chatml()).unwrap();
+    });
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = exported_path(&out, "chatml.json");
+
+    right_click(&mut visual, instruct_row(chatml_id()));
+    press(&mut visual, "down down down down");
+    activate_focused(&mut visual);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |_| file.exists());
+
+    assert_eq!(
+        confirmation_from_the_row_menu(&mut visual, &shown, chatml_id(), 5),
+        "Restore built-in preset"
+    );
+    let alpaca = builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "Alpaca")
+        .expect("Alpaca is built in")
+        .id;
+    assert_eq!(
+        confirmation_from_the_row_menu(&mut visual, &shown, alpaca, 5),
+        "Delete preset",
+        "an unedited built-in has no Restore built-in"
+    );
 }
 
 #[gpui::test]

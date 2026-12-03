@@ -593,18 +593,29 @@ impl Library {
         };
         let locked = entry.locked;
         let kept = kept_reason(entry).is_some();
+        let edited_built_in = entry.origin == Origin::EditedBuiltIn;
         let item = menu_item(id, cx);
-        let items = vec![
+        let mut items = vec![
             item("Edit\u{2026}", Library::edit_global_preset::<T>).disabled(locked),
             item("Rename", Library::begin_global_rename::<T>).disabled(locked),
             item("Duplicate", |library, id, _, cx| {
                 library.duplicate_global_preset::<T>(id, cx);
             }),
+            item("Export\u{2026}", |library, id, _, cx| {
+                library.export_global_preset::<T>(id, cx);
+            }),
+        ];
+        if edited_built_in {
+            items.push(item("Restore built-in", |library, id, _, cx| {
+                library.restore_global_preset::<T>(id, cx);
+            }));
+        }
+        items.push(
             item("Delete", |library, id, _, cx| {
                 library.delete_global_preset::<T>(id, cx);
             })
             .disabled(kept),
-        ];
+        );
         T::shelf_mut(self)
             .rows
             .open_menu(id, position, items, window, cx);

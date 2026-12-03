@@ -101,6 +101,14 @@ impl CharacterCard {
             .as_deref()
             .filter(|notes| !notes.trim().is_empty())
     }
+
+    /// The greetings a new chat with the card starts from, in order: the first message, then
+    /// each alternate greeting, leaving out blank ones.
+    pub fn greetings(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.first_mes.as_str())
+            .chain(self.alternate_greetings.iter().map(String::as_str))
+            .filter(|greeting| !greeting.trim().is_empty())
+    }
 }
 
 /// Card fields the model has no place for. A card that holds one of them loses it on import.

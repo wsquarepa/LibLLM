@@ -29,7 +29,9 @@ use thiserror::Error;
 use crate::attachments::{
     Attachment, AttachmentError, AttachmentLimits, read_attachment, read_stdin_attachment,
 };
-use crate::characters::{CharacterImportError, import_character, read_character_card};
+use crate::characters::{
+    CharacterImportError, import_character, read_character_card, start_with_greetings,
+};
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
@@ -427,8 +429,9 @@ fn apply_session_overrides(
     Ok(())
 }
 
-/// Attaches the characters `overrides` names to `session`, with their greetings when it has no
-/// messages yet, and returns the card of a single character. Without a database a card can only
+/// Attaches the characters `overrides` names to `session` and returns the card of a single
+/// character, whose greetings start the session when it has no messages yet. A group starts with
+/// none. Without a database a card can only
 /// come from a file, and the returned card is the only place it is kept.
 fn apply_characters(
     session: &mut Session,
@@ -460,21 +463,14 @@ fn apply_characters(
         })
         .collect();
     session.chat_mode = overrides.chat_mode.unwrap_or_default();
-    let single = cards.len() == 1;
-    if let [(id, _)] = cards.as_slice() {
-        session.character = Some(id.clone());
-    }
+    let Ok([(id, card)]) = <[_; 1]>::try_from(cards) else {
+        return Ok(None);
+    };
+    session.character = Some(id);
     if session.tree.head().is_none() {
-        for (id, card) in &cards {
-            if !card.first_mes.is_empty() {
-                let mut greeting = Message::new(Role::Assistant, card.first_mes.clone());
-                greeting.speaker = (!single).then(|| id.clone());
-                session.tree.push(session.tree.head(), greeting);
-            }
-        }
+        start_with_greetings(&mut session.tree, &card);
     }
-    let mut cards = cards.into_iter().map(|(_, card)| card);
-    Ok(if single { cards.next() } else { None })
+    Ok(Some(card))
 }
 
 /// The card `name` gives: the card file at that path, imported when there is a database, or else
@@ -557,6 +553,23 @@ mod tests {
         db: Option<&mut Database>,
         sessionless_rules: Vec<RegexRule>,
     ) -> Result<SaveMode, OneShotError> {
+        run_with(
+            config,
+            save_mode,
+            db,
+            sessionless_rules,
+            CliOverrides::default(),
+        )
+        .await
+    }
+
+    async fn run_with(
+        config: &Config,
+        save_mode: SaveMode,
+        db: Option<&mut Database>,
+        sessionless_rules: Vec<RegexRule>,
+        overrides: CliOverrides,
+    ) -> Result<SaveMode, OneShotError> {
         let working_dir = tempfile::tempdir().unwrap();
         let request = OneShotRequest {
             text: "the secret colour".to_owned(),
@@ -564,7 +577,7 @@ mod tests {
             working_dir: working_dir.path(),
             config,
             environment: &Environment::from_lookup(|_| None),
-            overrides: CliOverrides::default(),
+            overrides,
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,
             sessionless_rules,
@@ -645,5 +658,80 @@ mod tests {
             "{}",
             prompt_sent(&server).await
         );
+    }
+
+    /// Runs a one-shot turn that starts a stored chat with the characters named `names`, and
+    /// returns the stored session.
+    async fn chat_started_with(db: &mut Database, names: &[&str]) -> Session {
+        let server = replying(&["ok"]).await;
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            ..Config::default()
+        };
+        let overrides = CliOverrides {
+            characters: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..CliOverrides::default()
+        };
+        let saved = run_with(
+            &config,
+            SaveMode::Database {
+                id: generate_session_id(),
+            },
+            Some(&mut *db),
+            Vec::new(),
+            overrides,
+        )
+        .await
+        .unwrap();
+        db.load_session(saved.id().unwrap()).unwrap()
+    }
+
+    fn store_card(db: &Database, name: &str, first_message: &str, alternates: &[&str]) {
+        db.insert_character(&CharacterCard {
+            name: name.to_owned(),
+            first_mes: first_message.to_owned(),
+            alternate_greetings: alternates.iter().map(|text| (*text).to_owned()).collect(),
+            ..CharacterCard::default()
+        })
+        .unwrap();
+    }
+
+    fn contents(session: &Session, ids: &[usize]) -> Vec<String> {
+        ids.iter()
+            .map(|id| session.tree.node(*id).unwrap().message.content.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_chat_with_one_character_starts_from_every_greeting_as_a_first_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_card(&db, "Ada", "", &["Hello, {{user}}.", " ", "Welcome back."]);
+
+        let session = chat_started_with(&mut db, &["ada"]).await;
+
+        let path = session.tree.current_branch_ids().to_vec();
+        assert_eq!(
+            contents(&session, &path),
+            ["Hello, {{user}}.", "the secret colour", "ok"]
+        );
+        assert_eq!(
+            contents(&session, &session.tree.siblings_of(path[0])),
+            ["Hello, {{user}}.", "Welcome back."]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_group_chat_starts_without_greetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_card(&db, "Ada", "Good day.", &["Hello."]);
+        store_card(&db, "Bob", "Hi there.", &[]);
+
+        let session = chat_started_with(&mut db, &["Ada", "Bob"]).await;
+
+        let path = session.tree.current_branch_ids().to_vec();
+        assert_eq!(contents(&session, &path), ["the secret colour", "ok"]);
+        assert_eq!(session.tree.node_count(), 2);
     }
 }

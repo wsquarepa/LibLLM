@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
-use adamantine_core::session::{Message, Role};
+use adamantine_core::session::{Message, MessageTree, Role};
 use adamantine_core::text::{error_chain, first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
@@ -438,14 +438,20 @@ pub(crate) fn binding_for(id: &CharacterId, card: &CharacterCard) -> CharacterBi
     }
 }
 
-/// The card's greeting as the first assistant message, or `None` when the card has none. It is
-/// stored as written: `{{char}}` and `{{user}}` are filled in when the chat is shown and when
-/// the prompt is built, so the greeting follows a later change of persona.
-pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
-    if card.first_mes.is_empty() {
-        return None;
+/// Starts the empty `tree` with the card's greetings ([`CharacterCard::greetings`]) as sibling
+/// first replies, in order, and opens it on the first of them: the first message, or the first
+/// alternate greeting when the first message is blank. They are stored as written: `{{char}}`
+/// and `{{user}}` are filled in when the chat is shown and when the prompt is built, so a
+/// greeting follows a later change of persona.
+pub(crate) fn start_with_greetings(tree: &mut MessageTree, card: &CharacterCard) {
+    let mut first = None;
+    for greeting in card.greetings() {
+        let id = tree.push(None, Message::new(Role::Assistant, greeting.to_owned()));
+        first.get_or_insert(id);
     }
-    Some(Message::new(Role::Assistant, card.first_mes.clone()))
+    if first.is_some() {
+        tree.set_head(first);
+    }
 }
 
 #[cfg(test)]

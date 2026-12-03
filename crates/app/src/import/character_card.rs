@@ -80,13 +80,10 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
 }
 
 /// The card's greeting count, whether it has a picture and what it drops, as
-/// "3 greetings · picture" or "1 greeting · no picture · drops: tags, creator". A greeting is the
-/// first message or an alternate greeting that is not empty.
+/// "3 greetings · picture" or "1 greeting · no picture · drops: tags, creator", counting the
+/// greetings a new chat with the card starts from.
 pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String]) -> String {
-    let greetings = std::iter::once(&card.first_mes)
-        .chain(&card.alternate_greetings)
-        .filter(|greeting| !greeting.is_empty())
-        .count();
+    let greetings = card.greetings().count();
     let mut parts = vec![
         match greetings {
             1 => "1 greeting".to_owned(),

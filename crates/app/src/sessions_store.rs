@@ -16,7 +16,9 @@ use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::characters::{character_picture_key, greeting, require_character, require_persona};
+use crate::characters::{
+    character_picture_key, require_character, require_persona, start_with_greetings,
+};
 use crate::display::DisplaySettings;
 use crate::prompt::{RoleNames, persona_name};
 
@@ -378,9 +380,7 @@ fn character_session(
         persona: persona.cloned(),
         ..Session::default()
     };
-    if let Some(greeting) = greeting(card) {
-        session.tree.push(None, greeting);
-    }
+    start_with_greetings(&mut session.tree, card);
     session
 }
 
@@ -540,6 +540,88 @@ mod tests {
         .expect("session is created");
 
         assert_eq!(open_session(&db, &id).expect("opens").tree.node_count(), 0);
+    }
+
+    /// Starts a chat with a card holding `first_message` and `alternate_greetings`, and returns
+    /// the texts of its first replies in order and the one the chat opens on.
+    fn first_replies(
+        first_message: &str,
+        alternate_greetings: &[&str],
+    ) -> (Vec<String>, Option<String>) {
+        let (_dir, mut db) = database();
+        let card = CharacterCard {
+            name: "Ada".to_owned(),
+            first_mes: first_message.to_owned(),
+            alternate_greetings: alternate_greetings
+                .iter()
+                .map(|greeting| (*greeting).to_owned())
+                .collect(),
+            ..CharacterCard::default()
+        };
+        let character = db.insert_character(&card).expect("card is stored");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &character,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("session is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        let shown: Vec<_> = stored
+            .tree
+            .branch_path()
+            .into_iter()
+            .map(|message| message.content.clone())
+            .collect();
+        assert!(shown.len() <= 1, "the chat opens on one reply: {shown:?}");
+        let replies = match stored.tree.current_branch_ids().first() {
+            Some(&reply) => stored
+                .tree
+                .siblings_of(reply)
+                .into_iter()
+                .map(|id| {
+                    let message = &stored.tree.node(id).expect("a sibling is stored").message;
+                    assert_eq!(message.role, Role::Assistant);
+                    message.content.clone()
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        (replies, shown.into_iter().next())
+    }
+
+    #[test]
+    fn a_new_chat_offers_every_greeting_as_a_first_reply_in_order_and_opens_on_the_first_message() {
+        let (replies, shown) = first_replies(
+            "Good day, {{user}}.",
+            &["Hello again.", " \n", "", "Welcome back, {{user}}."],
+        );
+
+        assert_eq!(
+            replies,
+            [
+                "Good day, {{user}}.",
+                "Hello again.",
+                "Welcome back, {{user}}."
+            ]
+        );
+        assert_eq!(shown.as_deref(), Some("Good day, {{user}}."));
+    }
+
+    #[test]
+    fn a_new_chat_from_a_card_with_a_blank_first_message_opens_on_its_first_alternate_greeting() {
+        let (replies, shown) = first_replies("  ", &["", "Hello again.", "Welcome back."]);
+
+        assert_eq!(replies, ["Hello again.", "Welcome back."]);
+        assert_eq!(shown.as_deref(), Some("Hello again."));
+    }
+
+    #[test]
+    fn a_new_chat_from_a_card_with_only_blank_greetings_starts_empty() {
+        assert_eq!(first_replies("", &["", "\t"]), (Vec::new(), None));
     }
 
     #[test]

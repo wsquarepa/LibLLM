@@ -73,6 +73,15 @@ impl PresetKind {
         }
     }
 
+    /// The kind's locked preset, which is never edited: Raw or Off.
+    pub fn locked_id(self) -> Option<Uuid> {
+        match self {
+            Self::Instruct => InstructPreset::LOCKED_ID,
+            Self::Context => ContextPreset::LOCKED_ID,
+            Self::Reasoning => ReasoningPreset::LOCKED_ID,
+        }
+    }
+
     /// What `config` holds for the kind: a preset's UUID once the config has been upgraded.
     pub fn choice(self, config: &Config) -> Option<&str> {
         match self {

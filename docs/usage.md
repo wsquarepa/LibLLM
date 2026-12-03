@@ -183,12 +183,12 @@ after the card's.
 ## Importing
 
 Drop character cards, World books, personas, system prompts, preset files or theme files anywhere
-on the window outside the composer, and the Library opens at the **Import view**. A drop on the composer
-attaches the files instead. **Import…** on the Library's Characters, Personas, World books and
-System prompts lists opens the file dialog, and the files it picks are read as that kind. **Import…**
-on the Instruct, Context and Reasoning lists reads each file as the kind its keys say, so a
-SillyTavern master export of presets also works there. The Sampling presets list has no Import…;
-drop a sampling file on the window.
+on the window outside the composer, and the Library opens at the **Import view**. A drop on the
+composer attaches the files instead. **Import…** on the Library's Characters, Personas, World
+books and System prompts lists opens the file dialog, and the files it picks are read as that
+kind. **Import…** on the Instruct, Context and Reasoning lists reads each file as the kind its
+keys say, so a SillyTavern master export of presets also works there. The Sampling presets list has
+no Import…; drop a sampling file on the window.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
 greeting count, a World book's entry count, "Instruct · 2 stop sequences" for a preset, or "Theme · Light" or "Theme · Dark". A preset file is recognised by its keys, and a SillyTavern master export of presets shows one row per preset it holds, its system prompt included. A theme file

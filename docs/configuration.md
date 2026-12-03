@@ -124,11 +124,13 @@ one of each by its identity, a UUID:
 - `reasoning_preset`: how the model's thinking is wrapped. The default is `Off`.
 
 A setting that is absent, or that holds no stored preset's UUID, gives the default of its kind, and
-`admc` says so on stderr in the second case. A preset name written there resolves only through the
-one-time rewrite of the upgrade below, never when a turn runs. The exception is a run of `admc`
-with no saved session in a directory not yet upgraded, one with no database or whose database does
-not hold the presets yet: it reads such a name as the rewrite would, without writing it. The three
-defaults and `Raw` cannot be deleted. Preset names are unique within their kind, ignoring case.
+`admc` says so on stderr in the second case. A preset name written there is rewritten to that
+preset's UUID, as described in the upgrade below, whenever the desktop app or a writing `admc`
+command opens the data directory, and is never resolved when a turn runs. The exception is a run of
+`admc` with no saved session in a directory not yet upgraded, one with no database or whose database
+does not hold the presets yet: it reads such a name as the rewrite would, without writing it. The
+three defaults and `Raw` cannot be deleted. Preset names are unique within their kind, ignoring
+case.
 
 Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
 and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
@@ -231,7 +233,9 @@ reasoning preset in the Library writes it with the file dialog.
 
 ### Upgrading from preset files
 
-Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upgrade works once:
+Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The files are imported
+once, and the name-to-UUID rewrite of `config.toml` runs whenever the desktop app or a writing
+`admc` command opens the data directory:
 
 - Every file in `presets/instruct/`, `presets/template/` and `presets/reasoning/` is imported and
   named after the file. A file named like a built-in preset replaces that built-in's content. The
@@ -246,8 +250,8 @@ Versions before 4.0 kept presets as JSON files in `<data_dir>/presets/`. The upg
   meant in 3.x, even when that preset was renamed above. As in 3.x, a name there matches in any
   case, with an exact match preferred, and `Raw` and `Off` always mean the built-ins. The 3.x
   aliases `llama2` and `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means
-  `Off`. A name that matches no preset is left as it is. If the file cannot be rewritten, the next
-  start tries again.
+  `Off`. A name that matches no preset is left as it is, and is tried again on the next open, as
+  is a file that cannot be rewritten.
 - Imported files are then deleted, along with the preset folders that leaves empty. A file that
   cannot be read or parsed stays where it is. `admc` names it on stderr, and the desktop app names
   it in a notification that stays until dismissed.

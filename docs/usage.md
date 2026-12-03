@@ -202,7 +202,7 @@ in Library › Macros, whose editor shows the exact text a template sends for sa
 
 ## Importing
 
-Drop character cards, World books, personas, system prompts or theme files anywhere on the window
+Drop character cards, World books, personas, system prompts, Macro files or theme files anywhere on the window
 outside the composer, and the Library opens at the **Import view**. A drop on the composer
 attaches the files instead. **Import…** on the Library's Characters, Personas and System prompts
 lists opens the file dialog, and the files it picks are read as that kind.
@@ -221,7 +221,8 @@ the extension and surrounding spaces. A file that is missing, is a folder, is to
 not parse shows why on its row and is left out.
 
 A name that is already taken, by a stored item or an earlier row, offers **Rename**, which is
-the default and adds " (2)", " (3)" and so on, **Replace** or **Skip**. Replace asks first and
+the default and adds " (2)", " (3)" and so on (a Macro, whose name cannot hold a space, gets
+"-2", "-3" instead), **Replace** or **Skip**. Replace asks first and
 says how many sessions use the item. A theme named after the built-in Light or Dark offers only
 Rename or Skip; replacing a custom theme keeps its name, so a theme in use shows its new colours
 at once. Replace is refused on its row, and nothing is written, when two theme files hold the

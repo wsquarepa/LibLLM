@@ -43,6 +43,7 @@ pub use self::attachment_viewer::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
+pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::command_drawer::MacroListing;
 pub use self::command_drawer::{

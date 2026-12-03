@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use gpui::{App, HighlightStyle, SharedString};
 use gpui_base::TextViewDefaults;
 use gpui_base::input::HighlightStyleResolver;
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, Theme};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
@@ -24,12 +24,16 @@ use syntect::util::LinesWithEndings;
 const CACHED_BLOCKS: usize = 4;
 
 /// Installs a [`CodeHighlighter`] in the active theme's highlight colours as every text view's
-/// code-block highlighter. A text view keeps a block's styles while the highlighter is the same,
-/// so each install recolours the blocks already on screen.
-///
-/// Call after every `Theme::update`: its `Theme::sync_base` installs the toolkit's own
-/// highlighter in place of this one.
-pub(crate) fn install(cx: &mut App) {
+/// code-block highlighter, and again after every change to the theme: `Theme::sync_base` installs
+/// the toolkit's own highlighter in place of this one on each. A text view keeps a block's styles
+/// while the highlighter is the same, so each install recolours the blocks already on screen.
+/// Call once, after the toolkit is initialised.
+pub(crate) fn install_for_theme(cx: &mut App) {
+    install(cx);
+    cx.observe_global::<Theme>(install).detach();
+}
+
+fn install(cx: &mut App) {
     let highlighter = CodeHighlighter::new(cx.theme().highlight_theme.clone());
     TextViewDefaults::global(cx)
         .with_code_block_highlighter(move |block| {
@@ -63,6 +67,8 @@ struct Parsed {
 
 impl CodeHighlighter {
     pub(crate) fn new(resolver: Arc<dyn HighlightStyleResolver>) -> Self {
+        #[cfg(test)]
+        tests::CONSTRUCTED.with(|count| count.set(count.get() + 1));
         Self {
             resolver,
             blocks: Mutex::new(Vec::with_capacity(CACHED_BLOCKS)),
@@ -445,9 +451,38 @@ fn resolve_styles(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use gpui::TestAppContext;
     use gpui_component::highlighter::HighlightTheme;
 
     use super::*;
+
+    thread_local! {
+        /// How many highlighters this thread has built.
+        pub(super) static CONSTRUCTED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn constructed() -> usize {
+        CONSTRUCTED.with(Cell::get)
+    }
+
+    #[gpui::test]
+    fn every_theme_change_reinstalls_the_highlighter(cx: &mut TestAppContext) {
+        let installed = cx.update(|cx| {
+            gpui_component::init(cx);
+            install_for_theme(cx);
+            constructed()
+        });
+
+        cx.update(|cx| Theme::update(cx, |theme| theme.font_size += gpui::px(1.)));
+
+        assert_eq!(
+            constructed(),
+            installed + 1,
+            "the change reinstalled the highlighter the toolkit replaced"
+        );
+    }
 
     fn names(language: &str, code: &str) -> Vec<(&'static str, String)> {
         let syntax = find_syntax(language).expect("a known language");

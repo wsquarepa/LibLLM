@@ -8,11 +8,16 @@ use gpui::{App, ClipboardItem, Context, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::ChatView;
-use crate::copy_feedback::confirm;
-use crate::markdown::{CodeBlockHeader, CodeBlockSource, code_block_copy_label, code_blocks};
+use crate::code_block_header::{CodeBlockHeader, code_block_copy_label};
+use crate::copy_feedback::{CopyState, confirm};
+use crate::markdown::{CodeBlockSource, code_blocks};
 
 /// The context menu entry that copies a message's code, alone or over a submenu of its blocks.
 const COPY_CODE_LABEL: &str = "Copy code";
+
+/// What the chat view says when a chosen code block is no longer in its message.
+pub const CODE_BLOCK_GONE: &str =
+    "That code block is no longer in the message, so nothing was copied.";
 
 /// Which Copy of a row last copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +29,7 @@ pub(super) enum Copied {
 }
 
 /// The Copy of a row that last copied.
+#[derive(PartialEq, Eq)]
 pub(super) struct CopyFeedback {
     row: usize,
     copied: Copied,
@@ -143,7 +149,7 @@ impl ChatView {
 
     /// Copies the code block of row `index` that starts at `start`, as the row's text has it
     /// now, so a block that grew since the menu offering it opened is copied whole. A block the
-    /// row no longer has is logged and copies nothing.
+    /// row no longer has copies nothing, which a note says.
     fn copy_current_code(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
         match self
             .code_blocks(index)
@@ -151,7 +157,10 @@ impl ChatView {
             .find(|block| block.start == start)
         {
             Some(block) => self.copy_code(index, start, block.code, cx),
-            None => tracing::warn!(row = index, start, "chat_view.copy_code_block_gone"),
+            None => {
+                tracing::warn!(row = index, start, "chat_view.copy_code_block_gone");
+                self.show_note(CODE_BLOCK_GONE, cx);
+            }
         }
     }
 
@@ -171,11 +180,17 @@ impl ChatView {
         );
     }
 
-    /// Whether the message Copy of row `index` shows its check.
-    pub(super) fn message_copy_confirmed(&self, index: usize) -> bool {
-        self.copy_feedback.as_ref().is_some_and(|confirmation| {
-            confirmation.copy.row == index && confirmation.copy.copied == Copied::Message
-        })
+    /// Whether the message Copy of row `index` is confirming a copy.
+    pub(super) fn message_copy_state(&self, index: usize) -> CopyState {
+        CopyState::of(
+            self.copy_feedback
+                .as_ref()
+                .map(|confirmation| &confirmation.copy),
+            &CopyFeedback {
+                row: index,
+                copied: Copied::Message,
+            },
+        )
     }
 }
 

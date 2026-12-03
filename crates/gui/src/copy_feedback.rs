@@ -15,6 +15,11 @@ pub const COPIED_SELECTOR: &str = "copied";
 /// Names a code block's Copy button while it shows.
 pub const SHOWN_CODE_COPY_SELECTOR: &str = "shown-code-copy";
 
+/// Names the header of the code block that starts at byte `start` of the rendered markdown.
+pub fn code_block_header_selector(start: usize) -> String {
+    format!("code-block-header-{start}")
+}
+
 /// How long a Copy button shows its check after a copy.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
@@ -52,12 +57,29 @@ pub(crate) fn confirm<V: 'static, K: 'static>(
     cx.notify();
 }
 
-/// The icon of a Copy button, a check while it confirms a copy.
-pub(crate) fn copy_icon(copied: bool) -> IconName {
-    if copied {
-        IconName::Check
-    } else {
-        IconName::Copy
+/// Whether a Copy button is confirming a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyState {
+    Idle,
+    Confirming,
+}
+
+impl CopyState {
+    /// The state of the Copy that `copied` names, given the Copy that is confirming.
+    pub(crate) fn of<K: PartialEq>(copied: Option<&K>, copy: &K) -> Self {
+        if copied == Some(copy) {
+            Self::Confirming
+        } else {
+            Self::Idle
+        }
+    }
+
+    /// The icon of a Copy button in this state, a check while it confirms a copy.
+    pub(crate) fn icon(self) -> IconName {
+        match self {
+            Self::Idle => IconName::Copy,
+            Self::Confirming => IconName::Check,
+        }
     }
 }
 

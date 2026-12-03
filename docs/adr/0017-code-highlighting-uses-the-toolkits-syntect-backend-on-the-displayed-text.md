@@ -1,4 +1,4 @@
-# Code highlighting uses the toolkit's syntect backend on the displayed text
+# Code highlighting uses an app-owned incremental syntect highlighter on the displayed text
 
 Fenced code blocks are highlighted with syntect and `two-face`'s extra syntaxes, the engine of gpui-component's `syntect` feature, and no `tree-sitter` feature is enabled. The fence's info string picks the language through the toolkit's alias table; an unknown or missing language renders as plain monospace and is never guessed. Syntect's scopes map onto the active theme's highlight names as the toolkit maps them. Highlighting is the last step of the display pipeline: it colours the text after display rules and macros, never changes a character, and never reaches what is stored, searched, exported or sent to the model. Only fenced blocks in read-only markdown views are highlighted; inline code, reasoning, the raw view and editors are not.
 

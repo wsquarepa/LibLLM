@@ -6,15 +6,18 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{body_selector, copy_selector, edit_selector};
-use adamantine_gui::copy_feedback::{COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR};
+use adamantine_gui::chat_view::{CODE_BLOCK_GONE, body_selector, copy_selector, edit_selector};
+use adamantine_gui::copy_feedback::{
+    COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
+};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
 };
 use gpui::{
-    Bounds, Entity, Modifiers, MouseExitEvent, Pixels, TestAppContext, VisualTestContext, point, px,
+    Bounds, ClipboardItem, Entity, Modifiers, MouseExitEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -146,14 +149,17 @@ async fn only_a_fenced_block_has_a_header_and_a_copy_code_entry(cx: &mut TestApp
         ["Copy code"]
     );
     focus_message(&mut visual, 1);
-    let body = bounds_of(&mut visual, leak(body_selector(1)));
-    // Of several shown Copy buttons the last drawn is found, which would be the math's.
-    let copy =
-        rendered(&mut visual, SHOWN_CODE_COPY_SELECTOR).expect("the fenced block's Copy shows");
-    assert!(
-        copy.bottom() < body.center().y,
-        "{copy:?} over the fenced block at the top of {body:?}"
+    // Rendered markdown is the message with only line breaks added, so no block starts past
+    // this bound.
+    let headers: Vec<usize> = (0..FENCED_INDENTED_AND_MATH.len() * 2)
+        .filter(|&start| rendered(&mut visual, leak(code_block_header_selector(start))).is_some())
+        .collect();
+    assert_eq!(
+        headers,
+        [0],
+        "only the fenced block at the start has a header"
     );
+    assert!(code_copy_shown(&mut visual));
     keys(&mut visual, "shift-f10");
     // Retry, Copy, then Copy code.
     choose_from_menu(&mut visual, 3);
@@ -189,6 +195,29 @@ async fn the_menus_copy_code_copies_what_its_block_has_grown_to_since_the_menu_o
     );
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn choosing_the_copy_code_of_a_block_the_message_lost_says_so_and_copies_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (_data_dir, view, mut visual) = open_reply(cx, ONE_BLOCK);
+    cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+
+    // The row is replaced under the open menu by one without the block.
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let mut replaced = chat.read_with(&visual, |chat, _| chat.shown().cloned().expect("a session"));
+    replaced.messages[1].text = "No code here".to_owned();
+    visual.update(|window, cx| chat.update(cx, |chat, cx| chat.show(Some(replaced), window, cx)));
+    assert!(menu_is_open(&mut visual));
+    // Retry, Copy, then Copy code.
+    choose_from_menu(&mut visual, 3);
+
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(CODE_BLOCK_GONE));
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("before"));
+    assert_eq!(copied_bounds(&mut visual), None);
 }
 
 #[gpui::test]
@@ -338,5 +367,53 @@ async fn a_detail_panel_blocks_copy_hides_when_the_pointer_leaves_the_window(
     assert!(
         !code_copy_shown(&mut visual),
         "Copy hides once the pointer has left the window"
+    );
+}
+
+#[gpui::test]
+async fn a_detail_panel_blocks_copy_follows_a_scroll_under_a_still_pointer(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let lines = (0..80)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>();
+    let first_message = format!("{}\n\n```sh\nls -la\n```", lines.join("\n\n"));
+    let startup = library_with_first_message(&first_message);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let first = rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).expect("the message shows");
+    let scroll = |visual: &mut VisualTestContext, at: Point<Pixels>, delta_y: f32| {
+        visual.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    };
+    // Where the block lies once the panel is scrolled to its end, found by scrolling there.
+    let scrolling = point(first.center().x, first.top() + px(8.));
+    scroll(&mut visual, scrolling, -100_000.);
+    let header = (0..first_message.len() * 2)
+        .find_map(|start| rendered(&mut visual, leak(code_block_header_selector(start))))
+        .expect("the block's header shows once scrolled to");
+    let pointer = point(header.center().x, header.center().y + px(8.));
+    scroll(&mut visual, scrolling, 100_000.);
+    visual.simulate_mouse_move(pointer, None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !code_copy_shown(&mut visual),
+        "the block starts out of view"
+    );
+
+    scroll(&mut visual, pointer, -100_000.);
+    assert!(
+        code_copy_shown(&mut visual),
+        "the block scrolled under the pointer shows Copy"
+    );
+
+    scroll(&mut visual, pointer, 100_000.);
+    assert!(
+        !code_copy_shown(&mut visual),
+        "the block scrolled out from under the pointer hides Copy"
     );
 }

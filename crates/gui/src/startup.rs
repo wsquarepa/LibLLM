@@ -26,6 +26,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::app_view::{AppView, Quit};
 use crate::assets;
+use crate::code_highlighter;
 use crate::keyboard;
 use crate::launch::Startup;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
@@ -105,6 +106,7 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
 pub fn init(cx: &mut App) -> gpui::Result<()> {
     assets::register_fonts(cx)?;
     gpui_component::init(cx);
+    code_highlighter::install_for_theme(cx);
     theme::load_built_ins(cx).context("failed to load the bundled Light and Dark themes")?;
     crate::app_view::feedback::configure(cx);
     keyboard::bind_keys(cx);

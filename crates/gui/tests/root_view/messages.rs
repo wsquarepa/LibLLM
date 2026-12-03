@@ -17,7 +17,9 @@ use adamantine_gui::launch::Startup;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_storage::db::Database;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -778,6 +780,52 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, leak(header_portrait_selector(1))).is_some());
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_action_row_follows_a_scroll_under_a_still_pointer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let tall = (0..40)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, &tall),
+            (Role::Assistant, &tall),
+            (Role::User, &tall),
+        ],
+    );
+    let list = rendered(&mut visual, MESSAGE_LIST_SELECTOR).expect("the message list renders");
+    let pointer = list.center();
+    let scroll = |visual: &mut VisualTestContext, delta_y: f32| {
+        visual.simulate_event(ScrollEvent {
+            position: pointer,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    };
+    scroll(&mut visual, 100_000.);
+    visual.simulate_mouse_move(pointer, None, Modifiers::none());
+    visual.run_until_parked();
+    let at_top = rows_showing_actions(&mut visual, 3);
+    assert_eq!(
+        at_top.len(),
+        1,
+        "the row under the pointer shows its actions"
+    );
+
+    scroll(&mut visual, -100_000.);
+
+    let at_bottom = rows_showing_actions(&mut visual, 3);
+    assert_eq!(at_bottom.len(), 1);
+    assert_ne!(
+        at_bottom, at_top,
+        "the row scrolled under the pointer shows its actions"
+    );
 }
 
 #[gpui::test]

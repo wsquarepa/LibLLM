@@ -10,7 +10,7 @@ use std::path::Path;
 
 use adamantine_app::export_file::write_export;
 use adamantine_app::import::{ImportKind, import_without_overwrite};
-use adamantine_app::preset_store::{self, GlobalPreset, Origin};
+use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
 use adamantine_app::settings::{self, Environment, SettingChange};
@@ -75,13 +75,18 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Re
             kind,
             name: Some(name),
             ..
-        } => restore(library(*kind).as_ref(), db, name)?,
+        } => restore(
+            global_library(*kind, NotGlobal::NoBuiltIns)?.as_ref(),
+            db,
+            name,
+        )?,
         PresetCommand::Restore {
             kind, name: None, ..
-        } => restore_deleted(library(*kind).as_ref(), db)?,
+        } => restore_deleted(global_library(*kind, NotGlobal::NoBuiltIns)?.as_ref(), db)?,
         PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name)?,
         PresetCommand::Default { kind, name } => {
-            set_default(library(*kind).as_ref(), db, name)?;
+            let library = global_library(*kind, NotGlobal::NoSettingsDefault)?;
+            set_default(library.as_ref(), db, name)?;
         }
     }
     Ok(())
@@ -100,7 +105,7 @@ struct Entry {
 #[derive(Debug, Error)]
 #[error("no {kind} preset is named {name:?}. Valid names:{}", .valid.iter().map(|name| format!("\n  {name}")).collect::<String>())]
 struct UnknownPreset {
-    kind: &'static str,
+    kind: PresetKindArg,
     name: String,
     valid: Vec<String>,
 }
@@ -108,7 +113,7 @@ struct UnknownPreset {
 /// One kind of preset, as the commands need it.
 trait Library {
     /// The kind as the commands name it.
-    fn kind(&self) -> &'static str;
+    fn kind(&self) -> PresetKindArg;
     /// Every preset of the kind, by name.
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>>;
     /// The name preset `id` has now.
@@ -122,18 +127,33 @@ trait Library {
     fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()>;
     /// Stores a copy of preset `id` and returns its id.
     fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid>;
-    /// Deletes preset `id` and returns what else the app did, as a sentence to print, or an empty
-    /// string.
-    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String>;
-    /// Errors for a kind whose built-ins are not restored.
-    fn ensure_restorable(&self) -> anyhow::Result<()>;
+    /// Deletes preset `id` and returns how many sessions moved to the kind's default.
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize>;
+}
+
+/// An instruct, context or reasoning preset kind: one with built-ins to restore and a Settings
+/// default.
+trait GlobalLibrary: Library {
     /// Resets built-in preset `id` to the bundled copy and returns the name it has again.
     fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
-    /// Stores every missing built-in again and returns the names restored, and one message per
-    /// built-in whose name another preset holds.
-    fn restore_deleted(&self, db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)>;
-    /// Makes preset `id` the Settings default, or refuses for a kind that has none.
+    /// Stores every missing built-in again.
+    fn restore_deleted(&self, db: &Database) -> anyhow::Result<DeletedRestore>;
+    /// Makes preset `id` the Settings default.
     fn set_default(&self, id: Uuid) -> anyhow::Result<()>;
+}
+
+/// Why a command that only global preset kinds have was refused for sampling presets.
+#[derive(Debug, Error)]
+enum NotGlobal {
+    #[error(
+        "sampling presets have no built-ins to restore: restore applies to instruct, context and \
+         reasoning presets"
+    )]
+    NoBuiltIns,
+    #[error(
+        "sampling presets have no Settings default: each session links to its own sampling preset"
+    )]
+    NoSettingsDefault,
 }
 
 fn library(kind: PresetKindArg) -> Box<dyn Library> {
@@ -142,6 +162,19 @@ fn library(kind: PresetKindArg) -> Box<dyn Library> {
         PresetKindArg::Instruct => Box::new(Global::<InstructPreset>::new()),
         PresetKindArg::Context => Box::new(Global::<ContextPreset>::new()),
         PresetKindArg::Reasoning => Box::new(Global::<ReasoningPreset>::new()),
+    }
+}
+
+/// The global preset kind `kind`. Errors with `refusal` for sampling presets.
+fn global_library(
+    kind: PresetKindArg,
+    refusal: NotGlobal,
+) -> Result<Box<dyn GlobalLibrary>, NotGlobal> {
+    match kind {
+        PresetKindArg::Sampling => Err(refusal),
+        PresetKindArg::Instruct => Ok(Box::new(Global::<InstructPreset>::new())),
+        PresetKindArg::Context => Ok(Box::new(Global::<ContextPreset>::new())),
+        PresetKindArg::Reasoning => Ok(Box::new(Global::<ReasoningPreset>::new())),
     }
 }
 
@@ -220,13 +253,16 @@ fn duplicate(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result
 
 fn delete(library: &dyn Library, db: &mut Database, name: &str) -> anyhow::Result<()> {
     let id = resolve(library, db, name)?.id;
-    let moved = library.delete(db, id)?;
+    let moved = match library.delete(db, id)? {
+        0 => String::new(),
+        1 => " 1 session moved to Default.".to_owned(),
+        moved => format!(" {moved} sessions moved to Default."),
+    };
     println!("Deleted the {} preset \"{name}\".{moved}", library.kind());
     Ok(())
 }
 
-fn restore(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
-    library.ensure_restorable()?;
+fn restore(library: &dyn GlobalLibrary, db: &Database, name: &str) -> anyhow::Result<()> {
     let id = resolve(library, db, name)?.id;
     println!(
         "Restored the {} preset \"{}\".",
@@ -236,17 +272,16 @@ fn restore(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<(
     Ok(())
 }
 
-fn restore_deleted(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
-    library.ensure_restorable()?;
-    let (restored, refused) = library.restore_deleted(db)?;
+fn restore_deleted(library: &dyn GlobalLibrary, db: &Database) -> anyhow::Result<()> {
+    let DeletedRestore { restored, refused } = library.restore_deleted(db)?;
     for name in &restored {
         println!("Restored the {} preset \"{name}\".", library.kind());
     }
     if restored.is_empty() && refused.is_empty() {
         println!("No built-in {} presets are missing.", library.kind());
     }
-    for message in &refused {
-        eprintln!("{message}");
+    for refusal in &refused {
+        eprintln!("{refusal}");
     }
     if !refused.is_empty() {
         let presets = if refused.len() == 1 {
@@ -268,9 +303,9 @@ fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> 
     let id = entry.id;
     // The editor is not opened for a preset the save would refuse, so no edit is thrown away. The
     // save still refuses it: this check only spares the user the editor.
-    if entry.locked {
+    if let (true, Some(kind)) = (entry.locked, library.kind().global()) {
         return Err(DbError::LockedPreset {
-            kind: library.kind(),
+            kind,
             name: entry.name,
         }
         .into());
@@ -285,7 +320,7 @@ fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn set_default(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+fn set_default(library: &dyn GlobalLibrary, db: &Database, name: &str) -> anyhow::Result<()> {
     let id = resolve(library, db, name)?.id;
     library.set_default(id)?;
     println!(
@@ -305,8 +340,8 @@ impl<T> Global<T> {
 }
 
 impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
-    fn kind(&self) -> &'static str {
-        T::KIND
+    fn kind(&self) -> PresetKindArg {
+        T::KIND.into()
     }
 
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
@@ -343,7 +378,7 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 
     fn import_kind(&self) -> ImportKind {
-        T::PRESET_KIND.into()
+        T::KIND.into()
     }
 
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
@@ -360,31 +395,27 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
         Ok(preset_store::duplicate::<T>(db, id)?)
     }
 
-    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String> {
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize> {
         preset_store::delete::<T>(db, &adamantine_config::config_path(), id)?;
-        Ok(String::new())
+        Ok(0)
     }
+}
 
-    fn ensure_restorable(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-
+impl<T: GlobalPreset + Serialize + DeserializeOwned> GlobalLibrary for Global<T> {
     fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
         preset_store::restore::<T>(db, id)?;
         self.name(db, id)
     }
 
-    fn restore_deleted(&self, db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-        let outcome = preset_store::restore_deleted::<T>(db)?;
-        let refused = outcome.refused.iter().map(ToString::to_string).collect();
-        Ok((outcome.restored, refused))
+    fn restore_deleted(&self, db: &Database) -> anyhow::Result<DeletedRestore> {
+        Ok(preset_store::restore_deleted::<T>(db)?)
     }
 
     fn set_default(&self, id: Uuid) -> anyhow::Result<()> {
         Ok(settings::write_settings(
             &Environment::from_process(),
             &CliOverrides::default(),
-            &[SettingChange::DefaultPreset(T::PRESET_KIND, id)],
+            &[SettingChange::DefaultPreset(T::KIND, id)],
         )?)
     }
 }
@@ -393,8 +424,8 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
 struct Sampling;
 
 impl Library for Sampling {
-    fn kind(&self) -> &'static str {
-        "sampling"
+    fn kind(&self) -> PresetKindArg {
+        PresetKindArg::Sampling
     }
 
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
@@ -444,33 +475,7 @@ impl Library for Sampling {
         Ok(sampling_presets::duplicate_as_copy(db, id)?)
     }
 
-    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(match sampling_presets::delete(db, id)? {
-            0 => String::new(),
-            1 => " 1 session moved to Default.".to_owned(),
-            moved => format!(" {moved} sessions moved to Default."),
-        })
-    }
-
-    fn ensure_restorable(&self) -> anyhow::Result<()> {
-        bail!(
-            "sampling presets have no built-ins to restore: restore applies to instruct, context \
-             and reasoning presets"
-        )
-    }
-
-    fn restore(&self, _db: &Database, _id: Uuid) -> anyhow::Result<String> {
-        self.ensure_restorable().map(|()| String::new())
-    }
-
-    fn restore_deleted(&self, _db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-        self.ensure_restorable().map(|()| Default::default())
-    }
-
-    fn set_default(&self, _id: Uuid) -> anyhow::Result<()> {
-        bail!(
-            "sampling presets have no Settings default: each session links to its own sampling \
-             preset"
-        )
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize> {
+        Ok(sampling_presets::delete(db, id)?)
     }
 }

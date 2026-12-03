@@ -177,14 +177,14 @@ pub fn imported_rows<T: NamedPreset>(
                 rows[row].preset = file;
             }
             None => rows.push(Stored {
-                id: migrated_id(T::KIND, file.name()),
+                id: migrated_id(T::KIND.as_str(), file.name()),
                 preset: file,
             }),
         }
     }
     // These go last, so that no name they are given can be one a file already has.
     for mut file in to_rename {
-        let id = migrated_id(T::KIND, file.name());
+        let id = migrated_id(T::KIND.as_str(), file.name());
         file.set_name(free_imported_name(&rows, file.name()));
         rows.push(Stored { id, preset: file });
     }

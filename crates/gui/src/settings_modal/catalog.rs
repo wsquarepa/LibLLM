@@ -1,9 +1,9 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
-use adamantine_app::presets::PresetKind;
 use adamantine_app::settings::{LimitNumber, PromptKind, RetentionNumber};
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::AuthKind;
+use adamantine_core::preset::PresetKind;
 
 use super::field::Field;
 

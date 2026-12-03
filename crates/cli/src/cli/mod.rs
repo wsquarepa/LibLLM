@@ -5,9 +5,11 @@ pub mod preset;
 pub mod search;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 
 use adamantine_core::config::CliOverrides;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::sampling::SamplingOverrides;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
@@ -144,6 +146,38 @@ pub enum PresetKindArg {
     Instruct,
     Context,
     Reasoning,
+}
+
+impl PresetKindArg {
+    /// The kind, when it is a global one (ADR-0029).
+    pub fn global(self) -> Option<PresetKind> {
+        match self {
+            Self::Sampling => None,
+            Self::Instruct => Some(PresetKind::Instruct),
+            Self::Context => Some(PresetKind::Context),
+            Self::Reasoning => Some(PresetKind::Reasoning),
+        }
+    }
+}
+
+impl From<PresetKind> for PresetKindArg {
+    fn from(kind: PresetKind) -> Self {
+        match kind {
+            PresetKind::Instruct => Self::Instruct,
+            PresetKind::Context => Self::Context,
+            PresetKind::Reasoning => Self::Reasoning,
+        }
+    }
+}
+
+/// The kind in lower case, as a sentence names it.
+impl fmt::Display for PresetKindArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.global() {
+            Some(kind) => kind.fmt(f),
+            None => f.write_str("sampling"),
+        }
+    }
 }
 
 /// Every command names its kind with `--kind` and its preset by its exact name, including case.

@@ -7,8 +7,8 @@ use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::{
-    ContextPreset, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset,
-    NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Stored,
+    ContextPreset, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, NamedPreset,
+    OFF_REASONING_PRESET_ID, PresetKind, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Stored,
     builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
 };
 use adamantine_core::regex_rules::RegexRule;
@@ -21,10 +21,6 @@ use uuid::Uuid;
 
 use crate::data_dir::is_not_a_database;
 use crate::regex_rules;
-
-const INSTRUCT_SETTING: &str = "instruct_preset";
-const CONTEXT_SETTING: &str = "template_preset";
-const REASONING_SETTING: &str = "reasoning_preset";
 
 /// The names a 3.x config could give a preset of one kind beside the preset's own name.
 #[derive(Clone, Copy)]
@@ -55,43 +51,6 @@ const REASONING_LEGACY: LegacyNames = LegacyNames {
 /// any other way.
 pub(crate) type Rewrite<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
 
-/// A preset kind that `config.toml` holds a choice for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresetKind {
-    Instruct,
-    Context,
-    Reasoning,
-}
-
-impl PresetKind {
-    /// The `config.toml` key that holds the choice.
-    pub fn setting(self) -> &'static str {
-        match self {
-            Self::Instruct => INSTRUCT_SETTING,
-            Self::Context => CONTEXT_SETTING,
-            Self::Reasoning => REASONING_SETTING,
-        }
-    }
-
-    /// The kind's locked preset, which is never edited: Raw or Off.
-    pub fn locked_id(self) -> Option<Uuid> {
-        match self {
-            Self::Instruct => InstructPreset::LOCKED_ID,
-            Self::Context => ContextPreset::LOCKED_ID,
-            Self::Reasoning => ReasoningPreset::LOCKED_ID,
-        }
-    }
-
-    /// What `config` holds for the kind: a preset's UUID once the config has been upgraded.
-    pub fn choice(self, config: &Config) -> Option<&str> {
-        match self {
-            Self::Instruct => config.instruct_preset.as_deref(),
-            Self::Context => config.template_preset.as_deref(),
-            Self::Reasoning => config.reasoning_preset.as_deref(),
-        }
-    }
-}
-
 /// A preset a choice can name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetOption {
@@ -107,12 +66,17 @@ struct Shelf<T> {
 }
 
 impl<T: NamedPreset + Clone> Shelf<T> {
-    fn new(kind: &'static str, rows: Vec<Stored<T>>, id: Uuid) -> Result<Self> {
+    /// The shelf of `rows`. Errors with [`DbError::DefaultPresetMissing`] when the kind's default
+    /// is not among them.
+    fn new(rows: Vec<Stored<T>>) -> Result<Self> {
         let default = rows
             .iter()
-            .find(|row| row.id == id)
+            .find(|row| row.id == T::DEFAULT_ID)
             .cloned()
-            .ok_or(DbError::DefaultPresetMissing { kind, id })?;
+            .ok_or(DbError::DefaultPresetMissing {
+                kind: T::KIND,
+                id: T::DEFAULT_ID,
+            })?;
         Ok(Self { rows, default })
     }
 
@@ -140,7 +104,7 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     fn named_by(&self, choice: &str, legacy: LegacyNames) -> Option<&Stored<T>> {
         self.with_id(choice)
             .or_else(|| (legacy.sentinel)(choice).and_then(|id| self.by_id(id)))
-            .or_else(|| self.by_id(migrated_id(T::KIND, choice)))
+            .or_else(|| self.by_id(migrated_id(T::KIND.as_str(), choice)))
             .or_else(|| find_by_name(&self.rows, choice))
             .or_else(|| (legacy.alias)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| {
@@ -226,21 +190,9 @@ impl PresetLibrary {
     /// ([`DbError::DefaultPresetMissing`]).
     pub fn load(db: &Database) -> Result<Self> {
         Ok(Self {
-            instruct: Shelf::new(
-                "instruct",
-                db.list_presets::<InstructPreset>()?,
-                DEFAULT_INSTRUCT_PRESET_ID,
-            )?,
-            context: Shelf::new(
-                "context",
-                db.list_presets::<ContextPreset>()?,
-                DEFAULT_CONTEXT_PRESET_ID,
-            )?,
-            reasoning: Shelf::new(
-                "reasoning",
-                db.list_presets::<ReasoningPreset>()?,
-                OFF_REASONING_PRESET_ID,
-            )?,
+            instruct: Shelf::new(db.list_presets()?)?,
+            context: Shelf::new(db.list_presets()?)?,
+            reasoning: Shelf::new(db.list_presets()?)?,
         })
     }
 
@@ -318,12 +270,18 @@ impl PresetLibrary {
     /// context, reasoning.
     pub fn unresolved_choices(&self, config: &Config) -> Vec<UnresolvedChoice> {
         [
-            self.instruct
-                .unresolved(INSTRUCT_SETTING, config.instruct_preset.as_deref()),
-            self.context
-                .unresolved(CONTEXT_SETTING, config.template_preset.as_deref()),
-            self.reasoning
-                .unresolved(REASONING_SETTING, config.reasoning_preset.as_deref()),
+            self.instruct.unresolved(
+                PresetKind::Instruct.setting(),
+                config.instruct_preset.as_deref(),
+            ),
+            self.context.unresolved(
+                PresetKind::Context.setting(),
+                config.template_preset.as_deref(),
+            ),
+            self.reasoning.unresolved(
+                PresetKind::Reasoning.setting(),
+                config.reasoning_preset.as_deref(),
+            ),
         ]
         .into_iter()
         .flatten()
@@ -350,15 +308,15 @@ impl PresetLibrary {
     pub(crate) fn config_rewrites(&self) -> [(&'static str, Rewrite<'_>); 3] {
         [
             (
-                INSTRUCT_SETTING,
+                PresetKind::Instruct.setting(),
                 Box::new(|choice| self.instruct.rewritten(choice, INSTRUCT_LEGACY)),
             ),
             (
-                CONTEXT_SETTING,
+                PresetKind::Context.setting(),
                 Box::new(|choice| self.context.rewritten(choice, CONTEXT_LEGACY)),
             ),
             (
-                REASONING_SETTING,
+                PresetKind::Reasoning.setting(),
                 Box::new(|choice| self.reasoning.rewritten(choice, REASONING_LEGACY)),
             ),
         ]
@@ -457,24 +415,48 @@ mod tests {
         let raw = RAW_INSTRUCT_PRESET_ID.to_string();
 
         for (setting, value, expected) in [
-            (INSTRUCT_SETTING, raw.as_str(), None),
-            (INSTRUCT_SETTING, "raw", Some(RAW_INSTRUCT_PRESET_ID)),
-            (INSTRUCT_SETTING, "RAW", Some(RAW_INSTRUCT_PRESET_ID)),
-            (INSTRUCT_SETTING, "llama2", Some(DEFAULT_INSTRUCT_PRESET_ID)),
+            (PresetKind::Instruct.setting(), raw.as_str(), None),
             (
-                INSTRUCT_SETTING,
+                PresetKind::Instruct.setting(),
+                "raw",
+                Some(RAW_INSTRUCT_PRESET_ID),
+            ),
+            (
+                PresetKind::Instruct.setting(),
+                "RAW",
+                Some(RAW_INSTRUCT_PRESET_ID),
+            ),
+            (
+                PresetKind::Instruct.setting(),
+                "llama2",
+                Some(DEFAULT_INSTRUCT_PRESET_ID),
+            ),
+            (
+                PresetKind::Instruct.setting(),
                 "mistral",
                 Some(DEFAULT_INSTRUCT_PRESET_ID),
             ),
-            (CONTEXT_SETTING, "default", Some(DEFAULT_CONTEXT_PRESET_ID)),
-            (CONTEXT_SETTING, "Gone", None),
             (
-                REASONING_SETTING,
+                PresetKind::Context.setting(),
+                "default",
+                Some(DEFAULT_CONTEXT_PRESET_ID),
+            ),
+            (PresetKind::Context.setting(), "Gone", None),
+            (
+                PresetKind::Reasoning.setting(),
                 "deepseek",
                 Some(DEEPSEEK_REASONING_PRESET_ID),
             ),
-            (REASONING_SETTING, "OFF", Some(OFF_REASONING_PRESET_ID)),
-            (REASONING_SETTING, "", Some(OFF_REASONING_PRESET_ID)),
+            (
+                PresetKind::Reasoning.setting(),
+                "OFF",
+                Some(OFF_REASONING_PRESET_ID),
+            ),
+            (
+                PresetKind::Reasoning.setting(),
+                "",
+                Some(OFF_REASONING_PRESET_ID),
+            ),
         ] {
             assert_eq!(
                 rewritten(setting, value),
@@ -570,7 +552,7 @@ mod tests {
             matches!(
                 error,
                 DbError::DefaultPresetMissing {
-                    kind: "context",
+                    kind: PresetKind::Context,
                     id: DEFAULT_CONTEXT_PRESET_ID
                 }
             ),

@@ -7,7 +7,7 @@ use std::path::Path;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
-    ContextPreset, InstructPreset, ReasoningPreset, Severity, Stored, blocks_save,
+    ContextPreset, InstructPreset, PresetKind, ReasoningPreset, Severity, Stored, blocks_save,
 };
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
@@ -18,27 +18,17 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::export_file::ExportFile;
-use crate::presets::PresetKind;
 use crate::sampling_presets::first_free_copy_name;
 
 /// A preset kind that is global (ADR-0029): Settings › Generation holds the one default every
-/// session uses.
-pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {
-    /// The Settings default of the kind.
-    const PRESET_KIND: PresetKind;
-}
+/// session uses, under [`adamantine_core::preset::NamedPreset::KIND`]'s setting.
+pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {}
 
-impl GlobalPreset for InstructPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Instruct;
-}
+impl GlobalPreset for InstructPreset {}
 
-impl GlobalPreset for ContextPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Context;
-}
+impl GlobalPreset for ContextPreset {}
 
-impl GlobalPreset for ReasoningPreset {
-    const PRESET_KIND: PresetKind = PresetKind::Reasoning;
-}
+impl GlobalPreset for ReasoningPreset {}
 
 /// Where a stored preset came from, as a built-in preset is a row with one of the fixed built-in
 /// UUIDs.
@@ -85,7 +75,7 @@ pub enum PresetSaveError {
     /// as an error.
     #[error("the {kind} preset cannot be saved until its errors are fixed: {}", .errors.join(" "))]
     Blocked {
-        kind: &'static str,
+        kind: PresetKind,
         errors: Vec<String>,
     },
 }
@@ -109,7 +99,7 @@ pub enum PresetRestoreError {
     /// The preset is not a built-in, or is one that is as bundled, so there is nothing to put
     /// back.
     #[error("the {kind} preset {name} is not an edited built-in, so there is nothing to restore")]
-    NotEdited { kind: &'static str, name: String },
+    NotEdited { kind: PresetKind, name: String },
 }
 
 /// What restoring the deleted built-ins of a kind did.
@@ -131,7 +121,7 @@ fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
 
 /// The preset of `rows` that Settings uses under `config`.
 fn in_use<T: GlobalPreset>(rows: &[Stored<T>], config: &Config) -> Uuid {
-    T::PRESET_KIND
+    T::KIND
         .choice(config)
         .and_then(|choice| Uuid::parse_str(choice).ok())
         .filter(|id| rows.iter().any(|row| row.id == *id))
@@ -274,7 +264,7 @@ pub fn delete<T: GlobalPreset>(
     db.delete_preset::<T, PresetDeleteError>(id, || {
         adamantine_config::rewrite_config(config_path, |document| {
             let replaced =
-                adamantine_config::replace_string(document, T::PRESET_KIND.setting(), |choice| {
+                adamantine_config::replace_string(document, T::KIND.setting(), |choice| {
                     (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
                 });
             if replaced {

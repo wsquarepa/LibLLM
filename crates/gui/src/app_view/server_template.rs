@@ -2,13 +2,13 @@
 //! backend probe reports, the docked banner or the switch it leads to, the banner's buttons, and
 //! the dismissed templates Settings › Generation counts and forgets.
 
-use adamantine_app::presets::PresetKind;
 use adamantine_app::server_template::{
     self, MatchSchedule, Suggestion, TemplateDecision, TemplateSuggestion,
 };
 use adamantine_app::settings::SettingChange;
 use adamantine_core::config::{Config, ServerTemplateMatch};
 use adamantine_core::preset::InstructPreset;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 use uuid::Uuid;

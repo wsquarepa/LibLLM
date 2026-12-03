@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_app::presets::PresetKind;
 use adamantine_core::config::{Config, ServerTemplateMatch};
+use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, builtin_instruct_presets};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, ModelStatus};

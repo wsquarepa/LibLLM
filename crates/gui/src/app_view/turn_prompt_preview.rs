@@ -1,5 +1,6 @@
 //! Rendering the turn prompt previews the Library's editors and details ask for.
 
+use adamantine_app::chat::TokenizerState;
 use adamantine_app::turn_prompt_preview::PreviewSource;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
@@ -10,6 +11,16 @@ use crate::library::{Pace, PreviewOutcome, PreviewSourceKind, PreviewWanted};
 use crate::tokio_bridge;
 
 const NO_CONNECTION: &str = "No preview while the chat has no connection.";
+
+/// What a preview takes from the chat on the foreground before it renders off it.
+struct PreviewStart<R> {
+    source: PreviewSourceKind,
+    /// Whether a session is shown, so the current chat could be chosen.
+    chat_available: bool,
+    tokenizer: TokenizerState,
+    /// The preview being read, or `None` without a connection.
+    reading: Option<R>,
+}
 
 impl AppView {
     /// Asks every preview pane on screen to render again, once changes have paused: the
@@ -42,7 +53,12 @@ impl AppView {
             if wanted.pace == Pace::AfterPause {
                 cx.background_executor().timer(COUNT_DEBOUNCE).await;
             }
-            let Ok((source, chat_available, tokenizer, reading)) = this.update(cx, |view, cx| {
+            let Ok(PreviewStart {
+                source,
+                chat_available,
+                tokenizer,
+                reading,
+            }) = this.update(cx, |view, cx| {
                 let chat = view.chat.read(cx);
                 let current = chat.preview_source(cx);
                 let chat_available = current.is_some();
@@ -52,9 +68,14 @@ impl AppView {
                     }
                     (_, Some(current)) => (PreviewSourceKind::CurrentChat, current),
                 };
-                let reading = chat.read_turn_prompt_preview(source, wanted.draft.clone(), cx);
-                (kind, chat_available, chat.tokenizer_state(), reading)
-            }) else {
+                PreviewStart {
+                    reading: chat.read_turn_prompt_preview(source, wanted.draft.clone(), cx),
+                    source: kind,
+                    chat_available,
+                    tokenizer: chat.tokenizer_state(),
+                }
+            })
+            else {
                 return;
             };
             let result = match reading {

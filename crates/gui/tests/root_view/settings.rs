@@ -2,13 +2,13 @@
 //! authentication.
 
 use adamantine_app::data_dir::DEV_CHANNEL;
-use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{
     Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeMode,
 };
+use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
     InstructPreset, builtin_instruct_presets,

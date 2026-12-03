@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use adamantine_core::character::{CharacterCard, CharacterError};
 use adamantine_core::macros::{Macro, MacroError, MacroNameError};
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
@@ -40,7 +40,6 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
-use crate::presets::PresetKind;
 use crate::sampling_presets::SamplingDocument;
 use crate::theme_store::{ThemeStoreError, ThemeWriteError, theme_name_key};
 

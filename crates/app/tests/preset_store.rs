@@ -16,7 +16,7 @@ use adamantine_core::config::Config;
 use adamantine_core::preset::{
     ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
     DEFAULT_INSTRUCT_PRESET_ID, Diagnostic, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID,
-    RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
+    PresetKind, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
     builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets,
 };
 use adamantine_storage::DbError;
@@ -125,7 +125,7 @@ fn assert_name_in_use<T: std::fmt::Debug>(result: Result<T, DbError>, taken: &st
     assert!(
         matches!(
             &result,
-            Err(DbError::PresetNameInUse { kind: "instruct", name }) if name == taken
+            Err(DbError::PresetNameInUse { kind: PresetKind::Instruct, name }) if name == taken
         ),
         "{result:?}"
     );
@@ -135,7 +135,7 @@ fn assert_locked<T: std::fmt::Debug>(result: Result<T, DbError>) {
     assert!(
         matches!(
             &result,
-            Err(DbError::LockedPreset { kind: "instruct", name }) if name == "Raw"
+            Err(DbError::LockedPreset { kind: PresetKind::Instruct, name }) if name == "Raw"
         ),
         "{result:?}"
     );
@@ -231,7 +231,12 @@ fn a_name_must_be_given_and_unique_regardless_of_case() {
     for blank in ["", "  \t "] {
         let result = preset_store::create(&data.db, &named(blank));
         assert!(
-            matches!(result, Err(DbError::BlankPresetName { kind: "instruct" })),
+            matches!(
+                result,
+                Err(DbError::BlankPresetName {
+                    kind: PresetKind::Instruct
+                })
+            ),
             "{result:?}"
         );
     }
@@ -269,7 +274,7 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
         matches!(
             missing,
             Err(DbError::PresetNotFound {
-                kind: "instruct",
+                kind: PresetKind::Instruct,
                 ..
             })
         ),
@@ -345,7 +350,7 @@ fn assert_kept(result: Result<SettingsDefault, PresetDeleteError>, kept: &str) {
     assert!(
         matches!(
             &result,
-            Err(PresetDeleteError::Database(DbError::KeptPreset { kind: "instruct", name }))
+            Err(PresetDeleteError::Database(DbError::KeptPreset { kind: PresetKind::Instruct, name }))
                 if name == kept
         ),
         "{result:?}"
@@ -452,7 +457,7 @@ fn thinking(name: &str, prefix: &str, suffix: &str) -> ReasoningPreset {
     }
 }
 
-fn kept_error<T: std::fmt::Debug>(result: Result<T, PresetDeleteError>) -> (&'static str, String) {
+fn kept_error<T: std::fmt::Debug>(result: Result<T, PresetDeleteError>) -> (PresetKind, String) {
     match result {
         Err(PresetDeleteError::Database(DbError::KeptPreset { kind, name })) => (kind, name),
         other => panic!("expected a kept preset, got {other:?}"),
@@ -486,12 +491,17 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
     );
     let clash = preset_store::create(&data.db, &story("DEFAULT", ""));
     assert!(
-        matches!(&clash, Err(DbError::PresetNameInUse { kind: "context", name }) if name == "DEFAULT"),
+        matches!(&clash, Err(DbError::PresetNameInUse { kind: PresetKind::Context, name }) if name == "DEFAULT"),
         "{clash:?}"
     );
     let blank = preset_store::create(&data.db, &story(" ", ""));
     assert!(
-        matches!(blank, Err(DbError::BlankPresetName { kind: "context" })),
+        matches!(
+            blank,
+            Err(DbError::BlankPresetName {
+                kind: PresetKind::Context
+            })
+        ),
         "{blank:?}"
     );
 
@@ -529,7 +539,7 @@ fn the_context_default_cannot_be_deleted_and_deleting_the_chosen_one_restores_it
             &path,
             DEFAULT_CONTEXT_PRESET_ID
         )),
-        ("context", "Default".to_owned())
+        (PresetKind::Context, "Default".to_owned())
     );
     let other = preset_store::create(&data.db, &story("Other", "")).unwrap();
     assert_eq!(
@@ -550,7 +560,7 @@ fn the_context_default_cannot_be_deleted_and_deleting_the_chosen_one_restores_it
         matches!(
             missing,
             Err(DbError::PresetNotFound {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             })
         ),
@@ -565,7 +575,7 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
 
     let locked = |result: Result<(), DbError>| {
         assert!(
-            matches!(&result, Err(DbError::LockedPreset { kind: "reasoning", name }) if name == "Off"),
+            matches!(&result, Err(DbError::LockedPreset { kind: PresetKind::Reasoning, name }) if name == "Off"),
             "{result:?}"
         );
     };
@@ -584,7 +594,7 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
             &path,
             OFF_REASONING_PRESET_ID
         )),
-        ("reasoning", "Off".to_owned())
+        (PresetKind::Reasoning, "Off".to_owned())
     );
 
     let entries = preset_store::list::<ReasoningPreset>(&data.db, &Config::default()).unwrap();
@@ -657,7 +667,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
 
     match refused {
         Err(PresetSaveError::Blocked {
-            kind: "context",
+            kind: PresetKind::Context,
             errors,
         }) => {
             assert_eq!(errors.len(), 1, "{errors:?}");
@@ -686,7 +696,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
         matches!(
             missing,
             Err(PresetSaveError::Database(DbError::PresetNotFound {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             }))
         ),
@@ -707,7 +717,7 @@ fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it
         matches!(
             &refused,
             Err(PresetSaveError::Blocked {
-                kind: "context",
+                kind: PresetKind::Context,
                 ..
             })
         ),

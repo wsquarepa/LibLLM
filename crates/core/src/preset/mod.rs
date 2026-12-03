@@ -8,8 +8,12 @@ mod instruct;
 pub mod matching;
 mod reasoning;
 
+use std::fmt;
+
 use serde::de::DeserializeOwned;
 use uuid::{Uuid, uuid};
+
+use crate::config::Config;
 
 pub use context::{ContextPreset, ContextVars};
 pub use diagnostic::{Diagnostic, Severity, blocks_save};
@@ -71,11 +75,65 @@ pub struct Stored<T> {
     pub preset: T,
 }
 
+/// A kind of global preset (ADR-0029): one whose Settings default in `config.toml` applies to
+/// every session. Shown in lower case, as a sentence names it: `instruct`, `context` or
+/// `reasoning`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PresetKind {
+    Instruct,
+    Context,
+    Reasoning,
+}
+
+impl PresetKind {
+    /// The kind's name, which also names it in the UUIDs the preset file import derives (see
+    /// [`crate::identity::migrated_id`]), so it never changes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Instruct => "instruct",
+            Self::Context => "context",
+            Self::Reasoning => "reasoning",
+        }
+    }
+
+    /// The `config.toml` key that holds the kind's Settings default.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Instruct => "instruct_preset",
+            Self::Context => "template_preset",
+            Self::Reasoning => "reasoning_preset",
+        }
+    }
+
+    /// The kind's locked preset, which is never edited: Raw or Off.
+    pub fn locked_id(self) -> Option<Uuid> {
+        match self {
+            Self::Instruct => InstructPreset::LOCKED_ID,
+            Self::Context => ContextPreset::LOCKED_ID,
+            Self::Reasoning => ReasoningPreset::LOCKED_ID,
+        }
+    }
+
+    /// What `config` holds for the kind: a preset's UUID once the config has been upgraded.
+    pub fn choice(self, config: &Config) -> Option<&str> {
+        match self {
+            Self::Instruct => config.instruct_preset.as_deref(),
+            Self::Context => config.template_preset.as_deref(),
+            Self::Reasoning => config.reasoning_preset.as_deref(),
+        }
+    }
+}
+
+impl fmt::Display for PresetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A kind of instruct, context or reasoning preset: the free-text name each preset carries,
 /// unique within its kind, and the rows every library of the kind starts with.
 pub trait NamedPreset: Sized {
-    /// The kind a preset file of this type was imported as: `instruct`, `context` or `reasoning`.
-    const KIND: &'static str;
+    const KIND: PresetKind;
     /// The preset that stands in for every choice naming none, which can never be deleted.
     const DEFAULT_ID: Uuid;
     /// The preset whose whole meaning is that it is empty: not editable, renamable or deletable.
@@ -91,9 +149,9 @@ pub trait NamedPreset: Sized {
 }
 
 macro_rules! named_preset {
-    ($($preset:ty => $kind:literal, $default:expr, $locked:expr, $built_ins:path, $diagnostics:expr);+ $(;)?) => {$(
+    ($($preset:ty => $kind:expr, $default:expr, $locked:expr, $built_ins:path, $diagnostics:expr);+ $(;)?) => {$(
         impl NamedPreset for $preset {
-            const KIND: &'static str = $kind;
+            const KIND: PresetKind = $kind;
             const DEFAULT_ID: Uuid = $default;
             const LOCKED_ID: Option<Uuid> = $locked;
 
@@ -117,11 +175,11 @@ macro_rules! named_preset {
 }
 
 named_preset!(
-    InstructPreset => "instruct", DEFAULT_INSTRUCT_PRESET_ID, Some(RAW_INSTRUCT_PRESET_ID),
+    InstructPreset => PresetKind::Instruct, DEFAULT_INSTRUCT_PRESET_ID, Some(RAW_INSTRUCT_PRESET_ID),
         builtin_instruct_presets, |_: &InstructPreset| Vec::new();
-    ContextPreset => "context", DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets,
+    ContextPreset => PresetKind::Context, DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets,
         ContextPreset::story_string_diagnostics;
-    ReasoningPreset => "reasoning", OFF_REASONING_PRESET_ID, Some(OFF_REASONING_PRESET_ID),
+    ReasoningPreset => PresetKind::Reasoning, OFF_REASONING_PRESET_ID, Some(OFF_REASONING_PRESET_ID),
         builtin_reasoning_presets, ReasoningPreset::thinking_block_diagnostics;
 );
 

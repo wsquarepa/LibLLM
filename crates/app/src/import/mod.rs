@@ -896,7 +896,8 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
     }
 }
 
-/// Rejects an item whose trimmed name is empty.
+/// Rejects an item whose trimmed name is empty, and a Macro whose name breaks the rest of the Macro
+/// name rule.
 ///
 /// A theme is exempt: its name is checked with the rest of the theme on its own row
 /// ([`crate::theme_store::check_import`]), so a theme whose name is missing, empty or not a
@@ -912,6 +913,9 @@ fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
             path: path.to_owned(),
             kind: item.kind(),
         });
+    }
+    if item.kind() == ImportKind::Macro {
+        macro_file::check_name(path, name)?;
     }
     Ok(())
 }

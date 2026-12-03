@@ -11,7 +11,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::notification::Notification;
+use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
@@ -117,8 +117,10 @@ pub(super) fn failure(
 }
 
 /// The toast for a finished file output: `message`, which names the full `path`, and Show in
-/// folder, which reveals the file in the platform's file manager.
+/// folder, which reveals the file in the platform's file manager. `level` is
+/// [`NotificationType::Warning`] when the message says what is wrong with the written file.
 pub(super) fn file_written(
+    level: NotificationType,
     message: impl Into<SharedString>,
     path: PathBuf,
     window: &mut Window,
@@ -126,8 +128,10 @@ pub(super) fn file_written(
 ) {
     let message = message.into();
     observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification =
-        Notification::success(message).action(move |_, _, _| show_in_folder_button(&path));
+    let notification = Notification::new()
+        .message(message)
+        .with_type(level)
+        .action(move |_, _, _| show_in_folder_button(&path));
     window.push_notification(notification, cx);
 }
 

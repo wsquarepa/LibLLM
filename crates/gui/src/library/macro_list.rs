@@ -91,6 +91,7 @@ impl MacroList {
 
 impl Library {
     /// The accessible labels of the Macro rows the filter keeps, in name order.
+    #[doc(hidden)]
     pub fn macro_row_labels(&self) -> Vec<String> {
         self.macros.rows.shown().map(ListedMacro::label).collect()
     }

@@ -480,6 +480,83 @@ async fn import_in_system_prompts_reads_a_text_file_as_a_system_prompt_and_offer
 }
 
 #[gpui::test]
+async fn import_in_macros_reads_every_file_as_a_macro_and_lists_the_stored_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[
+        (
+            "greet.json",
+            r#"{"kind": "macro", "name": "greet", "template": "Hello {{1}}"}"#,
+        ),
+        ("ada.json", DROPPED_ADA),
+    ]);
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        rows[0].kind,
+        Some(ImportKind::Macro),
+        "the Macro file is read as a Macro"
+    );
+    assert_eq!(
+        (rows[0].name.as_str(), &rows[0].state),
+        ("greet", &RowState::Ready)
+    );
+    assert!(
+        matches!(&rows[1].state, RowState::Unreadable(reason) if reason.contains("not a Macro file")),
+        "a Character card is read as a Macro too, and refused: {:?}",
+        rows[1].state
+    );
+
+    commit_import(&view, &mut visual);
+    click(&mut visual, IMPORT_BACK_SELECTOR);
+
+    assert_eq!(
+        adamantine_app::macros::find(&stored_database(), "greet")
+            .expect("the Macros are read")
+            .map(|stored| stored.template),
+        Some("Hello {{1}}".to_owned())
+    );
+    assert!(
+        rendered(&mut visual, "library-macro-row-greet").is_some(),
+        "the list shows the imported Macro"
+    );
+}
+
+#[gpui::test]
+async fn import_in_themes_reads_a_json_file_as_a_theme_set(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let set = theme_set(&[OCEAN_THEME]);
+    let (_files, paths) = files_to_import(&[("shared.json", &set)]);
+    click(&mut visual, leak(rail_selector(Kind::Theme)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [(
+            Some(ImportKind::Theme),
+            "Ocean",
+            "Theme · Dark",
+            &RowState::Ready
+        )]
+    );
+    commit_import(&view, &mut visual);
+    assert_eq!(
+        theme_files(),
+        [("ocean.json".to_owned(), vec![theme_value(OCEAN_THEME)])]
+    );
+}
+
+#[gpui::test]
 async fn the_kind_select_reads_a_file_as_the_kind_chosen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

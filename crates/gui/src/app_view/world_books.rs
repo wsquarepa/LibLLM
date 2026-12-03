@@ -245,7 +245,7 @@ impl AppView {
             WorldBookWork::Export(id),
             move |db, _| Ok(worldbooks::export(db, id)?),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.save_export(export, WORLD_BOOK_EXPORT_FAILED, window, cx),
+                Ok(export) => view.save_export(export, WORLD_BOOK_EXPORT_FAILED, None, window, cx),
                 Err(error) => report_export_failure(WORLD_BOOK_EXPORT_FAILED, &error, window, cx),
             },
             window,

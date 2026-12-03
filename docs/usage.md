@@ -184,31 +184,31 @@ after the card's.
 
 A macro is a named template sent from the composer. `/macro <name> <args>`, or
 `/m <name> <args>`, fills the template's placeholders from the arguments and sends the result at
-once as your message, with any attached files. The name is matched ignoring case. After `/macro ` or
-`/m `, the command drawer lists the macros whose names start with what you have typed, and Tab or
-Enter fills the name in.
+once as your message, with any attached files. The name is matched ignoring case. After `/macro `
+or `/m `, the command drawer lists the macros whose names start with what you have typed, and Tab
+or Enter fills the name in.
 
-The arguments are the text after the name and the one space that follows it:
+The arguments are the text after the name and the one whitespace character that follows it:
 
 - `{{}}` is all of it, its spacing kept.
 - `{{1}}`, `{{2}}` and so on are single words, split on whitespace with no quoting.
 - `{{2..4}}` or `{{2...4}}` is words 2 to 4, and `{{3..}}` or `{{3...}}` is word 3 and every one
   after it, joined by single spaces.
 
-A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent as written,
-and a chat with a character shows them as the character's and persona's names. `\{{` writes a
-literal `{{`. Create, edit and export macros
-in Library › Macros, whose editor shows the exact text a template sends for sample arguments.
+A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent as written, and
+a chat with a character shows them as the character's and persona's names. `\{{` writes a literal
+`{{`. Create, edit and export macros in Library › Macros, whose editor shows the exact text a
+template sends for sample arguments.
 
 ## Importing
 
 Drop character cards, World books, personas, system prompts, preset files, Macro files or theme
 files anywhere on the window outside the composer, and the Library opens at the **Import view**. A
 drop on the composer attaches the files instead. **Import…** on the Library's Characters,
-Personas, World books and System prompts lists opens the file dialog, and the files it picks are
-read as that kind. **Import…** on the Instruct, Context and Reasoning lists reads each file as the
-kind its keys say, so a SillyTavern master export of presets also works there. The Sampling
-presets and Macros lists have no Import…; drop a sampling or Macro file on the window.
+Personas, World books, System prompts, Macros and Themes lists opens the file dialog, and the files
+it picks are read as that kind. **Import…** on the Instruct, Context and Reasoning lists reads each
+file as the kind its keys say, so a SillyTavern master export of presets also works there. The
+Sampling presets list has no Import…; drop a sampling preset file on the window.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
 greeting count, a World book's entry count, "Instruct · 2 stop sequences" for a preset, or "Theme · Light" or "Theme · Dark". A preset file is recognised by its keys, and a SillyTavern master export of presets shows one row per preset it holds, its system prompt included. A theme file

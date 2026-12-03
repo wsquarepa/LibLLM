@@ -4,6 +4,7 @@
 use adamantine_app::export_file::{ExportFile, write_export};
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Window};
+use gpui_component::notification::NotificationType;
 
 use super::worker::run_blocking;
 use super::{AppView, feedback};
@@ -21,11 +22,13 @@ pub(super) fn report_export_failure(
 
 impl AppView {
     /// Asks where to save `export` with the platform's dialog, writes it there and toasts the
-    /// path. A cancelled dialog does nothing, and a failure is reported under `failure_title`.
+    /// path, followed by `caveat` as a warning when there is one. A cancelled dialog does nothing,
+    /// and a failure is reported under `failure_title`.
     pub(super) fn save_export(
         &mut self,
         export: ExportFile,
         failure_title: &'static str,
+        caveat: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -62,8 +65,14 @@ impl AppView {
             let written = writing.await;
             this.update_in(cx, |_, window, cx| match written {
                 Ok(()) => {
-                    let message = format!("Exported \"{name}\" to {}", path.display());
-                    feedback::file_written(message, path, window, cx);
+                    let exported = format!("Exported \"{name}\" to {}", path.display());
+                    let (level, message) = match caveat {
+                        Some(caveat) => {
+                            (NotificationType::Warning, format!("{exported}. {caveat}"))
+                        }
+                        None => (NotificationType::Success, exported),
+                    };
+                    feedback::file_written(level, message, path, window, cx);
                 }
                 Err(error) => report_export_failure(failure_title, &error, window, cx),
             })

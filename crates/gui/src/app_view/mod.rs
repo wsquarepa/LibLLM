@@ -584,6 +584,7 @@ impl AppView {
     }
 
     /// The open database, once the directory is unlocked or was plaintext.
+    #[doc(hidden)]
     pub fn database(&self) -> Option<&Database> {
         self.session.open.as_ref().map(|open| &open.database)
     }

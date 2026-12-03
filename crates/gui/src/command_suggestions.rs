@@ -20,8 +20,9 @@ pub enum MacroEntry {
     New,
 }
 
+/// What the drawer lists: the matching commands or the matching Macros.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Entries {
+pub enum Entries {
     Commands(Vec<&'static CommandInfo>),
     Macros(Vec<MacroEntry>),
 }
@@ -33,12 +34,13 @@ pub struct Suggestions {
     selected: usize,
 }
 
-/// The key that accepts the selected suggestion.
+/// How the selected suggestion is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptKey {
-    Enter,
+    /// The key that sends: it runs a Macro whose name is typed in full.
+    Submit,
     /// Tab, or a click on a row of the Macro list: it fills a Macro's name even when typed in full.
-    Tab,
+    Fill,
 }
 
 /// What accepting the selected suggestion does with the composer text.
@@ -109,6 +111,10 @@ impl Suggestions {
         })
     }
 
+    pub fn entries(&self) -> &Entries {
+        &self.entries
+    }
+
     /// The commands listed, in the order shown. Empty when Macros are listed.
     pub fn commands(&self) -> &[&'static CommandInfo] {
         match &self.entries {
@@ -155,8 +161,9 @@ impl Suggestions {
     /// What accepting the selected suggestion with `key` does when the composer holds `text`.
     ///
     /// A command that `text` already names runs. A Macro whose name equals the partial name in
-    /// `text`, ignoring case, runs on Enter, which submits `text` as typed. Any other Macro is
-    /// filled in as `/macro <name> `, and so is every Macro on Tab.
+    /// `text`, ignoring case, runs on [`AcceptKey::Submit`], which submits `text` as typed. Any
+    /// other Macro is filled in as `/macro <name> `, and so is every Macro on
+    /// [`AcceptKey::Fill`].
     pub fn accept(&self, text: &str, key: AcceptKey) -> Acceptance {
         match &self.entries {
             Entries::Commands(items) => {
@@ -171,7 +178,7 @@ impl Suggestions {
                 MacroEntry::Stored { name, .. } => {
                     let typed_in_full = macro_name_prefix(text)
                         .is_some_and(|prefix| folded_name(prefix) == folded_name(name));
-                    if typed_in_full && key == AcceptKey::Enter {
+                    if typed_in_full && key == AcceptKey::Submit {
                         Acceptance::Run
                     } else {
                         Acceptance::Fill(format!("{MACRO_COMMAND} {name} "))
@@ -264,21 +271,21 @@ mod tests {
     fn accepting_fills_a_partial_name_and_runs_a_complete_one() {
         let mut suggestions = Suggestions::for_text("/ex", |_| true).unwrap();
         assert_eq!(
-            suggestions.accept("/ex", AcceptKey::Enter),
+            suggestions.accept("/ex", AcceptKey::Submit),
             Acceptance::Fill("/quit".to_owned())
         );
         assert_eq!(
-            suggestions.accept("/exit", AcceptKey::Enter),
+            suggestions.accept("/exit", AcceptKey::Submit),
             Acceptance::Run,
             "an alias of the selected command is complete"
         );
         suggestions.move_selection(1);
         assert_eq!(
-            suggestions.accept("/exit", AcceptKey::Enter),
+            suggestions.accept("/exit", AcceptKey::Submit),
             Acceptance::Fill("/export".to_owned())
         );
         assert_eq!(
-            suggestions.accept("/export", AcceptKey::Enter),
+            suggestions.accept("/export", AcceptKey::Submit),
             Acceptance::Run
         );
     }
@@ -339,7 +346,7 @@ mod tests {
             let suggestions = Suggestions::for_macros(text, &[]).expect("suggestions");
             assert_eq!(suggestions.macros(), [MacroEntry::New]);
             assert_eq!(
-                suggestions.accept(text, AcceptKey::Enter),
+                suggestions.accept(text, AcceptKey::Submit),
                 Acceptance::NewMacro
             );
         }
@@ -350,12 +357,12 @@ mod tests {
         let library = [stored("greet", "Hello"), stored("grumble", "Ugh")];
         let mut suggestions = Suggestions::for_macros("/m gr", &library).expect("suggestions");
         assert_eq!(
-            suggestions.accept("/m gr", AcceptKey::Enter),
+            suggestions.accept("/m gr", AcceptKey::Submit),
             Acceptance::Fill("/macro greet ".to_owned())
         );
         suggestions.move_selection(1);
         assert_eq!(
-            suggestions.accept("/m gr", AcceptKey::Enter),
+            suggestions.accept("/m gr", AcceptKey::Submit),
             Acceptance::Fill("/macro grumble ".to_owned())
         );
     }
@@ -366,12 +373,12 @@ mod tests {
         let suggestions = Suggestions::for_macros("/macro GREET", &library).expect("suggestions");
         assert_eq!(suggestions.macros().len(), 2);
         assert_eq!(
-            suggestions.accept("/macro GREET", AcceptKey::Enter),
+            suggestions.accept("/macro GREET", AcceptKey::Submit),
             Acceptance::Run,
             "the highlighted Macro is named in full, in another case"
         );
         assert_eq!(
-            suggestions.accept("/macro GREET", AcceptKey::Tab),
+            suggestions.accept("/macro GREET", AcceptKey::Fill),
             Acceptance::Fill("/macro Greet ".to_owned())
         );
     }
@@ -381,7 +388,7 @@ mod tests {
         let library = [stored("Greet", "Hello")];
         let suggestions = Suggestions::for_macros("/m gre", &library).expect("suggestions");
         assert_eq!(
-            suggestions.accept("/m gre", AcceptKey::Enter),
+            suggestions.accept("/m gre", AcceptKey::Submit),
             Acceptance::Fill("/macro Greet ".to_owned())
         );
     }

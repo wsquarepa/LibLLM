@@ -311,6 +311,8 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
             true,
             true,
         ),
+        (Kind::Macro, "Filter macros", true, true),
+        (Kind::Theme, "Filter themes", true, true),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(
@@ -1882,6 +1884,47 @@ async fn macro_export_in_the_detail_panel_writes_the_macro_file_and_toasts_the_p
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
     assert_eq!(*revealed.borrow(), [file]);
+}
+
+#[gpui::test]
+async fn exporting_a_macro_with_an_invalid_template_says_importing_the_file_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    adamantine_app::macros::create(
+        &stored_database(),
+        &adamantine_core::macros::Macro {
+            name: "broken".to_owned(),
+            template: "{{0}}".to_owned(),
+        },
+    )
+    .expect("the Macro is stored");
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, "library-macro-row-broken");
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("broken.json");
+
+    click(&mut visual, "library-macro-export");
+    answer_macro_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the file is written"))
+            .expect("the file is JSON");
+    assert_eq!(
+        written["template"], "{{0}}",
+        "the template is written as stored"
+    );
+    assert_toast_mentions(
+        &shown,
+        &[
+            &file.display().to_string(),
+            "importing the file is refused until the template is fixed",
+        ],
+    );
 }
 
 #[gpui::test]

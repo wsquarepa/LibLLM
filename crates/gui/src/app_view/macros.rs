@@ -1,6 +1,7 @@
 //! Macro storage for the Library and expansion for the composer.
 
 use adamantine_app::macros;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{Context, Entity, Window};
 
@@ -17,6 +18,8 @@ static MACRO_WORK: WorkSlot<MacroRequest> = WorkSlot {
 };
 
 const MACRO_EXPORT_FAILED: &str = "Could not export the macro";
+const INVALID_TEMPLATE_EXPORTED: &str =
+    "Its template is not valid, so importing the file is refused until the template is fixed";
 
 impl AppView {
     pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -75,7 +78,10 @@ impl AppView {
             MacroRequest::Export(name.clone()),
             move |db| macros::export(db, &name),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.save_export(export, MACRO_EXPORT_FAILED, window, cx),
+                Ok(export) => {
+                    let caveat = export.template_error.map(|_| INVALID_TEMPLATE_EXPORTED);
+                    view.save_export(export.file, MACRO_EXPORT_FAILED, caveat, window, cx);
+                }
                 Err(error) => report_export_failure(MACRO_EXPORT_FAILED, &error, window, cx),
             },
             window,
@@ -104,6 +110,8 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok(listed) => {
+                    tracing::info!("app_view.macro_save");
+                    // A reading still under way may predate the change.
                     view.library_macros_reading = None;
                     library.update(cx, |library, cx| {
                         library.show_macros(listed.map_err(Into::into), Some(&name), cx);
@@ -111,6 +119,7 @@ impl AppView {
                     });
                 }
                 Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_save");
                     let at_name = matches!(
                         error.downcast_ref::<DbError>(),
                         Some(DbError::MacroNameInUse { .. } | DbError::InvalidMacroName { .. })
@@ -171,6 +180,8 @@ impl AppView {
             },
             move |view, deleted, window, cx| match deleted {
                 Ok(listed) => {
+                    tracing::info!("app_view.macro_delete");
+                    // A reading still under way may predate the change.
                     view.library_macros_reading = None;
                     reported.finish(window, cx);
                     library
@@ -180,7 +191,10 @@ impl AppView {
                         })
                         .ok();
                 }
-                Err(error) => reported.fail(format!("{error:#}"), window, cx),
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_delete");
+                    reported.fail(format!("{error:#}"), window, cx);
+                }
             },
             window,
             cx,
@@ -195,6 +209,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(location) = self.database_location() else {
+            // An earlier lookup still under way must not answer after this one.
+            self.macro_reading = None;
             self.chat.update(cx, |chat, cx| {
                 chat.complete_macro(
                     invocation,
@@ -232,17 +248,17 @@ impl AppView {
     pub(super) fn list_macros_for_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             self.chat.update(cx, |chat, cx| {
-                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
             });
             return;
         };
         let reading = read_database(cx, location, macros::list);
         self.macro_list_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = reading.await;
-            this.update(cx, |view, cx| {
+            this.update_in(cx, |view, window, cx| {
                 view.macro_list_reading = None;
                 view.chat
-                    .update(cx, |chat, cx| chat.show_macro_list(listed, cx));
+                    .update(cx, |chat, cx| chat.show_macro_list(listed, window, cx));
             })
             .ok();
         }));

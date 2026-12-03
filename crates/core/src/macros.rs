@@ -399,14 +399,24 @@ mod tests {
 
     #[test]
     fn overlap_range_and_single_errors() {
-        let result = expand("{{1..3}} {{2}}", "a b c");
-        assert!(result.unwrap_err().to_string().contains("overlaps"));
+        assert_eq!(
+            expand("{{1..3}} {{2}}", "a b c").unwrap_err(),
+            MacroError::OverlappingSingle {
+                placeholder: "{{2}}".to_owned(),
+                range: "{{1..3}}".to_owned()
+            }
+        );
     }
 
     #[test]
     fn overlap_greedy_and_single_errors() {
-        let result = expand("{{3..}} {{5}}", "a b c d e");
-        assert!(result.unwrap_err().to_string().contains("overlaps"));
+        assert_eq!(
+            expand("{{3..}} {{5}}", "a b c d e").unwrap_err(),
+            MacroError::OverlappingSingle {
+                placeholder: "{{5}}".to_owned(),
+                range: "{{3..}}".to_owned()
+            }
+        );
     }
 
     #[test]
@@ -417,29 +427,31 @@ mod tests {
 
     #[test]
     fn zero_index_errors() {
-        let result = expand("{{0}}", "a");
-        assert!(result.unwrap_err().to_string().contains("start at 1"));
+        assert_eq!(
+            expand("{{0}}", "a").unwrap_err(),
+            MacroError::ZeroIndex {
+                placeholder: "{{0}}".to_owned()
+            }
+        );
     }
 
     #[test]
     fn invalid_placeholder_errors() {
-        let result = expand("{{abc}}", "a");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("not a valid macro placeholder")
+        assert_eq!(
+            expand("{{abc}}", "a").unwrap_err(),
+            MacroError::InvalidPlaceholder {
+                placeholder: "{{abc}}".to_owned()
+            }
         );
     }
 
     #[test]
     fn range_start_greater_than_end_errors() {
-        let result = expand("{{3..1}}", "a b c");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("start is greater than its end")
+        assert_eq!(
+            expand("{{3..1}}", "a b c").unwrap_err(),
+            MacroError::InvertedRange {
+                placeholder: "{{3..1}}".to_owned()
+            }
         );
     }
 
@@ -457,23 +469,22 @@ mod tests {
 
     #[test]
     fn gap_in_indices_errors() {
-        let result = expand("{{1}} {{3}}", "a b c");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("index 2 is missing")
+        assert_eq!(
+            expand("{{1}} {{3}}", "a b c").unwrap_err(),
+            MacroError::Gap {
+                placeholder: "{{3}}".to_owned(),
+                index: 2
+            }
         );
     }
 
     #[test]
     fn range_exceeding_cap_errors() {
-        let result = expand("{{1..1000000000}}", "a");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("more than 256 indices")
+        assert_eq!(
+            expand("{{1..1000000000}}", "a").unwrap_err(),
+            MacroError::RangeTooWide {
+                placeholder: "{{1..1000000000}}".to_owned()
+            }
         );
     }
 
@@ -485,23 +496,23 @@ mod tests {
 
     #[test]
     fn single_index_exceeding_cap_errors() {
-        let result = expand("{{257}}", "a");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("exceeds the limit of 256")
+        assert_eq!(
+            expand("{{257}}", "a").unwrap_err(),
+            MacroError::IndexLimit {
+                placeholder: "{{257}}".to_owned(),
+                index: 257
+            }
         );
     }
 
     #[test]
     fn greedy_without_preceding_errors() {
-        let result = expand("{{5..}}", "a b c d e");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("index 1 is missing")
+        assert_eq!(
+            expand("{{5..}}", "a b c d e").unwrap_err(),
+            MacroError::Gap {
+                placeholder: "{{5..}}".to_owned(),
+                index: 1
+            }
         );
     }
 
@@ -604,13 +615,17 @@ mod tests {
     }
 
     #[test]
-    fn positional_arguments_split_on_whitespace_without_quoting() {
+    fn a_space_before_the_dots_of_a_tail_makes_the_placeholder_invalid() {
         assert_eq!(
-            expand("{{ 1 }} | {{ 2 ... }}", r#""two words" extra"#).unwrap_err(),
+            expand("{{ 1 }} | {{ 2 ... }}", "a b").unwrap_err(),
             MacroError::InvalidPlaceholder {
                 placeholder: "{{ 2 ... }}".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn positional_arguments_split_on_whitespace_without_quoting() {
         assert_eq!(
             expand("{{ 1 }} | {{ 2... }}", " \t\"two\u{2003}words\" \n extra  ").unwrap(),
             "\"two | words\" extra"
@@ -648,9 +663,13 @@ mod tests {
     #[test]
     fn highest_index_limit_applies_to_ranges_and_tails() {
         for placeholder in ["{{2..257}}", "{{257...}}"] {
-            let error = validate(placeholder).unwrap_err().to_string();
-            assert!(error.contains(placeholder));
-            assert!(error.contains("exceeds the limit of 256"));
+            assert_eq!(
+                validate(placeholder).unwrap_err(),
+                MacroError::IndexLimit {
+                    placeholder: placeholder.to_owned(),
+                    index: 257
+                }
+            );
         }
         validate("{{1..255}} {{256...}}").unwrap();
         validate("{{1000..1255}} {{}}").unwrap();

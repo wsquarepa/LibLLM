@@ -51,6 +51,15 @@ impl PreviewSourceKind {
     }
 }
 
+/// When a render starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pace {
+    /// Once changes have paused, as the composer's count does, for an edit that may go on.
+    AfterPause,
+    /// At once, for a choice made in one step.
+    Now,
+}
+
 /// A render the pane `preview` asks for: `draft` against `source`, or against the default when
 /// the user has chosen none, which is the current chat whenever a session is open.
 #[derive(Clone)]
@@ -58,6 +67,7 @@ pub(crate) struct PreviewWanted {
     pub(crate) preview: WeakEntity<TurnPromptPreviewPane>,
     pub(crate) draft: PresetDraft,
     pub(crate) source: Option<PreviewSourceKind>,
+    pub(crate) pace: Pace,
 }
 
 /// What a render of a [`PreviewWanted`] came to.
@@ -93,7 +103,7 @@ impl TurnPromptPreviewPane {
         let (select, subscription) =
             choice_select(choices, window, cx, |pane: &mut Self, kind, _, cx| {
                 pane.chosen = Some(kind);
-                pane.request(cx);
+                pane.request(Pace::Now, cx);
             });
         Self {
             draft: Some(draft),
@@ -118,21 +128,27 @@ impl TurnPromptPreviewPane {
         }
     }
 
-    /// Renders `draft` from now on, asking for a render when it differs from the last one.
+    /// Renders `draft` from now on, asking for a render when it renders differently from the
+    /// last one.
     pub(super) fn set_draft(&mut self, draft: PresetDraft, cx: &mut Context<Self>) {
-        if self.draft.as_ref() != Some(&draft) {
-            self.draft = Some(draft);
-            self.request(cx);
+        let renders_alike = self
+            .draft
+            .as_ref()
+            .is_some_and(|shown| shown.renders_like(&draft));
+        self.draft = Some(draft);
+        if !renders_alike {
+            self.request(Pace::AfterPause, cx);
         }
     }
 
-    /// Asks for a render of the draft against the chosen source.
-    pub(super) fn request(&mut self, cx: &mut Context<Self>) {
+    /// Asks for a render of the draft against the chosen source, at `pace`.
+    pub(crate) fn request(&mut self, pace: Pace, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.clone() {
             cx.emit(PreviewWanted {
                 preview: cx.entity().downgrade(),
                 draft,
                 source: self.chosen,
+                pace,
             });
         }
     }

@@ -1920,3 +1920,34 @@ async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut
     );
     assert!(!view.read_with(&visual, |view, _| view.global_presets_busy()));
 }
+
+#[gpui::test]
+async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(adamantine_core::session::Role::User, "Hello")],
+    );
+    allow_library_reads(&visual);
+    submit(&mut visual, "/library");
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    let preview = instruct_preview(&view, &visual);
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nHello")
+    });
+
+    visual.update(|window, cx| {
+        let composer = view.read(cx).chat().read(cx).composer_focus(cx);
+        window.focus(&composer, cx);
+    });
+    type_text(&mut visual, "zebra");
+
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nzebra")
+    });
+}

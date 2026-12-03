@@ -171,7 +171,7 @@ pub use self::theme_editor::{
 };
 use self::theme_list::ThemeList;
 pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};
-pub(crate) use self::turn_prompt_preview::{PreviewOutcome, PreviewWanted};
+pub(crate) use self::turn_prompt_preview::{Pace, PreviewOutcome, PreviewWanted};
 pub use self::turn_prompt_preview::{
     PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_SOURCE_SELECTOR,
     TURN_PROMPT_PREVIEW_TOKENS_SELECTOR, TurnPromptPreviewPane, source_option_selector,

@@ -2,7 +2,7 @@
 //! the configured one of its kind, read for the current chat or the sample conversation through
 //! the path sending uses, with what the presets contribute marked and the prompt counted.
 
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, StopSequence};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sample_conversation::{
     SAMPLE_THOUGHT_SECONDS, sample_character, sample_persona, sample_reply,
@@ -24,6 +24,26 @@ pub enum PresetDraft {
 }
 
 impl PresetDraft {
+    /// Whether this draft renders the same preview as `other`: they differ at most in what no
+    /// preview shows, the name and, for an instruct preset, the stop strings.
+    pub fn renders_like(&self, other: &Self) -> bool {
+        self.rendered_part() == other.rendered_part()
+    }
+
+    fn rendered_part(&self) -> Self {
+        let mut rendered = self.clone();
+        match &mut rendered {
+            Self::Instruct(preset) => {
+                preset.name.clear();
+                preset.stop_sequence = StopSequence::default();
+                preset.sequences_as_stop_strings = false;
+            }
+            Self::Context(preset) => preset.name.clear(),
+            Self::Reasoning(preset) => preset.name.clear(),
+        }
+        rendered
+    }
+
     /// `ctx` with this draft in place of the configured preset of its kind.
     fn substituted(&self, ctx: &ChatContext) -> ChatContext {
         let mut ctx = ctx.clone();
@@ -142,5 +162,41 @@ fn split_sample_reply(preset: &ReasoningPreset, rules: &[RegexRule]) -> SampleRe
         text,
         shown,
         thought_seconds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::preset::builtin_instruct_presets;
+
+    use super::*;
+
+    #[test]
+    fn a_draft_renders_alike_whatever_its_name_and_stop_strings() {
+        let chatml = builtin_instruct_presets().remove(0).preset;
+        let renamed = InstructPreset {
+            name: "Mine".to_owned(),
+            stop_sequence: StopSequence::Multiple(vec!["</s>".to_owned()]),
+            sequences_as_stop_strings: !chatml.sequences_as_stop_strings,
+            ..chatml.clone()
+        };
+        let resequenced = InstructPreset {
+            input_sequence: "[me]".to_owned(),
+            ..chatml.clone()
+        };
+        let draft = |preset: &InstructPreset| PresetDraft::Instruct(Box::new(preset.clone()));
+
+        assert!(draft(&chatml).renders_like(&draft(&renamed)));
+        assert!(!draft(&chatml).renders_like(&draft(&resequenced)));
+        assert!(
+            PresetDraft::Context(ContextPreset {
+                name: "A".to_owned(),
+                story_string: "{{persona}}".to_owned(),
+            })
+            .renders_like(&PresetDraft::Context(ContextPreset {
+                name: "B".to_owned(),
+                story_string: "{{persona}}".to_owned(),
+            }))
+        );
     }
 }

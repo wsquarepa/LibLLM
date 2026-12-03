@@ -12,7 +12,7 @@ use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::chat_view::{CHOOSE_CHARACTER_SELECTOR, DOCKED_BANNER_SELECTOR};
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, ChipKind,
-    character_edit_selector,
+    character_edit_selector, character_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{
@@ -1138,4 +1138,46 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert!(rendered(&mut visual, leak(character_option(Some("Grace Hopper")))).is_some());
+}
+
+#[gpui::test]
+async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_and_new(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
+    submit(&mut visual, "/library");
+    click(&mut visual, ada_card());
+    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    click(&mut visual, CLOSE_SELECTOR);
+    assert!(library_closed(&view, &visual));
+
+    click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(rendered(&mut visual, CHARACTER_NEW_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(character_edit_selector(bob.uuid()))).is_some());
+    assert!(
+        rendered(&mut visual, leak(character_edit_selector(ada.uuid()))).is_none(),
+        "a deleted card is not offered Edit"
+    );
+    assert!(
+        rendered(
+            &mut visual,
+            leak(character_option_selector(Some(ada.uuid())))
+        )
+        .is_none()
+    );
+    press(&mut visual, "down f2");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(
+        library_closed(&view, &visual),
+        "F2 on the None row does nothing"
+    );
 }

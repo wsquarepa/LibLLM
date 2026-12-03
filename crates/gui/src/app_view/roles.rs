@@ -159,6 +159,7 @@ impl AppView {
                 if let Some(character) = self
                     .open
                     .as_ref()
+                    .filter(|open| !open.chosen.deleted)
                     .and_then(|open| open.chosen.character.clone())
                 {
                     self.open_character_editor(character, window, cx);

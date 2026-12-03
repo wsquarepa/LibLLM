@@ -9,7 +9,7 @@
 use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
-    SummarizationConfig, resolve_auth,
+    ServerTemplateMatch, SummarizationConfig, resolve_auth,
 };
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
@@ -530,6 +530,9 @@ pub enum SettingChange {
     /// The persona new sessions start with, or none. Nothing outside the file sets it, so it is
     /// never refused as overridden.
     DefaultPersona(Option<PersonaId>),
+    /// How far the app acts on a server template that matches another instruct preset. Nothing
+    /// outside the file sets it, so it is never refused as overridden.
+    ServerTemplateMatch(ServerTemplateMatch),
     /// Whether backups are taken automatically. Nothing outside the file sets it, so it is never
     /// refused as overridden.
     BackupsEnabled(bool),
@@ -572,6 +575,7 @@ impl SettingChange {
             Self::ShowThinking(_) => "messages.show_thinking",
             Self::DefaultPreset(kind, _) => kind.setting(),
             Self::DefaultPersona(_) => "default_persona",
+            Self::ServerTemplateMatch(_) => "server_template_match",
             Self::BackupsEnabled(_) => "backup.enabled",
             Self::Retention(number, _) => number.field(),
             Self::FilesEnabled(_) => "files.enabled",
@@ -598,6 +602,7 @@ impl SettingChange {
             | Self::ShowThinking(_)
             | Self::DefaultPreset(..)
             | Self::DefaultPersona(_)
+            | Self::ServerTemplateMatch(_)
             | Self::BackupsEnabled(_)
             | Self::Retention(..)
             | Self::FilesEnabled(_)
@@ -721,6 +726,7 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
             }
         }
         SettingChange::DefaultPersona(persona) => cfg.default_persona = persona,
+        SettingChange::ServerTemplateMatch(mode) => cfg.server_template_match = mode,
         SettingChange::BackupsEnabled(enabled) => cfg.backup.enabled = enabled,
         SettingChange::Retention(number, text) => {
             *number.slot(&mut cfg.backup) = checked_retention(number, &text)?;
@@ -776,7 +782,7 @@ pub fn write_settings(
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config};
+    use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config, ServerTemplateMatch};
     use adamantine_core::persona::PersonaId;
     use uuid::Uuid;
 
@@ -1041,11 +1047,13 @@ mod tests {
                 SettingChange::DefaultPreset(PresetKind::Instruct, instruct),
                 SettingChange::DefaultPreset(PresetKind::Context, context),
                 SettingChange::DefaultPreset(PresetKind::Reasoning, reasoning),
+                SettingChange::ServerTemplateMatch(ServerTemplateMatch::Never),
             ],
         )
         .unwrap();
 
         let saved = adamantine_config::load().unwrap();
+        assert_eq!(saved.server_template_match, ServerTemplateMatch::Never);
         assert!(!saved.composer.send_with_enter);
         assert!(saved.messages.show_thinking);
         assert_eq!(saved.instruct_preset, Some(instruct.to_string()));

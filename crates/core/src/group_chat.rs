@@ -335,8 +335,6 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
             personality: subst(&personality),
             scenario: subst(&scenario),
             persona: subst(user_text),
-            wi_before: String::new(),
-            wi_after: String::new(),
             mes_examples: subst(&mes_examples),
             // Legacy XML slots intentionally left empty: pre-rewrite presets that
             // referenced {{characters_block}} / {{roster_block}} now resolve to nothing.
@@ -1374,8 +1372,6 @@ mod tests {
                 {{#if scenario}}{{scenario}}\n{{/if}}\
                 {{#if persona}}{{persona}}\n{{/if}}{{trim}}"
                 .to_owned(),
-            example_separator: String::new(),
-            chat_start: String::new(),
         };
         let p = build_turn_prompt(TurnPromptInputs {
             persona: Some(&persona),

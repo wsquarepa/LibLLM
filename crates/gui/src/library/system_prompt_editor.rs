@@ -64,7 +64,7 @@ impl EditorDraft {
     }
 }
 
-pub(super) struct SystemPromptEditor {
+pub(crate) struct SystemPromptEditor {
     original: Draft,
     name: Entity<InputState>,
     body: Entity<LongTextField>,

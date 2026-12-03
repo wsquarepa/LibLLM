@@ -1,0 +1,23 @@
+{
+  "instruct": {
+    "name": "Master ChatML",
+    "input_sequence": "<|im_start|>user\n",
+    "output_sequence": "<|im_start|>assistant\n",
+    "stop_sequence": "<|im_end|>"
+  },
+  "context": {
+    "name": "Master Story",
+    "story_string": "{{#if system}}{{system}}\n{{/if}}{{description}}{{trim}}"
+  },
+  "sysprompt": {
+    "name": "Master Prompt",
+    "content": "You are a careful assistant.",
+    "post_history": "ignored"
+  },
+  "reasoning": {
+    "name": "Master Think",
+    "prefix": "<think>",
+    "suffix": "</think>"
+  },
+  "preset": {"temperature": 0.7}
+}

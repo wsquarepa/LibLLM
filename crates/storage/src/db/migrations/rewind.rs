@@ -9,7 +9,22 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 11] = [
+const UNDO: [(i64, &str); 13] = [
+    (24, "ALTER TABLE sessions ADD COLUMN template TEXT;"),
+    (
+        23,
+        "DROP TRIGGER keep_raw_instruct_preset;
+         DROP INDEX idx_instruct_presets_name_key;
+         ALTER TABLE instruct_presets DROP COLUMN name_key;
+         DROP INDEX idx_context_presets_name_key;
+         ALTER TABLE context_presets DROP COLUMN name_key;
+         DROP INDEX idx_reasoning_presets_name_key;
+         ALTER TABLE reasoning_presets DROP COLUMN name_key;
+         ALTER TABLE instruct_presets ADD COLUMN wrap INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE context_presets ADD COLUMN example_separator TEXT NOT NULL DEFAULT '';
+         ALTER TABLE context_presets ADD COLUMN chat_start TEXT NOT NULL DEFAULT '';
+         ALTER TABLE reasoning_presets ADD COLUMN separator TEXT NOT NULL DEFAULT '';",
+    ),
     (
         22,
         "ALTER TABLE messages DROP COLUMN speaker_id;

@@ -8,7 +8,7 @@ use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
-use gpui::{Context, Task};
+use gpui::{Context, Task, Window};
 use tokio::sync::mpsc;
 
 use super::AppView;
@@ -73,37 +73,50 @@ impl AppView {
     }
 
     /// Probes the backend of `connection` through `client`, unless the latest probe already
-    /// asked about this connection. What an earlier probe learned is forgotten.
+    /// asked about this connection. What an earlier probe learned is forgotten, the Server
+    /// template match included.
     pub(super) fn probe_new_connection(
         &mut self,
         connection: &EffectiveConnectionConfig,
         client: ApiClient,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.probed_connection.as_ref() == Some(connection) {
             return;
         }
         self.probed_connection = Some(connection.clone());
-        self.backend = BackendState::default();
-        self.set_token_counter(None, cx);
-        self.probe = Some(self.probe_backend(client, cx));
-        cx.notify();
+        self.forget_server_template(cx);
+        self.start_backend_probe(client, window, cx);
     }
 
     /// Probes the latest probed connection again, unless that probe is still under way. A probe
     /// whose tokenize requests fail settles on the character estimate, which cannot fail, so a
     /// server without a tokenize endpoint is not probed again until the connection changes.
-    pub(super) fn reprobe_backend(&mut self, cx: &mut Context<Self>) {
+    /// The Server template is matched again only if the server now reports another model.
+    pub(super) fn reprobe_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let probing =
             self.token_counter.is_none() && !matches!(self.backend.model, ModelStatus::Failed(_));
         if probing {
             return;
         }
-        if let (Some(connection), Some(client)) =
-            (self.probed_connection.take(), self.client.clone())
+        if self.probed_connection.is_some()
+            && let Some(client) = self.client.clone()
         {
-            self.probe_new_connection(&connection, client, cx);
+            self.start_backend_probe(client, window, cx);
         }
+    }
+
+    fn start_backend_probe(
+        &mut self,
+        client: ApiClient,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.backend = BackendState::default();
+        self.set_token_counter(None, cx);
+        self.probe = Some(self.probe_backend(client, window, cx));
+        cx.notify();
     }
 
     /// Records a probe that could not ask for the model, so the chat estimates its counts and
@@ -119,16 +132,20 @@ impl AppView {
             .update(cx, |chat, _| chat.forget_tokenizer_failure());
     }
 
-    /// Runs the application crate's startup probes against `client` on the tokio runtime and
-    /// folds each event into the view as it arrives. The task ends once the probes finish.
-    fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
+    /// Runs the application crate's backend probe against `client` on the tokio runtime and
+    /// folds each event into the view as it arrives. The task ends once the probe finishes.
+    fn probe_backend(
+        &mut self,
+        client: ApiClient,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
-        // The probes call `tokio::spawn`, so they must be started from inside the runtime.
-        // No template candidates are passed because the root view does not offer to switch presets.
+        // The probe calls `tokio::spawn`, so it must be started from inside the runtime.
         let launched = tokio_bridge::spawn(cx, async move {
-            probes::spawn_startup_probes(client, events_tx, None);
+            probes::spawn_backend_probe(client, events_tx);
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = launched.await {
                 tracing::error!(error = %error_chain(&error), "app_view.probe_launch");
                 let reason = error_chain(&error);
@@ -141,7 +158,9 @@ impl AppView {
             }
             while let Some(event) = events_rx.recv().await {
                 if this
-                    .update(cx, |view, cx| view.apply_startup_event(event, cx))
+                    .update_in(cx, |view, window, cx| {
+                        view.apply_startup_event(event, window, cx);
+                    })
                     .is_err()
                 {
                     return;
@@ -150,9 +169,17 @@ impl AppView {
         })
     }
 
-    fn apply_startup_event(&mut self, event: StartupEvent, cx: &mut Context<Self>) {
+    fn apply_startup_event(
+        &mut self,
+        event: StartupEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
-            StartupEvent::ModelFetched(Ok(name)) => self.backend.model = ModelStatus::Ready(name),
+            StartupEvent::ModelFetched(Ok(name)) => {
+                self.server_model_reported(&name, window, cx);
+                self.backend.model = ModelStatus::Ready(name);
+            }
             StartupEvent::ModelFetched(Err(error)) => {
                 self.fail_model_probe(user_text(&error), cx);
             }
@@ -164,7 +191,6 @@ impl AppView {
                 self.set_token_counter(Some(counter), cx);
                 self.connect_chat(cx);
             }
-            StartupEvent::TemplateMatch { .. } => {}
         }
         cx.notify();
     }

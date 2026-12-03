@@ -462,8 +462,8 @@ mod tests {
         live.insert_sampling_preset(Uuid::new_v4(), "Mine", &SamplingParams::default())
             .unwrap();
         live.execute_statement(&format!(
-            "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
-             VALUES ('{}', 'Mine', 'story', '***', 'start')",
+            "INSERT INTO context_presets (id, name, name_key, story_string)
+             VALUES ('{}', 'Mine', 'mine', 'story')",
             Uuid::new_v4()
         ))
         .unwrap();

@@ -22,6 +22,7 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
+use adamantine_core::segmented_text::SegmentedText;
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::system_block::SystemBlockInputs;
 use adamantine_core::text::error_chain;
@@ -477,9 +478,24 @@ pub struct NextPrompt {
 }
 
 impl NextPrompt {
+    /// `prompt`, to be fitted to and counted against `ctx`'s context.
+    pub(crate) fn new(ctx: &ChatContext, prompt: TurnPrompt) -> Self {
+        Self {
+            prompt,
+            token_counter: ctx.token_counter.clone(),
+            context_limit: ctx.context_limit,
+        }
+    }
+
     /// The most tokens the prompt may take, which sending it would trim it to.
     pub fn context_limit(&self) -> usize {
         self.context_limit
+    }
+
+    /// The text of the prompt with its `dropped` oldest messages left out, as
+    /// [`PromptTokens::dropped`] reports them, with what the presets contribute marked as theirs.
+    pub fn segments(&self, dropped: usize) -> SegmentedText {
+        self.prompt.render_segments(dropped).0
     }
 
     /// The tokens of the prompt as sending it would fit it to the context, counted with the
@@ -563,11 +579,10 @@ pub fn next_prompt(
             .tree
             .push(head, Message::new(Role::User, draft.to_owned()));
     }
-    Ok(NextPrompt {
-        prompt: load_turn_prompt(ctx, &db, session_id, &session)?,
-        token_counter: ctx.token_counter.clone(),
-        context_limit: ctx.context_limit,
-    })
+    Ok(NextPrompt::new(
+        ctx,
+        load_turn_prompt(ctx, &db, session_id, &session)?,
+    ))
 }
 
 /// The one way a turn's prompt is read, for sending it and for counting it. `session` is the
@@ -1083,7 +1098,7 @@ impl ReplyStream {
     fn push(&mut self, fragment: &str, received_at: Instant) -> Vec<ChatEvent> {
         self.first_fragment_at.get_or_insert(received_at);
         self.raw.push_str(fragment);
-        let Some(preset) = self.reasoning.as_ref().filter(|p| splits_thoughts(p)) else {
+        let Some(preset) = self.reasoning.as_ref().filter(|p| p.splits_thoughts()) else {
             return vec![ChatEvent::Token(fragment.to_owned())];
         };
         let opener = preset.prefix.trim();
@@ -1131,10 +1146,6 @@ impl ReplyStream {
     }
 }
 
-fn splits_thoughts(preset: &ReasoningPreset) -> bool {
-    !preset.prefix.trim().is_empty() && !preset.suffix.trim().is_empty()
-}
-
 /// The length of the longest tail of `text` that is the start of `marker`, which may be the
 /// beginning of the closing marker still arriving.
 fn partial_marker_len(text: &str, marker: &str) -> usize {
@@ -1158,7 +1169,7 @@ pub(crate) mod tests {
     use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
     use adamantine_core::files::build_snapshot_body;
-    use adamantine_core::persona::PersonaFile;
+    use adamantine_core::persona::{PersonaFile, PersonaId};
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
@@ -1222,7 +1233,6 @@ pub(crate) mod tests {
             name: "deepseek".to_owned(),
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
-            separator: String::new(),
         }
     }
 
@@ -1470,6 +1480,111 @@ pub(crate) mod tests {
         );
         assert!(prompt.contains("Good day, Charles."), "prompt: {prompt}");
         assert!(prompt.contains("How are you?"), "prompt: {prompt}");
+    }
+
+    /// The prompt the server receives for one message sent in `session_id` under `ctx`, whose
+    /// API URL is replaced by a fresh mock server's.
+    async fn sent_prompt(ctx: ChatContext, session_id: &str) -> String {
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = ChatContext {
+            client: ApiClient::new(&api_url(&server), false, Auth::None),
+            ..ctx
+        };
+        let mut generation =
+            send(&ctx, session_id, "Hello.", &[], StopHandle::default()).expect("send starts");
+        all_events(&mut generation).await;
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        body["prompt"].as_str().expect("prompt is text").to_owned()
+    }
+
+    fn insert_persona(store: &Store, name: &str, description: &str) -> PersonaId {
+        store
+            .reader
+            .insert_persona(&PersonaFile {
+                name: name.to_owned(),
+                persona: description.to_owned(),
+            })
+            .expect("persona is stored")
+    }
+
+    #[tokio::test]
+    async fn the_persona_reaches_the_prompt_exactly_once_with_and_without_a_character() {
+        let mut store = store();
+        let charles = insert_persona(&store, "Charles", "An inventor of engines.");
+        let ada = store
+            .reader
+            .insert_character(&ada())
+            .expect("card is stored");
+        let with_character = sessions_store::create_chat(
+            &mut store.reader,
+            &NewChat {
+                character: &ada,
+                persona: Some(&charles),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("character session is created");
+        let without_character =
+            sessions_store::create_session_with(&mut store.reader, Some(&charles))
+                .expect("plain session is created");
+
+        for session_id in [with_character, without_character] {
+            let prompt = sent_prompt(context(&store, "http://unused"), &session_id).await;
+            assert_eq!(
+                prompt.matches("An inventor of engines.").count(),
+                1,
+                "prompt: {prompt}"
+            );
+            assert!(!prompt.contains("Charles"), "prompt: {prompt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_persona_with_an_empty_description_adds_nothing_to_the_prompt() {
+        let mut store = store();
+        let charles = insert_persona(&store, "Charles", "");
+        let with_persona = sessions_store::create_session_with(&mut store.reader, Some(&charles))
+            .expect("session with a persona is created");
+        let without_persona = sessions_store::create_session_with(&mut store.reader, None)
+            .expect("session without a persona is created");
+
+        let ctx = context(&store, "http://unused");
+        assert_eq!(
+            sent_prompt(ctx.clone(), &with_persona).await,
+            sent_prompt(ctx, &without_persona).await
+        );
+    }
+
+    #[tokio::test]
+    async fn the_story_string_accepts_the_snake_case_variable_spellings() {
+        let mut store = store();
+        let card = CharacterCard {
+            mes_example: "<START>\n{{char}}: Good day.".to_owned(),
+            ..ada()
+        };
+        let session_id = character_session(&mut store, &card);
+        let ctx = ChatContext {
+            context_preset: ContextPreset {
+                story_string:
+                    "[{{wi_before}}][{{wi_after}}][{{mes_examples}}][{{wiBefore}}][{{wiAfter}}]"
+                        .to_owned(),
+                ..ContextPreset::default()
+            },
+            ..context(&store, "http://unused")
+        };
+
+        let prompt = sent_prompt(ctx, &session_id).await;
+
+        assert!(
+            prompt.contains("[][][<START>\nAda Lovelace: Good day.][][]"),
+            "prompt: {prompt}"
+        );
     }
 
     #[tokio::test]

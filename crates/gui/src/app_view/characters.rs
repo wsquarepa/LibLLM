@@ -114,7 +114,7 @@ impl AppView {
     ) {
         match request {
             CharacterRequest::Edit(id) => {
-                self.edit_character(library, id.clone(), Arrival::FromList, window, cx)
+                self.edit_character(library, id.clone(), Arrival::List, window, cx)
             }
             CharacterRequest::Duplicate(id) => {
                 self.duplicate_character(library, id.clone(), window, cx)

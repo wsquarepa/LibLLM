@@ -8,12 +8,14 @@ use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use gpui::{App, Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
+use super::global_presets::PendingEditor;
 use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
@@ -26,10 +28,13 @@ use crate::portrait::PortraitId;
 pub(super) enum LibraryStart {
     Browse,
     Preset(EditorStart),
+    /// The editor of an instruct, context or reasoning preset.
+    GlobalPreset(PendingEditor),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
-    Theme(ThemeEditorStart),
-    /// The editor of a character or persona, which finishing leaves the Library from.
-    Card(CardStart),
+    /// The theme editor, which finishing leaves as the arrival says.
+    Theme(ThemeEditorStart, Arrival),
+    /// The editor of a character or persona, which finishing leaves as the arrival says.
+    Card(CardStart, Arrival),
 }
 
 /// The character or persona editor that a Library opened from outside starts on.
@@ -191,9 +196,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match self.library.clone() {
-            Some(library) => self.edit_character(&library, id, Arrival::FromOutside, window, cx),
+            Some(library) => self.edit_character(&library, id, Arrival::Outside, window, cx),
             None => {
-                let start = LibraryStart::Card(CardStart::EditCharacter(id));
+                let start = LibraryStart::Card(CardStart::EditCharacter(id), Arrival::Outside);
                 self.open_library_editing(start, window, cx);
             }
         }
@@ -207,10 +212,10 @@ impl AppView {
     ) {
         match self.library.clone() {
             Some(library) => library.update(cx, |library, cx| {
-                library.open_new_character(Arrival::FromOutside, window, cx);
+                library.open_new_character(Arrival::Outside, window, cx);
             }),
             None => {
-                let start = LibraryStart::Card(CardStart::NewCharacter);
+                let start = LibraryStart::Card(CardStart::NewCharacter, Arrival::Outside);
                 self.open_library_editing(start, window, cx);
             }
         }
@@ -224,9 +229,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match self.library.clone() {
-            Some(library) => self.edit_persona(&library, id, Arrival::FromOutside, window, cx),
+            Some(library) => self.edit_persona(&library, id, Arrival::Outside, window, cx),
             None => {
-                let start = LibraryStart::Card(CardStart::EditPersona(id));
+                let start = LibraryStart::Card(CardStart::EditPersona(id), Arrival::Outside);
                 self.open_library_editing(start, window, cx);
             }
         }
@@ -236,10 +241,10 @@ impl AppView {
     pub(super) fn open_new_persona_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.library.clone() {
             Some(library) => library.update(cx, |library, cx| {
-                library.open_new_persona(Arrival::FromOutside, window, cx);
+                library.open_new_persona(Arrival::Outside, window, cx);
             }),
             None => {
-                let start = LibraryStart::Card(CardStart::NewPersona);
+                let start = LibraryStart::Card(CardStart::NewPersona, Arrival::Outside);
                 self.open_library_editing(start, window, cx);
             }
         }
@@ -325,6 +330,15 @@ impl AppView {
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
                 }
+                LibraryEvent::InstructPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
+                LibraryEvent::ContextPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
+                LibraryEvent::ReasoningPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
                 LibraryEvent::SystemPrompt(request) => {
                     view.library_system_prompt_request(library, request.clone(), window, cx);
                 }
@@ -338,13 +352,16 @@ impl AppView {
                 LibraryEvent::ThemeDraft(request) => {
                     view.theme_draft_request(library, request, window, cx);
                 }
+                LibraryEvent::TurnPromptPreview(wanted) => {
+                    view.preview_turn_prompt(wanted, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow => view.close_window(window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
                     view.open_settings(*section, *return_focus, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
-                    view.import_files(paths.clone(), None, Arrival::FromList, window, cx);
+                    view.import_files(paths.clone(), None, Arrival::List, window, cx);
                 }
                 LibraryEvent::ChooseImportFiles(kind) => {
                     view.choose_import_files(*kind, window, cx);
@@ -377,36 +394,41 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (mut preset, mut prompt, mut theme, mut card) = (None, None, None, None);
+        let (mut preset, mut global, mut prompt, mut theme, mut card) =
+            (None, None, None, None, None);
         match start {
             LibraryStart::Browse => {}
             LibraryStart::Preset(start) => preset = Some(start),
+            LibraryStart::GlobalPreset(pending) => global = Some(pending),
             LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
-            LibraryStart::Theme(start) => theme = Some(start),
-            LibraryStart::Card(start) => card = Some(start),
+            LibraryStart::Theme(start, arrival) => theme = Some((start, arrival)),
+            LibraryStart::Card(start, arrival) => card = Some((start, arrival)),
         }
         self.show_library_presets(&library, preset, window, cx);
+        self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
+        self.show_library_global_presets::<ContextPreset>(&library, &mut global, window, cx);
+        self.show_library_global_presets::<ReasoningPreset>(&library, &mut global, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);
         self.show_library_themes(&library, cx);
-        if let Some(start) = theme {
+        if let Some((start, arrival)) = theme {
             library.update(cx, |library, cx| {
-                library.edit_theme_from_outside(start, window, cx);
+                library.edit_theme_from_outside(start, arrival, window, cx);
             });
         }
         match card {
-            Some(CardStart::EditCharacter(id)) => {
-                self.edit_character(&library, id, Arrival::FromOutside, window, cx);
+            Some((CardStart::EditCharacter(id), arrival)) => {
+                self.edit_character(&library, id, arrival, window, cx);
             }
-            Some(CardStart::NewCharacter) => library.update(cx, |library, cx| {
-                library.open_new_character(Arrival::FromOutside, window, cx);
+            Some((CardStart::NewCharacter, arrival)) => library.update(cx, |library, cx| {
+                library.open_new_character(arrival, window, cx);
             }),
-            Some(CardStart::EditPersona(id)) => {
-                self.edit_persona(&library, id, Arrival::FromOutside, window, cx);
+            Some((CardStart::EditPersona(id), arrival)) => {
+                self.edit_persona(&library, id, arrival, window, cx);
             }
-            Some(CardStart::NewPersona) => library.update(cx, |library, cx| {
-                library.open_new_persona(Arrival::FromOutside, window, cx);
+            Some((CardStart::NewPersona, arrival)) => library.update(cx, |library, cx| {
+                library.open_new_persona(arrival, window, cx);
             }),
             None => {}
         }

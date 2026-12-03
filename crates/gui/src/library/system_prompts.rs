@@ -173,7 +173,7 @@ impl Library {
     pub(super) fn new_system_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_system_prompt_draft(
             SystemPromptEditorStart::New,
-            Arrival::FromList,
+            Arrival::List,
             None,
             window,
             cx,
@@ -184,7 +184,7 @@ impl Library {
     fn edit_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.open_system_prompt_draft(
             SystemPromptEditorStart::Stored(id),
-            Arrival::FromList,
+            Arrival::List,
             None,
             window,
             cx,
@@ -210,7 +210,7 @@ impl Library {
     ) {
         self.open_system_prompt_draft(
             SystemPromptEditorStart::Duplicate(id),
-            Arrival::FromList,
+            Arrival::List,
             None,
             window,
             cx,

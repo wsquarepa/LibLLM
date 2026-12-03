@@ -1,0 +1,6 @@
+{
+  "name": "Fixture Think",
+  "prefix": "<think>",
+  "suffix": "</think>",
+  "separator": "\n\n"
+}

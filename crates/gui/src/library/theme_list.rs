@@ -369,8 +369,7 @@ impl Library {
             },
             open: Self::open_theme_row,
             rename: |library, id, window, cx| match id {
-                ThemeRowId::Name(name)
-                    if library.edit_theme(&name, Arrival::FromList, window, cx) => {}
+                ThemeRowId::Name(name) if library.edit_theme(&name, Arrival::List, window, cx) => {}
                 _ => cx.propagate(),
             },
             delete: |library, id, _, cx| {
@@ -393,7 +392,7 @@ impl Library {
                 .and_then(ListedTheme::preview)
                 .map(|preview| preview.name.clone());
             match name {
-                Some(name) if library.duplicate_theme(&name, Arrival::FromList, window, cx) => {}
+                Some(name) if library.duplicate_theme(&name, Arrival::List, window, cx) => {}
                 _ => cx.propagate(),
             }
         }))
@@ -433,7 +432,7 @@ impl Library {
             theme: Rc::default(),
             taken: self.taken_theme_names(None),
         };
-        self.open_theme_draft(start, Arrival::FromList, window, cx);
+        self.open_theme_draft(start, Arrival::List, window, cx);
     }
 
     /// Opens an editor on the custom theme called `name`. Returns whether it opened: a built-in
@@ -489,11 +488,12 @@ impl Library {
     }
 
     /// Shows the Themes and opens an editor on `start`, for a user who asked for it from outside
-    /// the Library. Returns whether it opened: not while an editor or an import is open, nor on
-    /// a theme that is not listed.
+    /// the Library, which finishing leaves as `arrival` says. Returns whether it opened: not
+    /// while an editor or an import is open, nor on a theme that is not listed.
     pub(crate) fn edit_theme_from_outside(
         &mut self,
         start: ThemeEditorStart,
+        arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -504,10 +504,8 @@ impl Library {
         let (ThemeEditorStart::Edit(name) | ThemeEditorStart::Duplicate(name)) = &start;
         self.themes.select_id(ThemeRowId::Name(name.clone()));
         match &start {
-            ThemeEditorStart::Edit(name) => self.edit_theme(name, Arrival::FromOutside, window, cx),
-            ThemeEditorStart::Duplicate(name) => {
-                self.duplicate_theme(name, Arrival::FromOutside, window, cx)
-            }
+            ThemeEditorStart::Edit(name) => self.edit_theme(name, arrival, window, cx),
+            ThemeEditorStart::Duplicate(name) => self.duplicate_theme(name, arrival, window, cx),
         }
     }
 
@@ -585,7 +583,7 @@ impl Library {
             PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
                 library
                     .update(cx, |library, cx| {
-                        library.edit_theme(&name, Arrival::FromList, window, cx);
+                        library.edit_theme(&name, Arrival::List, window, cx);
                     })
                     .ok();
             })
@@ -595,7 +593,7 @@ impl Library {
             PopupMenuItem::new("Duplicate").on_click(move |_, window, cx| {
                 library
                     .update(cx, |library, cx| {
-                        library.duplicate_theme(&name, Arrival::FromList, window, cx);
+                        library.duplicate_theme(&name, Arrival::List, window, cx);
                     })
                     .ok();
             })

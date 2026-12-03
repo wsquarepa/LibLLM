@@ -15,6 +15,7 @@ use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 #[cfg(unix)]
 use adamantine_core::system_prompt::ROLEPLAY_SYSTEM_PROMPT_ID;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use clap::Parser;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -967,6 +968,64 @@ async fn config_sampling_keeps_applying_after_its_import_into_a_plaintext_direct
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_run_without_a_session_on_an_unmigrated_directory_honours_3x_preset_names() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(&data).unwrap());
+    rewind_schema(
+        &rusqlite::Connection::open(data.join("data.db")).unwrap(),
+        12,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("config.toml"),
+        "instruct_preset = \"chatml\"\nreasoning_preset = \"\"\n",
+    )
+    .unwrap();
+    let database = std::fs::read(data.join("data.db")).unwrap();
+
+    let (stderr, body) = send_one_message(default_directory_run(home.path())).await;
+
+    let prompt = body["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("<|im_start|>user\nhello<|im_end|>"),
+        "{prompt}"
+    );
+    assert!(
+        !stderr.contains("is not available to this run"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read(data.join("data.db")).unwrap(), database);
+    assert_eq!(
+        std::fs::read_to_string(data.join("config.toml")).unwrap(),
+        "instruct_preset = \"chatml\"\nreasoning_preset = \"\"\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_session_on_a_migrated_directory_resolves_presets_only_by_uuid() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(&data).unwrap());
+    std::fs::write(data.join("config.toml"), "instruct_preset = \"chatml\"\n").unwrap();
+
+    let (stderr, body) = send_one_message(default_directory_run(home.path())).await;
+
+    assert_eq!(body["prompt"], "[INST]hello[/INST]", "{body}");
+    assert!(
+        stderr.contains(
+            "the preset \"chatml\" named by instruct_preset in config.toml is not available to \
+             this run; using Mistral V3-Tekken."
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_run_without_a_session_reads_the_encrypted_default_with_an_askpass_key() {
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("adamantine");
@@ -1266,6 +1325,29 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
         let value = line.split('"').nth(1).unwrap();
         uuid::Uuid::parse_str(value).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_configured_preset_that_is_not_stored_warns_and_the_run_uses_the_default() {
+    let data = tempfile::tempdir().unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(data.path()).unwrap());
+    let gone = uuid::Uuid::new_v4();
+    std::fs::write(
+        data.path().join("config.toml"),
+        format!("instruct_preset = \"{gone}\"\n"),
+    )
+    .unwrap();
+
+    let (stderr, body) = send_one_message(plaintext_run(data.path())).await;
+
+    assert!(
+        stderr.contains(&format!(
+            "the preset \"{gone}\" named by instruct_preset in config.toml is not available to \
+             this run; using Mistral V3-Tekken."
+        )),
+        "stderr: {stderr}"
+    );
+    assert_eq!(body["prompt"], "[INST]hello[/INST]", "{body}");
 }
 
 #[tokio::test]

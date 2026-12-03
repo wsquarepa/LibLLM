@@ -53,7 +53,7 @@ impl Library {
 
     /// Opens the editor on an empty new character, which nothing stores until it is saved.
     pub(super) fn new_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_character(Arrival::FromList, window, cx);
+        self.open_new_character(Arrival::List, window, cx);
     }
 
     /// Opens the editor on an empty new character, which nothing stores until it is saved.
@@ -121,7 +121,7 @@ impl Library {
             card,
             picture: picture_png.map(shown_picture),
         };
-        self.open_character_draft(draft, Arrival::FromList, window, cx);
+        self.open_character_draft(draft, Arrival::List, window, cx);
     }
 
     fn open_character_draft(

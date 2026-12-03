@@ -1,0 +1,146 @@
+//! The turn prompt preview: the prompt the next turn would send with a draft preset in place of
+//! the configured one of its kind, read for the current chat or the sample conversation through
+//! the path sending uses, with what the presets contribute marked and the prompt counted.
+
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::regex_rules::RegexRule;
+use adamantine_core::sample_conversation::{
+    SAMPLE_THOUGHT_SECONDS, sample_character, sample_persona, sample_reply,
+};
+use adamantine_core::segmented_text::SegmentedText;
+use adamantine_core::session::{NodeId, Role};
+use adamantine_core::thought::resolve_thought_seconds;
+
+use crate::chat::{self, ChatContext, ChatError, NextPrompt, PromptTokens, TokenizerState};
+use crate::display::{DisplaySettings, ShownMessage};
+use crate::prompt::{RoleNames, TurnPresets, TurnPrompt};
+
+/// An unsaved preset of one kind, previewed in place of the configured preset of that kind.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PresetDraft {
+    Instruct(Box<InstructPreset>),
+    Context(ContextPreset),
+    Reasoning(ReasoningPreset),
+}
+
+impl PresetDraft {
+    /// `ctx` with this draft in place of the configured preset of its kind.
+    fn substituted(&self, ctx: &ChatContext) -> ChatContext {
+        let mut ctx = ctx.clone();
+        match self {
+            Self::Instruct(preset) => ctx.instruct_preset = (**preset).clone(),
+            Self::Context(preset) => ctx.context_preset = preset.clone(),
+            Self::Reasoning(preset) => ctx.reasoning_preset = Some(preset.clone()),
+        }
+        ctx
+    }
+}
+
+/// What a preview renders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewSource {
+    /// The stored session `session_id` as sending `composed` would extend it, or as editing the
+    /// user message `editing` to `composed` would: the arguments of [`chat::next_prompt`].
+    CurrentChat {
+        session_id: String,
+        composed: String,
+        editing: Option<NodeId>,
+    },
+    /// The fixed sample conversation, which nothing stored changes but the regex rules.
+    Sample,
+}
+
+/// The sample reply a reasoning draft is previewed with, and how the chat shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SampleReply {
+    /// The reply as stored: a thinking block in the draft's prefix and suffix, then the body.
+    pub text: String,
+    /// The reply as the chat shows it: its thinking, when the draft recognises the block, and
+    /// the rest.
+    pub shown: ShownMessage,
+    /// The seconds its "Thought for Ns" label names, `None` when no thinking was recognised.
+    pub thought_seconds: Option<u32>,
+}
+
+/// A rendered preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnPromptPreview {
+    /// The prompt as sending would fit it to the context.
+    pub segments: SegmentedText,
+    pub tokens: PromptTokens,
+    /// Present for a reasoning draft only.
+    pub sample_reply: Option<SampleReply>,
+}
+
+/// A preview read from storage and not yet counted.
+pub struct PreviewRead {
+    prompt: NextPrompt,
+    sample_reply: Option<SampleReply>,
+}
+
+/// Reads the prompt of `source` with `draft` in place of `ctx`'s preset of its kind. Nothing is
+/// stored.
+///
+/// This blocks on the database for [`PreviewSource::CurrentChat`], so call it off the UI thread.
+/// Errors as [`chat::next_prompt`] does; the sample conversation cannot fail.
+pub fn read_preview(
+    ctx: &ChatContext,
+    source: &PreviewSource,
+    draft: &PresetDraft,
+) -> Result<PreviewRead, ChatError> {
+    let ctx = draft.substituted(ctx);
+    let prompt = match source {
+        PreviewSource::CurrentChat {
+            session_id,
+            composed,
+            editing,
+        } => chat::next_prompt(&ctx, session_id, composed, *editing)?,
+        PreviewSource::Sample => {
+            let presets = TurnPresets {
+                instruct: &ctx.instruct_preset,
+                reasoning: ctx.reasoning_preset.as_ref(),
+                context: &ctx.context_preset,
+            };
+            NextPrompt::new(&ctx, TurnPrompt::sample(&ctx.regex, &presets))
+        }
+    };
+    let sample_reply = match draft {
+        PresetDraft::Reasoning(preset) => Some(split_sample_reply(preset, &ctx.regex)),
+        PresetDraft::Instruct(_) | PresetDraft::Context(_) => None,
+    };
+    Ok(PreviewRead {
+        prompt,
+        sample_reply,
+    })
+}
+
+impl PreviewRead {
+    /// The preview, counted as the composer counts the next prompt: `state` is the counter's
+    /// [`PromptTokens::state`] from its last count.
+    pub async fn render(self, state: TokenizerState) -> TurnPromptPreview {
+        let tokens = self.prompt.token_count(state, 0).await;
+        TurnPromptPreview {
+            segments: self.prompt.segments(tokens.dropped),
+            tokens,
+            sample_reply: self.sample_reply,
+        }
+    }
+}
+
+/// The sample reply under `preset`, shown as the chat shows a stored reply under `rules`.
+fn split_sample_reply(preset: &ReasoningPreset, rules: &[RegexRule]) -> SampleReply {
+    let text = sample_reply(preset);
+    let names = RoleNames::new(sample_character().name, sample_persona().name);
+    let shown = DisplaySettings::new(rules, Some(preset.clone())).shown(
+        Role::Assistant,
+        &text,
+        Some(&names),
+    );
+    let thought_seconds =
+        resolve_thought_seconds(&text, Some(SAMPLE_THOUGHT_SECONDS), None, Some(preset));
+    SampleReply {
+        text,
+        shown,
+        thought_seconds,
+    }
+}

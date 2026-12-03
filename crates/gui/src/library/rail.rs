@@ -32,7 +32,15 @@ const GROUPS: [(&str, &[Kind]); 4] = [
             Kind::SystemPrompt,
         ],
     ),
-    ("GENERATION", &[Kind::SamplingPreset]),
+    (
+        "GENERATION",
+        &[
+            Kind::SamplingPreset,
+            Kind::InstructPreset,
+            Kind::ContextPreset,
+            Kind::ReasoningPreset,
+        ],
+    ),
     ("TEXT", &[Kind::RegexRule]),
     ("APPEARANCE", &[Kind::Theme]),
 ];

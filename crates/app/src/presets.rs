@@ -5,10 +5,11 @@ use std::path::Path;
 
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::{
     ContextPreset, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset,
-    NamedPreset, OFF_REASONING_PRESET_ID, ReasoningPreset, Stored, builtin_context_presets,
-    builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
+    NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Stored,
+    builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
 };
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -25,16 +26,30 @@ const INSTRUCT_SETTING: &str = "instruct_preset";
 const CONTEXT_SETTING: &str = "template_preset";
 const REASONING_SETTING: &str = "reasoning_preset";
 
-/// What a 3.x config may call a built-in preset that no preset name matches.
-type LegacyAlias = fn(&str) -> Option<Uuid>;
-
-fn instruct_alias(name: &str) -> Option<Uuid> {
-    matches!(name, "llama2" | "mistral").then_some(DEFAULT_INSTRUCT_PRESET_ID)
+/// The names a 3.x config could give a preset of one kind beside the preset's own name.
+#[derive(Clone, Copy)]
+struct LegacyNames {
+    /// Raw and Off, which 3.x read in any case as "no template" and "no reasoning split" and
+    /// never as a file of that name. A file so named was imported under another name.
+    sentinel: fn(&str) -> Option<Uuid>,
+    /// What 3.x also called a built-in that no preset name matches.
+    alias: fn(&str) -> Option<Uuid>,
 }
 
-fn reasoning_alias(name: &str) -> Option<Uuid> {
-    name.is_empty().then_some(OFF_REASONING_PRESET_ID)
-}
+const INSTRUCT_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |name| (name.to_lowercase() == "raw").then_some(RAW_INSTRUCT_PRESET_ID),
+    alias: |name| matches!(name, "llama2" | "mistral").then_some(DEFAULT_INSTRUCT_PRESET_ID),
+};
+
+const CONTEXT_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |_| None,
+    alias: |_| None,
+};
+
+const REASONING_LEGACY: LegacyNames = LegacyNames {
+    sentinel: |name| (name.to_lowercase() == "off").then_some(OFF_REASONING_PRESET_ID),
+    alias: |name| name.is_empty().then_some(OFF_REASONING_PRESET_ID),
+};
 
 /// Turns what a config setting holds into the identity to store there, when it names a preset in
 /// any other way.
@@ -55,6 +70,24 @@ impl PresetKind {
             Self::Instruct => INSTRUCT_SETTING,
             Self::Context => CONTEXT_SETTING,
             Self::Reasoning => REASONING_SETTING,
+        }
+    }
+
+    /// The kind's locked preset, which is never edited: Raw or Off.
+    pub fn locked_id(self) -> Option<Uuid> {
+        match self {
+            Self::Instruct => InstructPreset::LOCKED_ID,
+            Self::Context => ContextPreset::LOCKED_ID,
+            Self::Reasoning => ReasoningPreset::LOCKED_ID,
+        }
+    }
+
+    /// What `config` holds for the kind: a preset's UUID once the config has been upgraded.
+    pub fn choice(self, config: &Config) -> Option<&str> {
+        match self {
+            Self::Instruct => config.instruct_preset.as_deref(),
+            Self::Context => config.template_preset.as_deref(),
+            Self::Reasoning => config.reasoning_preset.as_deref(),
         }
     }
 }
@@ -89,16 +122,27 @@ impl<T: NamedPreset + Clone> Shelf<T> {
         Self { rows, default }
     }
 
-    /// The row a stored choice names: by identity, or by the name a config holds until it has
-    /// been rewritten. Such a name was written for 3.x, which matched it in any case, so it is
-    /// read that way when no preset has its exact spelling.
-    fn named_by(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<&Stored<T>> {
-        let with_id = |id| self.rows.iter().find(|row| row.id == id);
-        Uuid::parse_str(choice)
-            .ok()
-            .and_then(with_id)
-            .or_else(|| alias.and_then(|alias| alias(choice)).and_then(with_id))
+    fn by_id(&self, id: Uuid) -> Option<&Stored<T>> {
+        self.rows.iter().find(|row| row.id == id)
+    }
+
+    /// The row whose UUID a stored choice holds.
+    fn with_id(&self, choice: &str) -> Option<&Stored<T>> {
+        self.by_id(Uuid::parse_str(choice).ok()?)
+    }
+
+    /// The row a choice names for the config rewrite: by identity, or by the name a
+    /// config holds until it has been rewritten, which was written for 3.x. Such a name is, in
+    /// order: a sentinel; the file stem the import derived a row's UUID from, which stays that
+    /// row's 3.x identity even after the upgrade renames it; a name as spelled, which a preset
+    /// named like an alias holds before the alias; an alias; and, since 3.x matched names in any
+    /// case, a name in any case.
+    fn named_by(&self, choice: &str, legacy: LegacyNames) -> Option<&Stored<T>> {
+        self.with_id(choice)
+            .or_else(|| (legacy.sentinel)(choice).and_then(|id| self.by_id(id)))
+            .or_else(|| self.by_id(migrated_id(T::KIND, choice)))
             .or_else(|| find_by_name(&self.rows, choice))
+            .or_else(|| (legacy.alias)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| {
                 let lowercase = choice.to_lowercase();
                 self.rows
@@ -107,20 +151,15 @@ impl<T: NamedPreset + Clone> Shelf<T> {
             })
     }
 
-    fn chosen(&self, choice: Option<&str>, alias: Option<LegacyAlias>) -> &Stored<T> {
+    fn chosen(&self, choice: Option<&str>) -> &Stored<T> {
         choice
-            .and_then(|choice| self.named_by(choice, alias))
+            .and_then(|choice| self.with_id(choice))
             .unwrap_or(&self.default)
     }
 
-    fn unresolved(
-        &self,
-        setting: &'static str,
-        choice: Option<&str>,
-        alias: Option<LegacyAlias>,
-    ) -> Option<UnresolvedChoice> {
+    fn unresolved(&self, setting: &'static str, choice: Option<&str>) -> Option<UnresolvedChoice> {
         let value = choice?;
-        match self.named_by(value, alias) {
+        match self.with_id(value) {
             Some(_) => None,
             None => Some(UnresolvedChoice {
                 setting,
@@ -144,9 +183,16 @@ impl<T: NamedPreset + Clone> Shelf<T> {
     }
 
     /// The identity to store in place of `choice`, when it names a preset in any other way.
-    fn rewritten(&self, choice: &str, alias: Option<LegacyAlias>) -> Option<String> {
-        let id = self.named_by(choice, alias)?.id.to_string();
+    fn rewritten(&self, choice: &str, legacy: LegacyNames) -> Option<String> {
+        let id = self.named_by(choice, legacy)?.id.to_string();
         (id != choice).then_some(id)
+    }
+}
+
+/// Replaces `value` with what `rewrite` turns it into, if anything.
+fn replace_with(value: &mut Option<String>, rewrite: impl Fn(&str) -> Option<String>) {
+    if let Some(rewritten) = value.as_deref().and_then(rewrite) {
+        *value = Some(rewritten);
     }
 }
 
@@ -182,17 +228,17 @@ impl PresetLibrary {
         Ok(Self {
             instruct: Shelf::new(
                 "instruct",
-                db.list_instruct_presets()?,
+                db.list_presets::<InstructPreset>()?,
                 DEFAULT_INSTRUCT_PRESET_ID,
             )?,
             context: Shelf::new(
                 "context",
-                db.list_context_presets()?,
+                db.list_presets::<ContextPreset>()?,
                 DEFAULT_CONTEXT_PRESET_ID,
             )?,
             reasoning: Shelf::new(
                 "reasoning",
-                db.list_reasoning_presets()?,
+                db.list_presets::<ReasoningPreset>()?,
                 OFF_REASONING_PRESET_ID,
             )?,
         })
@@ -207,21 +253,26 @@ impl PresetLibrary {
         }
     }
 
-    /// The instruct preset `config` chooses, or the default when it chooses none that exists.
+    /// The instruct preset whose UUID `config` holds, or the default when it holds none that
+    /// exists.
     pub fn instruct(&self, config: &Config) -> &Stored<InstructPreset> {
-        self.instruct
-            .chosen(config.instruct_preset.as_deref(), Some(instruct_alias))
+        self.instruct.chosen(config.instruct_preset.as_deref())
     }
 
-    /// The context preset `config` chooses, or the default when it chooses none that exists.
+    /// Every stored instruct preset.
+    pub(crate) fn instruct_rows(&self) -> &[Stored<InstructPreset>] {
+        &self.instruct.rows
+    }
+
+    /// The context preset whose UUID `config` holds, or the default when it holds none that
+    /// exists.
     pub fn context(&self, config: &Config) -> &Stored<ContextPreset> {
-        self.context.chosen(config.template_preset.as_deref(), None)
+        self.context.chosen(config.template_preset.as_deref())
     }
 
-    /// The reasoning preset `config` chooses, or Off when it chooses none that exists.
+    /// The reasoning preset whose UUID `config` holds, or Off when it holds none that exists.
     pub fn reasoning(&self, config: &Config) -> &Stored<ReasoningPreset> {
-        self.reasoning
-            .chosen(config.reasoning_preset.as_deref(), Some(reasoning_alias))
+        self.reasoning.chosen(config.reasoning_preset.as_deref())
     }
 
     /// Every preset of `kind`, ordered by name without regard to case.
@@ -263,26 +314,36 @@ impl PresetLibrary {
         })
     }
 
-    /// The settings of `config` that name no preset here, in the order instruct, context,
-    /// reasoning.
+    /// The settings of `config` that hold no UUID of a preset here, in the order instruct,
+    /// context, reasoning.
     pub fn unresolved_choices(&self, config: &Config) -> Vec<UnresolvedChoice> {
         [
-            self.instruct.unresolved(
-                INSTRUCT_SETTING,
-                config.instruct_preset.as_deref(),
-                Some(instruct_alias),
-            ),
+            self.instruct
+                .unresolved(INSTRUCT_SETTING, config.instruct_preset.as_deref()),
             self.context
-                .unresolved(CONTEXT_SETTING, config.template_preset.as_deref(), None),
-            self.reasoning.unresolved(
-                REASONING_SETTING,
-                config.reasoning_preset.as_deref(),
-                Some(reasoning_alias),
-            ),
+                .unresolved(CONTEXT_SETTING, config.template_preset.as_deref()),
+            self.reasoning
+                .unresolved(REASONING_SETTING, config.reasoning_preset.as_deref()),
         ]
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// `config` with each preset setting that names a preset as a 3.x config did replaced by that
+    /// preset's UUID, as the upgrade's config rewrite writes it. Nothing is written: this is for a
+    /// run that resolves presets without upgrading the data directory.
+    pub fn with_legacy_names_resolved(&self, mut config: Config) -> Config {
+        replace_with(&mut config.instruct_preset, |choice| {
+            self.instruct.rewritten(choice, INSTRUCT_LEGACY)
+        });
+        replace_with(&mut config.template_preset, |choice| {
+            self.context.rewritten(choice, CONTEXT_LEGACY)
+        });
+        replace_with(&mut config.reasoning_preset, |choice| {
+            self.reasoning.rewritten(choice, REASONING_LEGACY)
+        });
+        config
     }
 
     /// The config settings that name presets, each with its [`Rewrite`].
@@ -290,15 +351,15 @@ impl PresetLibrary {
         [
             (
                 INSTRUCT_SETTING,
-                Box::new(|choice| self.instruct.rewritten(choice, Some(instruct_alias))),
+                Box::new(|choice| self.instruct.rewritten(choice, INSTRUCT_LEGACY)),
             ),
             (
                 CONTEXT_SETTING,
-                Box::new(|choice| self.context.rewritten(choice, None)),
+                Box::new(|choice| self.context.rewritten(choice, CONTEXT_LEGACY)),
             ),
             (
                 REASONING_SETTING,
-                Box::new(|choice| self.reasoning.rewritten(choice, Some(reasoning_alias))),
+                Box::new(|choice| self.reasoning.rewritten(choice, REASONING_LEGACY)),
             ),
         ]
     }
@@ -384,37 +445,42 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_names_a_preset_by_identity_or_by_a_name_not_yet_rewritten() {
+    fn the_config_rewrite_turns_names_in_any_case_and_3x_aliases_into_identities() {
         let library = PresetLibrary::builtin();
-        for (instruct, reasoning, expected) in [
+        let rewritten = |setting: &str, value: &str| {
+            library
+                .config_rewrites()
+                .into_iter()
+                .find(|(key, _)| *key == setting)
+                .and_then(|(_, rewrite)| rewrite(value))
+        };
+        let raw = RAW_INSTRUCT_PRESET_ID.to_string();
+
+        for (setting, value, expected) in [
+            (INSTRUCT_SETTING, raw.as_str(), None),
+            (INSTRUCT_SETTING, "raw", Some(RAW_INSTRUCT_PRESET_ID)),
+            (INSTRUCT_SETTING, "RAW", Some(RAW_INSTRUCT_PRESET_ID)),
+            (INSTRUCT_SETTING, "llama2", Some(DEFAULT_INSTRUCT_PRESET_ID)),
             (
-                RAW_INSTRUCT_PRESET_ID.to_string(),
-                DEEPSEEK_REASONING_PRESET_ID.to_string(),
-                [RAW_INSTRUCT_PRESET_ID, DEEPSEEK_REASONING_PRESET_ID],
+                INSTRUCT_SETTING,
+                "mistral",
+                Some(DEFAULT_INSTRUCT_PRESET_ID),
             ),
+            (CONTEXT_SETTING, "default", Some(DEFAULT_CONTEXT_PRESET_ID)),
+            (CONTEXT_SETTING, "Gone", None),
             (
-                "raw".to_owned(),
-                "deepseek".to_owned(),
-                [RAW_INSTRUCT_PRESET_ID, DEEPSEEK_REASONING_PRESET_ID],
+                REASONING_SETTING,
+                "deepseek",
+                Some(DEEPSEEK_REASONING_PRESET_ID),
             ),
-            (
-                "llama2".to_owned(),
-                "OFF".to_owned(),
-                [DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID],
-            ),
-            (
-                "mistral".to_owned(),
-                String::new(),
-                [DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID],
-            ),
+            (REASONING_SETTING, "OFF", Some(OFF_REASONING_PRESET_ID)),
+            (REASONING_SETTING, "", Some(OFF_REASONING_PRESET_ID)),
         ] {
-            let config = chosen(&instruct, "default", &reasoning);
-
-            let found = ids(&library, &config);
-
-            assert_eq!([found[0], found[2]], expected, "{instruct:?} {reasoning:?}");
-            assert_eq!(found[1], DEFAULT_CONTEXT_PRESET_ID);
-            assert_eq!(library.unresolved_choices(&config), []);
+            assert_eq!(
+                rewritten(setting, value),
+                expected.map(|id| id.to_string()),
+                "{setting} = {value:?}"
+            );
         }
     }
 
@@ -464,7 +530,11 @@ mod tests {
     #[test]
     fn each_kind_lists_its_presets_by_name_and_names_the_one_in_use() {
         let library = PresetLibrary::builtin();
-        let config = chosen("raw", "gone", &DEEPSEEK_REASONING_PRESET_ID.to_string());
+        let config = chosen(
+            &RAW_INSTRUCT_PRESET_ID.to_string(),
+            "gone",
+            &DEEPSEEK_REASONING_PRESET_ID.to_string(),
+        );
 
         for (kind, in_use) in [
             (PresetKind::Instruct, RAW_INSTRUCT_PRESET_ID),

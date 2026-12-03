@@ -38,7 +38,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::{Role, Session};
 use adamantine_gui::app_view::{
     AppView, BackendState, FeedbackText, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS, Screen,
-    observe_feedback_text,
+    observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, ViewedAttachment,
@@ -57,7 +57,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    Kind, Library, card_selector, parameter_selector, preset_row_selector, rail_selector,
+    Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, card_selector, parameter_selector,
+    preset_row_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -1864,6 +1865,28 @@ pub(crate) fn wait_for_strip(
 
 pub(crate) const STRIP_WAIT_STEPS: u32 = 400;
 
+/// Lets the pause before a turn prompt preview pass until `pane` shows a prompt that `expected`
+/// accepts along with the source it was rendered from.
+pub(crate) fn wait_for_turn_prompt_preview(
+    visual: &mut VisualTestContext,
+    pane: &Entity<TurnPromptPreviewPane>,
+    expected: impl Fn(Option<PreviewSourceKind>, &str) -> bool,
+) {
+    visual.executor().allow_parking();
+    let mut last = None;
+    for _ in 0..STRIP_WAIT_STEPS {
+        visual.executor().advance_clock(COUNT_PAUSE);
+        visual.run_until_parked();
+        let (source, text) = pane.read_with(visual, |pane, _| (pane.source(), pane.text()));
+        if text.as_deref().is_some_and(|text| expected(source, text)) {
+            return;
+        }
+        last = Some((source, text));
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("the turn prompt preview still reads {last:?}");
+}
+
 pub(crate) fn wait_for_strip_reading(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
@@ -2668,6 +2691,17 @@ pub(crate) fn startup_with_preset() -> (Startup, String, Uuid) {
     (launch::acquire(&Target::explicit(&dir)), id, creative)
 }
 
+/// A start-up over a plaintext database that `prepare` has changed first.
+pub(crate) fn startup_after(prepare: impl FnOnce(&mut Database)) -> Startup {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    prepare(&mut db);
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
 pub(crate) fn stored_database() -> Database {
     Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens")
@@ -3331,4 +3365,26 @@ pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &
         Route::Escape => press(visual, "escape"),
         Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),
     }
+}
+
+/// Where the save dialog is answered: a new directory and the file name it chose.
+pub(crate) fn exported_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+    dir.path().join(name)
+}
+
+/// Answers the save dialog the Export… button opened with `path`, or cancels it.
+pub(crate) fn answer_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
+    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
+    visual.simulate_new_path_selection(|_| path);
+    settle_stored_work(visual);
+}
+
+/// What the platform was asked to reveal.
+pub(crate) fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
+    let revealed = Rc::new(RefCell::new(Vec::new()));
+    let captured = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| captured.borrow_mut().push(path.to_owned()))
+    });
+    revealed
 }

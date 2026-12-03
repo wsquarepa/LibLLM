@@ -5,9 +5,11 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
+use adamantine_app::preset_store;
 use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
@@ -32,6 +34,19 @@ use tokio::runtime::Runtime;
 use crate::support::*;
 
 const DROPPED_BOOK: &str = r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"}, "1": {"key": ["l"], "content": "d"}}}"#;
+
+/// The kinds that read a `.json` file, in the order a row offers them.
+fn json_kinds() -> Vec<ImportKind> {
+    vec![
+        ImportKind::CharacterCard,
+        ImportKind::WorldBook,
+        ImportKind::Theme,
+        ImportKind::Instruct,
+        ImportKind::Context,
+        ImportKind::Reasoning,
+        ImportKind::Sampling,
+    ]
+}
 
 /// The rows as (kind, name, preview, state).
 fn row_summaries(rows: &[ImportRow]) -> Vec<(Option<ImportKind>, &str, &str, &RowState)> {
@@ -98,16 +113,8 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
     assert_eq!(
         kinds,
         [
-            vec![
-                ImportKind::CharacterCard,
-                ImportKind::WorldBook,
-                ImportKind::Theme
-            ],
-            vec![
-                ImportKind::CharacterCard,
-                ImportKind::WorldBook,
-                ImportKind::Theme
-            ],
+            json_kinds(),
+            json_kinds(),
             vec![ImportKind::Persona, ImportKind::SystemPrompt],
         ],
         "a row offers the kinds that read its extension"
@@ -1729,4 +1736,162 @@ async fn an_unreadable_themes_folder_holds_back_a_batch_with_a_theme_and_says_wh
             .all(|row| row.state == RowState::Ready),
         "nothing is stored"
     );
+}
+
+const MASTER_EXPORT: &str = include_str!("../../../cli/tests/fixtures/preset-master-export.json");
+const INSTRUCT_FILE: &str = include_str!("../../../cli/tests/fixtures/preset-instruct.json");
+
+#[gpui::test]
+async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("master.json", MASTER_EXPORT)]);
+    let position = somewhere_in_the_window(&mut visual);
+
+    drop_files(&mut visual, position, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [
+            (
+                Some(ImportKind::Instruct),
+                "Master ChatML",
+                "Instruct \u{b7} 1 stop sequence",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::Context),
+                "Master Story",
+                "Context \u{b7} story string, 2 variables",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::SystemPrompt),
+                "Master Prompt",
+                "System prompt \u{b7} 28 characters",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::Reasoning),
+                "Master Think",
+                "Reasoning \u{b7} <think>\u{2026}</think>",
+                &RowState::Ready
+            ),
+        ]
+    );
+    commit_import(&view, &mut visual);
+    let db = stored_database();
+    let has = |names: Vec<String>, name: &str| names.iter().any(|stored| stored == name);
+    assert!(has(
+        db.list_presets::<InstructPreset>()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.preset.name)
+            .collect(),
+        "Master ChatML"
+    ));
+    assert!(has(
+        db.list_presets::<ContextPreset>()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.preset.name)
+            .collect(),
+        "Master Story"
+    ));
+    assert!(has(
+        db.list_presets::<ReasoningPreset>()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.preset.name)
+            .collect(),
+        "Master Think"
+    ));
+    let prompt = db
+        .list_system_prompts()
+        .unwrap()
+        .into_iter()
+        .find(|prompt| prompt.name == "Master Prompt")
+        .expect("the system prompt is stored");
+    assert_eq!(prompt.content, "You are a careful assistant.");
+}
+
+#[gpui::test]
+async fn replacing_a_stored_preset_with_a_dropped_file_keeps_its_identity(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let stored = InstructPreset {
+        name: "fixture chatml".to_owned(),
+        input_sequence: "OLD:".to_owned(),
+        ..InstructPreset::default()
+    };
+    let id = preset_store::create(&stored_database(), &stored).unwrap();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("chatml.json", INSTRUCT_FILE)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    assert!(offers_replace(&mut visual, 0, 0));
+
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    commit_import(&view, &mut visual);
+
+    let rows = stored_database().list_presets::<InstructPreset>().unwrap();
+    let replaced = rows
+        .iter()
+        .find(|row| row.id == id)
+        .expect("the stored preset keeps its identity");
+    assert_eq!(replaced.preset.name, "Fixture ChatML");
+    assert_eq!(replaced.preset.input_sequence, "<|im_start|>user\n");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.preset.name.eq_ignore_ascii_case("fixture chatml"))
+            .count(),
+        1
+    );
+}
+
+#[gpui::test]
+async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::ContextPreset)));
+    let (_files, paths) = files_to_import(&[
+        ("master.json", MASTER_EXPORT),
+        ("chatml.json", INSTRUCT_FILE),
+    ]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    let kinds: Vec<Option<ImportKind>> = rows.iter().map(|row| row.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Some(ImportKind::Instruct),
+            Some(ImportKind::Context),
+            Some(ImportKind::SystemPrompt),
+            Some(ImportKind::Reasoning),
+            Some(ImportKind::Instruct),
+        ],
+        "a Context list's button forces nothing"
+    );
+    commit_import(&view, &mut visual);
+    let names: Vec<String> = stored_database()
+        .list_presets::<InstructPreset>()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.preset.name)
+        .collect();
+    assert!(names.contains(&"Master ChatML".to_owned()), "{names:?}");
+    assert!(names.contains(&"Fixture ChatML".to_owned()), "{names:?}");
 }

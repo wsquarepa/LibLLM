@@ -57,7 +57,7 @@ impl AppView {
     ) {
         match request {
             PersonaRequest::Edit(id) => {
-                self.edit_persona(library, id.clone(), Arrival::FromList, window, cx)
+                self.edit_persona(library, id.clone(), Arrival::List, window, cx)
             }
             PersonaRequest::Duplicate(id) => {
                 self.duplicate_persona(library, id.clone(), window, cx)

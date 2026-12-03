@@ -23,9 +23,9 @@ pub(super) struct ChatLibrary {
 
 /// The chat library, or why it could not be read. It is read as the database opens, so the
 /// foreground never queries it, and the writer lock keeps `admc` from changing it as the app
-/// runs. The app has no editor for these presets; each change the Library stores to the regex
-/// rules reads them again off the foreground and hands them to [`AppView::use_regex_rules`].
-/// The error is shared, as the chat, the sidebar and Settings each show it.
+/// runs. Each change the Library stores to the regex rules reads them again off the foreground
+/// and hands them to [`AppView::use_regex_rules`], and each change it stores to the instruct,
+/// context and reasoning presets hands them to [`AppView::use_presets`]. The error is shared, as the chat, the sidebar and Settings each show it.
 pub(super) type StoredLibrary = Result<Arc<ChatLibrary>, Arc<DbError>>;
 
 pub(super) fn read_library(db: &Database) -> StoredLibrary {
@@ -52,6 +52,22 @@ impl AppView {
         };
         self.session.library = Some(Ok(Arc::new(library)));
         self.load_display(cx);
+        self.refresh_open_session(cx);
+    }
+
+    /// Builds turns, Settings and how messages are shown from `presets`, which a change in the
+    /// Library stored. A library that could not be read stays as it is, still saying why.
+    pub(super) fn use_presets(&mut self, presets: Arc<PresetLibrary>, cx: &mut Context<Self>) {
+        let Some(Ok(library)) = &self.session.library else {
+            return;
+        };
+        let library = ChatLibrary {
+            presets,
+            regex_rules: library.regex_rules.clone(),
+        };
+        self.session.library = Some(Ok(Arc::new(library)));
+        self.load_display(cx);
+        self.connect_chat(cx);
         self.refresh_open_session(cx);
     }
 

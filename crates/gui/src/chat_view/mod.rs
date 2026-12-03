@@ -19,6 +19,7 @@ use adamantine_app::chat::{
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
+use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::config::FilesConfig;
@@ -49,6 +50,7 @@ pub use self::command_drawer::{
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
 use self::condensing::{ActiveCondensing, CondensingRequest};
+pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
@@ -57,6 +59,7 @@ pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
     summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
+pub use self::template_banner::TemplateBannerAction;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
@@ -84,6 +87,8 @@ mod pending_attachments;
 mod pending_write;
 mod prompt_reads;
 mod summary_row;
+mod template_banner;
+mod turn_prompt_preview;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -96,6 +101,10 @@ pub const CONDENSE_RETRY_SELECTOR: &str = "condense-retry";
 pub const CONDENSE_DETAILS_SELECTOR: &str = "condense-details";
 pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
 pub const CHOOSE_CHARACTER_SELECTOR: &str = "choose-character";
+pub const TEMPLATE_SWITCH_SELECTOR: &str = "template-banner-switch";
+pub const TEMPLATE_COMPARE_SELECTOR: &str = "template-banner-compare";
+pub const TEMPLATE_OPEN_PRESETS_SELECTOR: &str = "template-banner-open-presets";
+pub const TEMPLATE_DISMISS_SELECTOR: &str = "template-banner-dismiss";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
@@ -235,7 +244,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 const DRAWER_TRIGGER: &str = "/";
 /// Changes pause this long before the next prompt is counted, so a burst of keystrokes costs one
 /// count.
-const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
+pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
@@ -388,6 +397,8 @@ pub enum ChatViewEvent {
     DisplayRead,
     /// Condensing stored a Summary in the open session. The owner shows the session again.
     Condensed,
+    /// A button of the Server template banner. The owner acts on the suggestion it shows.
+    Template(TemplateBannerAction),
 }
 
 /// The header over one message row.
@@ -436,7 +447,7 @@ enum DraftReasoning {
     Finished { seconds: Option<u32> },
 }
 
-fn thought_label(seconds: Option<u32>) -> String {
+pub(crate) fn thought_label(seconds: Option<u32>) -> String {
     match seconds {
         Some(seconds) => format!("Thought for {seconds}s"),
         None => "Thought".to_owned(),
@@ -734,6 +745,8 @@ pub struct ChatView {
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
+    /// What the Server template banner offers, shown on whichever session is open.
+    template_suggestion: Option<TemplateSuggestion>,
     /// The commands matching the command name being typed, which the command drawer lists.
     suggestions: Option<Suggestions>,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
@@ -876,6 +889,7 @@ impl ChatView {
             awaiting_reload: false,
             note: None,
             dismissed_role_problem: None,
+            template_suggestion: None,
             suggestions: None,
             drawer_scroll: ScrollHandle::new(),
             branch_target: None,

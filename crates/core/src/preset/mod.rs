@@ -2,6 +2,7 @@
 //! by name. The library itself lives in the database; the built-ins are the rows it starts with.
 
 mod context;
+mod diagnostic;
 mod import;
 mod instruct;
 pub mod matching;
@@ -11,6 +12,7 @@ use serde::de::DeserializeOwned;
 use uuid::{Uuid, uuid};
 
 pub use context::{ContextPreset, ContextVars};
+pub use diagnostic::{Diagnostic, Severity, blocks_save};
 pub use import::{
     PRESET_FOLDERS, PresetFileError, PresetFiles, PresetScan, PresetScanError, RejectedPresetFile,
     imported_rows, scan_preset_files,
@@ -69,15 +71,32 @@ pub struct Stored<T> {
     pub preset: T,
 }
 
-/// The free-text name every kind of preset carries, unique within its kind.
-pub trait NamedPreset {
+/// A kind of instruct, context or reasoning preset: the free-text name each preset carries,
+/// unique within its kind, and the rows every library of the kind starts with.
+pub trait NamedPreset: Sized {
+    /// The kind a preset file of this type was imported as: `instruct`, `context` or `reasoning`.
+    const KIND: &'static str;
+    /// The preset that stands in for every choice naming none, which can never be deleted.
+    const DEFAULT_ID: Uuid;
+    /// The preset whose whole meaning is that it is empty: not editable, renamable or deletable.
+    const LOCKED_ID: Option<Uuid>;
+
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
+    /// What is wrong with the content, which the editor shows beside the form. Empty for a
+    /// preset that has nothing to check.
+    fn diagnostics(&self) -> Vec<Diagnostic>;
+    /// The bundled presets of the kind, the default first: the seed and the restore source.
+    fn built_ins() -> Vec<Stored<Self>>;
 }
 
 macro_rules! named_preset {
-    ($($preset:ty),+) => {$(
+    ($($preset:ty => $kind:literal, $default:expr, $locked:expr, $built_ins:path, $diagnostics:expr);+ $(;)?) => {$(
         impl NamedPreset for $preset {
+            const KIND: &'static str = $kind;
+            const DEFAULT_ID: Uuid = $default;
+            const LOCKED_ID: Option<Uuid> = $locked;
+
             fn name(&self) -> &str {
                 &self.name
             }
@@ -85,13 +104,28 @@ macro_rules! named_preset {
             fn set_name(&mut self, name: String) {
                 self.name = name;
             }
+
+            fn diagnostics(&self) -> Vec<Diagnostic> {
+                $diagnostics(self)
+            }
+
+            fn built_ins() -> Vec<Stored<Self>> {
+                $built_ins()
+            }
         }
     )+};
 }
 
-named_preset!(InstructPreset, ContextPreset, ReasoningPreset);
+named_preset!(
+    InstructPreset => "instruct", DEFAULT_INSTRUCT_PRESET_ID, Some(RAW_INSTRUCT_PRESET_ID),
+        builtin_instruct_presets, |_: &InstructPreset| Vec::new();
+    ContextPreset => "context", DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets,
+        ContextPreset::story_string_diagnostics;
+    ReasoningPreset => "reasoning", OFF_REASONING_PRESET_ID, Some(OFF_REASONING_PRESET_ID),
+        builtin_reasoning_presets, ReasoningPreset::thinking_block_diagnostics;
+);
 
-/// The preset called exactly `name`. Names are unique case-sensitively.
+/// The preset called exactly `name`, matched case-sensitively.
 pub fn find_by_name<'a, T: NamedPreset>(
     presets: &'a [Stored<T>],
     name: &str,

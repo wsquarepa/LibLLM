@@ -55,7 +55,6 @@ pub fn linear_session(messages: Vec<Message>) -> Session {
     Session {
         tree,
         model: None,
-        template: None,
         character: None,
         worldbooks: Vec::new(),
         persona: None,

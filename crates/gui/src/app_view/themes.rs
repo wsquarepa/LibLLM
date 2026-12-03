@@ -19,7 +19,10 @@ use super::library::LibraryStart;
 use super::worker::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest};
+use crate::library::{
+    Arrival, Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest,
+};
+use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource, mode_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -302,7 +305,7 @@ impl AppView {
 
     /// Opens the editor of the theme the Appearance select of `mode` names, or of a copy of the
     /// built-in of `mode` when it names that built-in or no valid theme of `mode`, in place of
-    /// Settings.
+    /// Settings, which finishing the editor opens again.
     pub(super) fn edit_theme_from_settings(
         &mut self,
         mode: Mode,
@@ -325,7 +328,11 @@ impl AppView {
             None => ThemeEditorStart::Duplicate(built_in.to_owned()),
         };
         self.close_settings(window, cx);
-        self.open_library_editing(LibraryStart::Theme(start), window, cx);
+        self.open_library_editing(
+            LibraryStart::Theme(start, Arrival::Settings(Section::Appearance)),
+            window,
+            cx,
+        );
     }
 
     /// Stores `draft`, a new theme or an edit of a stored one, off the foreground, and shows the

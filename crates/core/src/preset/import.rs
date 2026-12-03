@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use crate::identity::migrated_id;
 use crate::redact::JsonError;
 
 use super::{
@@ -143,11 +144,12 @@ const NEVER_REPLACED: [Uuid; 2] = [RAW_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_
 /// replaces that row's content and leaves its name and identity, because such a file stood in for
 /// the built-in. A file named like Raw or Off never did, so it becomes a new row renamed
 /// `<name> (imported)`, or `<name> (imported N)` with the first free `N` from 2. Every other file
-/// becomes a new row. Each new row takes its identity from one call of `new_id`.
+/// becomes a new row. A new row's UUID is [`migrated_id`] of the kind and the file's stem, its
+/// name as read, so importing the same files into a restored older backup yields the same UUIDs
+/// (ADR-0018).
 pub fn imported_rows<T: NamedPreset>(
     built_ins: Vec<Stored<T>>,
     mut files: Vec<T>,
-    mut new_id: impl FnMut() -> Uuid,
 ) -> Vec<Stored<T>> {
     // Exact names go first, so a differently cased twin cannot take the built-in from them.
     files.sort_by_key(|file| !built_ins.iter().any(|row| row.preset.name() == file.name()));
@@ -175,18 +177,16 @@ pub fn imported_rows<T: NamedPreset>(
                 rows[row].preset = file;
             }
             None => rows.push(Stored {
-                id: new_id(),
+                id: migrated_id(T::KIND, file.name()),
                 preset: file,
             }),
         }
     }
     // These go last, so that no name they are given can be one a file already has.
     for mut file in to_rename {
+        let id = migrated_id(T::KIND, file.name());
         file.set_name(free_imported_name(&rows, file.name()));
-        rows.push(Stored {
-            id: new_id(),
-            preset: file,
-        });
+        rows.push(Stored { id, preset: file });
     }
     rows
 }
@@ -207,7 +207,7 @@ fn free_imported_name<T: NamedPreset>(rows: &[Stored<T>], name: &str) -> String 
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
+    use uuid::{Uuid, uuid};
 
     use super::*;
     use crate::preset::{
@@ -230,21 +230,6 @@ mod tests {
     }
 
     const BUILT_IN_ID: Uuid = Uuid::from_u128(1);
-    const FIRST_NEW_ID: u128 = 100;
-
-    /// The identities `new_row_ids` hands out, in order.
-    fn nth_new_id(n: u128) -> Uuid {
-        Uuid::from_u128(FIRST_NEW_ID + n)
-    }
-
-    fn new_row_ids() -> impl FnMut() -> Uuid {
-        let mut n = 0;
-        move || {
-            let id = nth_new_id(n);
-            n += 1;
-            id
-        }
-    }
 
     fn names_and_prefixes(rows: &[Stored<ReasoningPreset>]) -> Vec<(&str, &str)> {
         rows.iter()
@@ -357,14 +342,16 @@ mod tests {
         let rows = imported_rows(
             vec![built_in],
             vec![reasoning("deepseek", "mine"), reasoning("Other", "other")],
-            new_row_ids(),
         );
 
         assert_eq!(
             names_and_prefixes(&rows),
             [("DeepSeek", "mine"), ("Other", "other")]
         );
-        assert_eq!([rows[0].id, rows[1].id], [BUILT_IN_ID, nth_new_id(0)]);
+        assert_eq!(
+            [rows[0].id, rows[1].id],
+            [BUILT_IN_ID, uuid!("8375d684-a964-54aa-8047-132cbb1d0dad")]
+        );
     }
 
     #[test]
@@ -375,12 +362,8 @@ mod tests {
             ..InstructPreset::default()
         };
 
-        let instruct = imported_rows(builtin_instruct_presets(), vec![raw.clone()], new_row_ids());
-        let reasoning = imported_rows(
-            builtin_reasoning_presets(),
-            vec![reasoning("OFF", "mine")],
-            new_row_ids(),
-        );
+        let instruct = imported_rows(builtin_instruct_presets(), vec![raw.clone()]);
+        let reasoning = imported_rows(builtin_reasoning_presets(), vec![reasoning("OFF", "mine")]);
 
         let built_in_count = builtin_instruct_presets().len();
         assert_eq!(&instruct[..built_in_count], builtin_instruct_presets());
@@ -397,6 +380,13 @@ mod tests {
             names_and_prefixes(&reasoning[built_in_count..]),
             [("OFF (imported)", "mine")]
         );
+        assert_eq!(
+            [instruct.last().unwrap().id, reasoning.last().unwrap().id],
+            [
+                uuid!("a30cf4b6-1b5b-59fa-a9fa-537f7833dc02"),
+                uuid!("976627fc-6043-555d-b358-e15e26dccc47")
+            ]
+        );
     }
 
     #[test]
@@ -409,7 +399,7 @@ mod tests {
             reasoning("off", "third"),
         ];
 
-        let rows = imported_rows(builtin_reasoning_presets(), files, new_row_ids());
+        let rows = imported_rows(builtin_reasoning_presets(), files);
 
         assert_eq!(
             names_and_prefixes(&rows[builtin_reasoning_presets().len()..]),
@@ -430,7 +420,7 @@ mod tests {
             ..InstructPreset::default()
         };
 
-        let rows = imported_rows(builtin_instruct_presets(), vec![off], new_row_ids());
+        let rows = imported_rows(builtin_instruct_presets(), vec![off]);
 
         assert_eq!(rows.last().unwrap().preset.name, "Off");
     }
@@ -448,13 +438,15 @@ mod tests {
                 reasoning("DEEPSEEK", "shouted"),
                 reasoning("DeepSeek", "exact"),
             ],
-            new_row_ids(),
         );
 
         assert_eq!(
             names_and_prefixes(&rows),
             [("DeepSeek", "exact"), ("DEEPSEEK", "shouted")]
         );
-        assert_eq!([rows[0].id, rows[1].id], [BUILT_IN_ID, nth_new_id(0)]);
+        assert_eq!(
+            [rows[0].id, rows[1].id],
+            [BUILT_IN_ID, uuid!("fefe7437-23dc-5607-a913-fc6bd56c29c2")]
+        );
     }
 }

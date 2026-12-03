@@ -39,7 +39,7 @@ pub(super) fn sized(size: usize, detail: &str) -> String {
 }
 
 /// A file's count of `tokens`, as its thumbnail and the viewer read it.
-pub(super) fn token_count(tokens: usize) -> String {
+pub(crate) fn token_count(tokens: usize) -> String {
     format!("{} tokens", thousands_separated(tokens))
 }
 

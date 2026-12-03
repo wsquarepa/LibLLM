@@ -1,6 +1,7 @@
 //! Command-line argument parsing and CLI override definitions.
 
 pub mod db;
+pub mod preset;
 pub mod search;
 
 use std::collections::HashMap;
@@ -136,6 +137,91 @@ pub enum DbSubcommand {
     },
 }
 
+/// The kinds of preset `admc preset` manages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PresetKindArg {
+    Sampling,
+    Instruct,
+    Context,
+    Reasoning,
+}
+
+/// Every command names its kind with `--kind` and its preset by its exact name, including case.
+#[derive(Subcommand)]
+pub enum PresetCommand {
+    /// Forget every dismissed server template suggestion, so the desktop app offers them again
+    ForgetDismissals,
+    /// List the presets of a kind
+    List {
+        #[arg(long)]
+        kind: PresetKindArg,
+    },
+    /// Print a preset as JSON
+    Show {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Write a preset to a file as SillyTavern-compatible JSON
+    Export {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+        /// The file to write, replacing any file there
+        path: std::path::PathBuf,
+    },
+    /// Store the preset a JSON file holds as a new preset of the kind, failing when a preset of
+    /// the kind already has its name
+    Import {
+        #[arg(long)]
+        kind: PresetKindArg,
+        path: std::path::PathBuf,
+    },
+    /// Rename a preset
+    Rename {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+        new_name: String,
+    },
+    /// Store a copy of a preset under a new name
+    Duplicate {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Delete a preset
+    Delete {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Reset an edited built-in preset to its bundled copy, or with --deleted store every deleted
+    /// built-in again at its original identity (instruct, context and reasoning only)
+    Restore {
+        #[arg(long)]
+        kind: PresetKindArg,
+        /// The built-in's current name
+        #[arg(required_unless_present = "deleted")]
+        name: Option<String>,
+        /// Restore the built-ins that were deleted, instead of one that was edited
+        #[arg(long, conflicts_with = "name")]
+        deleted: bool,
+    },
+    /// Edit a preset's JSON in $EDITOR
+    Edit {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Make a preset the Settings default of its kind (instruct, context or reasoning)
+    Default {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Edit a character card or worldbook in $EDITOR
@@ -145,11 +231,12 @@ pub enum Command {
         /// Name of the character or worldbook
         name: String,
     },
-    /// Import characters, worldbooks, personas, or system prompts from files
+    /// Import characters, worldbooks, personas, system prompts, or presets from files
     Import {
         /// File(s) to import (.json, .png, or .txt)
         files: Vec<std::path::PathBuf>,
-        /// Force content type: character, char, worldbook, wb, book, persona, prompt, system-prompt
+        /// Force content type: character, char, worldbook, wb, book, persona, prompt, system-prompt,
+        /// instruct, context, reasoning, sampling
         #[arg(long = "type", short = 't')]
         kind: Option<String>,
     },
@@ -182,6 +269,11 @@ pub enum Command {
         /// Print full message content (with match highlighting) instead of snippet
         #[arg(long)]
         full: bool,
+    },
+    /// Manage presets.
+    Preset {
+        #[command(subcommand)]
+        command: PresetCommand,
     },
     /// Direct database inspection and editing.
     #[command(alias = "database")]
@@ -305,7 +397,7 @@ pub struct Args {
     #[arg(long, env = "ADAMANTINE_API_URL")]
     pub api_url: Option<String>,
 
-    /// Instruct preset name, matched without regard to case (e.g. "Mistral V3-Tekken", "ChatML", "Raw")
+    /// Instruct preset name, matched exactly, including case (e.g. "Mistral V3-Tekken", "ChatML", "Raw")
     #[arg(short = 't', long)]
     pub template: Option<String>,
 

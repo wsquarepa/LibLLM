@@ -251,6 +251,9 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
             "World books, 0",
             "System prompts, 2",
             "Sampling presets, 1",
+            "Instruct presets, 6",
+            "Context presets, 1",
+            "Reasoning presets, 2",
             "Regex rules, 0",
             "Themes, 2"
         ]
@@ -294,6 +297,14 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
         (Kind::Persona, "Filter personas", true, true),
         (Kind::SystemPrompt, "Filter system prompts", true, true),
         (Kind::SamplingPreset, "Filter sampling presets", true, false),
+        (Kind::InstructPreset, "Filter instruct presets", true, true),
+        (Kind::ContextPreset, "Filter context presets", true, true),
+        (
+            Kind::ReasoningPreset,
+            "Filter reasoning presets",
+            true,
+            true,
+        ),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(

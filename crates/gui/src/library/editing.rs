@@ -1,21 +1,27 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
+use adamantine_core::preset::{Diagnostic, Severity};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, Role,
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::character_editor::CharacterEditor;
+use super::context_editor::ContextEditor;
+use super::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
+use super::instruct_editor::InstructEditor;
 use super::persona_editor::PersonaEditor;
+use super::reasoning_editor::ReasoningEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::theme_editor::ThemeEditor;
+use super::turn_prompt_preview::{PreviewWanted, TurnPromptPreviewPane};
 use super::world_book_editor::WorldBookEditor;
 use super::{
     CharacterRequest, Kind, Library, LibraryEvent, PersonaRequest, PresetRequest, RegexRequest,
@@ -46,17 +52,20 @@ pub(crate) enum Leave {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
     /// From the Library's list, which finishing returns to.
-    FromList,
+    List,
     /// From outside the Library, which finishing closes.
-    FromOutside,
+    Outside,
+    /// From this section of Settings, which finishing opens again.
+    Settings(Section),
 }
 
 impl Arrival {
     /// Where Save, Cancel and Escape lead; Back always leads to the list.
     pub(super) fn finished(self) -> Leave {
         match self {
-            Self::FromList => Leave::ToList,
-            Self::FromOutside => Leave::CloseLibrary,
+            Self::List => Leave::ToList,
+            Self::Outside => Leave::CloseLibrary,
+            Self::Settings(section) => Leave::OpenSettings(section, ReturnFocus::Gear),
         }
     }
 }
@@ -87,6 +96,8 @@ pub(super) enum EditorEvent {
     Reload,
     /// Ask the user for a picture for the character or persona draft.
     ChoosePicture,
+    /// Render the editor's turn prompt preview.
+    TurnPrompt(PreviewWanted),
 }
 
 /// The names headless tests find an editor's Cancel and Save by.
@@ -119,6 +130,52 @@ pub(super) fn editor_error(
             .text_color(danger)
             .child(error)
     })
+}
+
+/// Names the diagnostic at `position` in the open editor's list so headless tests can find it.
+pub fn editor_diagnostic_selector(position: usize) -> String {
+    format!("library-editor-diagnostic-{position}")
+}
+
+/// How assistive technology announces a diagnostic line: an error that blocks Save as an alert,
+/// like the form's own error line, and a warning as a status.
+fn diagnostic_role(severity: Severity) -> Role {
+    match severity {
+        Severity::Error => Role::Alert,
+        Severity::Warning => Role::Status,
+    }
+}
+
+/// What is wrong with an editor's draft, one line each under the form: an error says the draft
+/// cannot be saved, a warning that it can. `None` when nothing is wrong.
+pub(super) fn editor_diagnostics(
+    diagnostics: &[Diagnostic],
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    if diagnostics.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let lines = diagnostics
+        .iter()
+        .enumerate()
+        .map(|(position, diagnostic)| {
+            let (label, colour) = match diagnostic.severity {
+                Severity::Error => ("Error", theme.danger),
+                Severity::Warning => ("Warning", theme.warning),
+            };
+            let selector = editor_diagnostic_selector(position);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(diagnostic_role(diagnostic.severity))
+                .gap_2()
+                .text_sm()
+                .text_color(colour)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(diagnostic.message.clone())
+        });
+    Some(v_flex().gap_1().children(lines))
 }
 
 /// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
@@ -155,10 +212,13 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
 }
 
 /// The form of the editor that is open: the one of the kind the Library shows.
-pub(super) enum EditorForm {
+pub(crate) enum EditorForm {
     Character(Entity<CharacterEditor>),
     Persona(Entity<PersonaEditor>),
     Sampling(Entity<SamplingEditor>),
+    Instruct(Entity<InstructEditor>),
+    Context(Entity<ContextEditor>),
+    Reasoning(Entity<ReasoningEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
     WorldBook(Entity<WorldBookEditor>),
@@ -171,6 +231,9 @@ impl EditorForm {
             Self::Character(_) => Kind::Character,
             Self::Persona(_) => Kind::Persona,
             Self::Sampling(_) => Kind::SamplingPreset,
+            Self::Instruct(_) => Kind::InstructPreset,
+            Self::Context(_) => Kind::ContextPreset,
+            Self::Reasoning(_) => Kind::ReasoningPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
             Self::WorldBook(_) => Kind::WorldBook,
@@ -184,6 +247,9 @@ impl EditorForm {
             Self::Character(form) => form.read(cx).title().to_owned(),
             Self::Persona(form) => form.read(cx).title().to_owned(),
             Self::Sampling(form) => form.read(cx).title().to_owned(),
+            Self::Instruct(form) => form.read(cx).title().to_owned(),
+            Self::Context(form) => form.read(cx).title().to_owned(),
+            Self::Reasoning(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
             Self::WorldBook(form) => form.read(cx).title().to_owned(),
@@ -196,6 +262,9 @@ impl EditorForm {
             Self::Character(form) => form.read(cx).is_dirty(cx),
             Self::Persona(form) => form.read(cx).is_dirty(cx),
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
+            Self::Instruct(form) => form.read(cx).is_dirty(cx),
+            Self::Context(form) => form.read(cx).is_dirty(cx),
+            Self::Reasoning(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
             Self::WorldBook(form) => form.read(cx).is_dirty(cx),
@@ -209,6 +278,9 @@ impl EditorForm {
             Self::Character(form) => form.read(cx).name_focus(cx),
             Self::Persona(form) => form.read(cx).name_focus(cx),
             Self::Sampling(form) => form.read(cx).name_focus(cx),
+            Self::Instruct(form) => form.read(cx).name_focus(cx),
+            Self::Context(form) => form.read(cx).name_focus(cx),
+            Self::Reasoning(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
             Self::WorldBook(form) => form.read(cx).name_focus(cx),
@@ -222,10 +294,29 @@ impl EditorForm {
             Self::Character(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Persona(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Instruct(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Context(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Reasoning(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Theme(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+        }
+    }
+
+    /// The turn prompt preview of an instruct, context or reasoning preset's editor.
+    fn turn_prompt_preview(&self, cx: &App) -> Option<Entity<TurnPromptPreviewPane>> {
+        match self {
+            Self::Instruct(form) => Some(form.read(cx).preview().clone()),
+            Self::Context(form) => Some(form.read(cx).preview().clone()),
+            Self::Reasoning(form) => Some(form.read(cx).preview().clone()),
+            Self::Character(_)
+            | Self::Persona(_)
+            | Self::Sampling(_)
+            | Self::SystemPrompt(_)
+            | Self::Regex(_)
+            | Self::WorldBook(_)
+            | Self::Theme(_) => None,
         }
     }
 
@@ -234,6 +325,9 @@ impl EditorForm {
             Self::Character(form) => form.clone().into_any_element(),
             Self::Persona(form) => form.clone().into_any_element(),
             Self::Sampling(form) => form.clone().into_any_element(),
+            Self::Instruct(form) => form.clone().into_any_element(),
+            Self::Context(form) => form.clone().into_any_element(),
+            Self::Reasoning(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
             Self::WorldBook(form) => form.clone().into_any_element(),
@@ -283,12 +377,7 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::Character(_)
-            | EditorForm::Persona(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -296,12 +385,7 @@ impl Library {
     pub fn character_editor(&self) -> Option<&Entity<CharacterEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Character(form) => Some(form),
-            EditorForm::Persona(_)
-            | EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -309,12 +393,31 @@ impl Library {
     pub fn persona_editor(&self) -> Option<&Entity<PersonaEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Persona(form) => Some(form),
-            EditorForm::Character(_)
-            | EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The instruct preset editor, while it is open.
+    pub fn instruct_editor(&self) -> Option<&Entity<InstructEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Instruct(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The context preset editor, while it is open.
+    pub fn context_editor(&self) -> Option<&Entity<ContextEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Context(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The reasoning preset editor, while it is open.
+    pub fn reasoning_editor(&self) -> Option<&Entity<ReasoningEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Reasoning(form) => Some(form),
+            _ => None,
         }
     }
 
@@ -322,12 +425,7 @@ impl Library {
     pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
-            EditorForm::Character(_)
-            | EditorForm::Persona(_)
-            | EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -335,12 +433,7 @@ impl Library {
     pub fn world_book_editor(&self) -> Option<&Entity<WorldBookEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::WorldBook(form) => Some(form),
-            EditorForm::Character(_)
-            | EditorForm::Persona(_)
-            | EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -348,12 +441,7 @@ impl Library {
     pub fn theme_editor(&self) -> Option<&Entity<ThemeEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Theme(form) => Some(form),
-            EditorForm::Character(_)
-            | EditorForm::Persona(_)
-            | EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_) => None,
+            _ => None,
         }
     }
 
@@ -368,12 +456,87 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_preset_draft(PresetDraft::default(), Arrival::FromList, window, cx);
+        self.open_preset_draft(PresetDraft::default(), Arrival::List, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.rows.get(id).cloned() {
-            self.open_preset_draft(preset.into(), Arrival::FromList, window, cx);
+            self.open_preset_draft(preset.into(), Arrival::List, window, cx);
+        }
+    }
+
+    pub(super) fn new_global_preset<T: LibraryPreset>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = GlobalDraft {
+            id: None,
+            preset: T::default(),
+        };
+        self.open_global_draft(draft, Arrival::List, window, cx);
+    }
+
+    pub(super) fn edit_global_preset<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = T::shelf(self).rows.get(id).filter(|entry| !entry.locked) {
+            let draft = GlobalDraft {
+                id: Some(id),
+                preset: entry.preset.clone(),
+            };
+            self.open_global_draft(draft, Arrival::List, window, cx);
+        }
+    }
+
+    /// Shows the presets of kind `T` and opens the editor on the stored preset `id`, for a user
+    /// who asked for it from outside the Library, where finishing it leads back through
+    /// `arrival`. An editor or import the Library already holds stays as it is, and a preset that
+    /// is not stored or is locked leaves the list showing.
+    pub(crate) fn edit_global_from_outside<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditorRefused> {
+        if self.holds_editor_or_import() {
+            return Err(EditorRefused::Busy);
+        }
+        self.switch_kind(T::LIBRARY_KIND, window, cx);
+        let entry = T::shelf(self)
+            .rows
+            .get(id)
+            .filter(|entry| !entry.locked)
+            .ok_or(EditorRefused::NotStored)?;
+        let draft = GlobalDraft {
+            id: Some(id),
+            preset: entry.preset.clone(),
+        };
+        self.select_global_preset::<T>(id, cx);
+        self.open_global_draft(draft, arrival, window, cx);
+        Ok(())
+    }
+
+    fn open_global_draft<T: LibraryPreset>(
+        &mut self,
+        draft: GlobalDraft<T>,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() {
+            return;
+        }
+        T::shelf_mut(self).settle(cx);
+        let (form, subscription) = T::form(self, draft, window, cx);
+        let preview = form.turn_prompt_preview(cx);
+        self.open_editor(form, arrival, None, subscription, window, cx);
+        if let Some(preview) = preview {
+            preview.update(cx, |preview, cx| preview.request(cx));
         }
     }
 
@@ -415,7 +578,7 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_preset_draft(draft, Arrival::FromOutside, window, cx);
+        self.open_preset_draft(draft, Arrival::Outside, window, cx);
     }
 
     fn open_preset_draft(
@@ -450,7 +613,7 @@ impl Library {
         let subscription = self.subscribe_to_form(&form, window, cx);
         self.open_editor(
             EditorForm::Regex(form),
-            Arrival::FromList,
+            Arrival::List,
             None,
             subscription,
             window,
@@ -469,7 +632,7 @@ impl Library {
             return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
-        self.open_system_prompt_draft(start, Arrival::FromOutside, Some(on_saved), window, cx)
+        self.open_system_prompt_draft(start, Arrival::Outside, Some(on_saved), window, cx)
     }
 
     pub(super) fn open_system_prompt_draft(
@@ -526,6 +689,9 @@ impl Library {
                         cx.emit(LibraryEvent::Character(CharacterRequest::ChoosePicture(
                             form.entity_id(),
                         )));
+                    }
+                    EditorEvent::TurnPrompt(wanted) => {
+                        cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));
                     }
                 }
             },
@@ -668,6 +834,15 @@ impl Library {
                 .draft(cx)
                 .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
                 .map_err(|error| error_chain(&error)),
+            EditorForm::Instruct(form) => Ok(LibraryEvent::InstructPreset(
+                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+            )),
+            EditorForm::Context(form) => Ok(LibraryEvent::ContextPreset(GlobalPresetChange::Save(
+                form.read(cx).draft(cx),
+            ))),
+            EditorForm::Reasoning(form) => Ok(LibraryEvent::ReasoningPreset(
+                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+            )),
             EditorForm::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
                 form.update(cx, |form, cx| form.start_saving(cx));
@@ -729,6 +904,21 @@ impl Library {
             return;
         };
         self.select_preset(id, cx);
+        self.leave(then, window, cx);
+    }
+
+    /// Records that the draft of kind `T` was stored under `id`, and leaves for where the save
+    /// was headed.
+    pub(crate) fn global_preset_saved<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save() else {
+            return;
+        };
+        self.select_global_preset::<T>(id, cx);
         self.leave(then, window, cx);
     }
 
@@ -873,5 +1063,16 @@ impl Library {
             .gap(super::GAP)
             .child(header)
             .child(div().flex_1().min_h_0().child(editor.form.element()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_blocks_save_is_an_alert_and_a_warning_a_status() {
+        assert_eq!(diagnostic_role(Severity::Error), Role::Alert);
+        assert_eq!(diagnostic_role(Severity::Warning), Role::Status);
     }
 }

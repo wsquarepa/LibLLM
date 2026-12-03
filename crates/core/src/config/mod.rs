@@ -7,6 +7,7 @@ mod composer;
 mod messages;
 mod overrides;
 mod sections;
+mod server_template_match;
 mod unlock;
 mod window;
 
@@ -18,6 +19,7 @@ pub use overrides::CliOverrides;
 pub use sections::{
     BackupConfig, FilesConfig, GroupChatConfig, MAX_SUMMARIZATION_CONTEXT_SIZE, SummarizationConfig,
 };
+pub use server_template_match::ServerTemplateMatch;
 pub use unlock::UnlockConfig;
 pub use window::WindowConfig;
 
@@ -45,6 +47,8 @@ pub struct Config {
     /// The UUID of the reasoning preset; unset means Off.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reasoning_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "ServerTemplateMatch::is_default")]
+    pub server_template_match: ServerTemplateMatch,
     /// Legacy sampling settings awaiting import into the database. Until a writer imports them,
     /// they also apply to runs that cannot read the Default sampling preset.
     #[serde(default, skip_serializing_if = "SamplingOverrides::is_empty")]

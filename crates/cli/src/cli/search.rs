@@ -3,14 +3,13 @@
 use adamantine_core::text::error_chain;
 use std::io::{self, IsTerminal, Write};
 
-use adamantine_storage::db::Database;
 use adamantine_storage::search::{self, query as search_query, strip_terminal_controls};
 use anyhow::{Context, Result};
 use time::format_description::well_known::Rfc3339;
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
-use crate::validation::{self, KeyUse, UnlockSources};
+use crate::validation::UnlockSources;
 
 const HIGHLIGHT_OPEN: char = '\u{1}';
 const HIGHLIGHT_CLOSE: char = '\u{2}';
@@ -25,7 +24,7 @@ pub(crate) fn dispatch(
     full: bool,
 ) -> Result<()> {
     adamantine_storage::db::suppress_sqlcipher_log();
-    let db = open_db(args, passkey, sources)?;
+    let db = crate::data_dir::open_read_only(args, passkey, sources)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
         Err(err) => {
@@ -41,33 +40,6 @@ pub(crate) fn dispatch(
         write_text(&hits, full)?;
     }
     Ok(())
-}
-
-fn open_db(
-    args: &Args,
-    passkey: Option<Zeroizing<String>>,
-    sources: UnlockSources<'_>,
-) -> Result<Database> {
-    let data_dir = args
-        .data
-        .clone()
-        .unwrap_or_else(adamantine_config::data_dir);
-    let db_path = data_dir.join("data.db");
-    Database::require_existing(&db_path)?;
-
-    let db = if args.no_encrypt {
-        Database::open_for_reading(&db_path, None)?
-    } else {
-        let resolved =
-            validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::ReadDatabase)?;
-        match resolved.database {
-            Some(database) => database,
-            None => Database::open_for_reading(&db_path, Some(resolved.keys.db_key()))?,
-        }
-    };
-    db.execute_batch("PRAGMA query_only = ON;")
-        .context("failed to engage query_only mode")?;
-    Ok(db)
 }
 
 #[expect(

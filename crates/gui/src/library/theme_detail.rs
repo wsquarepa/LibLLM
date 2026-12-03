@@ -65,7 +65,7 @@ impl Library {
                     labelled_button(THEME_EDIT_SELECTOR, None, "Edit…", None)
                         .secondary()
                         .on_click(cx.listener(move |library, _, window, cx| {
-                            library.edit_theme(&name, Arrival::FromList, window, cx);
+                            library.edit_theme(&name, Arrival::List, window, cx);
                         })),
                 )
             }))
@@ -75,7 +75,7 @@ impl Library {
                     labelled_button(THEME_DUPLICATE_SELECTOR, None, "Duplicate", None)
                         .secondary()
                         .on_click(cx.listener(move |library, _, window, cx| {
-                            library.duplicate_theme(&name, Arrival::FromList, window, cx);
+                            library.duplicate_theme(&name, Arrival::List, window, cx);
                         })),
                 )
             }))

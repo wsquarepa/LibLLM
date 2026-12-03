@@ -281,6 +281,8 @@ impl Library {
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
                 if library.browsing_presets() {
                     library.new_preset(window, cx);
+                } else if library.browsing_global_presets() {
+                    library.new_browsed_global_preset(window, cx);
                 } else if library.browsing_system_prompts() {
                     library.new_system_prompt(window, cx);
                 } else if library.browsing_regex_rules() {
@@ -298,6 +300,10 @@ impl Library {
             .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
                 if library.browsing_characters() || library.browsing_personas() {
                     library.duplicate_card_at_cursor(cx);
+                    return;
+                }
+                if library.browsing_global_presets() {
+                    library.duplicate_browsed_global_preset(cx);
                     return;
                 }
                 if library.browsing_system_prompts() {

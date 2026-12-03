@@ -140,6 +140,7 @@ pub async fn run() -> anyhow::Result<()> {
     let inspects_database = match &args.command {
         Some(cli::Command::Db { command }) => cli::db::is_read_only(command),
         Some(cli::Command::Search { .. }) => true,
+        Some(cli::Command::Preset { command }) => cli::preset::is_read_only(command),
         _ => false,
     };
     if inspects_database
@@ -245,22 +246,18 @@ pub async fn run() -> anyhow::Result<()> {
         return edit::handle_edit_command(kind, name, &mut db);
     }
 
-    let cfg = {
-        let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
-        adamantine_config::load()?
-    };
+    if let Some(cli::Command::Preset { command }) = &args.command {
+        let mut db = if cli::preset::is_read_only(command) {
+            crate::data_dir::open_read_only(&args, passkey, sources)?
+        } else {
+            resolve_edit_db(&args, passkey, sources)?
+        };
+        return cli::preset::dispatch(command, &mut db);
+    }
 
     let Some(message) = args.message.as_ref() else {
         return Ok(());
     };
-    if args.tls_skip_verify || cfg.tls_skip_verify {
-        crossterm::execute!(
-            io::stderr(),
-            SetForegroundColor(Color::Yellow),
-            Print("Warning: TLS certificate verification is disabled.\n"),
-            ResetColor,
-        )?;
-    }
     let mut overrides = args.cli_overrides();
     if !args.character.is_empty() {
         overrides.talkativeness =
@@ -273,8 +270,23 @@ pub async fn run() -> anyhow::Result<()> {
         phase = "open_turn_database" ;
         { open_turn_database(&args, passkey, sources) }
     )?;
-    let (presets, sessionless_sampling, sessionless_rules) = match db.as_ref() {
-        Some(db) => (PresetLibrary::load(db)?, None, Vec::new()),
+    // Read after the database opens, which finishes an upgrade by rewriting the preset names in
+    // `config.toml` to the UUIDs that alone resolve.
+    let cfg = {
+        let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
+        adamantine_config::load()?
+    };
+
+    if args.tls_skip_verify || cfg.tls_skip_verify {
+        crossterm::execute!(
+            io::stderr(),
+            SetForegroundColor(Color::Yellow),
+            Print("Warning: TLS certificate verification is disabled.\n"),
+            ResetColor,
+        )?;
+    }
+    let (presets, sessionless_sampling, sessionless_rules, not_upgraded) = match db.as_ref() {
+        Some(db) => (PresetLibrary::load(db)?, None, Vec::new(), false),
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
@@ -283,8 +295,16 @@ pub async fn run() -> anyhow::Result<()> {
                 sessionless.presets,
                 Some(sessionless.sampling),
                 sessionless.regex_rules,
+                sessionless.not_upgraded,
             )
         }
+    };
+    // The upgrade rewrites the preset names a 3.x config holds. Until a directory has been
+    // upgraded, they are resolved here as that rewrite would, without writing them.
+    let cfg = if not_upgraded {
+        presets.with_legacy_names_resolved(cfg)
+    } else {
+        cfg
     };
     for choice in presets.unresolved_choices(&cfg) {
         if args.template.is_some() && choice.setting == "instruct_preset" {
@@ -421,6 +441,7 @@ fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
     debug_action
         || match &args.command {
             Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
+            Some(cli::Command::Preset { command }) => !cli::preset::is_read_only(command),
             Some(cli::Command::Recover { command }) => match command {
                 Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
                     true
@@ -453,6 +474,7 @@ fn infer_run_mode(args: &Args) -> &'static str {
             cli::Command::Update { .. } => "update_subcommand",
             cli::Command::Db { .. } => "db_subcommand",
             cli::Command::Search { .. } => "search_subcommand",
+            cli::Command::Preset { .. } => "preset_subcommand",
         }
     } else if args.message.is_some() {
         "single_message"
@@ -743,6 +765,15 @@ mod tests {
             &["db", "import", "plain.db"],
             &["db", "sql", "--write", "SELECT 1;"],
             &["db", "shell", "--write"],
+            &["preset", "forget-dismissals"],
+            &["preset", "rename", "--kind", "reasoning", "Off", "Quiet"],
+            &["preset", "duplicate", "--kind", "sampling", "Default"],
+            &["preset", "delete", "--kind", "instruct", "ChatML"],
+            &["preset", "edit", "--kind", "context", "Default"],
+            &["preset", "default", "--kind", "instruct", "ChatML"],
+            &["preset", "restore", "--kind", "instruct", "ChatML"],
+            &["preset", "restore", "--kind", "context", "--deleted"],
+            &["preset", "import", "--kind", "instruct", "chatml.json"],
         ];
         for command in commands {
             let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))
@@ -758,6 +789,11 @@ mod tests {
             &["db", "shell"],
             &["db", "dump", "copy.db"],
             &["search", "alice"],
+            &["preset", "list", "--kind", "instruct"],
+            &["preset", "show", "--kind", "context", "Default"],
+            &[
+                "preset", "export", "--kind", "instruct", "ChatML", "out.json",
+            ],
             &["recover", "list"],
             &["recover", "verify"],
             &["-m", "hello"],

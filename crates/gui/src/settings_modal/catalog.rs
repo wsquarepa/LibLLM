@@ -96,6 +96,8 @@ pub enum Row {
     TlsSkipVerify,
     TestConnection,
     DefaultPreset(PresetKind),
+    ServerTemplateMatch,
+    DismissedTemplates,
     FilesEnabled,
     Limit(LimitNumber),
     Prompt(PromptKind),
@@ -132,6 +134,8 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "Instruct preset",
             Row::DefaultPreset(PresetKind::Context) => "Context preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
+            Row::ServerTemplateMatch => "Server template match",
+            Row::DismissedTemplates => "Dismissed template suggestions",
             Row::FilesEnabled => "Allow attachments",
             Row::Limit(LimitNumber::PerFileBytes) => "Per-file limit",
             Row::Limit(LimitNumber::PerMessageBytes) => "Per-message limit",
@@ -171,6 +175,7 @@ impl Row {
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
             Row::DefaultPreset(_) => "Default presets",
+            Row::ServerTemplateMatch | Row::DismissedTemplates => "Server template",
             Row::FilesEnabled
             | Row::Limit(LimitNumber::PerFileBytes | LimitNumber::PerMessageBytes)
             | Row::Prompt(PromptKind::File) => "Attachments",
@@ -209,11 +214,11 @@ impl Row {
             Row::AuthField(field) => field.description(),
             Row::TlsSkipVerify => "Accept certificates that cannot be verified",
             Row::TestConnection => "Check that the server answers",
-            Row::DefaultPreset(PresetKind::Instruct) => {
-                "The chat template that prompts are written in"
-            }
+            Row::DefaultPreset(PresetKind::Instruct) => "The chat template of every prompt",
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
+            Row::ServerTemplateMatch => "Suggest or switch instruct presets",
+            Row::DismissedTemplates => "Templates whose suggestion is not shown again",
             Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
             Row::Limit(LimitNumber::PerFileBytes) => "The largest single file, in bytes",
             Row::Limit(LimitNumber::PerMessageBytes) => {
@@ -297,6 +302,8 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "instruct-preset",
             Row::DefaultPreset(PresetKind::Context) => "context-preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "reasoning-preset",
+            Row::ServerTemplateMatch => "server-template-match",
+            Row::DismissedTemplates => "dismissed-templates",
             Row::FilesEnabled => "files-enabled",
             Row::Limit(LimitNumber::PerFileBytes) => "per-file-limit",
             Row::Limit(LimitNumber::PerMessageBytes) => "per-message-limit",
@@ -369,6 +376,8 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
         .map(Row::DefaultPreset)
         .into_iter()
         .chain([
+            Row::ServerTemplateMatch,
+            Row::DismissedTemplates,
             Row::FilesEnabled,
             Row::Limit(LimitNumber::PerFileBytes),
             Row::Limit(LimitNumber::PerMessageBytes),
@@ -500,8 +509,21 @@ mod tests {
             .chunk_by(|a, b| a.heading() == b.heading())
             .map(|group| group[0].heading())
             .collect();
-        assert_eq!(headings, ["Default presets", "Attachments", "Context"]);
-        let titles: Vec<_> = rows[3..].iter().map(|row| row.title()).collect();
+        assert_eq!(
+            headings,
+            [
+                "Default presets",
+                "Server template",
+                "Attachments",
+                "Context"
+            ]
+        );
+        let server_template: Vec<_> = rows[3..5].iter().map(|row| row.title()).collect();
+        assert_eq!(
+            server_template,
+            ["Server template match", "Dismissed template suggestions"]
+        );
+        let titles: Vec<_> = rows[5..].iter().map(|row| row.title()).collect();
         assert_eq!(
             titles,
             [

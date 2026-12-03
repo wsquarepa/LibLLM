@@ -3,6 +3,7 @@
 
 use crate::character::CharacterCard;
 use crate::preset::{ContextPreset, ContextVars};
+use crate::segmented_text::SegmentedText;
 
 /// The text in a card's system prompt that stands for the linked prompt's body.
 const ORIGINAL: &str = "{{original}}";
@@ -53,12 +54,13 @@ impl SystemSlot {
 /// `personality`, `scenario` and `mesExamples`; the Persona fills `persona`; `wiBefore`,
 /// `wiAfter` and the group-only variables are empty.
 ///
-/// Returns `None` when the story string renders empty and no system block is sent. `{{char}}`
-/// and `{{user}}` are left for the turn prompt's single substitution pass.
+/// Returns `None` when the story string renders empty and no system block is sent. The story
+/// string's literals are marked as the preset's and everything that fills it as content.
+/// `{{char}}` and `{{user}}` are left for the turn prompt's single substitution pass.
 pub fn render_system_block(
     context: &ContextPreset,
     inputs: &SystemBlockInputs<'_>,
-) -> Option<String> {
+) -> Option<SegmentedText> {
     let slot = SystemSlot::of(inputs.card, inputs.run_override);
     let card = inputs.card;
     let card_prompt = card.map_or("", |card| card.system_prompt.as_str());
@@ -78,15 +80,13 @@ pub fn render_system_block(
         personality: from_card(|card| &card.personality),
         scenario: from_card(|card| &card.scenario),
         persona: inputs.persona.unwrap_or("").to_owned(),
-        wi_before: String::new(),
-        wi_after: String::new(),
         mes_examples: from_card(|card| &card.mes_example),
         characters_block: String::new(),
         roster_block: String::new(),
         active_speaker: String::new(),
         other_speakers: String::new(),
     };
-    let rendered = context.render_story_string(&vars);
+    let rendered = context.render_story_segments(&vars);
     (!rendered.is_empty()).then_some(rendered)
 }
 
@@ -119,7 +119,7 @@ mod tests {
                 },
             );
             (
-                block.unwrap_or_default(),
+                block.unwrap_or_default().to_string(),
                 SystemSlot::of(card, run_override),
             )
         };
@@ -163,6 +163,7 @@ mod tests {
                     ..SystemBlockInputs::default()
                 },
             )
+            .map(|block| block.to_string())
         };
 
         assert_eq!(

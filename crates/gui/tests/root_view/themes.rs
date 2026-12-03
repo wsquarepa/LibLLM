@@ -1344,7 +1344,10 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
     allow_library_reads(&visual);
     submit(&mut visual, "/library");
 
-    keys(&mut visual, "shift-tab down down down down down down");
+    keys(
+        &mut visual,
+        "shift-tab down down down down down down down down down",
+    );
 
     let modal = bounds_of(&mut visual, "library");
     let themes = bounds_of(&mut visual, THEMES_RAIL);
@@ -2011,7 +2014,7 @@ async fn leaving_a_changed_theme_draft_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_of_the_built_in(
+async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_and_returns_to_settings(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -2029,8 +2032,8 @@ async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_of_the_
     );
     click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Appearance");
 
-    open_settings_at(&mut visual, Section::Appearance);
     click(&mut visual, theme_slot_edit_selector(Mode::Dark));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),

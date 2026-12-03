@@ -703,7 +703,6 @@ mod tests {
             name: "DeepSeek".to_owned(),
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
-            separator: "\n\n".to_owned(),
         }
     }
 

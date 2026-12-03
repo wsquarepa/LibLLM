@@ -1,4 +1,5 @@
-//! The bar over the cards or rows, with the filter, Import… and New, and what a kind that holds
+//! The bar over the cards or rows, with the filter, Import…, New and, for the presets that have
+//! built-ins to restore, Restore deleted built-ins, and what a kind that holds
 //! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
 //! filter keeps its room beside both.
 
@@ -7,6 +8,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
+use super::global_preset_list::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
 use super::{
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout, Library,
     LibraryEvent, NEW_SELECTOR,
@@ -48,6 +50,9 @@ impl Library {
             | Kind::Persona
             | Kind::WorldBook
             | Kind::SamplingPreset
+            | Kind::InstructPreset
+            | Kind::ContextPreset
+            | Kind::ReasoningPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
             | Kind::Theme => Some(toolbar_button(
@@ -62,6 +67,9 @@ impl Library {
                             Kind::SystemPrompt => library.new_system_prompt(window, cx),
                             Kind::RegexRule => library.new_regex_rule(window, cx),
                             Kind::SamplingPreset => library.new_preset(window, cx),
+                            Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset => {
+                                library.new_browsed_global_preset(window, cx);
+                            }
                             Kind::WorldBook => library.new_world_book(window, cx),
                             Kind::Theme => library.new_theme(window, cx),
                             Kind::Character => library.new_character(window, cx),
@@ -72,9 +80,13 @@ impl Library {
         }
     }
 
-    /// Import…, for a kind that has it, which asks for files and imports them as that kind.
+    /// Import…, for a kind that has it, which asks for files and imports them as that kind, or
+    /// as the kind each one's keys say for a preset list.
     fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let kind = self.kind.import_kind()?;
+        if !self.kind.has_import() {
+            return None;
+        }
+        let kind = self.kind.import_kind();
         let busy = self.data_operations.running().is_some();
         Some(toolbar_button(
             IMPORT_SELECTOR,
@@ -91,6 +103,24 @@ impl Library {
         ))
     }
 
+    /// Restore deleted built-ins, while the list of an instruct, context or reasoning preset kind
+    /// lacks one of the kind's built-ins.
+    fn restore_deleted_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        self.browsed_built_ins_missing().then(|| {
+            toolbar_button(
+                GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+                IconName::RotateCcw,
+                "Restore deleted built-ins",
+                icon_only,
+                |button| {
+                    button.on_click(cx.listener(|library, _, _, cx| {
+                        library.restore_browsed_deleted_built_ins(cx);
+                    }))
+                },
+            )
+        })
+    }
+
     pub(super) fn toolbar(&self, layout: Layout, cx: &Context<Self>) -> impl IntoElement + use<> {
         let icon_only = layout == Layout::Narrow;
         h_flex()
@@ -103,6 +133,7 @@ impl Library {
                     .min_w_0()
                     .child(search_field(&self.filter, self.filter_label(), cx)),
             )
+            .children(self.restore_deleted_button(icon_only, cx))
             .children(self.import_button(icon_only, cx))
             .children(self.new_button(NEW_SELECTOR, icon_only, cx))
     }

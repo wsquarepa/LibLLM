@@ -23,6 +23,7 @@ mod instruct_presets;
 mod library;
 pub mod migrations;
 mod personas;
+mod presets;
 mod prompts;
 mod reasoning_presets;
 mod regex_rules;
@@ -41,6 +42,7 @@ pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
+pub use presets::PresetRow;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};
 
@@ -905,6 +907,10 @@ impl Database {
 
     pub fn clear_dismissed_templates(&self) -> Result<u64> {
         dismissed_templates::clear_all(&self.conn)
+    }
+
+    pub fn count_dismissed_templates(&self) -> Result<u64> {
+        dismissed_templates::count(&self.conn)
     }
 
     fn purge_table_in_txn(&self, table_name: &'static str, sql: &'static str) -> Result<u64> {

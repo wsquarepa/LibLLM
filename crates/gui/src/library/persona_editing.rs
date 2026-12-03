@@ -22,7 +22,7 @@ impl Library {
 
     /// Opens the editor on an empty new persona, which nothing stores until it is saved.
     pub(super) fn new_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_persona(Arrival::FromList, window, cx);
+        self.open_new_persona(Arrival::List, window, cx);
     }
 
     /// Opens the editor on an empty new persona, which nothing stores until it is saved.
@@ -86,7 +86,7 @@ impl Library {
             persona,
             picture: picture_png.map(shown_picture),
         };
-        self.open_persona_draft(draft, Arrival::FromList, window, cx);
+        self.open_persona_draft(draft, Arrival::List, window, cx);
     }
 
     fn open_persona_draft(

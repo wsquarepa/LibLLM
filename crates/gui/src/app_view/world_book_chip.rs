@@ -75,7 +75,7 @@ impl AppView {
         let Some(library) = self.library_for_chip(window, cx) else {
             return;
         };
-        self.edit_world_book(&library, book, entry, Arrival::FromOutside, window, cx);
+        self.edit_world_book(&library, book, entry, Arrival::Outside, window, cx);
     }
 
     /// Opens the Library at the editor of a new book, which saving also attaches to the open
@@ -99,7 +99,7 @@ impl AppView {
         };
         let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
         let opened = library.update(cx, |library, cx| {
-            library.open_world_book_editor(draft, Arrival::FromOutside, None, window, cx)
+            library.open_world_book_editor(draft, Arrival::Outside, None, window, cx)
         });
         if opened {
             self.world_book_for_chat = Some(session_id.to_owned());

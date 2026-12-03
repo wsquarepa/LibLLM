@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use super::Diagnostic;
+use crate::segmented_text::SegmentedText;
+
 /// A context template that controls how character description, persona, and worldbook entries
 /// are assembled into the story string portion of the system prompt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -7,10 +10,6 @@ pub struct ContextPreset {
     pub name: String,
     #[serde(default)]
     pub story_string: String,
-    #[serde(default)]
-    pub example_separator: String,
-    #[serde(default)]
-    pub chat_start: String,
 }
 
 /// Variable bindings for context template rendering (handlebars-style `{{variable}}`).
@@ -20,8 +19,6 @@ pub struct ContextVars {
     pub personality: String,
     pub scenario: String,
     pub persona: String,
-    pub wi_before: String,
-    pub wi_after: String,
     pub mes_examples: String,
     pub characters_block: String,
     pub roster_block: String,
@@ -31,51 +28,59 @@ pub struct ContextVars {
 
 impl ContextPreset {
     pub fn render_story_string(&self, vars: &ContextVars) -> String {
+        self.render_story_segments(vars).to_string()
+    }
+
+    /// The story string rendered with `vars`, its literals marked as the preset's and the values
+    /// of its variables as content.
+    pub fn render_story_segments(&self, vars: &ContextVars) -> SegmentedText {
         render_handlebars_template(&self.story_string, vars)
     }
 }
 
-fn render_handlebars_template(template: &str, vars: &ContextVars) -> String {
-    let mut result = String::with_capacity(template.len());
+const IF_OPEN: &str = "{{#if ";
+const IF_CLOSE: &str = "{{/if}}";
+const TRIM_TAG: &str = "{{trim}}";
+
+fn render_handlebars_template(template: &str, vars: &ContextVars) -> SegmentedText {
+    let mut result = SegmentedText::default();
     let mut cursor = 0;
 
     while cursor < template.len() {
         if let Some(pos) = template[cursor..].find("{{") {
             let abs_pos = cursor + pos;
-            result.push_str(&template[cursor..abs_pos]);
+            result.push_preset(&template[cursor..abs_pos]);
 
-            if template[abs_pos..].starts_with("{{#if ") {
+            if template[abs_pos..].starts_with(IF_OPEN) {
                 if let Some(block_end) = parse_if_block(&template[abs_pos..]) {
                     let (var_name, body) = block_end;
                     let value = lookup_var(vars, var_name);
                     if !value.is_empty() {
-                        result.push_str(&render_handlebars_template(body, vars));
+                        result.extend(&render_handlebars_template(body, vars));
                     }
-                    let close_tag = "{{/if}}";
                     let skip = template[abs_pos..]
-                        .find(close_tag)
-                        .map(|p| p + close_tag.len())
+                        .find(IF_CLOSE)
+                        .map(|p| p + IF_CLOSE.len())
                         .unwrap_or(template.len() - abs_pos);
                     cursor = abs_pos + skip;
                 } else {
-                    result.push_str("{{");
+                    result.push_preset("{{");
                     cursor = abs_pos + 2;
                 }
-            } else if template[abs_pos..].starts_with("{{trim}}") {
-                let trimmed = result.trim_end().len();
-                result.truncate(trimmed);
-                cursor = abs_pos + "{{trim}}".len();
+            } else if template[abs_pos..].starts_with(TRIM_TAG) {
+                result.trim_end();
+                cursor = abs_pos + TRIM_TAG.len();
             } else if let Some(close) = template[abs_pos + 2..].find("}}") {
                 let var_name = &template[abs_pos + 2..abs_pos + 2 + close];
                 let value = lookup_var(vars, var_name);
-                result.push_str(&value);
+                result.push_content(&value);
                 cursor = abs_pos + 2 + close + 2;
             } else {
-                result.push_str("{{");
+                result.push_preset("{{");
                 cursor = abs_pos + 2;
             }
         } else {
-            result.push_str(&template[cursor..]);
+            result.push_preset(&template[cursor..]);
             break;
         }
     }
@@ -84,39 +89,161 @@ fn render_handlebars_template(template: &str, vars: &ContextVars) -> String {
 }
 
 fn parse_if_block(s: &str) -> Option<(&str, &str)> {
-    let prefix = "{{#if ";
-    if !s.starts_with(prefix) {
-        return None;
-    }
-    let after_prefix = &s[prefix.len()..];
+    let after_prefix = s.strip_prefix(IF_OPEN)?;
     let close_brace = after_prefix.find("}}")?;
     let var_name = after_prefix[..close_brace].trim();
-    let body_start = prefix.len() + close_brace + 2;
-    let close_tag = "{{/if}}";
-    let body_end = s[body_start..].find(close_tag)?;
+    let body_start = IF_OPEN.len() + close_brace + 2;
+    let body_end = s[body_start..].find(IF_CLOSE)?;
     let body = &s[body_start..body_start + body_end];
     Some((var_name, body))
 }
 
-fn lookup_var(vars: &ContextVars, name: &str) -> String {
-    match name {
-        "system" => vars.system.clone(),
-        "description" => vars.description.clone(),
-        "personality" => vars.personality.clone(),
-        "scenario" => vars.scenario.clone(),
-        "persona" => vars.persona.clone(),
-        "wiBefore" => vars.wi_before.clone(),
-        "wiAfter" => vars.wi_after.clone(),
-        "mesExamples" | "mesExamplesRaw" | "dialogueExamples" => vars.mes_examples.clone(),
-        "characters_block" | "charactersBlock" => vars.characters_block.clone(),
-        "roster_block" | "rosterBlock" => vars.roster_block.clone(),
-        "active_speaker" | "activeSpeaker" => vars.active_speaker.clone(),
-        "other_speakers" | "otherSpeakers" => vars.other_speakers.clone(),
-        // The turn prompt's single substitution pass fills these, and only in a session with a
-        // character (ADR-0022), so the story string keeps them as written.
-        "char" | "user" => format!("{{{{{name}}}}}"),
-        _ => String::new(),
+/// What a name in a story string stands for. The renderer and the validator both read this, so
+/// a name is known to one exactly when the other renders it.
+#[derive(Clone, Copy)]
+enum StoryVariable {
+    System,
+    Description,
+    Personality,
+    Scenario,
+    Persona,
+    MesExamples,
+    CharactersBlock,
+    RosterBlock,
+    ActiveSpeaker,
+    OtherSpeakers,
+    /// Accepted for SillyTavern compatibility, and always empty.
+    Empty,
+    /// Kept as written for the turn prompt's single substitution pass.
+    Placeholder,
+}
+
+impl StoryVariable {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "system" => Self::System,
+            "description" => Self::Description,
+            "personality" => Self::Personality,
+            "scenario" => Self::Scenario,
+            "persona" => Self::Persona,
+            // World book entries inject only by depth (ADR-0027).
+            "wiBefore" | "wi_before" | "wiAfter" | "wi_after" => Self::Empty,
+            "mesExamples" | "mes_examples" | "mesExamplesRaw" | "dialogueExamples" => {
+                Self::MesExamples
+            }
+            "characters_block" | "charactersBlock" => Self::CharactersBlock,
+            "roster_block" | "rosterBlock" => Self::RosterBlock,
+            "active_speaker" | "activeSpeaker" => Self::ActiveSpeaker,
+            "other_speakers" | "otherSpeakers" => Self::OtherSpeakers,
+            // The turn prompt's single substitution pass fills these, and only in a session with
+            // a character (ADR-0022).
+            "char" | "user" => Self::Placeholder,
+            _ => return None,
+        })
     }
+
+    fn value(self, vars: &ContextVars, name: &str) -> String {
+        match self {
+            Self::System => vars.system.clone(),
+            Self::Description => vars.description.clone(),
+            Self::Personality => vars.personality.clone(),
+            Self::Scenario => vars.scenario.clone(),
+            Self::Persona => vars.persona.clone(),
+            Self::MesExamples => vars.mes_examples.clone(),
+            Self::CharactersBlock => vars.characters_block.clone(),
+            Self::RosterBlock => vars.roster_block.clone(),
+            Self::ActiveSpeaker => vars.active_speaker.clone(),
+            Self::OtherSpeakers => vars.other_speakers.clone(),
+            Self::Empty => String::new(),
+            Self::Placeholder => format!("{{{{{name}}}}}"),
+        }
+    }
+}
+
+fn lookup_var(vars: &ContextVars, name: &str) -> String {
+    StoryVariable::parse(name).map_or_else(String::new, |variable| variable.value(vars, name))
+}
+
+impl ContextPreset {
+    /// The distinct names the story string refers to, in order of first use: those of its
+    /// `{{name}}` and `{{#if name}}` tags, but not the `{{trim}}` and `{{/if}}` tags.
+    pub fn variable_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        let mut rest = self.story_string.as_str();
+        while let Some(open) = rest.find("{{") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                break;
+            };
+            let tag = after[..close].trim();
+            let name = tag.strip_prefix("#if ").map_or(tag, str::trim);
+            if name != "trim" && !name.starts_with(['/', '#']) && !names.contains(&name) {
+                names.push(name);
+            }
+            rest = &after[close + 2..];
+        }
+        names
+    }
+
+    /// What would stop the story string rendering as written. An `{{#if}}` with no `{{/if}}`, a
+    /// `{{/if}}` with no `{{#if}}` and an `{{#if}}` inside another are errors: the renderer shows
+    /// an unclosed `{{#if}}` literally and a stray `{{/if}}` as nothing, and closes a block at the
+    /// first `{{/if}}`, so an inner `{{#if}}` renders literally and the text after that first
+    /// `{{/if}}` renders whether or not the outer condition holds. A name that is no variable is
+    /// a warning, as it renders as nothing.
+    pub fn story_string_diagnostics(&self) -> Vec<Diagnostic> {
+        let template = self.story_string.as_str();
+        let mut diagnostics = Vec::new();
+        let mut open_blocks = 0_usize;
+        let mut cursor = 0;
+        while let Some(found) = template[cursor..].find("{{") {
+            let tag_start = cursor + found;
+            let rest = &template[tag_start..];
+            if rest.starts_with(IF_CLOSE) {
+                if open_blocks == 0 {
+                    diagnostics.push(Diagnostic::error(
+                        "{{/if}} has no {{#if}} before it, so it renders as nothing.",
+                    ));
+                } else {
+                    open_blocks -= 1;
+                }
+                cursor = tag_start + IF_CLOSE.len();
+            } else if rest.starts_with(TRIM_TAG) {
+                cursor = tag_start + TRIM_TAG.len();
+            } else if let Some(close) = rest[2..].find("}}") {
+                let tag_end = tag_start + 2 + close + 2;
+                if rest.starts_with(IF_OPEN) {
+                    if open_blocks > 0 {
+                        diagnostics.push(Diagnostic::error(
+                            "{{#if}} cannot be nested inside another {{#if}}.",
+                        ));
+                    }
+                    open_blocks += 1;
+                    let name = rest[IF_OPEN.len()..2 + close].trim();
+                    diagnostics.extend(unknown_variable(name));
+                } else {
+                    diagnostics.extend(unknown_variable(&rest[2..2 + close]));
+                }
+                cursor = tag_end;
+            } else {
+                cursor = tag_start + 2;
+            }
+        }
+        if open_blocks > 0 {
+            diagnostics.push(Diagnostic::error(
+                "{{#if}} has no {{/if}} after it, so the story string is not rendered as written.",
+            ));
+        }
+        diagnostics
+    }
+}
+
+fn unknown_variable(name: &str) -> Option<Diagnostic> {
+    StoryVariable::parse(name).is_none().then(|| {
+        Diagnostic::warning(format!(
+            "Unknown variable {{{{{name}}}}} renders as nothing."
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -132,6 +259,35 @@ mod tests {
     }
 
     #[test]
+    fn malformed_if_blocks_render_as_the_diagnostics_say() {
+        let vars = |persona: &str| ContextVars {
+            system: String::new(),
+            description: String::new(),
+            personality: String::new(),
+            scenario: String::new(),
+            persona: persona.to_owned(),
+            mes_examples: String::new(),
+            characters_block: String::new(),
+            roster_block: String::new(),
+            active_speaker: String::new(),
+            other_speakers: String::new(),
+        };
+        let render = |story: &str, persona: &str| {
+            ContextPreset {
+                name: "Story".to_owned(),
+                story_string: story.to_owned(),
+            }
+            .render_story_string(&vars(persona))
+        };
+        let nested = "{{#if persona}}A{{#if system}}B{{/if}}C{{/if}}";
+
+        assert_eq!(render(nested, "P"), "A{{#if system}}BC");
+        assert_eq!(render(nested, ""), "C");
+        assert_eq!(render("{{#if persona}}X", "P"), "{{#if persona}}X");
+        assert_eq!(render("X{{/if}}Y", "P"), "XY");
+    }
+
+    #[test]
     fn render_story_string_populated() {
         let preset = builtin_context_presets().remove(0).preset;
         let vars = ContextVars {
@@ -140,8 +296,6 @@ mod tests {
             personality: "PersonText".to_string(),
             scenario: "ScenarioText".to_string(),
             persona: "PersonaText".to_string(),
-            wi_before: "WiBeforeText".to_string(),
-            wi_after: "WiAfterText".to_string(),
             mes_examples: "ExampleText".to_string(),
             characters_block: String::new(),
             roster_block: String::new(),
@@ -156,8 +310,7 @@ mod tests {
             ("personality", "PersonText"),
             ("scenario", "ScenarioText"),
             ("persona", "PersonaText"),
-            ("wi_before", "WiBeforeText"),
-            ("wi_after", "WiAfterText"),
+            ("mes_examples", "ExampleText"),
         ];
         for (label, text) in &expected_vars {
             assert!(
@@ -176,8 +329,6 @@ mod tests {
             personality: String::new(),
             scenario: String::new(),
             persona: String::new(),
-            wi_before: String::new(),
-            wi_after: String::new(),
             mes_examples: String::new(),
             characters_block: String::new(),
             roster_block: String::new(),
@@ -199,7 +350,6 @@ mod tests {
             story_string:
                 "{{characters_block}}|{{roster_block}}|{{active_speaker}}|{{other_speakers}}"
                     .to_owned(),
-            ..Default::default()
         };
         let vars = ContextVars {
             system: String::new(),
@@ -207,8 +357,6 @@ mod tests {
             personality: String::new(),
             scenario: String::new(),
             persona: String::new(),
-            wi_before: String::new(),
-            wi_after: String::new(),
             mes_examples: String::new(),
             characters_block: "<characters>...</characters>".to_owned(),
             roster_block: "<roster>...</roster>".to_owned(),

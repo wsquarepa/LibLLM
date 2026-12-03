@@ -75,7 +75,7 @@ fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
 /// `$EDITOR` (default `vi`) on it, and returns what the editor left. The file is removed either
 /// way. Errors when the file cannot be written or read, or the editor fails to run or exits
 /// unsuccessfully.
-fn edit_in_editor(stem: &str, json: &str) -> Result<String> {
+pub(crate) fn edit_in_editor(stem: &str, json: &str) -> Result<String> {
     let temp_dir = adamantine_config::data_dir();
     let temp_path = temp_dir.join(format!(".edit-{stem}.json"));
 

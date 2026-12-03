@@ -168,7 +168,7 @@ async fn slash_regex_opens_the_rules_in_the_order_they_run_with_a_filter_and_cur
         );
     }
     assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, _| library.rail_labels())[5],
+        library(&view, &visual).read_with(&visual, |library, _| library.rail_labels())[8],
         "Regex rules, 3"
     );
     assert!(rendered(&mut visual, NEW_SELECTOR).is_some());

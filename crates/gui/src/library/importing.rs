@@ -41,14 +41,26 @@ impl OpenImport {
 }
 
 impl Kind {
-    /// The kind an Import… button of this kind's view forces, for a kind that has the button.
+    /// Whether this kind's view has an Import… button.
+    pub(super) fn has_import(self) -> bool {
+        !matches!(self, Self::SamplingPreset | Self::RegexRule | Self::Theme)
+    }
+
+    /// The kind an Import… button of this kind's view forces. `None` for the instruct, context
+    /// and reasoning lists, whose button detects each file's kind from its keys, so a master
+    /// export still expands into its rows.
     pub(super) fn import_kind(self) -> Option<ImportKind> {
         match self {
             Self::Character => Some(ImportKind::CharacterCard),
             Self::Persona => Some(ImportKind::Persona),
             Self::WorldBook => Some(ImportKind::WorldBook),
             Self::SystemPrompt => Some(ImportKind::SystemPrompt),
-            Self::SamplingPreset | Self::RegexRule | Self::Theme => None,
+            Self::SamplingPreset
+            | Self::InstructPreset
+            | Self::ContextPreset
+            | Self::ReasoningPreset
+            | Self::RegexRule
+            | Self::Theme => None,
         }
     }
 }

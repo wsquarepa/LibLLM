@@ -8,8 +8,10 @@ mod characters;
 mod closing;
 mod database_loan;
 mod database_replace;
+mod export;
 pub(crate) mod feedback;
 mod fork;
+mod global_presets;
 mod hourly_backup;
 mod import;
 mod layout;
@@ -26,10 +28,12 @@ mod restore;
 mod roles;
 mod row_operation;
 mod sampling_presets;
+mod server_template;
 mod sessions;
 mod settings;
 mod system_prompts;
 mod themes;
+mod turn_prompt_preview;
 mod unlock;
 mod updates;
 mod verify;
@@ -74,6 +78,7 @@ pub use self::feedback::{
     FEEDBACK_REVEAL_SELECTOR, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
+use self::global_presets::GlobalPresets;
 use self::hourly_backup::HourlyBackupTimer;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::personas::PersonaWork;
@@ -83,6 +88,7 @@ use self::regex_rules::RegexWork;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
+use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening, SessionsReading};
 pub(crate) use self::settings::ReturnFocus;
 use self::world_books::WorldBookWork;
@@ -222,6 +228,8 @@ pub struct AppView {
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
     probe: Option<Task<()>>,
+    /// The Server template match.
+    server_template: ServerTemplate,
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
@@ -277,6 +285,8 @@ pub struct AppView {
     creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
+    /// The work on the instruct, context and reasoning presets.
+    global_presets: GlobalPresets,
     /// The changes to the regex rules being stored and the reading of them under way.
     regex_work: RegexWork,
     /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
@@ -435,7 +445,10 @@ impl AppView {
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
-                ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
+                ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
+                ChatViewEvent::Template(action) => {
+                    view.template_banner_action(action, window, cx);
+                }
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
@@ -465,6 +478,7 @@ impl AppView {
             token_counter: None,
             probed_connection: None,
             probe: None,
+            server_template: ServerTemplate::default(),
             settings_modal: None,
             passkey_dialog: None,
             remembered_device_problem: None,
@@ -494,6 +508,7 @@ impl AppView {
             forking: false,
             creating_chat: false,
             preset_work: None,
+            global_presets: GlobalPresets::default(),
             regex_work: RegexWork::default(),
             sampling_chip_reading: None,
             library_presets_reading: None,

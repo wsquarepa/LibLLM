@@ -12,7 +12,13 @@
 mod batch;
 mod character_card;
 mod commit;
+mod context;
+mod instruct;
 mod persona;
+mod preset;
+mod preset_export;
+mod reasoning;
+mod sampling;
 mod system_prompt;
 mod theme;
 mod world_book;
@@ -24,12 +30,15 @@ use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterError};
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
+use crate::presets::PresetKind;
+use crate::sampling_presets::SamplingDocument;
 use crate::theme_store::{ThemeStoreError, ThemeWriteError};
 
 pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, Taken, resolve};
@@ -44,32 +53,58 @@ pub enum ImportKind {
     SystemPrompt,
     /// A theme of a toolkit theme set, which only the desktop app imports.
     Theme,
+    Instruct,
+    Context,
+    Reasoning,
+    Sampling,
 }
 
-/// The kinds that detection tries, in the fixed order of ADR-0023: macro, each preset kind,
-/// World book, theme set, then Character card. A new signature-keyed kind registers by taking
-/// its place here. Persona and System prompt have no signature, so a file of theirs is never
-/// detected and needs its kind chosen.
-const DETECTION_ORDER: [ImportKind; 3] = [
-    ImportKind::WorldBook,
-    ImportKind::Theme,
-    ImportKind::CharacterCard,
+/// What a signature can say a file is: one kind of item, or a SillyTavern master export, which
+/// holds items of several kinds and so is no kind of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Kind(ImportKind),
+    MasterExport,
+}
+
+/// The formats that detection tries, in the fixed order of ADR-0023: macro, each preset format
+/// (the master export, then instruct, context, reasoning and sampling), World book, theme set,
+/// then Character card. A new signature-keyed kind registers by taking its place here. Persona
+/// and System prompt have no signature, so a file of theirs is never detected and needs its kind
+/// chosen.
+const DETECTION_ORDER: [Format; 8] = [
+    Format::MasterExport,
+    Format::Kind(ImportKind::Instruct),
+    Format::Kind(ImportKind::Context),
+    Format::Kind(ImportKind::Reasoning),
+    Format::Kind(ImportKind::Sampling),
+    Format::Kind(ImportKind::WorldBook),
+    Format::Kind(ImportKind::Theme),
+    Format::Kind(ImportKind::CharacterCard),
 ];
 
-const ALL_KINDS: [ImportKind; 5] = [
+const ALL_KINDS: [ImportKind; 9] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
     ImportKind::SystemPrompt,
     ImportKind::Theme,
+    ImportKind::Instruct,
+    ImportKind::Context,
+    ImportKind::Reasoning,
+    ImportKind::Sampling,
 ];
 
 /// The kinds stored in the database.
-const DATABASE_KINDS: [ImportKind; 4] = [
+const DATABASE_KINDS: [ImportKind; 8] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
     ImportKind::SystemPrompt,
+    ImportKind::Instruct,
+    ImportKind::Context,
+    ImportKind::Reasoning,
+    ImportKind::Sampling,
 ];
 
 /// Where an import runs, which decides the kinds it offers: those it lists, detects and names
@@ -100,6 +135,10 @@ impl ImportKind {
             Self::Persona => persona::EXTENSIONS,
             Self::SystemPrompt => system_prompt::EXTENSIONS,
             Self::Theme => theme::EXTENSIONS,
+            Self::Instruct => instruct::EXTENSIONS,
+            Self::Context => context::EXTENSIONS,
+            Self::Reasoning => reasoning::EXTENSIONS,
+            Self::Sampling => sampling::EXTENSIONS,
         }
     }
 
@@ -111,6 +150,10 @@ impl ImportKind {
             Self::Persona => persona::SIZE_CAP,
             Self::SystemPrompt => system_prompt::SIZE_CAP,
             Self::Theme => theme::SIZE_CAP,
+            Self::Instruct => instruct::SIZE_CAP,
+            Self::Context => context::SIZE_CAP,
+            Self::Reasoning => reasoning::SIZE_CAP,
+            Self::Sampling => sampling::SIZE_CAP,
         }
     }
 
@@ -123,6 +166,10 @@ impl ImportKind {
             Self::CharacterCard => character_card::signature_matches(file),
             Self::WorldBook => world_book::signature_matches(file),
             Self::Theme => theme::signature_matches(file),
+            Self::Instruct => instruct::signature_matches(file),
+            Self::Context => context::signature_matches(file),
+            Self::Reasoning => reasoning::signature_matches(file),
+            Self::Sampling => sampling::signature_matches(file),
             Self::Persona | Self::SystemPrompt => false,
         }
     }
@@ -135,6 +182,8 @@ impl ImportKind {
             Self::Persona => persona::name_key(name),
             Self::SystemPrompt => system_prompt::name_key(name),
             Self::Theme => theme::name_key(name),
+            Self::Instruct | Self::Context | Self::Reasoning => preset::name_key(name),
+            Self::Sampling => sampling::name_key(name),
         }
     }
 
@@ -145,6 +194,58 @@ impl ImportKind {
             Self::Persona => persona::parse(file).map(|persona| vec![persona]),
             Self::SystemPrompt => system_prompt::parse(file).map(|prompt| vec![prompt]),
             Self::Theme => theme::parse(file),
+            Self::Instruct => instruct::parse(file).map(|preset| vec![preset]),
+            Self::Context => context::parse(file).map(|preset| vec![preset]),
+            Self::Reasoning => reasoning::parse(file).map(|preset| vec![preset]),
+            Self::Sampling => sampling::parse(file).map(|preset| vec![preset]),
+        }
+    }
+}
+
+impl Format {
+    fn accepts(self, extension: &str) -> bool {
+        match self {
+            Self::Kind(kind) => kind.accepts(extension),
+            Self::MasterExport => preset_export::EXTENSIONS.contains(&extension),
+        }
+    }
+
+    /// The master export is read wherever presets are: it has no kind `surface` could withhold.
+    fn offered_by(self, surface: ImportSurface) -> bool {
+        match self {
+            Self::Kind(kind) => surface.offers(kind),
+            Self::MasterExport => true,
+        }
+    }
+
+    fn size_cap(self, extension: &str) -> u64 {
+        match self {
+            Self::Kind(kind) => kind.size_cap(extension),
+            Self::MasterExport => preset_export::SIZE_CAP,
+        }
+    }
+
+    fn signature_matches(self, file: &FileContent<'_>) -> bool {
+        match self {
+            Self::Kind(kind) => kind.signature_matches(file),
+            Self::MasterExport => preset_export::signature_matches(file),
+        }
+    }
+
+    fn parse(self, file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
+        match self {
+            Self::Kind(kind) => kind.parse(file),
+            Self::MasterExport => preset_export::parse(file),
+        }
+    }
+}
+
+impl From<PresetKind> for ImportKind {
+    fn from(kind: PresetKind) -> Self {
+        match kind {
+            PresetKind::Instruct => Self::Instruct,
+            PresetKind::Context => Self::Context,
+            PresetKind::Reasoning => Self::Reasoning,
         }
     }
 }
@@ -157,7 +258,20 @@ impl fmt::Display for ImportKind {
             Self::Persona => "Persona",
             Self::SystemPrompt => "System prompt",
             Self::Theme => "Theme",
+            Self::Instruct => "Instruct preset",
+            Self::Context => "Context preset",
+            Self::Reasoning => "Reasoning preset",
+            Self::Sampling => "Sampling preset",
         })
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kind(kind) => kind.fmt(f),
+            Self::MasterExport => f.write_str("Master export"),
+        }
     }
 }
 
@@ -177,6 +291,13 @@ pub enum ImportItem {
     /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
     /// else, which the theme's own check refuses.
     Theme(Value),
+    Instruct(Box<InstructPreset>),
+    Context(ContextPreset),
+    Reasoning(ReasoningPreset),
+    Sampling(SamplingDocument),
+    /// The `sysprompt` object of a master export. It is a System prompt in every way but its
+    /// preview, which gives its size: nothing of it was a file's text to show a first line of.
+    ExportedSystemPrompt(SystemPromptFile),
 }
 
 impl ImportItem {
@@ -187,6 +308,11 @@ impl ImportItem {
             Self::Persona(_) => ImportKind::Persona,
             Self::SystemPrompt(_) => ImportKind::SystemPrompt,
             Self::Theme(_) => ImportKind::Theme,
+            Self::Instruct(_) => ImportKind::Instruct,
+            Self::Context(_) => ImportKind::Context,
+            Self::Reasoning(_) => ImportKind::Reasoning,
+            Self::Sampling(_) => ImportKind::Sampling,
+            Self::ExportedSystemPrompt(_) => ImportKind::SystemPrompt,
         }
     }
 
@@ -196,8 +322,12 @@ impl ImportItem {
             Self::CharacterCard { card, .. } => &card.name,
             Self::WorldBook(book) => &book.name,
             Self::Persona(persona) => &persona.name,
-            Self::SystemPrompt(prompt) => &prompt.name,
+            Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &prompt.name,
             Self::Theme(theme) => theme::name(theme),
+            Self::Instruct(preset) => &preset.name,
+            Self::Context(preset) => &preset.name,
+            Self::Reasoning(preset) => &preset.name,
+            Self::Sampling(preset) => &preset.name,
         }
     }
 
@@ -207,8 +337,12 @@ impl ImportItem {
             Self::CharacterCard { card, .. } => card.name = name,
             Self::WorldBook(book) => book.name = name,
             Self::Persona(persona) => persona.name = name,
-            Self::SystemPrompt(prompt) => prompt.name = name,
+            Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => prompt.name = name,
             Self::Theme(theme) => theme::set_name(theme, name),
+            Self::Instruct(preset) => preset.name = name,
+            Self::Context(preset) => preset.name = name,
+            Self::Reasoning(preset) => preset.name = name,
+            Self::Sampling(preset) => preset.name = name,
         }
     }
 
@@ -224,7 +358,23 @@ impl ImportItem {
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
             Self::Theme(theme) => theme::preview(theme),
+            Self::Instruct(preset) => instruct::preview(preset),
+            Self::Context(preset) => context::preview(preset),
+            Self::Reasoning(preset) => reasoning::preview(preset),
+            Self::Sampling(preset) => sampling::preview(preset),
+            Self::ExportedSystemPrompt(prompt) => format!(
+                "System prompt \u{b7} {}",
+                counted(prompt.content.chars().count(), "character")
+            ),
         }
+    }
+}
+
+/// `count` and `noun`, the noun in the plural unless the count is one.
+fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
     }
 }
 
@@ -240,14 +390,18 @@ fn first_line(text: &str) -> String {
 /// A file read and parsed as one kind: one or more items.
 #[derive(Debug)]
 pub struct ParsedFile {
-    kind: ImportKind,
+    format: Format,
     items: Vec<ImportItem>,
 }
 
 impl ParsedFile {
-    /// The kind the file was detected as, or the kind it was forced to.
-    pub fn kind(&self) -> ImportKind {
-        self.kind
+    /// The kind the file was detected as, or the kind it was forced to. `None` for a master
+    /// export, whose items each have a kind of their own.
+    pub fn kind(&self) -> Option<ImportKind> {
+        match self.format {
+            Format::Kind(kind) => Some(kind),
+            Format::MasterExport => None,
+        }
     }
 
     /// The file's items, at least one, in file order.
@@ -290,6 +444,21 @@ impl FileContent<'_> {
     /// The file stem trimmed of surrounding whitespace, which names a Persona or System prompt.
     fn name_from_stem(&self) -> Result<String, ImportError> {
         Ok(self.stem()?.trim().to_owned())
+    }
+
+    /// The file's top-level JSON object. Errors when the file is not UTF-8, not JSON, or JSON
+    /// that is not an object.
+    fn object(&self) -> Result<Map<String, Value>, ImportError> {
+        match serde_json::from_str(self.text()?) {
+            Ok(Value::Object(object)) => Ok(object),
+            Ok(_) => Err(ImportError::NotJsonObject {
+                path: self.path.to_owned(),
+            }),
+            Err(source) => Err(ImportError::InvalidJson {
+                path: self.path.to_owned(),
+                source: source.into(),
+            }),
+        }
     }
 }
 
@@ -375,6 +544,17 @@ pub enum ImportError {
         source: ParseWorldBookError,
     },
 
+    #[error("{path}: the file's JSON is not an object")]
+    NotJsonObject { path: PathBuf },
+
+    #[error("{path}: not a valid {kind}")]
+    InvalidPreset {
+        path: PathBuf,
+        kind: ImportKind,
+        #[source]
+        source: adamantine_core::redact::JsonError,
+    },
+
     #[error("{path}: not a theme set: it has no `themes` list")]
     NotThemeSet { path: PathBuf },
 
@@ -384,7 +564,7 @@ pub enum ImportError {
     #[error("{path}: the {kind} name is empty")]
     EmptyName { path: PathBuf, kind: ImportKind },
 
-    #[error("a {kind} named \"{name}\" already exists")]
+    #[error("{} named \"{name}\" already exists", with_article(.kind))]
     NameTaken { kind: ImportKind, name: String },
 
     #[error("the {kind} \"{name}\" to replace is no longer stored")]
@@ -433,6 +613,14 @@ pub enum ImportError {
     },
 }
 
+/// `kind` after "a" or "an".
+fn with_article(kind: &ImportKind) -> String {
+    match kind {
+        ImportKind::Instruct => format!("an {kind}"),
+        _ => format!("a {kind}"),
+    }
+}
+
 fn kind_list(kinds: &[ImportKind]) -> String {
     kinds
         .iter()
@@ -478,7 +666,7 @@ pub fn read_file(
     }
     let limit = candidates
         .iter()
-        .map(|kind| kind.size_cap(&extension))
+        .map(|format| format.size_cap(&extension))
         .max()
         .unwrap_or_default();
     let bytes = read_capped(path, opened, limit)?;
@@ -493,16 +681,13 @@ pub fn read_file(
         bytes: &bytes,
         json_object,
     };
-    let kind = match forced {
-        Some(kind) => kind,
-        None => candidates
-            .iter()
-            .copied()
-            .find(|kind| kind.signature_matches(&file))
-            .ok_or_else(not_detected)?,
-    };
-    span.record("kind", tracing::field::display(kind));
-    let cap = kind.size_cap(&extension);
+    let format = candidates
+        .iter()
+        .copied()
+        .find(|format| forced.is_some() || format.signature_matches(&file))
+        .ok_or_else(not_detected)?;
+    span.record("kind", tracing::field::display(format));
+    let cap = format.size_cap(&extension);
     let length = bytes.len() as u64;
     if length > cap {
         return Err(ImportError::TooLarge {
@@ -511,22 +696,22 @@ pub fn read_file(
             limit: cap,
         });
     }
-    let items = kind.parse(&file)?;
+    let items = format.parse(&file)?;
     for item in &items {
         check_name(path, item)?;
     }
-    Ok(ParsedFile { kind, items })
+    Ok(ParsedFile { format, items })
 }
 
-/// The kinds a file may be parsed as: the forced kind, or the detectable kinds `surface` offers
-/// that read its extension. Errors when no kind `surface` offers reads the extension or the
-/// forced kind does not.
+/// The formats a file may be parsed as: the forced kind, or the detectable formats `surface`
+/// offers that read its extension. Errors when no kind `surface` offers reads the extension or
+/// the forced kind does not.
 fn candidate_kinds(
     path: &Path,
     extension: &str,
     forced: Option<ImportKind>,
     surface: ImportSurface,
-) -> Result<Vec<ImportKind>, ImportError> {
+) -> Result<Vec<Format>, ImportError> {
     if kinds_reading(extension, surface).is_empty() {
         let mut supported: Vec<&str> = ALL_KINDS
             .iter()
@@ -546,7 +731,7 @@ fn candidate_kinds(
         });
     }
     match forced {
-        Some(kind) if kind.accepts(extension) => Ok(vec![kind]),
+        Some(kind) if kind.accepts(extension) => Ok(vec![Format::Kind(kind)]),
         Some(kind) => Err(ImportError::ExtensionNotAccepted {
             path: path.to_owned(),
             kind,
@@ -554,13 +739,14 @@ fn candidate_kinds(
         }),
         None => Ok(DETECTION_ORDER
             .into_iter()
-            .filter(|kind| surface.offers(*kind) && kind.accepts(extension))
+            .filter(|format| format.offered_by(surface) && format.accepts(extension))
             .collect()),
     }
 }
 
 /// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
-/// card, World book, Persona, System prompt, Theme. Empty when no such kind reads it.
+/// card, World book, Persona, System prompt, Theme, Instruct, Context, Reasoning, Sampling.
+/// Empty when no such kind reads it. A master export is not among them: it is only detected.
 pub fn kinds_reading_file(path: &Path, surface: ImportSurface) -> Vec<ImportKind> {
     kinds_reading(&lowercase_extension(path), surface)
 }
@@ -710,6 +896,10 @@ pub fn find_by_name(
         ImportKind::WorldBook => world_book::find(db, name),
         ImportKind::Persona => persona::find(db, name),
         ImportKind::SystemPrompt => system_prompt::find(db, name),
+        ImportKind::Instruct => instruct::find(db, name),
+        ImportKind::Context => context::find(db, name),
+        ImportKind::Reasoning => reasoning::find(db, name),
+        ImportKind::Sampling => sampling::find(db, name),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -725,6 +915,10 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::WorldBook => world_book::names(db),
         ImportKind::Persona => persona::names(db),
         ImportKind::SystemPrompt => system_prompt::names(db),
+        ImportKind::Instruct => instruct::names(db),
+        ImportKind::Context => context::names(db),
+        ImportKind::Reasoning => reasoning::names(db),
+        ImportKind::Sampling => sampling::names(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -741,6 +935,10 @@ fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, Impor
         ImportKind::WorldBook => world_book::keys(db),
         ImportKind::Persona => persona::keys(db),
         ImportKind::SystemPrompt => system_prompt::keys(db),
+        ImportKind::Instruct => instruct::keys(db),
+        ImportKind::Context => context::keys(db),
+        ImportKind::Reasoning => reasoning::keys(db),
+        ImportKind::Sampling => sampling::keys(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -756,6 +954,9 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
         ImportKind::WorldBook => world_book::session_count(db, stored),
         ImportKind::Persona => persona::session_count(db, stored),
         ImportKind::SystemPrompt => system_prompt::session_count(db, stored),
+        // Instruct, context and reasoning presets are global (ADR-0029): no session links one.
+        ImportKind::Instruct | ImportKind::Context | ImportKind::Reasoning => Ok(0),
+        ImportKind::Sampling => sampling::session_count(db, stored),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind: stored.kind }),
     }
     .map_err(|source| ImportError::SessionCount {
@@ -776,7 +977,13 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
         }
         ImportItem::WorldBook(book) => world_book::insert(db, book),
         ImportItem::Persona(persona) => persona::insert(db, persona),
-        ImportItem::SystemPrompt(prompt) => system_prompt::insert(db, prompt),
+        ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
+            system_prompt::insert(db, prompt)
+        }
+        ImportItem::Instruct(preset) => instruct::insert(db, preset),
+        ImportItem::Context(preset) => context::insert(db, preset),
+        ImportItem::Reasoning(preset) => reasoning::insert(db, preset),
+        ImportItem::Sampling(preset) => sampling::insert(db, preset),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))
@@ -804,7 +1011,13 @@ pub fn replace(
         }
         ImportItem::WorldBook(book) => world_book::replace(db, stored, book),
         ImportItem::Persona(persona) => persona::replace(db, stored, persona),
-        ImportItem::SystemPrompt(prompt) => system_prompt::replace(db, stored, prompt),
+        ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
+            system_prompt::replace(db, stored, prompt)
+        }
+        ImportItem::Instruct(preset) => instruct::replace(db, stored, preset),
+        ImportItem::Context(preset) => context::replace(db, stored, preset),
+        ImportItem::Reasoning(preset) => reasoning::replace(db, stored, preset),
+        ImportItem::Sampling(preset) => sampling::replace(db, stored, preset),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))

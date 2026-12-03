@@ -6,10 +6,9 @@
 //! migration succeeds, so an entry counts as naming a book by [`configured_worldbook_id`].
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{CryptoError, write_atomic_shared};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::DbError;
@@ -17,6 +16,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::export_file::{ExportFile, export_file_name};
 use crate::prompt::global_worldbook_ids;
 
 /// A stored World book as the Library describes it.
@@ -31,16 +31,6 @@ pub struct WorldBookSummary {
     pub chats: usize,
     /// Whether the configuration attaches the book to every chat.
     pub global: bool,
-}
-
-/// A World book as the Library writes it to a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorldBookExport {
-    pub name: String,
-    /// The file name the save dialog suggests: the name, made safe to use as one.
-    pub file_name: String,
-    /// The normalized JSON, as [`serialize_worldbook_json`] writes it.
-    pub json: String,
 }
 
 #[derive(Debug, Error)]
@@ -196,73 +186,14 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
     }
 }
 
-/// Why [`write_export`] could not write the file.
-#[derive(Debug, Error)]
-#[error("could not write the file {}", path.display())]
-pub struct ExportFileError {
-    path: PathBuf,
-    #[source]
-    source: CryptoError,
-}
-
-/// Writes `json` to `path`, replacing any file there all at once, so a failed write leaves the
-/// earlier file as it was. The replacement is a new file renamed over the path: a symbolic or
-/// hard link there is replaced, not written through. On Unix the file gets mode 0666 narrowed
-/// by the umask, as a file the user's own tools create, because an export is meant to be shared.
-pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
-    write_atomic_shared(path, json.as_bytes()).map_err(|source| ExportFileError {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-const EXPORT_EXTENSION: &str = ".json";
 const FALLBACK_BOOK_EXPORT_STEM: &str = "world-book";
 
-/// The device names Windows reserves in any capitalisation, with or without an extension.
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
-/// The file name for exporting an item named `name`: the name with every character that a major
-/// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
-/// characters and control characters), then `.json`. A name left blank or made of dots only
-/// becomes `fallback_stem`, and a `_` follows a Windows reserved device name before its first
-/// dot.
-pub(crate) fn export_file_name(name: &str, fallback_stem: &str) -> String {
-    let stem: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim_end_matches(['.', ' ']);
-    if stem.is_empty() {
-        return format!("{fallback_stem}{EXPORT_EXTENSION}");
-    }
-    let (device, rest) = stem.split_at(stem.find('.').unwrap_or(stem.len()));
-    let device = device.trim_end();
-    if WINDOWS_RESERVED_NAMES
-        .iter()
-        .any(|reserved| device.eq_ignore_ascii_case(reserved))
-    {
-        format!("{device}_{rest}{EXPORT_EXTENSION}")
-    } else {
-        format!("{stem}{EXPORT_EXTENSION}")
-    }
-}
-
-/// The World book `id` as the file the Library exports: its normalized JSON and the file name to
-/// suggest. Errors with [`DbError::WorldbookNotFound`] when there is none.
-pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
+/// The World book `id` as the file the Library exports: its normalized JSON, as
+/// [`serialize_worldbook_json`] writes it, and the file name to suggest. Errors with
+/// [`DbError::WorldbookNotFound`] when there is none.
+pub fn export(db: &Database, id: Uuid) -> Result<ExportFile, ExportError> {
     let book = db.get_worldbook(id)?;
-    Ok(WorldBookExport {
+    Ok(ExportFile {
         file_name: export_file_name(&book.name, FALLBACK_BOOK_EXPORT_STEM),
         json: serialize_worldbook_json(&book)?,
         name: book.name,
@@ -371,6 +302,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::export_file::write_export;
 
     #[test]
     fn a_good_export_write_replaces_the_earlier_file_and_a_failed_one_leaves_nothing_behind() {

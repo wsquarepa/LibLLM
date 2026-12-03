@@ -1,18 +1,10 @@
 //! Saving an exported JSON file where the platform's save dialog says.
 
-use adamantine_app::worldbooks::write_export;
+use adamantine_app::export_file::{ExportFile, write_export};
 use gpui::{App, Context, Window};
 
 use super::worker::run_blocking;
 use super::{AppView, feedback};
-
-/// What an export is saved as: the item's `name` for the toast, the `file_name` the dialog
-/// suggests and the `json` to write.
-pub(super) struct ExportFile {
-    pub(super) name: String,
-    pub(super) file_name: String,
-    pub(super) json: String,
-}
 
 /// Reports a failed export to the user, as the kind of item exported words it.
 pub(super) type ReportFailure = fn(&anyhow::Error, &mut Window, &mut App);

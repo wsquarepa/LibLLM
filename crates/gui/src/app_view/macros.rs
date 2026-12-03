@@ -1,11 +1,10 @@
 //! Macro storage for the Library and expansion for the composer.
 
-use adamantine_app::macros::{self, MacroExport};
+use adamantine_app::macros;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{App, Context, Entity, Window};
 
-use super::export_file::ExportFile;
 use super::library::LibraryStart;
 use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, Screen, feedback};
@@ -84,18 +83,7 @@ impl AppView {
             MacroRequest::Export(name.clone()),
             move |db| macros::export(db, &name),
             move |view, exported, window, cx| match exported {
-                Ok(MacroExport {
-                    name,
-                    file_name,
-                    json,
-                }) => {
-                    let export = ExportFile {
-                        name,
-                        file_name,
-                        json,
-                    };
-                    view.save_export_file(export, report_export_failure, window, cx);
-                }
+                Ok(export) => view.save_export_file(export, report_export_failure, window, cx),
                 Err(error) => report_export_failure(&error, window, cx),
             },
             window,

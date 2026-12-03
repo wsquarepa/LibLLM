@@ -11,7 +11,7 @@ use adamantine_storage::error::Result;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::worldbooks::export_file_name;
+use crate::export_file::{ExportFile, export_file_name};
 
 /// The `kind` value that marks a file as a Macro file.
 pub const FILE_KIND: &str = "macro";
@@ -27,16 +27,6 @@ pub(crate) struct MacroFile {
     pub(crate) template: String,
 }
 
-/// A Macro as the Library writes it to a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MacroExport {
-    pub name: String,
-    /// The file name the save dialog suggests: the name, made safe to use as one.
-    pub file_name: String,
-    /// The Macro file's JSON.
-    pub json: String,
-}
-
 #[derive(Debug, Error)]
 pub enum MacroExportError {
     #[error(transparent)]
@@ -47,7 +37,7 @@ pub enum MacroExportError {
 
 /// The Macro named `name` (ignoring case) as the file the Library exports it as. Returns
 /// `MacroNotFound` when there is none.
-pub fn export(db: &Database, name: &str) -> std::result::Result<MacroExport, MacroExportError> {
+pub fn export(db: &Database, name: &str) -> std::result::Result<ExportFile, MacroExportError> {
     let stored = find(db, name)?.ok_or_else(|| DbError::MacroNotFound {
         name: name.to_owned(),
     })?;
@@ -56,7 +46,7 @@ pub fn export(db: &Database, name: &str) -> std::result::Result<MacroExport, Mac
         name: stored.name,
         template: stored.template,
     };
-    Ok(MacroExport {
+    Ok(ExportFile {
         file_name: export_file_name(&file.name, FALLBACK_EXPORT_STEM),
         json: serde_json::to_string_pretty(&file)?,
         name: file.name,

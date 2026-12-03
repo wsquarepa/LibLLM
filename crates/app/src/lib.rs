@@ -20,6 +20,7 @@ pub mod data_dir_validation;
 pub mod data_operation;
 pub mod database_replace;
 pub mod display;
+pub mod export_file;
 pub mod file_summarizer;
 pub mod import;
 pub mod macro_migration;

@@ -2,14 +2,13 @@
 
 use std::path::Path;
 
-use adamantine_app::worldbooks::{self, WorldBookError, WorldBookExport, WorldBookSummary};
+use adamantine_app::worldbooks::{self, WorldBookError, WorldBookSummary};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
-use super::export_file::ExportFile;
 use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
@@ -253,18 +252,7 @@ impl AppView {
             WorldBookWork::Export(id),
             move |db, _| Ok(worldbooks::export(db, id)?),
             move |view, exported, window, cx| match exported {
-                Ok(WorldBookExport {
-                    name,
-                    file_name,
-                    json,
-                }) => {
-                    let export = ExportFile {
-                        name,
-                        file_name,
-                        json,
-                    };
-                    view.save_export_file(export, report_export_failure, window, cx);
-                }
+                Ok(export) => view.save_export_file(export, report_export_failure, window, cx),
                 Err(error) => report_export_failure(&error, window, cx),
             },
             window,

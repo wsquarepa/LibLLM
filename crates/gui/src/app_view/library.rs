@@ -24,6 +24,8 @@ pub(super) enum LibraryStart {
     Preset(EditorStart),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     Theme(ThemeEditorStart),
+    /// A new Macro draft, which finishing it leaves for the composer.
+    NewMacro,
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -138,6 +140,7 @@ impl AppView {
             self.world_book_for_chat = None;
             window.close_dialog(cx);
             self.publish_prompt_chip(cx);
+            self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
             self.end_theme_preview(window, cx);
         }
     }
@@ -248,6 +251,7 @@ impl AppView {
                             view._library_subscription = None;
                             view.preset_for_wizard = None;
                             view.publish_prompt_chip(cx);
+                            view.chat.update(cx, |chat, cx| chat.relist_macros(cx));
                             view.world_book_for_chat = None;
                             view.end_theme_preview(window, cx);
                         })
@@ -255,16 +259,23 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
+        let new_macro = matches!(start, LibraryStart::NewMacro);
         let (preset, prompt, theme) = match start {
             LibraryStart::Browse => (None, None, None),
             LibraryStart::Preset(start) => (Some(start), None, None),
             LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved)), None),
             LibraryStart::Theme(start) => (None, None, Some(start)),
+            LibraryStart::NewMacro => (None, None, None),
         };
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_macros(&library, window, cx);
+        if new_macro {
+            library.update(cx, |library, cx| {
+                library.new_macro(Arrival::FromOutside, window, cx);
+            });
+        }
         self.show_library_world_books(&library, window, cx);
         self.show_library_themes(&library, cx);
         if let Some(start) = theme {

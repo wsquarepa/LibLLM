@@ -25,7 +25,7 @@
 //! | `/attach` | opens the dialog that attaches files to the draft |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | `/macro` (`/m`) | expands a stored Macro and sends the result |
+//! | `/macro` (`/m`) | expands a stored Macro and sends the result; bare, it fills `/macro ` and lists the Macros in the command drawer |
 //! | everything else (`/chat`, `/export`, `/next`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;

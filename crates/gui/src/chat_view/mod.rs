@@ -41,9 +41,10 @@ pub use self::attachment_viewer::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
+use self::command_drawer::MacroListing;
 pub use self::command_drawer::{
-    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
-    drawer_row_selector,
+    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, NEW_MACRO_ROW_SELECTOR,
+    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
 use self::condensing::{ActiveCondensing, CondensingRequest};
@@ -55,7 +56,7 @@ pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
     summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
-use crate::command_suggestions::{Acceptance, Suggestions};
+use crate::command_suggestions::{Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
@@ -369,6 +370,12 @@ pub enum ChatViewEvent {
     Command(&'static CommandInfo),
     /// The composer submitted a Macro invocation for the owner to expand.
     RunMacro(String),
+    /// The command drawer entered Macro mode and needs the stored Macros. The owner reads them off the
+    /// foreground and gives them back to the view.
+    ListMacros,
+    /// The command drawer's "New macro…" row was taken. The owner opens Library › Macros at a
+    /// new draft.
+    NewMacro,
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -727,6 +734,8 @@ pub struct ChatView {
     dismissed_role_problem: Option<SharedString>,
     /// The commands matching the command name being typed, which the command drawer lists.
     suggestions: Option<Suggestions>,
+    /// The Macros the command drawer lists while the composer holds a Macro name being typed.
+    macro_listing: MacroListing,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
     /// Whose branch controls a slash command asked to focus: the message at this index.
@@ -867,6 +876,7 @@ impl ChatView {
             note: None,
             dismissed_role_problem: None,
             suggestions: None,
+            macro_listing: MacroListing::default(),
             drawer_scroll: ScrollHandle::new(),
             branch_target: None,
             branch_focus: cx.focus_handle(),
@@ -1389,7 +1399,7 @@ impl ChatView {
                 if self.composer_edit.is_some()
                     && !matches!(slash_commands::action_for(command), Some(Action::Attach)) =>
             {
-                self.suggestions = None;
+                self.forget_command_listing();
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
             }
             Input::Command { command, args }
@@ -1403,7 +1413,7 @@ impl ChatView {
                 cx.emit(ChatViewEvent::Command(command));
             }
             Input::Unknown { name } => {
-                self.suggestions = None;
+                self.forget_command_listing();
                 self.show_note(format!("Unknown command {name}"), cx);
             }
         }
@@ -1414,7 +1424,7 @@ impl ChatView {
         self.end_paste_offer(window, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.suggestions = None;
+        self.forget_command_listing();
         self.note = None;
         self.recount_prompt(cx);
         cx.notify();
@@ -2186,12 +2196,16 @@ impl ChatView {
         self.files.enabled || !matches!(slash_commands::action_for(command), Some(Action::Attach))
     }
 
-    /// Opens the command drawer on the commands matching the composer's text, or closes it when
-    /// that text is not a command name being typed.
+    /// Opens the command drawer on the commands matching the composer's text, or on the Macros
+    /// when it holds a Macro name being typed, or closes it when it holds neither.
     fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
-        self.suggestions = Suggestions::for_text(&self.composer.read(cx).value(), |command| {
-            self.offers(command)
-        });
+        let text = self.composer.read(cx).value().to_string();
+        self.suggestions = if macro_name_prefix(&text).is_some() {
+            self.macro_suggestions(&text, cx)
+        } else {
+            self.macro_listing = MacroListing::Idle;
+            Suggestions::for_text(&text, |command| self.offers(command))
+        };
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
     }
@@ -2320,14 +2334,7 @@ impl ChatView {
     ) -> Option<Acceptance> {
         let text = self.composer.read(cx).value().to_string();
         let acceptance = self.suggestions.as_ref()?.accept(&text);
-        if let Acceptance::Fill(name) = acceptance {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(name, window, cx);
-                composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
-            });
-            self.suggestions = Suggestions::for_text(name, |command| self.offers(command));
-            cx.notify();
-        }
+        self.apply_acceptance(&acceptance, window, cx);
         Some(acceptance)
     }
 
@@ -2352,7 +2359,10 @@ impl ChatView {
         if !sends {
             return;
         }
-        if let Some(Acceptance::Fill(_)) = self.accept_suggestion(window, cx) {
+        if !matches!(
+            self.accept_suggestion(window, cx),
+            None | Some(Acceptance::Run)
+        ) {
             cx.stop_propagation();
         } else if !self.send_with_enter {
             // Left to the text area, Shift+Enter would add a line before it was sent.

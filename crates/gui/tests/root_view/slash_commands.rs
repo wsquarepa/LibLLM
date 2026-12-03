@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use adamantine_app::macros::{self, Macro};
 use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
@@ -106,17 +105,6 @@ async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut 
     assert!(stored_sessions().len() == 1);
 }
 
-fn store_macro(name: &str, template: &str) {
-    macros::create(
-        &stored_database(),
-        &Macro {
-            name: name.to_owned(),
-            template: template.to_owned(),
-        },
-    )
-    .expect("the macro is stored");
-}
-
 #[gpui::test]
 async fn macro_commands_send_and_store_the_expansion(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -206,7 +194,8 @@ async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut 
             "{{typo}} is not a valid macro placeholder.",
         ),
         (
-            "/macro empty",
+            // Without the space, Enter would take the Macro listed in the drawer.
+            "/macro empty ",
             "Macro \"empty\" expanded to an empty message.",
         ),
     ] {

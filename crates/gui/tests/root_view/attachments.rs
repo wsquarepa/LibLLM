@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use adamantine_app::macros::{self, Macro};
 use adamantine_app::settings::{LimitNumber, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
@@ -425,14 +424,7 @@ async fn a_macro_sends_and_clears_the_pending_attachment(cx: &mut TestAppContext
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) = open_counting_chat(cx, &runtime, &[]);
-    macros::create(
-        &stored_database(),
-        &Macro {
-            name: "review".to_owned(),
-            template: "Review {{1}}.".to_owned(),
-        },
-    )
-    .expect("the macro is stored");
+    store_macro("review", "Review {{1}}.");
     let (_files, paths) = files_on_disk(&[("notes.md", "ORIGINAL NOTES")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -496,14 +488,7 @@ async fn an_at_path_in_a_macro_expansion_stays_plain_text(cx: &mut TestAppContex
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) = open_counting_chat(cx, &runtime, &[]);
-    macros::create(
-        &stored_database(),
-        &Macro {
-            name: "reference".to_owned(),
-            template: "Read @{{}}".to_owned(),
-        },
-    )
-    .expect("the macro is stored");
+    store_macro("reference", "Read @{{}}");
     let (_files, paths) = files_on_disk(&[("notes.md", FILE_TEXT)]);
     let path = paths[0].display();
     let expansion = format!("Read @{path}");

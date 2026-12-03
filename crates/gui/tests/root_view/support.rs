@@ -15,6 +15,7 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
+use adamantine_app::macros::{self, Macro};
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::regex_rules;
@@ -2305,6 +2306,14 @@ pub(crate) fn drawer_commands(
     chat_value(view, visual, |chat, _| chat.drawer_commands())
 }
 
+/// The Macros the drawer lists as (name, first line of the template), in the order shown.
+pub(crate) fn drawer_macros(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<(String, String)> {
+    chat_value(view, visual, |chat, _| chat.drawer_macros())
+}
+
 pub(crate) fn open_drawer_with_keys(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.run_until_parked();
@@ -2566,6 +2575,17 @@ pub(crate) fn startup_with_preset() -> (Startup, String, Uuid) {
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id, creative)
+}
+
+pub(crate) fn store_macro(name: &str, template: &str) {
+    macros::create(
+        &stored_database(),
+        &Macro {
+            name: name.to_owned(),
+            template: template.to_owned(),
+        },
+    )
+    .expect("the macro is stored");
 }
 
 pub(crate) fn stored_database() -> Database {

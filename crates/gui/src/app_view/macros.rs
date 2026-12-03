@@ -7,6 +7,7 @@ use adamantine_storage::DbError;
 use gpui::{App, Context, Entity, Window};
 
 use super::export_file::ExportFile;
+use super::library::LibraryStart;
 use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, Screen, feedback};
 use crate::confirm::{self, Reported};
@@ -260,10 +261,37 @@ impl AppView {
         }));
     }
 
+    /// Reads the Macros the command drawer lists, off the foreground, and gives them to the
+    /// composer, which drops them when it has left Macro mode since asking.
+    pub(super) fn list_macros_for_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(location) = self.database_location() else {
+            self.chat.update(cx, |chat, cx| {
+                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
+            });
+            return;
+        };
+        let reading = read_database(cx, location, macros::list);
+        self.macro_list_reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let listed = reading.await;
+            this.update(cx, |view, cx| {
+                view.macro_list_reading = None;
+                view.chat
+                    .update(cx, |chat, cx| chat.show_macro_list(listed, cx));
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens Library › Macros at a new draft, which Save and Cancel leave for the composer.
+    pub(super) fn open_new_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_library_editing(LibraryStart::NewMacro, window, cx);
+    }
+
     /// Whether the composer or Library still has Macro database work in flight.
     #[doc(hidden)]
     pub fn macros_busy(&self) -> bool {
         self.macro_reading.is_some()
+            || self.macro_list_reading.is_some()
             || self.library_macros_reading.is_some()
             || self.macro_work.is_some()
     }

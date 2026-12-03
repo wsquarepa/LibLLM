@@ -293,6 +293,8 @@ pub struct AppView {
     prompt_chip_session: Option<String>,
     /// Only the latest Macro submission can still apply an expansion.
     macro_reading: Option<Task<()>>,
+    /// Only the latest read of the Macros for the command drawer can still show them.
+    macro_list_reading: Option<Task<()>>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
@@ -439,6 +441,8 @@ impl AppView {
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, window, cx),
+                ChatViewEvent::ListMacros => view.list_macros_for_drawer(window, cx),
+                ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
@@ -506,6 +510,7 @@ impl AppView {
             prompt_chip_reading: None,
             prompt_chip_session: None,
             macro_reading: None,
+            macro_list_reading: None,
             pending_preset_editor: None,
             world_book_work: None,
             macro_work: None,
@@ -653,9 +658,9 @@ impl AppView {
             }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::RegexRules) => self.open_regex_rules(window, cx),
-            Some(Action::Macro) => self.chat.update(cx, |chat, cx| {
-                chat.show_note("Enter a macro name after /macro.", cx);
-            }),
+            Some(Action::Macro) => self
+                .chat
+                .update(cx, |chat, cx| chat.start_macro_entry(window, cx)),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }

@@ -133,6 +133,15 @@ pub fn editor_diagnostic_selector(position: usize) -> String {
     format!("library-editor-diagnostic-{position}")
 }
 
+/// How assistive technology announces a diagnostic line: an error that blocks Save as an alert,
+/// like the form's own error line, and a warning as a status.
+fn diagnostic_role(severity: Severity) -> Role {
+    match severity {
+        Severity::Error => Role::Alert,
+        Severity::Warning => Role::Status,
+    }
+}
+
 /// What is wrong with an editor's draft, one line each under the form: an error says the draft
 /// cannot be saved, a warning that it can. `None` when nothing is wrong.
 pub(super) fn editor_diagnostics(
@@ -155,7 +164,7 @@ pub(super) fn editor_diagnostics(
             h_flex()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
-                .role(Role::Status)
+                .role(diagnostic_role(diagnostic.severity))
                 .gap_2()
                 .text_sm()
                 .text_color(colour)
@@ -997,3 +1006,15 @@ impl Library {
             .child(div().flex_1().min_h_0().child(editor.form.element()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_blocks_save_is_an_alert_and_a_warning_a_status() {
+        assert_eq!(diagnostic_role(Severity::Error), Role::Alert);
+        assert_eq!(diagnostic_role(Severity::Warning), Role::Status);
+    }
+}
+

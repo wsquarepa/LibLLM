@@ -15,9 +15,7 @@ use adamantine_gui::composer_chips::{
     character_edit_selector, character_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
-use adamantine_gui::keyboard::{
-    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
-};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
     CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
     CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
@@ -105,10 +103,6 @@ fn write_field(visual: &mut VisualTestContext, field: CharacterField, text: &str
     press(visual, SELECT_ALL_KEYS);
     press(visual, "backspace");
     type_into_focus(visual, text);
-}
-
-fn save(visual: &mut VisualTestContext) {
-    press(visual, SAVE_DRAFT_KEYS);
 }
 
 #[gpui::test]
@@ -413,9 +407,6 @@ async fn a_picture_changed_in_the_editor_is_stored_only_by_a_save(cx: &mut TestA
     assert_eq!(grid_picture(&view, &visual), Some(stored));
 }
 
-/// How many polls of [`WAIT_STEP`] a picture chosen for a closed draft is given to show up.
-const STALE_PICTURE_POLLS: u32 = 200;
-
 #[gpui::test]
 async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut TestAppContext) {
     let data_dir = isolated_data_dir();
@@ -600,8 +591,6 @@ fn stored_named(name: &str) -> Option<CharacterId> {
         .expect("the cards are read")
         .map(|(id, _)| id)
 }
-
-const ADA_PICTURE: &[u8] = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
 
 #[gpui::test]
 async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppContext) {
@@ -1030,21 +1019,6 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
-}
-
-/// Opens a chat whose character is Ada, with her chip's menu closed.
-fn open_chat_with_ada(
-    cx: &mut TestAppContext,
-    server: &wiremock::MockServer,
-) -> (Entity<AppView>, VisualTestContext, String) {
-    let (view, mut visual, id) = open_chat_showing(cx, server, Config::default(), &[]);
-    allow_library_reads(&visual);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(ADA_NAME)),
-    );
-    (view, visual, id)
 }
 
 fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {

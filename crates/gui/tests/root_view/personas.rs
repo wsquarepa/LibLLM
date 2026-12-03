@@ -1,16 +1,13 @@
 //! Personas in the Library: the editor, how it opens, what it refuses and what it stores.
 
-use adamantine_core::config::Config;
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR,
-    PERSONA_NEW_SELECTOR, persona_edit_selector,
+    CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR, PERSONA_NEW_SELECTOR,
+    persona_edit_selector,
 };
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
-use adamantine_gui::keyboard::{
-    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
-};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
     EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
     PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
@@ -25,7 +22,6 @@ use tokio::runtime::Runtime;
 use crate::support::*;
 
 const DANA_NAME: &str = "Dana";
-const ADA_PICTURE: &[u8] = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
 
 fn charles_card() -> &'static str {
     leak(library_card(Kind::Persona, CHARLES_NAME))
@@ -74,10 +70,6 @@ fn stored_named(name: &str) -> Option<PersonaId> {
         .find_persona(name)
         .expect("the personas are read")
         .map(|(id, _)| id)
-}
-
-fn save(visual: &mut VisualTestContext) {
-    press(visual, SAVE_DRAFT_KEYS);
 }
 
 /// The Library's fixture with a second persona, Dana, and the Personas kind showing.
@@ -482,9 +474,6 @@ async fn a_duplicate_opens_as_an_unsaved_copy_with_the_picture(cx: &mut TestAppC
     );
 }
 
-/// How many polls of [`WAIT_STEP`] a picture chosen for a closed draft is given to show up.
-const STALE_PICTURE_POLLS: u32 = 200;
-
 #[gpui::test]
 async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut TestAppContext) {
     let data_dir = isolated_data_dir();
@@ -520,21 +509,6 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     }
     press(&mut visual, "escape");
     assert!(!editor_open(&view, &visual), "Dana's draft is unchanged");
-}
-
-/// Opens a chat whose character is Ada and whose persona is none.
-fn open_chat_with_ada(
-    cx: &mut TestAppContext,
-    server: &wiremock::MockServer,
-) -> (Entity<AppView>, VisualTestContext, String) {
-    let (view, mut visual, id) = open_chat_showing(cx, server, Config::default(), &[]);
-    allow_library_reads(&visual);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(ADA_NAME)),
-    );
-    (view, visual, id)
 }
 
 fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {

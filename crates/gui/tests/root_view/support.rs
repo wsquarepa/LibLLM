@@ -46,15 +46,15 @@ use adamantine_gui::chat_view::{
     timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
-    ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
-    persona_option_selector, sampling_option_selector,
+    CHARACTER_CHIP_SELECTOR, ChipKind, Chosen, ComposerChips, character_option_selector,
+    chip_chevron_selector, persona_option_selector, sampling_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR};
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, ImportRow, ImportView, collision_option_selector,
     collision_select_selector,
 };
-use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     Kind, Library, card_selector, parameter_selector, preset_row_selector, rail_selector,
@@ -2480,6 +2480,10 @@ pub(crate) const NARROW_WINDOW: f32 = 780.;
 pub(crate) const ADA_NAME: &str = "Ada Lovelace";
 pub(crate) const BOB_NAME: &str = "Bob Builder";
 pub(crate) const CHARLES_NAME: &str = "Charles";
+pub(crate) const ADA_PICTURE: &[u8] = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+
+/// How many polls of [`WAIT_STEP`] a picture chosen for a closed draft is given to show up.
+pub(crate) const STALE_PICTURE_POLLS: u32 = 200;
 
 pub(crate) const ANNOTATED_ADA_CARD: &str = r#"{
     "name": "Ada Lovelace",
@@ -2526,6 +2530,26 @@ pub(crate) fn library_startup() -> (Startup, String) {
 pub(crate) fn library(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<Library> {
     view.read_with(visual, |view, _| view.library().cloned())
         .expect("the Library is open")
+}
+
+/// Saves the open editor's draft by keyboard.
+pub(crate) fn save(visual: &mut VisualTestContext) {
+    press(visual, SAVE_DRAFT_KEYS);
+}
+
+/// Opens a chat whose character is Ada and whose persona is none, with the chip menu closed.
+pub(crate) fn open_chat_with_ada(
+    cx: &mut TestAppContext,
+    server: &MockServer,
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let (view, mut visual, id) = open_chat_showing(cx, server, Config::default(), &[]);
+    allow_library_reads(&visual);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some(ADA_NAME)),
+    );
+    (view, visual, id)
 }
 
 /// The Library reads on the GUI's tokio runtime as soon as it opens, and a read can finish

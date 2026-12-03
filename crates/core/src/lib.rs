@@ -23,6 +23,7 @@ pub mod worldinfo;
 pub mod author_note;
 pub mod commands;
 pub mod context;
+pub mod macros;
 pub mod preset;
 pub mod regex_rules;
 pub mod sampling;

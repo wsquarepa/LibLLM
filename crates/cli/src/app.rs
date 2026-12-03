@@ -350,8 +350,13 @@ pub async fn run() -> anyhow::Result<()> {
     };
     writeln!(stdout)?;
 
-    if let Some(id) = save_mode.id() {
-        eprintln!("Session: {id}");
+    match &save_mode {
+        SaveMode::Database { id } => eprintln!("Session: {id}"),
+        SaveMode::PendingPasskey { .. } => eprintln!(
+            "Warning: the session was not saved because no passkey for the encrypted database was \
+             given."
+        ),
+        SaveMode::None => {}
     }
     if writes_data {
         try_backup(&data_dir, keys.as_ref(), &cfg.backup);

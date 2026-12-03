@@ -2038,3 +2038,33 @@ fn the_tls_warning_comes_before_the_passkey_is_asked_for() {
         .unwrap_or_else(|| panic!("no askpass failure: {stderr}"));
     assert!(warning < failure, "{stderr}");
 }
+
+#[tokio::test]
+async fn a_message_to_a_locked_directory_is_answered_and_not_saved() {
+    let data = tempfile::tempdir().unwrap();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        data.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(data.path())
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS");
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(!stderr.contains("Session: "), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Warning: the session was not saved because no passkey for the encrypted database \
+             was given."
+        ),
+        "stderr: {stderr}"
+    );
+    let db = Database::open_for_reading(&data.path().join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 0);
+}

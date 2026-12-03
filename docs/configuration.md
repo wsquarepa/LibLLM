@@ -125,9 +125,10 @@ one of each by its identity, a UUID:
 
 A setting that is absent, or that holds no stored preset's UUID, gives the default of its kind, and
 `admc` says so on stderr in the second case. A preset name written there resolves only through the
-one-time rewrite of the upgrade below, never when a turn runs. The exception is a run of `admc` that
-opens no database, which cannot upgrade the directory: it reads such a name as the rewrite would,
-without writing it. The three defaults and `Raw` cannot be deleted. Preset names are unique within their kind, ignoring case.
+one-time rewrite of the upgrade below, never when a turn runs. The exception is a run of `admc`
+with no saved session in a directory not yet upgraded, one with no database or whose database does
+not hold the presets yet: it reads such a name as the rewrite would, without writing it. The three
+defaults and `Raw` cannot be deleted. Preset names are unique within their kind, ignoring case.
 
 Built-in instruct presets are `Mistral V3-Tekken`, `Llama 3 Instruct`, `ChatML`, `Phi`, `Alpaca`
 and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.

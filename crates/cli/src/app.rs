@@ -275,8 +275,8 @@ pub async fn run() -> anyhow::Result<()> {
             ResetColor,
         )?;
     }
-    let (presets, sessionless_sampling, sessionless_rules) = match db.as_ref() {
-        Some(db) => (PresetLibrary::load(db)?, None, Vec::new()),
+    let (presets, sessionless_sampling, sessionless_rules, not_upgraded) = match db.as_ref() {
+        Some(db) => (PresetLibrary::load(db)?, None, Vec::new(), false),
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
@@ -285,14 +285,16 @@ pub async fn run() -> anyhow::Result<()> {
                 sessionless.presets,
                 Some(sessionless.sampling),
                 sessionless.regex_rules,
+                sessionless.not_upgraded,
             )
         }
     };
-    // A run that opened no database cannot upgrade the directory, so the names a 3.x config holds
-    // are resolved here as the upgrade's rewrite would, without writing them.
-    let cfg = match db {
-        Some(_) => cfg,
-        None => presets.with_legacy_names_resolved(cfg),
+    // The upgrade rewrites the preset names a 3.x config holds. Until a directory has been
+    // upgraded, they are resolved here as that rewrite would, without writing them.
+    let cfg = if not_upgraded {
+        presets.with_legacy_names_resolved(cfg)
+    } else {
+        cfg
     };
     for choice in presets.unresolved_choices(&cfg) {
         if args.template.is_some() && choice.setting == "instruct_preset" {

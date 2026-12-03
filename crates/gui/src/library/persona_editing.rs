@@ -5,7 +5,7 @@
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{AppContext as _, Context, Window};
 
-use super::draft_identity::shown_picture;
+use super::draft_identity::{StartingPicture, shown_picture};
 use super::editing::EditorForm;
 use super::persona_editor::{PersonaDraft, PersonaEditor};
 use super::{Arrival, Kind, Library, LibraryEvent, PersonaRequest};
@@ -65,7 +65,7 @@ impl Library {
         let draft = PersonaDraft {
             id: Some(id),
             persona,
-            picture: picture_png.map(shown_picture),
+            picture: picture_png.map(|png| StartingPicture::Stored(shown_picture(png))),
         };
         self.open_persona_draft(draft, arrival, window, cx);
     }
@@ -82,7 +82,7 @@ impl Library {
         let draft = PersonaDraft {
             id: None,
             persona,
-            picture: picture_png.map(shown_picture),
+            picture: picture_png.map(|png| StartingPicture::Unstored(shown_picture(png))),
         };
         self.open_persona_draft(draft, Arrival::List, window, cx);
     }

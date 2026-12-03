@@ -36,12 +36,24 @@ pub(super) enum CharacterWork {
     Delete(PortraitId),
 }
 
-/// What deleting a card is called in its confirmation's title and danger button, and the title
-/// of the failure to ask.
-fn deletion_verb(card: &PortraitId) -> (&'static str, &'static str) {
+/// What the deletion of a card of one kind says.
+struct DeletionWords {
+    /// The confirmation's title and danger button.
+    verb: &'static str,
+    /// The title of the failure to ask.
+    failed: &'static str,
+}
+
+fn deletion_words(card: &PortraitId) -> DeletionWords {
     match card {
-        PortraitId::Character(_) => ("Delete character", "Could not delete the character"),
-        PortraitId::Persona(_) => ("Delete persona", "Could not delete the persona"),
+        PortraitId::Character(_) => DeletionWords {
+            verb: "Delete character",
+            failed: "Could not delete the character",
+        },
+        PortraitId::Persona(_) => DeletionWords {
+            verb: "Delete persona",
+            failed: "Could not delete the persona",
+        },
     }
 }
 
@@ -357,7 +369,7 @@ impl AppView {
             move |_, asked, window, cx| match asked {
                 Ok(question) => {
                     let this = cx.weak_entity();
-                    let (verb, _) = deletion_verb(&card);
+                    let verb = deletion_words(&card).verb;
                     confirm::destructive_reported(
                         verb,
                         question,
@@ -374,7 +386,7 @@ impl AppView {
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.card_delete");
-                    let (_, failed) = deletion_verb(&card);
+                    let failed = deletion_words(&card).failed;
                     feedback::failure(failed, format!("{error:#}"), window, cx);
                 }
             },

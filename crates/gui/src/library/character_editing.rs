@@ -9,7 +9,7 @@ use gpui::{AppContext as _, Context, EntityId, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
-use super::draft_identity::shown_picture;
+use super::draft_identity::{StartingPicture, shown_picture};
 use super::editing::EditorForm;
 use super::{Arrival, CardGridHost as _, CharacterRequest, Kind, Library, LibraryEvent};
 use crate::portrait::PortraitId;
@@ -102,7 +102,7 @@ impl Library {
         let draft = CharacterDraft {
             id: Some(id),
             card,
-            picture,
+            picture: picture.map(StartingPicture::Stored),
         };
         self.open_character_draft(draft, arrival, window, cx);
     }
@@ -119,7 +119,7 @@ impl Library {
         let draft = CharacterDraft {
             id: None,
             card,
-            picture: picture_png.map(shown_picture),
+            picture: picture_png.map(|png| StartingPicture::Unstored(shown_picture(png))),
         };
         self.open_character_draft(draft, Arrival::List, window, cx);
     }

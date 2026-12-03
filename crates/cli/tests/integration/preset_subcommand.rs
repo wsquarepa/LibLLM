@@ -11,6 +11,7 @@ use std::process::{Command, Output};
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use adamantine_storage::db::{Database, PresetRow};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -711,6 +712,46 @@ fn only_the_commands_that_write_are_refused_while_another_writer_holds_the_data_
             text(&output.stderr)
         );
     }
+}
+
+fn schema_version(db_path: &Path) -> i64 {
+    rusqlite::Connection::open(db_path)
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn list_and_show_refuse_a_database_not_upgraded_yet_and_leave_it_as_it_is() {
+    let dir = new_data_dir();
+    let db_path = dir.path().join("data.db");
+    rewind_schema(&rusqlite::Connection::open(&db_path).unwrap(), 22).unwrap();
+
+    for output in [
+        preset(dir.path(), "list", &INSTRUCT, &[]),
+        preset(dir.path(), "show", &INSTRUCT, &["ChatML"]),
+    ] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(5), "{stderr}");
+        assert!(
+            stderr.contains("run any writing admc command or open the desktop app"),
+            "{stderr}"
+        );
+    }
+    assert_eq!(schema_version(&db_path), 22);
+}
+
+#[test]
+fn list_in_a_missing_directory_fails_without_creating_it() {
+    let dir = common::temp_dir();
+    let missing = dir.path().join("absent");
+
+    let output = preset(&missing, "list", &INSTRUCT, &[]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    assert!(!missing.exists());
 }
 
 #[test]

@@ -41,7 +41,6 @@ pub use self::attachment_viewer::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
-pub use self::code_blocks::CodeCopy;
 use self::code_blocks::{Copied, CopyFeedback};
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,

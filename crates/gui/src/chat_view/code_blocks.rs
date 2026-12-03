@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use adamantine_core::session::Role;
-use gpui::{App, ClipboardItem, Context, SharedString, WeakEntity, Window};
+use gpui::{App, ClipboardItem, Context, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::ChatView;
@@ -13,15 +13,6 @@ use crate::markdown::{CodeBlockHeader, CodeBlockSource, code_block_copy_label, c
 
 /// The context menu entry that copies a message's code, alone or over a submenu of its blocks.
 const COPY_CODE_LABEL: &str = "Copy code";
-
-/// What a message's context menu offers for copying its code blocks.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CodeCopy {
-    /// "Copy code", for a message with one code block.
-    One,
-    /// A "Copy code" submenu of one entry per code block, in order, with these labels.
-    Each(Vec<String>),
-}
 
 /// Which Copy of a row last copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,18 +43,17 @@ fn entry_label(number: usize, block: &CodeBlockSource) -> String {
     }
 }
 
-/// What the context menu of a message with `blocks` offers for them.
-fn offered_code_copy(blocks: &[CodeBlockSource]) -> Option<CodeCopy> {
+/// The context menu entries that copy `blocks`, each a label and where its block starts in the
+/// rendered markdown: a lone "Copy code" for one block, or one numbered entry per block, in
+/// order, for the "Copy code" submenu of several.
+fn code_copy_choices(blocks: &[CodeBlockSource]) -> Vec<(String, usize)> {
     match blocks {
-        [] => None,
-        [_] => Some(CodeCopy::One),
-        _ => Some(CodeCopy::Each(
-            blocks
-                .iter()
-                .enumerate()
-                .map(|(index, block)| entry_label(index + 1, block))
-                .collect(),
-        )),
+        [block] => vec![(COPY_CODE_LABEL.to_owned(), block.start)],
+        _ => blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (entry_label(index + 1, block), block.start))
+            .collect(),
     }
 }
 
@@ -94,9 +84,13 @@ impl ChatView {
             .collect()
     }
 
-    /// What the context menu of row `index` offers for copying its code blocks.
-    pub fn code_copy(&self, index: usize) -> Option<CodeCopy> {
-        offered_code_copy(&self.code_blocks(index))
+    /// The labels of the context menu entries that copy the code blocks of row `index`: a lone
+    /// "Copy code" for one block, or the entries of the "Copy code" submenu of several.
+    pub fn code_copy_labels(&self, index: usize) -> Vec<String> {
+        code_copy_choices(&self.code_blocks(index))
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
     }
 
     /// Adds to a menu the entries that copy the code of row `index`: "Copy code" for one block,
@@ -107,28 +101,15 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let view = cx.weak_entity();
-        let blocks = self.code_blocks(index);
-        let offered = offered_code_copy(&blocks);
-        move |menu, window, cx| match offered {
-            None => menu,
-            Some(CodeCopy::One) => blocks.iter().fold(menu, |menu, block| {
-                menu.item(copy_block_item(
-                    COPY_CODE_LABEL.to_owned(),
-                    view.clone(),
-                    index,
-                    block,
-                ))
-            }),
-            Some(CodeCopy::Each(labels)) => {
-                menu.submenu(COPY_CODE_LABEL, window, cx, move |submenu, _, _| {
-                    labels
-                        .iter()
-                        .zip(&blocks)
-                        .fold(submenu, |submenu, (label, block)| {
-                            submenu.item(copy_block_item(label.clone(), view.clone(), index, block))
-                        })
+        let choices = code_copy_choices(&self.code_blocks(index));
+        move |menu, window, cx| match choices.as_slice() {
+            [] => menu,
+            [(label, start)] => menu.item(copy_block_item(label, view, index, *start)),
+            _ => menu.submenu(COPY_CODE_LABEL, window, cx, move |submenu, _, _| {
+                choices.iter().fold(submenu, |submenu, (label, start)| {
+                    submenu.item(copy_block_item(label, view.clone(), index, *start))
                 })
-            }
+            }),
         }
     }
 
@@ -152,23 +133,23 @@ impl ChatView {
                     Copied::Block { start } => Some(start),
                     Copied::Message => None,
                 }),
-            on_copy: Arc::new(move |start, code, _, cx| {
-                // A chat view that is gone has no message left to copy from.
-                view.update(cx, |view, cx| view.copy_code(index, start, code, cx))
-                    .ok();
-            }),
+            on_copy: Arc::new(move |start, _, _, cx| copy_block(&view, index, start, cx)),
         }
     }
 
-    /// Copies `code`, of the code block of row `index` that starts at `start`.
-    fn copy_code(
-        &mut self,
-        index: usize,
-        start: usize,
-        code: SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        cx.write_to_clipboard(ClipboardItem::new_string(code.into()));
+    /// Copies the code of the code block of row `index` that starts at `start`, as the row's
+    /// text has it now, so a block that grew since its Copy was drawn is copied whole. A block
+    /// the row no longer has is logged and copies nothing.
+    fn copy_code(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        let Some(block) = self
+            .code_blocks(index)
+            .into_iter()
+            .find(|block| block.start == start)
+        else {
+            tracing::warn!(row = index, start, "chat_view.copy_code_block_gone");
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(block.code));
         self.confirm_copy(index, Copied::Block { start }, cx);
     }
 
@@ -190,21 +171,21 @@ impl ChatView {
     }
 }
 
+/// Copies the code block of row `index` of `view` that starts at `start`.
+fn copy_block(view: &WeakEntity<ChatView>, index: usize, start: usize, cx: &mut App) {
+    // A chat view that is gone has no message left to copy from.
+    view.update(cx, |view, cx| view.copy_code(index, start, cx))
+        .ok();
+}
+
 fn copy_block_item(
-    label: String,
+    label: &str,
     view: WeakEntity<ChatView>,
     index: usize,
-    block: &CodeBlockSource,
+    start: usize,
 ) -> PopupMenuItem {
-    let start = block.start;
-    let code = SharedString::from(block.code.clone());
-    PopupMenuItem::new(label).on_click(move |_, _: &mut Window, cx: &mut App| {
-        // A chat view that is gone has no message left to copy from.
-        view.update(cx, |view, cx| {
-            view.copy_code(index, start, code.clone(), cx)
-        })
-        .ok();
-    })
+    PopupMenuItem::new(label.to_owned())
+        .on_click(move |_, _: &mut Window, cx: &mut App| copy_block(&view, index, start, cx))
 }
 
 #[cfg(test)]

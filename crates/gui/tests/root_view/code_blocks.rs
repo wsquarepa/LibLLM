@@ -6,7 +6,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{CodeCopy, body_selector, copy_selector};
+use adamantine_gui::chat_view::{body_selector, copy_selector};
 use adamantine_gui::copy_feedback::{COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
@@ -15,6 +15,7 @@ use adamantine_gui::library::{
 };
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
 use tempfile::TempDir;
+use tokio::runtime::Runtime;
 
 use crate::support::*;
 
@@ -100,8 +101,8 @@ async fn the_menu_of_a_message_with_one_block_offers_copy_code(cx: &mut TestAppC
     let (_data_dir, view, mut visual) = open_reply(cx, ONE_BLOCK);
 
     assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.code_copy(1)),
-        Some(CodeCopy::One)
+        chat_value(&view, &visual, |chat, _| chat.code_copy_labels(1)),
+        ["Copy code"]
     );
     focus_message(&mut visual, 1);
     keys(&mut visual, "shift-f10");
@@ -118,12 +119,8 @@ async fn the_menu_of_a_message_with_several_blocks_lists_each_in_a_submenu(
     let (_data_dir, view, mut visual) = open_reply(cx, THREE_BLOCKS);
 
     assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.code_copy(1)),
-        Some(CodeCopy::Each(vec![
-            "1 · python · 1 line".to_owned(),
-            "2 · rust · 1 line".to_owned(),
-            "3 · 2 lines".to_owned(),
-        ]))
+        chat_value(&view, &visual, |chat, _| chat.code_copy_labels(1)),
+        ["1 · python · 1 line", "2 · rust · 1 line", "3 · 2 lines"]
     );
     focus_message(&mut visual, 1);
     keys(&mut visual, "shift-f10");
@@ -143,8 +140,8 @@ async fn only_a_fenced_block_has_a_header_and_a_copy_code_entry(cx: &mut TestApp
     let (_data_dir, view, mut visual) = open_reply(cx, FENCED_INDENTED_AND_MATH);
 
     assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.code_copy(1)),
-        Some(CodeCopy::One)
+        chat_value(&view, &visual, |chat, _| chat.code_copy_labels(1)),
+        ["Copy code"]
     );
     focus_message(&mut visual, 1);
     let body = bounds_of(&mut visual, leak(body_selector(1)));
@@ -162,12 +159,43 @@ async fn only_a_fenced_block_has_a_header_and_a_copy_code_entry(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn the_menus_copy_code_copies_what_its_block_has_grown_to_since_the_menu_opened(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&["```sh\nfirst"]), phase(&["\nsecond"])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "```sh\nfirst");
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+    stream.release();
+    wait_for_draft(&view, &mut visual, "```sh\nfirst\nsecond");
+    // Copy, then Copy code.
+    choose_from_menu(&mut visual, 2);
+
+    assert_eq!(
+        clipboard_text(&mut visual).as_deref(),
+        Some("first\nsecond")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
 async fn the_menu_of_a_message_without_code_offers_no_copy_code(cx: &mut TestAppContext) {
     let (_data_dir, view, mut visual) = open_reply(cx, "Answer");
 
     assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.code_copy(1)),
-        None
+        chat_value(&view, &visual, |chat, _| chat.code_copy_labels(1)),
+        Vec::<String>::new()
     );
     focus_message(&mut visual, 1);
     keys(&mut visual, "shift-f10");

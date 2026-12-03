@@ -9,6 +9,7 @@ use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
+use adamantine_core::group_chat::DEFAULT_TALKATIVENESS;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
@@ -114,7 +115,9 @@ fn store_derived_name(conn: &Connection, session_id: &str) -> Result<()> {
 
 /// Takes the character `id`, which is being deleted, out of every group cast that holds it, so
 /// a group goes on with its live members and its messages keep naming the deleted one as their
-/// speaker. A group left with one member becomes that member's one-character session. A
+/// speaker. A group left with one member becomes that member's one-character session, whose
+/// member row is reset to what a new one-character session stores (first, with the default
+/// talkativeness and no action points), so no group tuning outlives the group. A
 /// one-character session keeps its link to `id`. Each group that changed is listed under its
 /// remaining cast. Returns how many sessions link `id` as their character or cast member.
 ///
@@ -157,6 +160,13 @@ pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> 
         .map_err(query_error(
             "make a one-character session of a group without",
         ))?;
+        conn.execute(
+            "UPDATE session_characters SET attach_index = 0, talkativeness = ?2, action_points = 0
+             WHERE session_id = ?1
+               AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
+            params![session_id, f64::from(DEFAULT_TALKATIVENESS)],
+        )
+        .map_err(query_error("reset the remaining member of a group without"))?;
         store_derived_name(conn, &session_id)?;
     }
     Ok(linked)

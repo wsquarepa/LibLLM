@@ -1366,6 +1366,12 @@ pub(crate) mod tests {
         let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
         let trio = store_group(&mut db, &[&ada, &bob, &cy]);
         let pair = store_group(&mut db, &[&ada, &bob]);
+        let mut tuned = open_session(&db, &pair).expect("opens");
+        for member in &mut tuned.characters {
+            member.talkativeness = 0.0;
+            member.action_points = 7.0;
+        }
+        db.save_session(&pair, &tuned).expect("the pair is tuned");
         let solo = sessions_store::create_chat(
             &mut db,
             &sessions_store::NewChat {
@@ -1400,7 +1406,15 @@ pub(crate) mod tests {
         let pair_session = open_session(&db, &pair).expect("opens");
         assert!(!pair_session.is_group());
         assert_eq!(pair_session.character, Some(bob.clone()));
-        assert_eq!(pair_session.characters.len(), 1);
+        let fresh = CharacterAttachment::new(bob.clone());
+        let [left] = pair_session.characters.as_slice() else {
+            panic!("one member is left: {:?}", pair_session.characters);
+        };
+        assert_eq!(
+            (&left.id, left.talkativeness, left.action_points),
+            (&fresh.id, fresh.talkativeness, fresh.action_points),
+            "the one member left is what a new one-character session stores"
+        );
         assert_eq!(listed_name(&db, &pair), "Bob");
         assert!(deleted_cast(&pair_session, &db).expect("read").is_none());
 

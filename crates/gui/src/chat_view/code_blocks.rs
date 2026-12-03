@@ -8,8 +8,9 @@ use gpui::{App, ClipboardItem, Context, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::ChatView;
+use crate::code_block_header::{CodeBlockHeader, code_block_copy_label};
 use crate::copy_feedback::{CopyState, confirm};
-use crate::markdown::{CodeBlockHeader, CodeBlockSource, code_block_copy_label, code_blocks};
+use crate::markdown::{CodeBlockSource, code_blocks};
 
 /// The context menu entry that copies a message's code, alone or over a submenu of its blocks.
 const COPY_CODE_LABEL: &str = "Copy code";

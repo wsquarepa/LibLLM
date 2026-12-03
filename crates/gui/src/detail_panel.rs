@@ -11,8 +11,9 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
+use crate::code_block_header::CodeBlockHeader;
 use crate::copy_feedback::{Confirmation, confirm};
-use crate::markdown::{CodeBlockHeader, read_only_markdown};
+use crate::markdown::read_only_markdown;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};

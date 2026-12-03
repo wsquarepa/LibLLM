@@ -2217,6 +2217,59 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
     );
 }
 
+#[gpui::test]
+async fn while_another_sessions_books_load_the_chip_and_the_command_say_so(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    let chips = composer_chips(&view, &visual);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let labels = Rc::new(RefCell::new(Vec::new()));
+    let seen = labels.clone();
+    let _watch = visual.update(|window, cx| {
+        let window = window.window_handle();
+        cx.observe(&chips, move |chips, cx| {
+            let icon_only = chips.read(cx).icon_only(ChipKind::WorldBooks);
+            let label = chips.read(cx).label(ChipKind::WorldBooks).to_string();
+            let first_while_loading = icon_only && !seen.borrow().contains(&(true, label.clone()));
+            seen.borrow_mut().push((icon_only, label));
+            if first_while_loading {
+                // What `/worldbook` runs, before the books that are being read can land.
+                window
+                    .update(cx, |_, window, cx| {
+                        chat.update(cx, |chat, cx| {
+                            chat.open_chip_menu(ChipKind::WorldBooks, window, cx);
+                        });
+                    })
+                    .expect("the window is open");
+            }
+        })
+    });
+
+    click_row(&mut visual, &books.with_alpha);
+
+    assert_eq!(chip_count(&view, &visual), "1");
+    let labels = labels.borrow();
+    assert!(
+        labels.contains(&(true, "The World books are loading".to_owned())),
+        "{labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .all(|(icon_only, label)| *icon_only || label == "1"),
+        "{labels:?}"
+    );
+    assert_eq!(open_menu(&view, &visual), None);
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("The World books are loading")
+    );
+}
+
 /// Presses and releases Space on the focused element, as a click on a button needs both.
 fn activate_focused_with_space(visual: &mut VisualTestContext) {
     press(visual, "space");

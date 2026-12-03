@@ -180,6 +180,26 @@ where it lands, and **Edit character…** opens the Library. In a group chat it 
 card note is added on their turn. Where the two notes share a position, the session's note comes
 after the card's.
 
+## Macros
+
+A macro is a named template sent from the composer. `/macro <name> <args>`, or
+`/m <name> <args>`, fills the template's placeholders from the arguments and sends the result at
+once as your message, with any attached files. The name is matched ignoring case. After `/macro ` or
+`/m `, the command drawer lists the macros whose names start with what you have typed, and Tab or
+Enter fills the name in.
+
+The arguments are the text after the name and the one space that follows it:
+
+- `{{}}` is all of it, its spacing kept.
+- `{{1}}`, `{{2}}` and so on are single words, split on whitespace with no quoting.
+- `{{2..4}}` or `{{2...4}}` is words 2 to 4, and `{{3..}}` or `{{3...}}` is word 3 and every one
+  after it, joined by single spaces.
+
+A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent as written,
+and a chat with a character shows them as the character's and persona's names. `\{{` writes a
+literal `{{`. Create, edit and export macros
+in Library › Macros, whose editor shows the exact text a template sends for sample arguments.
+
 ## Importing
 
 Drop character cards, World books, personas, system prompts or theme files anywhere on the window

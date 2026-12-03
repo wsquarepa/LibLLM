@@ -40,7 +40,7 @@ pub(crate) fn read_character_card(
         .into_items()
         .into_iter()
         .next();
-    let Some(ImportItem::CharacterCard { card, picture }) = item else {
+    let Some(ImportItem::CharacterCard { card, picture, .. }) = item else {
         unreachable!("a file read as a character card yields one");
     };
     Ok((*card, picture))

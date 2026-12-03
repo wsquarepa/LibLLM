@@ -135,11 +135,56 @@ fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
     let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
 
     assert_eq!(parsed.kind(), ImportKind::CharacterCard);
-    let [ImportItem::CharacterCard { card, picture }] = parsed.items() else {
+    let [ImportItem::CharacterCard { card, picture, .. }] = parsed.items() else {
         panic!("expected one card, got {:?}", parsed.items());
     };
     assert_eq!(card.name, "Ada");
     assert_eq!(picture.as_deref(), Some(original.as_slice()));
+}
+
+fn preview_of(dir: &TempDir, file_name: &str, contents: &[u8]) -> String {
+    let parsed = read_file(
+        &write(dir, file_name, contents),
+        None,
+        ImportSurface::DesktopApp,
+    )
+    .unwrap();
+    parsed.items()[0].preview()
+}
+
+#[test]
+fn a_png_cards_preview_says_it_has_a_picture() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert_eq!(
+        preview_of(
+            &dir,
+            "ada.png",
+            include_bytes!("../../cli/tests/fixtures/ada-card.png")
+        ),
+        "0 greetings · picture"
+    );
+}
+
+#[test]
+fn a_png_with_both_chunks_is_read_from_ccv3_and_reports_what_it_drops() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        &dir,
+        "ada.png",
+        include_bytes!("../../cli/tests/fixtures/ada-card-v3.png"),
+    );
+
+    let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
+
+    let [item] = parsed.items() else {
+        panic!("expected one card, got {:?}", parsed.items());
+    };
+    assert_eq!(item.name(), "Ada V3");
+    assert_eq!(
+        item.preview(),
+        "2 greetings · picture · drops: tags, creator"
+    );
 }
 
 #[test]
@@ -263,24 +308,31 @@ fn a_forced_kind_still_needs_an_extension_it_reads() {
 }
 
 #[test]
-fn a_cards_preview_counts_its_greetings_and_a_world_books_its_entries() {
+fn a_cards_preview_counts_its_greetings_and_names_what_it_drops_and_a_world_books_its_entries() {
     let dir = tempfile::tempdir().unwrap();
     let previews = [
         (
             "none.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "None", "description": "d"}}"#,
-            "0 greetings",
+            "0 greetings · no picture",
         ),
         (
             "one.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "One", "first_mes": "Hi"}}"#,
-            "1 greeting",
+            "1 greeting · no picture",
         ),
         (
             "three.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "Three", "first_mes": "Hi",
                 "alternate_greetings": ["Hello", "Hey"]}}"#,
-            "3 greetings",
+            "3 greetings · no picture",
+        ),
+        (
+            "dropping.json",
+            r#"{"spec": "chara_card_v3", "data": {"name": "Dropping", "first_mes": "Hi",
+                "tags": ["a"], "creator": "Me", "character_book": {"entries": []},
+                "extensions": {"fav": true, "depth_prompt": {"prompt": "p", "depth": 4}}}}"#,
+            "1 greeting · no picture · drops: tags, creator, character_book, fav",
         ),
         (
             "lore.json",

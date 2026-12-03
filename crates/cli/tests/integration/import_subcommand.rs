@@ -482,6 +482,87 @@ fn import_names_a_txt_item_by_its_trimmed_stem_verbatim() {
 }
 
 #[test]
+fn import_reads_a_png_with_both_chunks_from_ccv3() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let png_path = dir.path().join("ada.png");
+    let original = include_bytes!("../fixtures/ada-card-v3.png");
+    std::fs::write(&png_path, original).unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .arg(&png_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    assert_eq!(db.list_characters().unwrap().len(), 1);
+    let id = common::character_named(&db, "Ada V3");
+    assert_eq!(
+        db.load_character(&id).unwrap().description,
+        "Definition from ccv3"
+    );
+    assert_eq!(
+        character_about(&db, &id).unwrap().as_deref(),
+        Some("About Ada V3")
+    );
+    assert_eq!(
+        character_picture(&db, &id).unwrap().as_deref(),
+        Some(original.as_slice())
+    );
+}
+
+#[test]
+fn import_names_a_persona_by_a_non_ascii_stem_verbatim() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join("  Zoë – 日本語  .txt");
+    std::fs::write(&txt_path, "A traveller.").unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "persona"])
+        .arg(&txt_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let db = Database::open(&data_dir.join("data.db"), None).unwrap();
+    let persona = db
+        .load_persona(&common::persona_named(&db, "Zoë – 日本語"))
+        .unwrap();
+    assert_eq!(persona.name, "Zoë – 日本語");
+}
+
+#[test]
+fn import_rejects_a_persona_whose_stem_is_empty() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let txt_path = dir.path().join("   .txt");
+    std::fs::write(&txt_path, "Nameless.").unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(["--type", "persona"])
+        .arg(&txt_path)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("the Persona name is empty"), "{stderr}");
+}
+
+#[test]
 fn import_does_not_take_a_named_json_object_without_a_card_signature_for_a_card() {
     let dir = common::temp_dir();
     let data_dir = dir.path().join("data");

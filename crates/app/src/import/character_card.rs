@@ -1,9 +1,9 @@
-//! The Character card adapter: SillyTavern V1 and V2 cards from JSON or a PNG's `chara` chunk.
+//! The Character card adapter: SillyTavern V1, V2 and V3 cards from JSON or a PNG's `ccv3` or `chara` chunk.
 
 use std::collections::HashSet;
 use std::io::Cursor;
 
-use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card_json};
+use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card};
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -57,14 +57,15 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
         source,
     };
     if file.extension != "png" {
-        let card = parse_card_json(file.text()?).map_err(card_error)?;
+        let parsed = parse_card(file.text()?).map_err(card_error)?;
         return Ok(ImportItem::CharacterCard {
-            card: Box::new(card),
+            card: Box::new(parsed.card),
             picture: None,
+            dropped: parsed.dropped,
         });
     }
     let json = extract_png_card(file.bytes).map_err(card_error)?;
-    let card = parse_card_json(&json).map_err(card_error)?;
+    let parsed = parse_card(&json).map_err(card_error)?;
     ImageReader::with_format(Cursor::new(file.bytes), ImageFormat::Png)
         .decode()
         .map_err(|source| ImportError::Picture {
@@ -72,22 +73,31 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
             source,
         })?;
     Ok(ImportItem::CharacterCard {
-        card: Box::new(card),
+        card: Box::new(parsed.card),
         picture: Some(file.bytes.to_vec()),
+        dropped: parsed.dropped,
     })
 }
 
-/// The card's greeting count: its first message and every alternate greeting that is not
-/// empty, as "0 greetings", "1 greeting" or "3 greetings".
-pub(super) fn preview(card: &CharacterCard) -> String {
+/// The card's greeting count, whether it has a picture and what it drops, as
+/// "3 greetings · picture" or "1 greeting · no picture · drops: tags, creator". A greeting is the
+/// first message or an alternate greeting that is not empty.
+pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String]) -> String {
     let greetings = std::iter::once(&card.first_mes)
         .chain(&card.alternate_greetings)
         .filter(|greeting| !greeting.is_empty())
         .count();
-    match greetings {
-        1 => "1 greeting".to_owned(),
-        count => format!("{count} greetings"),
+    let mut parts = vec![
+        match greetings {
+            1 => "1 greeting".to_owned(),
+            count => format!("{count} greetings"),
+        },
+        if has_picture { "picture" } else { "no picture" }.to_owned(),
+    ];
+    if !dropped.is_empty() {
+        parts.push(format!("drops: {}", dropped.join(", ")));
     }
+    parts.join(" · ")
 }
 
 /// Names equal ignoring case and surrounding whitespace collide, as storage compares them.

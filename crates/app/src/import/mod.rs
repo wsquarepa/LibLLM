@@ -168,6 +168,8 @@ pub enum ImportItem {
     CharacterCard {
         card: Box<CharacterCard>,
         picture: Option<Vec<u8>>,
+        /// The recognised card fields the file held that the card does not keep, for the preview.
+        dropped: Vec<String>,
     },
     WorldBook(WorldBook),
     Persona(PersonaFile),
@@ -213,7 +215,11 @@ impl ImportItem {
     /// One line describing the item's content, empty when there is nothing to show.
     pub fn preview(&self) -> String {
         match self {
-            Self::CharacterCard { card, .. } => character_card::preview(card),
+            Self::CharacterCard {
+                card,
+                picture,
+                dropped,
+            } => character_card::preview(card, picture.is_some(), dropped),
             Self::WorldBook(book) => world_book::preview(book),
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
@@ -765,7 +771,7 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
 /// with [`ImportError::NotInDatabase`] for a Theme.
 pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportError> {
     match item {
-        ImportItem::CharacterCard { card, picture } => {
+        ImportItem::CharacterCard { card, picture, .. } => {
             character_card::insert(db, card, picture.as_deref())
         }
         ImportItem::WorldBook(book) => world_book::insert(db, book),
@@ -793,7 +799,7 @@ pub fn replace(
         });
     }
     match item {
-        ImportItem::CharacterCard { card, picture } => {
+        ImportItem::CharacterCard { card, picture, .. } => {
             character_card::replace(db, stored, card, picture.as_deref())
         }
         ImportItem::WorldBook(book) => world_book::replace(db, stored, book),

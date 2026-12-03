@@ -77,7 +77,7 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
             (
                 Some(ImportKind::CharacterCard),
                 "Grace Hopper",
-                "1 greeting",
+                "1 greeting · no picture",
                 &RowState::Ready
             ),
             (
@@ -202,7 +202,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
         [(
             Some(ImportKind::CharacterCard),
             "Grace Hopper",
-            "1 greeting",
+            "1 greeting · no picture",
             &RowState::Ready
         )]
     );
@@ -338,10 +338,50 @@ async fn import_in_characters_reads_every_file_as_a_character_card(cx: &mut Test
         [(
             Some(ImportKind::CharacterCard),
             "Lore",
-            "0 greetings",
+            "0 greetings · no picture",
             &RowState::Ready
         )],
         "the World book signature is not looked at"
+    );
+}
+
+#[gpui::test]
+async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
+    cx: &mut TestAppContext,
+) {
+    const DROPPING_CARD: &str = r#"{"spec": "chara_card_v3", "data": {"name": "Kept", "first_mes": "Hi",
+        "tags": ["a"], "creator": "Me", "extensions": {"fav": true}}}"#;
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (files, mut paths) = files_to_import(&[("kept.json", DROPPING_CARD)]);
+    let png = files.path().join("ada.png");
+    std::fs::write(
+        &png,
+        include_bytes!("../../../cli/tests/fixtures/ada-card-v3.png"),
+    )
+    .unwrap();
+    paths.push(png);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    assert_eq!(
+        row_summaries(&rows),
+        [
+            (
+                Some(ImportKind::CharacterCard),
+                "Kept",
+                "1 greeting · no picture · drops: tags, creator, fav",
+                &RowState::Ready
+            ),
+            (
+                Some(ImportKind::CharacterCard),
+                "Ada V3",
+                "2 greetings · picture · drops: tags, creator",
+                &RowState::Ready
+            ),
+        ]
     );
 }
 

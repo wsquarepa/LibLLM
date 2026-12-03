@@ -305,7 +305,7 @@ pub enum ImportItem {
     /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
     /// else, which the theme's own check refuses.
     Theme(Value),
-    Instruct(InstructPreset),
+    Instruct(Box<InstructPreset>),
     Context(ContextPreset),
     Reasoning(ReasoningPreset),
     Sampling(SamplingDocument),

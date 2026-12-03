@@ -543,6 +543,11 @@ fn import_fails_only_the_item_whose_name_is_taken() {
     assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
 }
 
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
 fn admc_import(
     data_dir: &std::path::Path,
     args: &[&str],
@@ -562,6 +567,10 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helper: a failed read should panic at its call site"
+)]
 fn preset_names<T: adamantine_storage::db::PresetRow>(db: &Database) -> Vec<String> {
     db.list_presets::<T>()
         .unwrap()

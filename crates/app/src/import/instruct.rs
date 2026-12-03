@@ -35,7 +35,7 @@ pub(super) fn from_object(
     file: &FileContent<'_>,
     object: serde_json::Map<String, serde_json::Value>,
 ) -> Result<ImportItem, ImportError> {
-    preset::from_object(file, KIND, object).map(ImportItem::Instruct)
+    preset::from_object(file, KIND, object).map(|preset| ImportItem::Instruct(Box::new(preset)))
 }
 
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {

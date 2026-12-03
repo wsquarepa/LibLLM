@@ -1770,7 +1770,7 @@ fn export_from_the_details(
     assert_toast_mentions(&shown, &[&file.display().to_string()]);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
-    assert_eq!(*revealed.borrow(), [file.clone()]);
+    assert_eq!(*revealed.borrow(), std::slice::from_ref(&file));
     serde_json::from_str(&std::fs::read_to_string(&file).expect("the file is written"))
         .expect("the file is JSON")
 }

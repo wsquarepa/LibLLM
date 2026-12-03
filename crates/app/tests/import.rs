@@ -35,8 +35,7 @@ fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
 }
 
 fn detected_kind(path: &Path) -> Result<ImportKind, ImportError> {
-    read_file(path, None, ImportSurface::DesktopApp)
-        .map(|parsed| parsed.kind().expect("the file is of one kind"))
+    read_file(path, None, ImportSurface::DesktopApp).map(|parsed| parsed.kind().unwrap())
 }
 
 #[test]

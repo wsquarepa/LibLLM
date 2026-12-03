@@ -18,6 +18,8 @@ static MACRO_WORK: WorkSlot<MacroRequest> = WorkSlot {
 };
 
 const MACRO_EXPORT_FAILED: &str = "Could not export the macro";
+const INVALID_TEMPLATE_EXPORTED: &str =
+    "Its template is not valid, so importing the file is refused until the template is fixed";
 
 impl AppView {
     pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -76,7 +78,10 @@ impl AppView {
             MacroRequest::Export(name.clone()),
             move |db| macros::export(db, &name),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.save_export(export, MACRO_EXPORT_FAILED, window, cx),
+                Ok(export) => {
+                    let caveat = export.template_error.map(|_| INVALID_TEMPLATE_EXPORTED);
+                    view.save_export(export.file, MACRO_EXPORT_FAILED, caveat, window, cx);
+                }
                 Err(error) => report_export_failure(MACRO_EXPORT_FAILED, &error, window, cx),
             },
             window,

@@ -383,7 +383,7 @@ impl AppView {
             GlobalPresetWork::Export(T::PRESET_KIND, id),
             move |db| preset_store::export::<T>(db, id),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.save_export(export, PRESET_EXPORT_FAILED, window, cx),
+                Ok(export) => view.save_export(export, PRESET_EXPORT_FAILED, None, window, cx),
                 Err(error) => report_export_failure(PRESET_EXPORT_FAILED, &error, window, cx),
             },
             window,

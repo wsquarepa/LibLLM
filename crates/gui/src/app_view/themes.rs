@@ -14,6 +14,7 @@ use adamantine_core::crypto::write_atomic_shared;
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
+use gpui_component::notification::NotificationType;
 
 use super::library::LibraryStart;
 use super::worker::run_blocking;
@@ -674,6 +675,7 @@ impl AppView {
             .await;
             view.update_in(cx, |_, window, cx| match outcome {
                 Ok(Some(path)) => feedback::file_written(
+                    NotificationType::Success,
                     format!("Exported \"{name}\" to {}", path.display()),
                     path,
                     window,

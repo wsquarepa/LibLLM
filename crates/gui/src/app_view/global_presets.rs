@@ -8,7 +8,7 @@ use std::sync::Arc;
 use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry};
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_core::config::Config;
-use adamantine_core::preset::InstructPreset;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
@@ -103,13 +103,14 @@ impl GlobalPresets {
 }
 
 /// The kinds Settings › Generation offers Edit… for, each with how its editor is opened on the
-/// preset Settings uses. Context and reasoning presets join once the Library edits them.
+/// preset Settings uses.
 pub(crate) fn default_editor(
     kind: PresetKind,
 ) -> Option<fn(&mut AppView, &mut Window, &mut Context<AppView>)> {
     match kind {
         PresetKind::Instruct => Some(AppView::edit_default_preset::<InstructPreset>),
-        PresetKind::Context | PresetKind::Reasoning => None,
+        PresetKind::Context => Some(AppView::edit_default_preset::<ContextPreset>),
+        PresetKind::Reasoning => Some(AppView::edit_default_preset::<ReasoningPreset>),
     }
 }
 

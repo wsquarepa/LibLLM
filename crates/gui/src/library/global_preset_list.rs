@@ -3,7 +3,7 @@
 //! preset Settings uses and which ship with the app. Every kind runs through [`LibraryPreset`].
 
 use adamantine_app::preset_store::{GlobalPreset, Origin, PresetEntry};
-use adamantine_core::preset::{InstructPreset, NamedPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, NamedPreset, ReasoningPreset};
 use gpui::{
     AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, Stateful, Subscription, Window,
     div, prelude::*,
@@ -11,8 +11,10 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
+use super::context_editor::ContextEditor;
 use super::editing::EditorForm;
 use super::instruct_editor::InstructEditor;
+use super::reasoning_editor::ReasoningEditor;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
 use super::{Kind, Layout, Library, LibraryEvent};
 use crate::keyboard::CursorDirection;
@@ -108,6 +110,64 @@ impl LibraryPreset for InstructPreset {
     }
 }
 
+impl LibraryPreset for ContextPreset {
+    const LIBRARY_KIND: Kind = Kind::ContextPreset;
+    const PLURAL: &'static str = "context presets";
+    const DEFAULT_KEPT: &'static str = "The built-in context default cannot be deleted";
+
+    fn shelf(library: &Library) -> &PresetShelf<Self> {
+        &library.context
+    }
+
+    fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self> {
+        &mut library.context
+    }
+
+    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent {
+        LibraryEvent::ContextPreset(change)
+    }
+
+    fn form(
+        library: &mut Library,
+        draft: GlobalDraft<Self>,
+        window: &mut Window,
+        cx: &mut Context<Library>,
+    ) -> (EditorForm, Subscription) {
+        let form = cx.new(|cx| ContextEditor::new(draft, window, cx));
+        let subscription = library.subscribe_to_form(&form, window, cx);
+        (EditorForm::Context(form), subscription)
+    }
+}
+
+impl LibraryPreset for ReasoningPreset {
+    const LIBRARY_KIND: Kind = Kind::ReasoningPreset;
+    const PLURAL: &'static str = "reasoning presets";
+    const DEFAULT_KEPT: &'static str = "The built-in reasoning default cannot be deleted";
+
+    fn shelf(library: &Library) -> &PresetShelf<Self> {
+        &library.reasoning
+    }
+
+    fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self> {
+        &mut library.reasoning
+    }
+
+    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent {
+        LibraryEvent::ReasoningPreset(change)
+    }
+
+    fn form(
+        library: &mut Library,
+        draft: GlobalDraft<Self>,
+        window: &mut Window,
+        cx: &mut Context<Library>,
+    ) -> (EditorForm, Subscription) {
+        let form = cx.new(|cx| ReasoningEditor::new(draft, window, cx));
+        let subscription = library.subscribe_to_form(&form, window, cx);
+        (EditorForm::Reasoning(form), subscription)
+    }
+}
+
 /// The badges of `entry`, in the order the row and the detail panel show them.
 pub(super) fn badges<T>(entry: &PresetEntry<T>) -> Vec<&'static str> {
     let origin = match entry.origin {
@@ -136,24 +196,106 @@ pub(super) fn kept_reason<T: LibraryPreset>(entry: &PresetEntry<T>) -> Option<&'
     }
 }
 
+/// What a global preset list shows and says, for headless tests to read.
+struct ShelfView<'a> {
+    rows: Vec<String>,
+    selected: Option<Uuid>,
+    note: Option<&'a str>,
+    rename_error: Option<&'a str>,
+}
+
 impl Library {
-    /// The rows the Instruct presets list shows, in order: each name with its badges.
-    pub fn instruct_preset_rows(&self) -> Vec<String> {
-        self.instruct.rows.shown().map(row_label).collect()
+    fn shelf_view<T: LibraryPreset>(&self) -> ShelfView<'_> {
+        let shelf = T::shelf(self);
+        ShelfView {
+            rows: shelf.rows.shown().map(row_label).collect(),
+            selected: shelf.rows.selected().map(|entry| entry.id),
+            note: shelf.note.as_deref(),
+            rename_error: shelf.rename_error(),
+        }
     }
 
-    pub fn selected_instruct_preset(&self) -> Option<Uuid> {
-        self.instruct.rows.selected().map(|entry| entry.id)
+    /// The shelf of `kind`, or `None` when `kind` is not an instruct, context or reasoning
+    /// preset list.
+    fn global_shelf_view(&self, kind: Kind) -> Option<ShelfView<'_>> {
+        match kind {
+            Kind::InstructPreset => Some(self.shelf_view::<InstructPreset>()),
+            Kind::ContextPreset => Some(self.shelf_view::<ContextPreset>()),
+            Kind::ReasoningPreset => Some(self.shelf_view::<ReasoningPreset>()),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => None,
+        }
     }
 
-    /// Why the last action on the selected instruct preset did nothing.
-    pub fn instruct_preset_note(&self) -> Option<&str> {
-        self.instruct.note.as_deref()
+    /// The rows the list of global preset `kind` shows, in order: each name with its badges.
+    pub fn global_preset_rows(&self, kind: Kind) -> Vec<String> {
+        self.global_shelf_view(kind)
+            .map(|view| view.rows)
+            .unwrap_or_default()
     }
 
-    /// Why the name typed into the instruct preset row being renamed was refused.
-    pub fn instruct_rename_error(&self) -> Option<&str> {
-        self.instruct.rename_error()
+    pub fn selected_global_preset(&self, kind: Kind) -> Option<Uuid> {
+        self.global_shelf_view(kind)?.selected
+    }
+
+    /// Why the last action on the selected preset of `kind` did nothing.
+    pub fn global_preset_note(&self, kind: Kind) -> Option<&str> {
+        self.global_shelf_view(kind)?.note
+    }
+
+    /// Why the name typed into the row being renamed in the list of `kind` was refused.
+    pub fn global_rename_error(&self, kind: Kind) -> Option<&str> {
+        self.global_shelf_view(kind)?.rename_error
+    }
+
+    /// Whether the list of an instruct, context or reasoning preset is on show, with no editor
+    /// over it.
+    pub(super) fn browsing_global_presets(&self) -> bool {
+        self.editor.is_none() && self.global_shelf_view(self.kind).is_some()
+    }
+
+    /// Starts a new preset in the global preset list being browsed.
+    pub(super) fn new_browsed_global_preset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.kind {
+            Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
+            Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),
+            Kind::ReasoningPreset => self.new_global_preset::<ReasoningPreset>(window, cx),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => {}
+        }
+    }
+
+    /// Duplicates the selected preset of the global preset list being browsed.
+    pub(super) fn duplicate_browsed_global_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_global_preset(self.kind) else {
+            return;
+        };
+        match self.kind {
+            Kind::InstructPreset => self.duplicate_global_preset::<InstructPreset>(id, cx),
+            Kind::ContextPreset => self.duplicate_global_preset::<ContextPreset>(id, cx),
+            Kind::ReasoningPreset => self.duplicate_global_preset::<ReasoningPreset>(id, cx),
+            Kind::Character
+            | Kind::Persona
+            | Kind::WorldBook
+            | Kind::SamplingPreset
+            | Kind::SystemPrompt
+            | Kind::RegexRule
+            | Kind::Theme => {}
+        }
     }
 
     /// The name of preset `id` of kind `T`, and, when it is the one Settings uses, the name of the

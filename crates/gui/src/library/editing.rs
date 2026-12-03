@@ -1,17 +1,20 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
+use adamantine_core::preset::{Diagnostic, Severity};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, Role,
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use uuid::Uuid;
 
+use super::context_editor::ContextEditor;
 use super::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
 use super::instruct_editor::InstructEditor;
+use super::reasoning_editor::ReasoningEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
@@ -122,6 +125,43 @@ pub(super) fn editor_error(
     })
 }
 
+/// Names the diagnostic at `position` in the open editor's list so headless tests can find it.
+pub fn editor_diagnostic_selector(position: usize) -> String {
+    format!("library-editor-diagnostic-{position}")
+}
+
+/// What is wrong with an editor's draft, one line each under the form: an error says the draft
+/// cannot be saved, a warning that it can. `None` when nothing is wrong.
+pub(super) fn editor_diagnostics(
+    diagnostics: &[Diagnostic],
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    if diagnostics.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let lines = diagnostics
+        .iter()
+        .enumerate()
+        .map(|(position, diagnostic)| {
+            let (label, colour) = match diagnostic.severity {
+                Severity::Error => ("Error", theme.danger),
+                Severity::Warning => ("Warning", theme.warning),
+            };
+            let selector = editor_diagnostic_selector(position);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::Status)
+                .gap_2()
+                .text_sm()
+                .text_color(colour)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(diagnostic.message.clone())
+        });
+    Some(v_flex().gap_1().children(lines))
+}
+
 /// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
 /// Save at the end, each asking the Library through [`EditorEvent`].
 pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
@@ -159,6 +199,8 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
 pub(crate) enum EditorForm {
     Sampling(Entity<SamplingEditor>),
     Instruct(Entity<InstructEditor>),
+    Context(Entity<ContextEditor>),
+    Reasoning(Entity<ReasoningEditor>),
     SystemPrompt(Entity<SystemPromptEditor>),
     Regex(Entity<RegexEditor>),
     WorldBook(Entity<WorldBookEditor>),
@@ -170,6 +212,8 @@ impl EditorForm {
         match self {
             Self::Sampling(_) => Kind::SamplingPreset,
             Self::Instruct(_) => Kind::InstructPreset,
+            Self::Context(_) => Kind::ContextPreset,
+            Self::Reasoning(_) => Kind::ReasoningPreset,
             Self::SystemPrompt(_) => Kind::SystemPrompt,
             Self::Regex(_) => Kind::RegexRule,
             Self::WorldBook(_) => Kind::WorldBook,
@@ -182,6 +226,8 @@ impl EditorForm {
         match self {
             Self::Sampling(form) => form.read(cx).title().to_owned(),
             Self::Instruct(form) => form.read(cx).title().to_owned(),
+            Self::Context(form) => form.read(cx).title().to_owned(),
+            Self::Reasoning(form) => form.read(cx).title().to_owned(),
             Self::SystemPrompt(form) => form.read(cx).title().to_owned(),
             Self::Regex(form) => form.read(cx).title().to_owned(),
             Self::WorldBook(form) => form.read(cx).title().to_owned(),
@@ -193,6 +239,8 @@ impl EditorForm {
         match self {
             Self::Sampling(form) => form.read(cx).is_dirty(cx),
             Self::Instruct(form) => form.read(cx).is_dirty(cx),
+            Self::Context(form) => form.read(cx).is_dirty(cx),
+            Self::Reasoning(form) => form.read(cx).is_dirty(cx),
             Self::SystemPrompt(form) => form.read(cx).is_dirty(cx),
             Self::Regex(form) => form.read(cx).is_dirty(cx),
             Self::WorldBook(form) => form.read(cx).is_dirty(cx),
@@ -205,6 +253,8 @@ impl EditorForm {
         match self {
             Self::Sampling(form) => form.read(cx).name_focus(cx),
             Self::Instruct(form) => form.read(cx).name_focus(cx),
+            Self::Context(form) => form.read(cx).name_focus(cx),
+            Self::Reasoning(form) => form.read(cx).name_focus(cx),
             Self::SystemPrompt(form) => form.read(cx).initial_focus(cx),
             Self::Regex(form) => form.read(cx).name_focus(cx),
             Self::WorldBook(form) => form.read(cx).name_focus(cx),
@@ -217,6 +267,8 @@ impl EditorForm {
         match self {
             Self::Sampling(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Instruct(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Context(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+            Self::Reasoning(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::SystemPrompt(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
@@ -228,6 +280,8 @@ impl EditorForm {
         match self {
             Self::Sampling(form) => form.clone().into_any_element(),
             Self::Instruct(form) => form.clone().into_any_element(),
+            Self::Context(form) => form.clone().into_any_element(),
+            Self::Reasoning(form) => form.clone().into_any_element(),
             Self::SystemPrompt(form) => form.clone().into_any_element(),
             Self::Regex(form) => form.clone().into_any_element(),
             Self::WorldBook(form) => form.clone().into_any_element(),
@@ -277,11 +331,7 @@ impl Library {
     pub fn sampling_editor(&self) -> Option<&Entity<SamplingEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Sampling(form) => Some(form),
-            EditorForm::Instruct(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -289,11 +339,23 @@ impl Library {
     pub fn instruct_editor(&self) -> Option<&Entity<InstructEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Instruct(form) => Some(form),
-            EditorForm::Sampling(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The context preset editor, while it is open.
+    pub fn context_editor(&self) -> Option<&Entity<ContextEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Context(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The reasoning preset editor, while it is open.
+    pub fn reasoning_editor(&self) -> Option<&Entity<ReasoningEditor>> {
+        match &self.editor.as_ref()?.form {
+            EditorForm::Reasoning(form) => Some(form),
+            _ => None,
         }
     }
 
@@ -301,11 +363,7 @@ impl Library {
     pub fn regex_editor(&self) -> Option<&Entity<RegexEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Regex(form) => Some(form),
-            EditorForm::Sampling(_)
-            | EditorForm::Instruct(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::WorldBook(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -313,11 +371,7 @@ impl Library {
     pub fn world_book_editor(&self) -> Option<&Entity<WorldBookEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::WorldBook(form) => Some(form),
-            EditorForm::Sampling(_)
-            | EditorForm::Instruct(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::Theme(_) => None,
+            _ => None,
         }
     }
 
@@ -325,11 +379,7 @@ impl Library {
     pub fn theme_editor(&self) -> Option<&Entity<ThemeEditor>> {
         match &self.editor.as_ref()?.form {
             EditorForm::Theme(form) => Some(form),
-            EditorForm::Sampling(_)
-            | EditorForm::Instruct(_)
-            | EditorForm::SystemPrompt(_)
-            | EditorForm::Regex(_)
-            | EditorForm::WorldBook(_) => None,
+            _ => None,
         }
     }
 
@@ -693,6 +743,13 @@ impl Library {
                 .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
                 .map_err(|error| error_chain(&error)),
             EditorForm::Instruct(form) => Ok(LibraryEvent::InstructPreset(
+                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+            )),
+            EditorForm::Context(form) => form
+                .read(cx)
+                .savable_draft(cx)
+                .map(|draft| LibraryEvent::ContextPreset(GlobalPresetChange::Save(draft))),
+            EditorForm::Reasoning(form) => Ok(LibraryEvent::ReasoningPreset(
                 GlobalPresetChange::Save(form.read(cx).draft(cx)),
             )),
             EditorForm::SystemPrompt(form) => {

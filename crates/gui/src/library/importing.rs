@@ -48,7 +48,12 @@ impl Kind {
             Self::Persona => Some(ImportKind::Persona),
             Self::WorldBook => Some(ImportKind::WorldBook),
             Self::SystemPrompt => Some(ImportKind::SystemPrompt),
-            Self::SamplingPreset | Self::InstructPreset | Self::RegexRule | Self::Theme => None,
+            Self::SamplingPreset
+            | Self::InstructPreset
+            | Self::ContextPreset
+            | Self::ReasoningPreset
+            | Self::RegexRule
+            | Self::Theme => None,
         }
     }
 }

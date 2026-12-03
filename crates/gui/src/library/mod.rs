@@ -7,6 +7,7 @@
 //! back. Pictures are asked for only for the cards the grid draws.
 
 mod colour_field;
+mod context_editor;
 mod detail;
 mod editing;
 mod global_preset_detail;
@@ -17,6 +18,7 @@ mod instruct_editor;
 mod preset_detail;
 mod preset_list;
 mod rail;
+mod reasoning_editor;
 mod regex_detail;
 mod regex_editor;
 mod regex_list;
@@ -44,7 +46,7 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
-use adamantine_core::preset::InstructPreset;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
@@ -57,10 +59,15 @@ use uuid::Uuid;
 pub use self::colour_field::{
     colour_derived_selector, colour_error_selector, colour_field_selector,
 };
+pub use self::context_editor::{
+    CONTEXT_EDITOR_CANCEL_SELECTOR, CONTEXT_EDITOR_ERROR_SELECTOR, CONTEXT_EDITOR_EXPAND_SELECTOR,
+    CONTEXT_EDITOR_NAME_SELECTOR, CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_SELECTOR,
+    CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor,
+};
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
-pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
+pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR, editor_diagnostic_selector};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
     GLOBAL_PRESET_EDIT_SELECTOR,
@@ -88,6 +95,12 @@ pub use self::preset_detail::{
 };
 use self::preset_list::PresetList;
 pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
+pub use self::reasoning_editor::{
+    REASONING_EDITOR_CANCEL_SELECTOR, REASONING_EDITOR_ERROR_SELECTOR,
+    REASONING_EDITOR_NAME_SELECTOR, REASONING_EDITOR_PREFIX_SELECTOR,
+    REASONING_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
+    ReasoningEditor,
+};
 pub use self::regex_detail::{
     REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
 };
@@ -210,6 +223,8 @@ pub enum Kind {
     WorldBook,
     SamplingPreset,
     InstructPreset,
+    ContextPreset,
+    ReasoningPreset,
     SystemPrompt,
     RegexRule,
     Theme,
@@ -230,6 +245,8 @@ impl Kind {
             Self::WorldBook => "World books",
             Self::SamplingPreset => "Sampling presets",
             Self::InstructPreset => "Instruct presets",
+            Self::ContextPreset => "Context presets",
+            Self::ReasoningPreset => "Reasoning presets",
             Self::SystemPrompt => "System prompts",
             Self::RegexRule => "Regex rules",
             Self::Theme => "Themes",
@@ -243,6 +260,8 @@ impl Kind {
             Self::WorldBook => "world-book",
             Self::SamplingPreset => "sampling-preset",
             Self::InstructPreset => "instruct-preset",
+            Self::ContextPreset => "context-preset",
+            Self::ReasoningPreset => "reasoning-preset",
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
             Self::Theme => "themes",
@@ -256,6 +275,8 @@ impl Kind {
             Self::WorldBook => "No World books",
             Self::SamplingPreset => "No sampling presets",
             Self::InstructPreset => "No instruct presets",
+            Self::ContextPreset => "No context presets",
+            Self::ReasoningPreset => "No reasoning presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
             Self::Theme => "No themes",
@@ -269,6 +290,8 @@ impl Kind {
             Self::WorldBook => "Filter World books",
             Self::SamplingPreset => "Filter sampling presets",
             Self::InstructPreset => "Filter instruct presets",
+            Self::ContextPreset => "Filter context presets",
+            Self::ReasoningPreset => "Filter reasoning presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",
             Self::Theme => "Filter themes",
@@ -282,6 +305,8 @@ impl Kind {
             Self::WorldBook
             | Self::SamplingPreset
             | Self::InstructPreset
+            | Self::ContextPreset
+            | Self::ReasoningPreset
             | Self::SystemPrompt
             | Self::RegexRule
             | Self::Theme => None,
@@ -371,6 +396,8 @@ pub(crate) enum LibraryEvent {
     ChangePicture(PictureTarget),
     SamplingPreset(PresetRequest),
     InstructPreset(GlobalPresetChange<InstructPreset>),
+    ContextPreset(GlobalPresetChange<ContextPreset>),
+    ReasoningPreset(GlobalPresetChange<ReasoningPreset>),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
     Theme(ThemeRequest),
@@ -488,6 +515,8 @@ pub struct Library {
     back_focus: FocusHandle,
     presets: PresetList,
     instruct: PresetShelf<InstructPreset>,
+    context: PresetShelf<ContextPreset>,
+    reasoning: PresetShelf<ReasoningPreset>,
     system_prompts: SystemPromptList,
     regex: RegexList,
     themes: ThemeList,
@@ -529,6 +558,8 @@ impl Library {
         let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
             library.presets.rows.close_orphaned_menu(window, cx);
             library.instruct.rows.close_orphaned_menu(window, cx);
+            library.context.rows.close_orphaned_menu(window, cx);
+            library.reasoning.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
             library.themes.close_orphaned_menu(window, cx);
@@ -550,6 +581,8 @@ impl Library {
             back_focus: cx.focus_handle().tab_stop(true),
             presets: PresetList::new(cx),
             instruct: PresetShelf::new(cx),
+            context: PresetShelf::new(cx),
+            reasoning: PresetShelf::new(cx),
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
             themes: ThemeList::new(cx),
@@ -602,6 +635,8 @@ impl Library {
             Kind::Persona => Some(entries()?.personas.len()),
             Kind::SamplingPreset => self.presets.rows.count(),
             Kind::InstructPreset => self.instruct.rows.count(),
+            Kind::ContextPreset => self.context.rows.count(),
+            Kind::ReasoningPreset => self.reasoning.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
             Kind::Theme => self.themes.count(),
@@ -683,10 +718,6 @@ impl Library {
         self.editor.is_none() && self.kind == Kind::SamplingPreset
     }
 
-    fn browsing(&self, kind: Kind) -> bool {
-        self.editor.is_none() && self.kind == kind
-    }
-
     fn browsing_system_prompts(&self) -> bool {
         self.editor.is_none() && self.kind == Kind::SystemPrompt
     }
@@ -722,6 +753,12 @@ impl Library {
             Kind::InstructPreset => {
                 return self.filter_global_presets::<InstructPreset>(query, cx);
             }
+            Kind::ContextPreset => {
+                return self.filter_global_presets::<ContextPreset>(query, cx);
+            }
+            Kind::ReasoningPreset => {
+                return self.filter_global_presets::<ReasoningPreset>(query, cx);
+            }
             Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
             Kind::RegexRule => return self.filter_regex_rules(query, cx),
             Kind::Theme => return self.filter_themes(query, cx),
@@ -744,6 +781,8 @@ impl Library {
         self.set_cursor(None, cx);
         self.presets.settle(cx);
         self.instruct.settle(cx);
+        self.context.settle(cx);
+        self.reasoning.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
         self.themes.close_menu(cx);
@@ -785,6 +824,8 @@ impl Library {
             Kind::WorldBook => &self.world_books.rows.focus,
             Kind::SamplingPreset => &self.presets.rows.focus,
             Kind::InstructPreset => &self.instruct.rows.focus,
+            Kind::ContextPreset => &self.context.rows.focus,
+            Kind::ReasoningPreset => &self.reasoning.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
             Kind::Theme => &self.themes.focus,
@@ -911,6 +952,12 @@ impl Library {
                 Kind::InstructPreset => {
                     items.child(self.global_preset_list::<InstructPreset>(width, layout, cx))
                 }
+                Kind::ContextPreset => {
+                    items.child(self.global_preset_list::<ContextPreset>(width, layout, cx))
+                }
+                Kind::ReasoningPreset => {
+                    items.child(self.global_preset_list::<ReasoningPreset>(width, layout, cx))
+                }
                 Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
                 Kind::RegexRule => items.child(self.regex_list(layout, cx)),
                 Kind::Theme => items.child(self.theme_list(width, layout, cx)),
@@ -928,6 +975,12 @@ impl Library {
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::InstructPreset => self
                 .global_preset_detail::<InstructPreset>(layout, cx)
+                .map(Vec::from),
+            Kind::ContextPreset => self
+                .global_preset_detail::<ContextPreset>(layout, cx)
+                .map(Vec::from),
+            Kind::ReasoningPreset => self
+                .global_preset_detail::<ReasoningPreset>(layout, cx)
                 .map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
@@ -964,6 +1017,8 @@ impl CardGridHost for Library {
                 Kind::WorldBook
                 | Kind::SamplingPreset
                 | Kind::InstructPreset
+                | Kind::ContextPreset
+                | Kind::ReasoningPreset
                 | Kind::SystemPrompt
                 | Kind::RegexRule
                 | Kind::Theme => &[],
@@ -1077,6 +1132,8 @@ impl Render for Library {
             }))
             .child(self.presets.rows.row_menu.clone())
             .child(self.instruct.rows.row_menu.clone())
+            .child(self.context.rows.row_menu.clone())
+            .child(self.reasoning.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
             .child(self.themes.row_menu.clone())

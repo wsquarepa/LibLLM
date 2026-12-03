@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
-use adamantine_core::preset::InstructPreset;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
@@ -207,6 +207,12 @@ impl AppView {
                 LibraryEvent::InstructPreset(change) => {
                     view.library_global_preset_request(library, change, window, cx);
                 }
+                LibraryEvent::ContextPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
+                LibraryEvent::ReasoningPreset(change) => {
+                    view.library_global_preset_request(library, change, window, cx);
+                }
                 LibraryEvent::SystemPrompt(request) => {
                     view.library_system_prompt_request(library, request.clone(), window, cx);
                 }
@@ -268,6 +274,8 @@ impl AppView {
         };
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
+        self.show_library_global_presets::<ContextPreset>(&library, &mut global, window, cx);
+        self.show_library_global_presets::<ReasoningPreset>(&library, &mut global, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);

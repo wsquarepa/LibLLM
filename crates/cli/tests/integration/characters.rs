@@ -6,13 +6,18 @@
 )]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Output;
 
 use adamantine_app::sessions_store::{self, NewChat};
+#[cfg(unix)]
 use adamantine_core::character::CHARACTER_KIND;
+#[cfg(unix)]
 use adamantine_core::identity::migrated_id;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_storage::db::Database;
+#[cfg(unix)]
 use adamantine_storage::db::migrations::rewind::rewind_schema;
 
 use crate::common;
@@ -27,6 +32,7 @@ fn plaintext_run(data: &Path) -> Command {
     command
 }
 
+#[cfg(unix)]
 fn assert_success(output: &Output) {
     assert!(
         output.status.success(),
@@ -64,6 +70,7 @@ fn chat_with_the_only_card(data: &Path) -> String {
 }
 
 /// The name on the card the session `id` is linked to.
+#[cfg(unix)]
 fn linked_card_name(data: &Path, id: &str) -> String {
     let db = Database::open(&data.join("data.db"), None).unwrap();
     let session = db.load_session(id).unwrap();
@@ -146,6 +153,7 @@ fn continuing_a_chat_whose_character_was_deleted_is_refused_naming_it() {
 /// Seeds `data` as a 4.0 directory left it: cards, a persona and sessions keyed by slug, with
 /// sessions that reference a card that is gone, one that references a card by its name, a group
 /// with history whose every card is gone, and `config.toml` naming the persona's slug.
+#[cfg(unix)]
 fn seed_slug_keyed_directory(data: &Path) {
     let db_path = data.join("data.db");
     drop(Database::open(&db_path, None).unwrap());
@@ -185,6 +193,7 @@ fn seed_slug_keyed_directory(data: &Path) {
 }
 
 /// Each card's id and name, live or deleted, ordered by name.
+#[cfg(unix)]
 fn stored_characters(data: &Path) -> Vec<(String, String)> {
     let connection = rusqlite::Connection::open(data.join("data.db")).unwrap();
     let mut statement = connection

@@ -55,8 +55,16 @@ struct Kind {
     /// The built-in every choice falls back on, which can never be deleted.
     kept: &'static str,
     /// What `edited` leaves for `show`, as fields of its JSON.
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only the Unix `$EDITOR` mock tests edit")
+    )]
     edited_fields: &'static [(&'static str, &'static str)],
     /// A JSON document that replaces a preset with one named "Edited".
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only the Unix `$EDITOR` mock tests edit")
+    )]
     edited: &'static str,
 }
 

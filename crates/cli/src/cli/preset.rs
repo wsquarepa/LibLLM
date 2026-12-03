@@ -1,13 +1,30 @@
 //! `admc preset`: the presets stored in the database, and what the desktop app remembers about
 //! them.
+//!
+//! Every command works through the same operations the desktop app's Library uses
+//! (`preset_store` for instruct, context and reasoning presets, `sampling_presets` for sampling
+//! ones), so each refusal is the app's. A preset is named by its exact name, including case.
 
+use std::marker::PhantomData;
+
+use adamantine_app::preset_store::{self, GlobalPreset, Origin};
+use adamantine_app::sampling_presets;
 use adamantine_app::server_template;
+use adamantine_app::settings::{self, Environment, SettingChange};
+use adamantine_core::config::CliOverrides;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_storage::db::Database;
+use anyhow::{Context, bail};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
 
-use crate::cli::PresetCommand;
+use crate::cli::{PresetCommand, PresetKindArg};
 
 /// Runs `command` against `db`, which the caller opened for writing under the writer lock.
-pub(crate) fn dispatch(command: &PresetCommand, db: &Database) -> anyhow::Result<()> {
+pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Result<()> {
     match command {
         PresetCommand::ForgetDismissals => {
             let forgotten = server_template::forget_dismissals(db)?;
@@ -18,6 +35,302 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &Database) -> anyhow::Result
             };
             println!("Forgot {forgotten} dismissed template {noun}.");
         }
+        PresetCommand::List { kind } => list(library(*kind).as_ref(), db)?,
+        PresetCommand::Show { kind, name } => {
+            let library = library(*kind);
+            let id = resolve(library.as_ref(), db, name)?;
+            println!("{}", library.json(db, id)?);
+        }
+        PresetCommand::Rename {
+            kind,
+            name,
+            new_name,
+        } => rename(library(*kind).as_ref(), db, name, new_name)?,
+        PresetCommand::Duplicate { kind, name } => {
+            duplicate(library(*kind).as_ref(), db, name)?;
+        }
+        PresetCommand::Delete { kind, name } => delete(library(*kind).as_ref(), db, name)?,
+        PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name)?,
+        PresetCommand::Default { kind, name } => {
+            set_default(library(*kind).as_ref(), db, name)?;
+        }
     }
     Ok(())
+}
+
+/// A stored preset as `list` shows it.
+struct Entry {
+    id: Uuid,
+    name: String,
+    notes: Vec<&'static str>,
+}
+
+/// No preset of the kind has the name that was given.
+#[derive(Debug, Error)]
+#[error("no {kind} preset is named {name:?}. Valid names:{}", .valid.iter().map(|name| format!("\n  {name}")).collect::<String>())]
+struct UnknownPreset {
+    kind: &'static str,
+    name: String,
+    valid: Vec<String>,
+}
+
+/// One kind of preset, as the commands need it.
+trait Library {
+    /// The kind as the commands name it.
+    fn kind(&self) -> &'static str;
+    /// Every preset of the kind, by name.
+    fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>>;
+    /// The name preset `id` has now.
+    fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
+    /// Preset `id` as the JSON `show` prints and `edit` hands the editor.
+    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
+    /// Replaces preset `id` with what `json` holds, through the app's save.
+    fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()>;
+    fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()>;
+    /// Stores a copy of preset `id` and returns its id.
+    fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid>;
+    /// Deletes preset `id` and returns what else the app did, as a sentence to print, or an empty
+    /// string.
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String>;
+    /// Makes preset `id` the Settings default, or refuses for a kind that has none.
+    fn set_default(&self, id: Uuid) -> anyhow::Result<()>;
+}
+
+fn library(kind: PresetKindArg) -> Box<dyn Library> {
+    match kind {
+        PresetKindArg::Sampling => Box::new(Sampling),
+        PresetKindArg::Instruct => Box::new(Global::<InstructPreset>::new()),
+        PresetKindArg::Context => Box::new(Global::<ContextPreset>::new()),
+        PresetKindArg::Reasoning => Box::new(Global::<ReasoningPreset>::new()),
+    }
+}
+
+/// The id of the preset named exactly `name`, or an error listing the valid names.
+fn resolve(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<Uuid> {
+    let entries = library.entries(db)?;
+    match entries.iter().find(|entry| entry.name == name) {
+        Some(entry) => Ok(entry.id),
+        None => Err(UnknownPreset {
+            kind: library.kind(),
+            name: name.to_owned(),
+            valid: entries.into_iter().map(|entry| entry.name).collect(),
+        }
+        .into()),
+    }
+}
+
+fn list(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
+    for entry in library.entries(db)? {
+        if entry.notes.is_empty() {
+            println!("{}", entry.name);
+        } else {
+            println!("{}  ({})", entry.name, entry.notes.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn rename(library: &dyn Library, db: &Database, name: &str, new_name: &str) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?;
+    library.rename(db, id, new_name)?;
+    println!(
+        "Renamed the {} preset \"{name}\" to \"{}\".",
+        library.kind(),
+        library.name(db, id)?
+    );
+    Ok(())
+}
+
+fn duplicate(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?;
+    let copy = library.duplicate(db, id)?;
+    println!(
+        "Duplicated the {} preset \"{name}\" as \"{}\".",
+        library.kind(),
+        library.name(db, copy)?
+    );
+    Ok(())
+}
+
+fn delete(library: &dyn Library, db: &mut Database, name: &str) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?;
+    let moved = library.delete(db, id)?;
+    println!("Deleted the {} preset \"{name}\".{moved}", library.kind());
+    Ok(())
+}
+
+fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?;
+    let edited = crate::edit::edit_in_editor(&id.to_string(), &library.json(db, id)?)?;
+    library.save_json(db, id, &edited)?;
+    println!(
+        "Saved the {} preset \"{}\".",
+        library.kind(),
+        library.name(db, id)?
+    );
+    Ok(())
+}
+
+fn set_default(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+    let id = resolve(library, db, name)?;
+    library.set_default(id)?;
+    println!(
+        "The {} preset \"{name}\" is now the Settings default.",
+        library.kind()
+    );
+    Ok(())
+}
+
+/// The instruct, context or reasoning presets, which are global and have a Settings default.
+struct Global<T>(PhantomData<T>);
+
+impl<T> Global<T> {
+    fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
+    fn kind(&self) -> &'static str {
+        T::KIND
+    }
+
+    fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
+        let config = adamantine_config::load()?;
+        Ok(preset_store::list::<T>(db, &config)?
+            .into_iter()
+            .map(|entry| {
+                let origin = match entry.origin {
+                    Origin::Authored => None,
+                    Origin::BuiltIn => Some("built-in"),
+                    Origin::EditedBuiltIn => Some("edited built-in"),
+                };
+                let notes = [
+                    entry.default.then_some("default"),
+                    origin,
+                    entry.locked.then_some("locked"),
+                ];
+                Entry {
+                    id: entry.id,
+                    name: entry.preset.name().to_owned(),
+                    notes: notes.into_iter().flatten().collect(),
+                }
+            })
+            .collect())
+    }
+
+    fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        Ok(preset_store::get::<T>(db, id)?.preset.name().to_owned())
+    }
+
+    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        Ok(serde_json::to_string_pretty(
+            &preset_store::get::<T>(db, id)?.preset,
+        )?)
+    }
+
+    fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
+        let preset: T = serde_json::from_str(json)
+            .with_context(|| format!("Invalid {} preset JSON", T::KIND))?;
+        Ok(preset_store::save(db, id, &preset)?)
+    }
+
+    fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()> {
+        Ok(preset_store::rename::<T>(db, id, name)?)
+    }
+
+    fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid> {
+        Ok(preset_store::duplicate::<T>(db, id)?)
+    }
+
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String> {
+        preset_store::delete::<T>(db, &adamantine_config::config_path(), id)?;
+        Ok(String::new())
+    }
+
+    fn set_default(&self, id: Uuid) -> anyhow::Result<()> {
+        Ok(settings::write_settings(
+            &Environment::from_process(),
+            &CliOverrides::default(),
+            &[SettingChange::DefaultPreset(T::PRESET_KIND, id)],
+        )?)
+    }
+}
+
+/// A sampling preset as JSON: its name beside its parameters.
+#[derive(Serialize, Deserialize)]
+struct SamplingDocument {
+    name: String,
+    #[serde(flatten)]
+    params: SamplingParams,
+}
+
+/// The sampling presets, which each session links to one of and which have no Settings default.
+struct Sampling;
+
+impl Library for Sampling {
+    fn kind(&self) -> &'static str {
+        "sampling"
+    }
+
+    fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
+        Ok(sampling_presets::list(db)?
+            .into_iter()
+            .map(|preset| Entry {
+                id: preset.id,
+                name: preset.name,
+                notes: if preset.id == DEFAULT_SAMPLING_PRESET_ID {
+                    vec!["default"]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect())
+    }
+
+    fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        Ok(sampling_presets::get(db, id)?.name)
+    }
+
+    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        let preset = sampling_presets::get(db, id)?;
+        Ok(serde_json::to_string_pretty(&SamplingDocument {
+            name: preset.name,
+            params: preset.params,
+        })?)
+    }
+
+    fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
+        let document: SamplingDocument =
+            serde_json::from_str(json).context("Invalid sampling preset JSON")?;
+        Ok(sampling_presets::save(
+            db,
+            id,
+            &document.name,
+            &document.params,
+        )?)
+    }
+
+    fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()> {
+        Ok(sampling_presets::rename(db, id, name)?)
+    }
+
+    fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid> {
+        Ok(sampling_presets::duplicate_as_copy(db, id)?)
+    }
+
+    fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String> {
+        Ok(match sampling_presets::delete(db, id)? {
+            0 => String::new(),
+            1 => " 1 session moved to Default.".to_owned(),
+            moved => format!(" {moved} sessions moved to Default."),
+        })
+    }
+
+    fn set_default(&self, _id: Uuid) -> anyhow::Result<()> {
+        bail!(
+            "sampling presets have no Settings default: each session links to its own sampling \
+             preset"
+        )
+    }
 }

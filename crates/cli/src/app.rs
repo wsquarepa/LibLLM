@@ -246,8 +246,8 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     if let Some(cli::Command::Preset { command }) = &args.command {
-        let db = resolve_edit_db(&args, passkey, sources)?;
-        return cli::preset::dispatch(command, &db);
+        let mut db = resolve_edit_db(&args, passkey, sources)?;
+        return cli::preset::dispatch(command, &mut db);
     }
 
     let Some(message) = args.message.as_ref() else {
@@ -432,15 +432,17 @@ fn validate_directory_encryption(
     Ok(())
 }
 
+/// Whether the run writes to the data directory, and so must hold the writer lock. Every
+/// `admc preset` command does, `list` and `show` included, because the open that reads the
+/// presets can finish an upgrade: migrate the database, import preset files and rewrite
+/// `config.toml`.
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
     debug_action
         || match &args.command {
             Some(
                 cli::Command::Import { .. }
                 | cli::Command::Edit { .. }
-                | cli::Command::Preset {
-                    command: cli::PresetCommand::ForgetDismissals,
-                },
+                | cli::Command::Preset { .. },
             ) => true,
             Some(cli::Command::Recover { command }) => match command {
                 Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
@@ -766,6 +768,13 @@ mod tests {
             &["db", "sql", "--write", "SELECT 1;"],
             &["db", "shell", "--write"],
             &["preset", "forget-dismissals"],
+            &["preset", "list", "--kind", "instruct"],
+            &["preset", "show", "--kind", "context", "Default"],
+            &["preset", "rename", "--kind", "reasoning", "Off", "Quiet"],
+            &["preset", "duplicate", "--kind", "sampling", "Default"],
+            &["preset", "delete", "--kind", "instruct", "ChatML"],
+            &["preset", "edit", "--kind", "context", "Default"],
+            &["preset", "default", "--kind", "instruct", "ChatML"],
         ];
         for command in commands {
             let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))

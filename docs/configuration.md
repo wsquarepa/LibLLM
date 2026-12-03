@@ -136,6 +136,35 @@ and `Raw`. Built-in reasoning presets include `Off` and `DeepSeek`.
 To choose an instruct preset by name for one run, use `admc -t <NAME>`. The name must match
 exactly, including case, and an unknown name stops the run with the list of valid ones.
 
+### Managing presets with `admc preset`
+
+`admc preset` manages the presets of every kind without the desktop app, under the same rules.
+`--kind` is `sampling`, `instruct`, `context` or `reasoning`, and a preset is named by its exact
+name, including case. A name that matches none fails and lists the valid names.
+
+```sh
+admc preset list --kind instruct              # names, marked default, built-in, edited built-in, locked
+admc preset show --kind context "Default"     # the preset as JSON
+admc preset rename --kind reasoning DeepSeek "DeepSeek R1"
+admc preset duplicate --kind sampling Default # stores "Default copy"
+admc preset delete --kind instruct ChatML
+admc preset edit --kind instruct ChatML       # opens the JSON in $EDITOR
+admc preset default --kind instruct ChatML    # the Settings default; not for sampling
+```
+
+- `edit` saves what the editor leaves, name and content together, or nothing. The editor is
+  `$EDITOR`, `vi` when unset. A story string with an error, such as an `{{#if}}` with no
+  `{{/if}}`, is refused as the desktop app refuses it; a warning does not stop a save.
+- `default` sets `instruct_preset`, `template_preset` or `reasoning_preset`. Sampling has no
+  Settings default, since each session links to its own sampling preset, so `--kind sampling` is
+  refused. Deleting the preset a setting names points the setting at the kind's default.
+- Raw (instruct) and Off (reasoning) cannot be edited, renamed or deleted. The default of each
+  kind cannot be deleted. Deleting a sampling preset moves the sessions that use it to Default and
+  says how many.
+- Every `admc preset` command, `list` and `show` included, opens the database for writing, since
+  that can finish an upgrade, so it takes the writer lock and fails with exit code 4 while the
+  desktop app or another writer holds the data directory.
+
 `server_template_match` decides what the desktop app does when the chat template the server
 reports for its loaded model matches an instruct preset other than `instruct_preset`:
 

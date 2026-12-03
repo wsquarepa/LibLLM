@@ -137,10 +137,62 @@ pub enum DbSubcommand {
     },
 }
 
+/// The kinds of preset `admc preset` manages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PresetKindArg {
+    Sampling,
+    Instruct,
+    Context,
+    Reasoning,
+}
+
+/// Every command names its kind with `--kind` and its preset by its exact name, including case.
 #[derive(Subcommand)]
 pub enum PresetCommand {
     /// Forget every dismissed server template suggestion, so the desktop app offers them again
     ForgetDismissals,
+    /// List the presets of a kind
+    List {
+        #[arg(long)]
+        kind: PresetKindArg,
+    },
+    /// Print a preset as JSON
+    Show {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Rename a preset
+    Rename {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+        new_name: String,
+    },
+    /// Store a copy of a preset under a new name
+    Duplicate {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Delete a preset
+    Delete {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Edit a preset's JSON in $EDITOR
+    Edit {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
+    /// Make a preset the Settings default of its kind (instruct, context or reasoning)
+    Default {
+        #[arg(long)]
+        kind: PresetKindArg,
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]

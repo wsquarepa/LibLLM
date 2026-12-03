@@ -2,6 +2,7 @@
 //! authentication.
 
 use adamantine_app::data_dir::DEV_CHANNEL;
+use adamantine_app::preset_store;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
@@ -11,7 +12,7 @@ use adamantine_core::config::{
 };
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    builtin_instruct_presets,
+    InstructPreset, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
@@ -565,13 +566,12 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
 async fn a_long_preset_name_stays_on_one_line_inside_its_option(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens")
-        .execute(
-            "UPDATE instruct_presets SET name = 'A preset name far longer than the select ' || name",
-            [],
-        )
-        .expect("the names are lengthened");
+    preset_store::rename::<InstructPreset>(
+        &stored_database(),
+        DEFAULT_INSTRUCT_PRESET_ID,
+        "A preset name far longer than the select Mistral V3-Tekken",
+    )
+    .expect("the name is lengthened");
     let (_view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::Generation);
 

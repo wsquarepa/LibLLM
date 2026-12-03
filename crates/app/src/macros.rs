@@ -1,8 +1,9 @@
-//! The Macro store (ADR-0021): Macros keyed by name, unique ignoring case.
+//! The Macro store (ADR-0021): Macros keyed by name, unique ignoring case, and running one from
+//! the composer.
 
 use std::collections::HashSet;
 
-use adamantine_core::macros::Macro;
+use adamantine_core::macros::{Macro, MacroError, expand};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -60,6 +61,44 @@ pub fn export(db: &Database, name: &str) -> std::result::Result<MacroExport, Mac
         json: serde_json::to_string_pretty(&file)?,
         name: file.name,
     })
+}
+
+/// Why a typed Macro invocation sends nothing. Its message is the composer's note.
+#[derive(Debug, Error)]
+pub enum RunError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("Unknown macro \"{name}\".")]
+    UnknownName { name: String },
+    #[error(transparent)]
+    Expansion(#[from] MacroError),
+    /// The expansion is empty or only whitespace, which the composer would not send if typed.
+    #[error("Macro \"{name}\" expanded to an empty message.")]
+    EmptyExpansion { name: String },
+}
+
+/// The message the composer sends for `invocation`, its text as typed: a command word such as
+/// `/macro` or `/m`, whitespace, the Macro's name (ignoring case), then the arguments. The
+/// arguments are everything after the one whitespace character that follows the name, so `{{}}`
+/// keeps any further whitespace.
+///
+/// Returns `UnknownName` when no Macro has the name, `Expansion` when its template is invalid,
+/// `EmptyExpansion` when the result is blank, or `Database` when the store cannot be read.
+pub fn expand_invocation(db: &Database, invocation: &str) -> std::result::Result<String, RunError> {
+    let named = invocation
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest.trim_start());
+    let (name, arguments) = named.split_once(char::is_whitespace).unwrap_or((named, ""));
+    let stored = find(db, name)?.ok_or_else(|| RunError::UnknownName {
+        name: name.to_owned(),
+    })?;
+    let text = expand(&stored.template, arguments)?;
+    if text.trim().is_empty() {
+        return Err(RunError::EmptyExpansion {
+            name: name.to_owned(),
+        });
+    }
+    Ok(text)
 }
 
 /// Names a copy of `source` with the first free suffix: `-copy`, then `-copy-2` and up.
@@ -181,6 +220,76 @@ mod tests {
             matches!(&error, MacroExportError::Database(DbError::MacroNotFound { name }) if name == "gone"),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn an_invocation_expands_the_named_macro_in_any_case() {
+        let (_dir, db) = database();
+        create(&db, &stored("Greet", "Hi {{1}}, from {{2..}}")).unwrap();
+
+        assert_eq!(
+            expand_invocation(&db, "/macro gREET Ann  the   team").unwrap(),
+            "Hi Ann, from the team"
+        );
+        assert_eq!(
+            expand_invocation(&db, "/m\t greet Ann").unwrap(),
+            "Hi Ann, from "
+        );
+    }
+
+    #[test]
+    fn an_invocation_drops_only_the_one_separator_after_the_name() {
+        let (_dir, db) = database();
+        create(&db, &stored("say", "[{{}}]")).unwrap();
+
+        assert_eq!(expand_invocation(&db, "/m say  a  b ").unwrap(), "[ a  b ]");
+        assert_eq!(expand_invocation(&db, "/m say\n\tx").unwrap(), "[\tx]");
+        assert_eq!(expand_invocation(&db, "/m say").unwrap(), "[]");
+    }
+
+    #[test]
+    fn an_invocation_of_an_unknown_macro_names_it() {
+        let (_dir, db) = database();
+
+        let error = expand_invocation(&db, "/macro nope arg").unwrap_err();
+
+        assert!(
+            matches!(&error, RunError::UnknownName { name } if name == "nope"),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "Unknown macro \"nope\".");
+    }
+
+    #[test]
+    fn an_invocation_of_an_invalid_template_gives_the_template_error() {
+        let (_dir, db) = database();
+        create(&db, &stored("bad", "{{0}}")).unwrap();
+
+        let error = expand_invocation(&db, "/m bad x").unwrap_err();
+
+        let RunError::Expansion(template_error) = &error else {
+            panic!("expected a template error, got {error:?}");
+        };
+        assert_eq!(error.to_string(), template_error.to_string());
+        assert!(error.to_string().contains("{{0}}"));
+    }
+
+    #[test]
+    fn an_invocation_that_expands_to_blank_text_is_refused() {
+        let (_dir, db) = database();
+        create(&db, &stored("Blank", " {{1}}\n")).unwrap();
+
+        let error = expand_invocation(&db, "/m blank").unwrap_err();
+
+        assert!(
+            matches!(&error, RunError::EmptyExpansion { name } if name == "blank"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Macro \"blank\" expanded to an empty message."
+        );
+        assert_eq!(expand_invocation(&db, "/m blank x").unwrap(), " x\n");
     }
 
     #[test]

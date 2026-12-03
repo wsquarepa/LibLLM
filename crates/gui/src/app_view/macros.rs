@@ -1,7 +1,6 @@
 //! Macro storage for the Library and expansion for the composer.
 
 use adamantine_app::macros::{self, MacroExport};
-use adamantine_core::macros::expand;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{App, Context, Entity, Window};
@@ -226,24 +225,11 @@ impl AppView {
             });
             return;
         };
-        // The generic parser trims command arguments. The whole-argument placeholder keeps
-        // every character after the first separator after the Macro name.
-        let raw = invocation
-            .split_once(char::is_whitespace)
-            .map_or("", |(_, rest)| rest.trim_start());
-        let (name, arguments) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
-        let (name, arguments) = (name.to_owned(), arguments.to_owned());
-        let reading = read_database(cx, location, move |db| -> anyhow::Result<String> {
-            let stored = macros::find(db, &name)?
-                .ok_or_else(|| anyhow::anyhow!("Unknown macro \"{name}\"."))?;
-            let text = expand(&stored.template, &arguments)?;
-            anyhow::ensure!(
-                !text.trim().is_empty(),
-                "Macro \"{name}\" expanded to an empty message."
-            );
-            Ok(text)
-        });
         let invocation = invocation.to_owned();
+        let typed = invocation.clone();
+        let reading = read_database(cx, location, move |db| {
+            macros::expand_invocation(db, &typed)
+        });
         let session = self.open_session_id().map(str::to_owned);
         self.macro_reading = Some(cx.spawn_in(window, async move |this, cx| {
             let expansion = reading.await;

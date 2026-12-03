@@ -14,7 +14,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::db::migrations::rewind::rewind_schema;
-use adamantine_storage::db::{Database, MigrationInputs};
+use adamantine_storage::db::{Database, Macro, MigrationInputs};
 use common::client_bin;
 
 #[test]
@@ -1026,6 +1026,72 @@ fn discard_newer_data_and_its_old_name_restore_a_backup_from_before_the_preset_i
             "{flag}"
         );
     }
+}
+
+#[test]
+fn restoring_a_backup_from_before_macros_requires_discard_newer_data() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let db_path = data_dir.join("data.db");
+    common::seed_persona_db(&db_path);
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    rewind_schema(&connection, 21).unwrap();
+    drop(connection);
+    create_snapshot(data_dir, None, &BackupConfig::default()).unwrap();
+    let index = load_index(&data_dir.join("backups/index.json")).unwrap();
+    let snapshot_id = &index.entries[0].id;
+    let live = Database::open(&db_path, None).unwrap();
+    for name in ["greet", "summarize"] {
+        live.insert_macro(&Macro {
+            name: name.to_owned(),
+            template: "{{}}".to_owned(),
+        })
+        .unwrap();
+    }
+    drop(live);
+    let live_bytes = std::fs::read(&db_path).unwrap();
+
+    let output = restore(data_dir, &[snapshot_id, "--yes"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "expected restore to refuse discarding two macros, stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("completed successfully"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains(
+            "this backup predates data in the database that restoring it would discard (macros: 2)"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "admc recover restore {snapshot_id} --discard-newer-data"
+        )),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), live_bytes);
+    assert!(!data_dir.join("pre_restore").exists());
+
+    let output = restore(data_dir, &[snapshot_id, "--yes", "--discard-newer-data"]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    let version: i64 = connection
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, 21);
 }
 
 #[test]

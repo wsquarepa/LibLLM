@@ -264,10 +264,12 @@ async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_
     paste_into_composer(&mut visual, "/cle");
 
     press_shift_enter(&mut visual);
+    settle_stored_work(&mut visual);
     assert_eq!(composer_text(&view, &visual), "/clear");
     assert_eq!(stored_sessions().len(), 1);
 
     press_shift_enter(&mut visual);
+    settle_stored_work(&mut visual);
     assert_eq!(stored_sessions().len(), 2);
     assert_eq!(composer_text(&view, &visual), "");
 }

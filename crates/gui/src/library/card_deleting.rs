@@ -35,11 +35,11 @@ impl Library {
         })
     }
 
-    /// Focuses what the kind's entries are shown in, or the Library itself once the deletion
-    /// left none. Closing the confirmation gives the focus back to the grid, which an emptied
-    /// kind no longer draws.
-    pub(crate) fn focus_items(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(self.items_focus(), cx);
+    /// Leaves the narrow layout's card details and focuses what the kind's entries are shown in,
+    /// or the Library itself once the deletion left none. Closing the confirmation gives the
+    /// focus back to the grid, which an emptied kind or the card details view no longer draws.
+    pub(crate) fn focus_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_detail_view(window, cx);
     }
 
     /// Lists `entries`, which a deletion left, and closes a card menu still open for the card

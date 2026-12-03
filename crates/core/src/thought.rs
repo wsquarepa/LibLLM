@@ -37,15 +37,14 @@ pub fn split_first_think_block<'a>(
             closed: false,
         };
     };
-    let open = preset.prefix.trim();
-    let close = preset.suffix.trim();
-    if open.is_empty() || close.is_empty() {
+    if !preset.splits_thoughts() {
         return ThinkSplit {
             thought: None,
             after: content,
             closed: false,
         };
     }
+    let (open, close) = (preset.prefix.trim(), preset.suffix.trim());
     let Some(after_open) = content.strip_prefix(open) else {
         return ThinkSplit {
             thought: None,
@@ -68,7 +67,7 @@ pub fn split_first_think_block<'a>(
     }
 }
 
-/// Reasoning presets attach their prefix to the *prompt* via `apply_prefix`, so
+/// Reasoning presets end the *prompt* with their prefix, so
 /// the model's streamed response does not echo the opener back. Restore the
 /// opener whenever one is configured and not already present, producing
 /// fully-tagged content that round-trips through streaming preview, storage,

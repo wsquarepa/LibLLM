@@ -25,7 +25,9 @@ pub mod commands;
 pub mod context;
 pub mod preset;
 pub mod regex_rules;
+pub mod sample_conversation;
 pub mod sampling;
+pub mod segmented_text;
 pub mod template;
 
 // Configuration

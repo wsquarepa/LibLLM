@@ -11,6 +11,10 @@ use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basenam
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::{self, CompiledRule, RegexRule, Scope};
+use adamantine_core::sample_conversation::{
+    SAMPLE_SYSTEM_PROMPT, sample_character, sample_persona, sample_session,
+};
+use adamantine_core::segmented_text::SegmentedText;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::system_block::{SystemBlockInputs, render_system_block};
 use adamantine_core::template::apply_template_vars;
@@ -230,6 +234,14 @@ struct RuntimeWorldBooks {
     missing: Vec<Uuid>,
 }
 
+/// What a turn prompt reads from the database besides the session.
+struct TurnReads {
+    persona: Option<PersonaFile>,
+    names: Option<RoleNames>,
+    worldbooks: RuntimeWorldBooks,
+    card_note: Option<AuthorNote>,
+}
+
 /// The World books `ids`, in order, ready to scan, and the UUIDs among them that name no book.
 /// A book that exists but cannot be read is the error.
 fn load_runtime_worldbooks(
@@ -336,7 +348,7 @@ enum PromptEnd {
 pub struct TurnPrompt {
     /// The visible branch from its last summary on, as stored.
     messages: Vec<Message>,
-    system_prompt: Option<String>,
+    system_prompt: Option<SegmentedText>,
     names: Option<RoleNames>,
     worldbooks: Vec<LoadedWorldBook>,
     /// The applying World book UUIDs that name no book, reported when the prompt is sent.
@@ -356,9 +368,8 @@ impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
     /// World books the config applies to every session, and `regex` the stored rules. A World
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
-    /// The system block is rendered from `presets.context` and `system`, whose `persona` is
-    /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the messages'. Errors when a
-    /// card, persona or World book the prompt names exists but cannot be read.
+    /// The system block is rendered as [`Self::assemble`] says, with the session's Persona.
+    /// Errors when a card, persona or World book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
@@ -368,40 +379,91 @@ impl TurnPrompt {
         presets: &TurnPresets<'_>,
         system: &SystemBlockInputs<'_>,
     ) -> Result<Self, DbError> {
-        let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
         let names = RoleNames::with_user(session, db, user_name(persona.as_ref()))?;
-        let block_text = render_system_block(
+        let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
+        let worldbooks = load_runtime_worldbooks(&applying, db)?;
+        let card_note = load_active_card_author_note(session, db)?;
+        let read = TurnReads {
+            persona,
+            names,
+            worldbooks,
+            card_note,
+        };
+        Ok(Self::assemble(
+            session, context, read, regex, presets, system,
+        ))
+    }
+
+    /// The prompt of the sample conversation's waiting turn, which names the sample character and
+    /// persona and is read from nothing stored. `regex` are the stored rules.
+    pub(crate) fn sample(regex: &[RegexRule], presets: &TurnPresets<'_>) -> Self {
+        let card = sample_character();
+        let persona = sample_persona();
+        let names = RoleNames::new(card.name.clone(), persona.name.clone());
+        let read = TurnReads {
+            persona: Some(persona),
+            names: Some(names),
+            worldbooks: RuntimeWorldBooks {
+                loaded: Vec::new(),
+                missing: Vec::new(),
+            },
+            card_note: None,
+        };
+        let system = SystemBlockInputs {
+            linked_prompt: SAMPLE_SYSTEM_PROMPT,
+            card: Some(&card),
+            persona: None,
+            run_override: None,
+        };
+        let context = ContextManager::new(usize::MAX);
+        Self::assemble(&sample_session(), &context, read, regex, presets, &system)
+    }
+
+    /// The prompt of `session` from what was read for it. The system block is rendered from
+    /// `presets.context` and `system`, whose `persona` is replaced by `read`'s, and its
+    /// `{{char}}` and `{{user}}` are filled like the messages'.
+    fn assemble(
+        session: &Session,
+        context: &ContextManager,
+        read: TurnReads,
+        regex: &[RegexRule],
+        presets: &TurnPresets<'_>,
+        system: &SystemBlockInputs<'_>,
+    ) -> Self {
+        let branch = session.tree.branch_path();
+        let block = render_system_block(
             presets.context,
             &SystemBlockInputs {
-                persona: persona.as_ref().map(|persona| persona.persona.as_str()),
+                persona: read
+                    .persona
+                    .as_ref()
+                    .map(|persona| persona.persona.as_str()),
                 ..*system
             },
         );
-        let system_prompt = match &names {
-            Some(names) => block_text.map(|text| names.fill(&text)),
-            None => block_text,
+        let system_prompt = match &read.names {
+            Some(names) => block.map(|block| block.map_text(|text| names.fill(text))),
+            None => block,
         };
-        let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
-        let worldbooks = load_runtime_worldbooks(&applying, db)?;
-        Ok(Self {
+        Self {
             messages: context
                 .summary_aware_path(&branch)
                 .into_iter()
                 .cloned()
                 .collect(),
             system_prompt,
-            names,
-            worldbooks: worldbooks.loaded,
-            missing_worldbooks: worldbooks.missing,
-            card_note: load_active_card_author_note(session, db)?,
+            names: read.names,
+            worldbooks: read.worldbooks.loaded,
+            missing_worldbooks: read.worldbooks.missing,
+            card_note: read.card_note,
             session_note: session.author_note.clone(),
             rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
             end: PromptEnd::NewReply,
             rewrites_file_references: false,
-        })
+        }
     }
 
     /// The prompt under the `[files]` settings `files`. While attachments are enabled, a user
@@ -477,6 +539,15 @@ impl TurnPrompt {
     /// The prompt with the `dropped` oldest messages other than summaries left out, and the
     /// World book entries it injects.
     pub fn render(&self, dropped: usize) -> RenderedPrompt {
+        let (segments, activations) = self.render_segments(dropped);
+        RenderedPrompt {
+            text: segments.to_string(),
+            activations,
+        }
+    }
+
+    /// As [`Self::render`], with the text the presets contribute marked as theirs.
+    pub fn render_segments(&self, dropped: usize) -> (SegmentedText, Vec<Activation>) {
         let refs: Vec<&Message> = self.messages.iter().collect();
         let kept = drop_oldest_non_summary(&refs, dropped);
         let mut attachments = attached_basenames(&kept).into_iter();
@@ -509,21 +580,21 @@ impl TurnPrompt {
             })
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
-        let text = match self.end {
+        let segments = match self.end {
             PromptEnd::NewReply => {
-                let rendered = self
+                let mut rendered = self
                     .instruct_preset
-                    .render(&outgoing_refs, self.system_prompt.as_deref());
-                match &self.reasoning_preset {
-                    Some(preset) => preset.apply_prefix(&rendered),
-                    None => rendered,
+                    .render_segments(&outgoing_refs, self.system_prompt.as_ref());
+                if let Some(preset) = &self.reasoning_preset {
+                    rendered.push_preset(&preset.prefix);
                 }
+                rendered
             }
             PromptEnd::ContinueReply => self
                 .instruct_preset
-                .render_continuation(&outgoing_refs, self.system_prompt.as_deref()),
+                .render_continuation_segments(&outgoing_refs, self.system_prompt.as_ref()),
         };
-        RenderedPrompt { text, activations }
+        (segments, activations)
     }
 
     /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt

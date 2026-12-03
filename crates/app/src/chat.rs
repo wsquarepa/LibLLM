@@ -22,6 +22,7 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
+use adamantine_core::segmented_text::SegmentedText;
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::system_block::SystemBlockInputs;
 use adamantine_core::text::error_chain;
@@ -471,9 +472,24 @@ pub struct NextPrompt {
 }
 
 impl NextPrompt {
+    /// `prompt`, to be fitted to and counted against `ctx`'s context.
+    pub(crate) fn new(ctx: &ChatContext, prompt: TurnPrompt) -> Self {
+        Self {
+            prompt,
+            token_counter: ctx.token_counter.clone(),
+            context_limit: ctx.context_limit,
+        }
+    }
+
     /// The most tokens the prompt may take, which sending it would trim it to.
     pub fn context_limit(&self) -> usize {
         self.context_limit
+    }
+
+    /// The text of the prompt with its `dropped` oldest messages left out, as
+    /// [`PromptTokens::dropped`] reports them, with what the presets contribute marked as theirs.
+    pub fn segments(&self, dropped: usize) -> SegmentedText {
+        self.prompt.render_segments(dropped).0
     }
 
     /// The tokens of the prompt as sending it would fit it to the context, counted with the
@@ -557,11 +573,10 @@ pub fn next_prompt(
             .tree
             .push(head, Message::new(Role::User, draft.to_owned()));
     }
-    Ok(NextPrompt {
-        prompt: load_turn_prompt(ctx, &db, session_id, &session)?,
-        token_counter: ctx.token_counter.clone(),
-        context_limit: ctx.context_limit,
-    })
+    Ok(NextPrompt::new(
+        ctx,
+        load_turn_prompt(ctx, &db, session_id, &session)?,
+    ))
 }
 
 /// The one way a turn's prompt is read, for sending it and for counting it. `session` is the

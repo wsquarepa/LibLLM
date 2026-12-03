@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::Diagnostic;
+use crate::segmented_text::SegmentedText;
 
 /// A context template that controls how character description, persona, and worldbook entries
 /// are assembled into the story string portion of the system prompt.
@@ -27,25 +28,31 @@ pub struct ContextVars {
 
 impl ContextPreset {
     pub fn render_story_string(&self, vars: &ContextVars) -> String {
+        self.render_story_segments(vars).to_string()
+    }
+
+    /// The story string rendered with `vars`, its literals marked as the preset's and the values
+    /// of its variables as content.
+    pub fn render_story_segments(&self, vars: &ContextVars) -> SegmentedText {
         render_handlebars_template(&self.story_string, vars)
     }
 }
 
-fn render_handlebars_template(template: &str, vars: &ContextVars) -> String {
-    let mut result = String::with_capacity(template.len());
+fn render_handlebars_template(template: &str, vars: &ContextVars) -> SegmentedText {
+    let mut result = SegmentedText::default();
     let mut cursor = 0;
 
     while cursor < template.len() {
         if let Some(pos) = template[cursor..].find("{{") {
             let abs_pos = cursor + pos;
-            result.push_str(&template[cursor..abs_pos]);
+            result.push_preset(&template[cursor..abs_pos]);
 
             if template[abs_pos..].starts_with("{{#if ") {
                 if let Some(block_end) = parse_if_block(&template[abs_pos..]) {
                     let (var_name, body) = block_end;
                     let value = lookup_var(vars, var_name);
                     if !value.is_empty() {
-                        result.push_str(&render_handlebars_template(body, vars));
+                        result.extend(&render_handlebars_template(body, vars));
                     }
                     let close_tag = "{{/if}}";
                     let skip = template[abs_pos..]
@@ -54,24 +61,23 @@ fn render_handlebars_template(template: &str, vars: &ContextVars) -> String {
                         .unwrap_or(template.len() - abs_pos);
                     cursor = abs_pos + skip;
                 } else {
-                    result.push_str("{{");
+                    result.push_preset("{{");
                     cursor = abs_pos + 2;
                 }
             } else if template[abs_pos..].starts_with("{{trim}}") {
-                let trimmed = result.trim_end().len();
-                result.truncate(trimmed);
+                result.trim_end();
                 cursor = abs_pos + "{{trim}}".len();
             } else if let Some(close) = template[abs_pos + 2..].find("}}") {
                 let var_name = &template[abs_pos + 2..abs_pos + 2 + close];
                 let value = lookup_var(vars, var_name);
-                result.push_str(&value);
+                result.push_content(&value);
                 cursor = abs_pos + 2 + close + 2;
             } else {
-                result.push_str("{{");
+                result.push_preset("{{");
                 cursor = abs_pos + 2;
             }
         } else {
-            result.push_str(&template[cursor..]);
+            result.push_preset(&template[cursor..]);
             break;
         }
     }

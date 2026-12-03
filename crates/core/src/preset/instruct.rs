@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::segmented_text::SegmentedText;
 use crate::session::{Message, Role};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,7 +94,8 @@ impl InstructPreset {
     }
 
     pub fn render(&self, messages: &[&Message], system_prompt: Option<&str>) -> String {
-        self.render_with_mode(messages, system_prompt, RenderMode::Complete)
+        let system = system_prompt.map(SegmentedText::content);
+        self.render_segments(messages, system.as_ref()).to_string()
     }
 
     pub fn render_continuation(
@@ -101,16 +103,37 @@ impl InstructPreset {
         messages: &[&Message],
         system_prompt: Option<&str>,
     ) -> String {
-        self.render_with_mode(messages, system_prompt, RenderMode::Continuation)
+        let system = system_prompt.map(SegmentedText::content);
+        self.render_continuation_segments(messages, system.as_ref())
+            .to_string()
+    }
+
+    /// The prompt that asks for a new reply to `messages`, with what this preset adds marked as
+    /// the preset's. `system` keeps its own marking.
+    pub fn render_segments(
+        &self,
+        messages: &[&Message],
+        system: Option<&SegmentedText>,
+    ) -> SegmentedText {
+        self.render_with_mode(messages, system, RenderMode::Complete)
+    }
+
+    /// As [`Self::render_segments`], for a prompt that continues the last reply in `messages`.
+    pub fn render_continuation_segments(
+        &self,
+        messages: &[&Message],
+        system: Option<&SegmentedText>,
+    ) -> SegmentedText {
+        self.render_with_mode(messages, system, RenderMode::Continuation)
     }
 
     fn render_with_mode(
         &self,
         messages: &[&Message],
-        system_prompt: Option<&str>,
+        system_prompt: Option<&SegmentedText>,
         mode: RenderMode,
-    ) -> String {
-        let mut prompt = String::new();
+    ) -> SegmentedText {
+        let mut prompt = SegmentedText::default();
         let msg_count = messages.len();
         let mut system_emitted = self.append_prefixed_system_prompt(&mut prompt, system_prompt);
 
@@ -120,39 +143,39 @@ impl InstructPreset {
         for (i, msg) in messages.iter().enumerate() {
             let is_last = i == msg_count - 1;
 
-            if !self.separator_sequence.is_empty() && i > 0 {
-                prompt.push_str(&self.separator_sequence);
+            if i > 0 {
+                prompt.push_preset(&self.separator_sequence);
             }
 
             match msg.role {
                 Role::User => {
                     let seq = self.select_input_sequence(is_first_user, is_last);
-                    prompt.push_str(seq);
+                    prompt.push_preset(seq);
 
                     if is_first_user && !system_emitted {
-                        self.append_inline_system_prompt(&mut prompt, system_prompt);
+                        Self::append_inline_system_prompt(&mut prompt, system_prompt);
                         system_emitted = true;
                     }
 
-                    prompt.push_str(&msg.content);
-                    prompt.push_str(&self.input_suffix);
+                    prompt.push_content(&msg.content);
+                    prompt.push_preset(&self.input_suffix);
                     is_first_user = false;
                 }
                 Role::Assistant => {
                     let seq = self.select_output_sequence(is_first_assistant, is_last);
-                    prompt.push_str(seq);
-                    prompt.push_str(&msg.content);
+                    prompt.push_preset(seq);
+                    prompt.push_content(&msg.content);
                     if mode == RenderMode::Complete || !is_last {
-                        prompt.push_str(&self.output_suffix);
+                        prompt.push_preset(&self.output_suffix);
                     }
                     is_first_assistant = false;
                 }
                 Role::System | Role::Summary => {
                     let seq = self.effective_system_sequence();
                     let suffix = self.effective_system_suffix();
-                    prompt.push_str(seq);
-                    prompt.push_str(&msg.content);
-                    prompt.push_str(suffix);
+                    prompt.push_preset(seq);
+                    prompt.push_content(&msg.content);
+                    prompt.push_preset(suffix);
                 }
             }
         }
@@ -161,7 +184,7 @@ impl InstructPreset {
             m.role == Role::User || m.role == Role::System || m.role == Role::Summary
         }) {
             let seq = self.select_output_sequence(is_first_assistant, false);
-            prompt.push_str(seq);
+            prompt.push_preset(seq);
         }
 
         prompt
@@ -169,25 +192,28 @@ impl InstructPreset {
 
     fn append_prefixed_system_prompt(
         &self,
-        prompt: &mut String,
-        system_prompt: Option<&str>,
+        prompt: &mut SegmentedText,
+        system_prompt: Option<&SegmentedText>,
     ) -> bool {
         if let Some(sys) = system_prompt
             && !self.system_same_as_user
         {
-            prompt.push_str(self.effective_system_sequence());
-            prompt.push_str(sys);
-            prompt.push_str(self.effective_system_suffix());
+            prompt.push_preset(self.effective_system_sequence());
+            prompt.extend(sys);
+            prompt.push_preset(self.effective_system_suffix());
             return true;
         }
 
         false
     }
 
-    fn append_inline_system_prompt(&self, prompt: &mut String, system_prompt: Option<&str>) {
+    fn append_inline_system_prompt(
+        prompt: &mut SegmentedText,
+        system_prompt: Option<&SegmentedText>,
+    ) {
         if let Some(sys) = system_prompt {
-            prompt.push_str(sys);
-            prompt.push_str("\n\n");
+            prompt.extend(sys);
+            prompt.push_preset("\n\n");
         }
     }
 

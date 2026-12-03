@@ -30,26 +30,4 @@ impl ReasoningPreset {
             .into_iter()
             .collect()
     }
-
-    pub fn apply_prefix(&self, prompt: &str) -> String {
-        let mut prefixed = prompt.to_owned();
-        prefixed.push_str(&self.prefix);
-        prefixed
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apply_prefix_appends_reasoning_prefix() {
-        let preset = ReasoningPreset {
-            name: "DeepSeek".to_owned(),
-            prefix: "<think>\n".to_owned(),
-            suffix: "\n</think>".to_owned(),
-        };
-
-        assert_eq!(preset.apply_prefix("assistant:"), "assistant:<think>\n");
-    }
 }

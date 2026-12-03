@@ -636,10 +636,19 @@ pub enum PersonaDeleteError {
     Storage(#[from] SessionStoreError),
     #[error("config.toml could not be read to see whether the persona is the default")]
     ConfigUnreadable(#[source] ConfigError),
+    /// The persona is deleted, but `config.toml` could not be read to see whether it names it
+    /// the default persona.
+    #[error(
+        "the persona was deleted, but config.toml could not be read to see whether it names it \
+         the default persona for new chats; if it does, choose another Default persona in \
+         Settings › General, or remove default_persona from config.toml"
+    )]
+    DefaultUnknown(#[source] ConfigError),
     /// The persona is deleted, but `config.toml` still names it the default persona.
     #[error(
-        "the persona was deleted, but config.toml could not be updated to stop naming it the \
-         default persona for new chats"
+        "the persona was deleted, but config.toml could not be updated and still names it the \
+         default persona for new chats; choose another Default persona in Settings › General, \
+         or remove default_persona from config.toml"
     )]
     DefaultNotCleared(#[source] ConfigError),
 }
@@ -670,17 +679,17 @@ pub fn persona_usage(
 /// names no stored persona, which a new chat reports.
 ///
 /// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona and
-/// [`SessionStoreError::Storage`] when it cannot be deleted; nothing changes then. Errors with
-/// [`PersonaDeleteError::DefaultNotCleared`] when the persona is deleted but the config cannot
-/// be read or written.
+/// [`SessionStoreError::Storage`] when it cannot be deleted; nothing changes then. Once the
+/// persona is deleted, errors with [`PersonaDeleteError::DefaultUnknown`] when the config cannot
+/// be read and [`PersonaDeleteError::DefaultNotCleared`] when it names the persona but cannot be
+/// written.
 pub fn delete_persona(
     db: &mut Database,
     config_path: &Path,
     id: &PersonaId,
 ) -> Result<PersonaDeletion, PersonaDeleteError> {
     let chats = db.delete_persona(id).map_err(SessionStoreError::from)?;
-    let default_cleared =
-        clear_default_persona(config_path, id).map_err(PersonaDeleteError::DefaultNotCleared)?;
+    let default_cleared = clear_default_persona(config_path, id)?;
     tracing::info!(%id, chats, default_cleared, "characters.delete_persona");
     Ok(PersonaDeletion {
         chats,
@@ -690,13 +699,16 @@ pub fn delete_persona(
 
 /// Stops the config at `config_path` naming `id` the default persona, writing it only when it
 /// does. Whether it did.
-fn clear_default_persona(config_path: &Path, id: &PersonaId) -> Result<bool, ConfigError> {
-    let mut config = adamantine_config::edit_at(config_path)?;
+fn clear_default_persona(config_path: &Path, id: &PersonaId) -> Result<bool, PersonaDeleteError> {
+    let mut config =
+        adamantine_config::edit_at(config_path).map_err(PersonaDeleteError::DefaultUnknown)?;
     if config.default_persona.as_ref() != Some(id) {
         return Ok(false);
     }
     config.default_persona = None;
-    config.save()?;
+    config
+        .save()
+        .map_err(PersonaDeleteError::DefaultNotCleared)?;
     Ok(true)
 }
 
@@ -1710,6 +1722,66 @@ pub(crate) mod tests {
                 SessionStoreError::PersonaNotFound { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn a_persona_deleted_with_an_unreadable_config_says_the_default_is_unknown() {
+        let (dir, mut db) = database();
+        let config_path = dir.path().join("config.toml");
+        let me = import_persona(&db, "Me", "");
+        std::fs::write(&config_path, "default_persona = = 'broken'\n").expect("config is written");
+
+        let error = delete_persona(&mut db, &config_path, &me).expect_err("the config is unread");
+
+        assert!(matches!(error, PersonaDeleteError::DefaultUnknown(_)));
+        assert_eq!(
+            error.to_string(),
+            "the persona was deleted, but config.toml could not be read to see whether it names \
+             it the default persona for new chats; if it does, choose another Default persona in \
+             Settings › General, or remove default_persona from config.toml"
+        );
+        assert!(list_personas(&db).expect("listed").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_default_persona_that_cannot_be_cleared_names_the_remedy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, mut db) = database();
+        let config_dir = tempfile::tempdir().expect("config directory");
+        let config_path = config_dir.path().join("config.toml");
+        let me = import_persona(&db, "Me", "");
+        adamantine_config::save_at(
+            &config_path,
+            &adamantine_core::config::Config {
+                default_persona: Some(me.clone()),
+                ..adamantine_core::config::Config::default()
+            },
+        )
+        .expect("config is saved");
+        let read_only = std::fs::Permissions::from_mode(0o500);
+        std::fs::set_permissions(config_dir.path(), read_only).expect("directory is read-only");
+
+        let deleted = delete_persona(&mut db, &config_path, &me);
+        std::fs::set_permissions(config_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("directory is writable again");
+
+        let error = deleted.expect_err("the config is not written");
+        assert!(matches!(error, PersonaDeleteError::DefaultNotCleared(_)));
+        assert_eq!(
+            error.to_string(),
+            "the persona was deleted, but config.toml could not be updated and still names it \
+             the default persona for new chats; choose another Default persona in Settings › \
+             General, or remove default_persona from config.toml"
+        );
+        assert_eq!(
+            adamantine_config::load_at(&config_path)
+                .expect("config loads")
+                .default_persona,
+            Some(me)
+        );
+        assert!(list_personas(&db).expect("listed").is_empty());
     }
 
     fn png_of(width: u32, height: u32) -> Vec<u8> {

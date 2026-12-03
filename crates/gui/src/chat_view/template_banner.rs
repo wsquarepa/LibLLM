@@ -102,15 +102,17 @@ impl ChatView {
             StyledText::new(text).with_highlights(bold.into_iter().map(|range| (range, style)));
         let action =
             |action| cx.listener(move |_, _, _, cx| cx.emit(ChatViewEvent::Template(action)));
+        let switch_to = |name: &str| {
+            banner_button(
+                TEMPLATE_SWITCH_SELECTOR,
+                SharedString::from(format!("Switch to {name}")),
+            )
+            .on_click(action(TemplateBannerAction::Switch))
+        };
+        // Only a confident match is the primary action: the app never steers toward a guess.
         let switch = match &suggestion.suggestion {
-            Suggestion::Confident { name, .. } | Suggestion::BestGuess { name, .. } => Some(
-                banner_button(
-                    TEMPLATE_SWITCH_SELECTOR,
-                    SharedString::from(format!("Switch to {name}")),
-                )
-                .primary()
-                .on_click(action(TemplateBannerAction::Switch)),
-            ),
+            Suggestion::Confident { name, .. } => Some(switch_to(name).primary()),
+            Suggestion::BestGuess { name, .. } => Some(switch_to(name).outline()),
             Suggestion::NoMatch => None,
         };
         let compare = matches!(suggestion.suggestion, Suggestion::BestGuess { .. }).then(|| {
@@ -120,7 +122,7 @@ impl ChatView {
         });
         let open_presets = matches!(suggestion.suggestion, Suggestion::NoMatch).then(|| {
             banner_button(TEMPLATE_OPEN_PRESETS_SELECTOR, OPEN_PRESETS_LABEL)
-                .primary()
+                .outline()
                 .on_click(action(TemplateBannerAction::OpenInstructPresets))
         });
         let dismiss = banner_button(TEMPLATE_DISMISS_SELECTOR, DISMISS_LABEL)

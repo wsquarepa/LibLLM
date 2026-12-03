@@ -79,7 +79,11 @@ pub enum OneShotError {
     CharacterNotFound { name: String },
     /// The continued session's every character is a deleted character, and the run names no
     /// other.
-    #[error("{0}")]
+    #[error(
+        "{}; pass another card with -c/--character and -p/--persona to continue it as a new \
+         session",
+        .0.deletion()
+    )]
     CharacterDeleted(DeletedCast),
     #[error("persona not found: {name}")]
     PersonaNotFound { name: String },

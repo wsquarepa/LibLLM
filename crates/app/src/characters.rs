@@ -535,17 +535,25 @@ pub struct DeletedCast {
     pub names: Vec<String>,
 }
 
-impl std::fmt::Display for DeletedCast {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl DeletedCast {
+    /// The sentence naming the deleted characters, without a remedy, which differs between
+    /// the desktop app and `admc`.
+    pub fn deletion(&self) -> String {
         let quoted: Vec<String> = self.names.iter().map(|name| format!("{name:?}")).collect();
         let (noun, verb) = match quoted.len() {
             1 => ("character", "was"),
             _ => ("characters", "were"),
         };
+        format!("this chat's {noun} {} {verb} deleted", quoted.join(", "))
+    }
+}
+
+impl std::fmt::Display for DeletedCast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "this chat's {noun} {} {verb} deleted; choose another character to continue it",
-            quoted.join(", ")
+            "{}; choose another character to continue it",
+            self.deletion()
         )
     }
 }

@@ -134,7 +134,8 @@ fn continuing_a_chat_whose_character_was_deleted_is_refused_naming_it() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "this chat's character \"Ada\" was deleted; choose another character to continue it"
+            "this chat's character \"Ada\" was deleted; pass another card with -c/--character \
+             and -p/--persona to continue it as a new session"
         ),
         "stderr: {stderr}"
     );
@@ -294,7 +295,7 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("choose another character to continue it"),
+        stderr.contains("pass another card with -c/--character and -p/--persona to continue it"),
         "stderr: {stderr}"
     );
     let db = Database::open(&first.path().join("data.db"), None).unwrap();

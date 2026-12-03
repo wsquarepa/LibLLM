@@ -13,7 +13,8 @@ use gpui_kit_assets::IconName;
 
 use super::{
     BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
-    FIRST_MESSAGE_SELECTOR, Kind, Layout, Library, PICTURE_ERROR_SELECTOR, chat_count_label,
+    FIRST_MESSAGE_SELECTOR, Kind, Layout, Library, PERSONA_DUPLICATE_SELECTOR,
+    PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -92,8 +93,8 @@ impl Library {
         ))
     }
 
-    /// What the panel holds for the card at the cursor: its details, and below a character's its
-    /// actions. `None` without a card there. In the narrow layout, a view of its own, the details
+    /// What the panel holds for the card at the cursor: its details, and below a character's or
+    /// persona's its actions. `None` without a card there. In the narrow layout, a view of its own, the details
     /// start with Back.
     pub(super) fn card_detail(
         &self,
@@ -141,33 +142,39 @@ impl Library {
             entry.id.uuid()
         );
         let details = detail_panel::scrolled(SharedString::from(id), contents).into_any_element();
-        Some(match self.kind {
-            Kind::Character => vec![details, self.character_actions(cx).into_any_element()],
-            _ => vec![details],
+        let actions = match self.kind {
+            Kind::Character => Some((CHARACTER_EDIT_SELECTOR, CHARACTER_DUPLICATE_SELECTOR)),
+            Kind::Persona => Some((PERSONA_EDIT_SELECTOR, PERSONA_DUPLICATE_SELECTOR)),
+            _ => None,
+        };
+        Some(match actions {
+            Some((edit, duplicate)) => {
+                vec![
+                    details,
+                    self.card_actions(edit, duplicate, cx).into_any_element(),
+                ]
+            }
+            None => vec![details],
         })
     }
 
-    /// The actions under a character's details.
-    fn character_actions(&self, cx: &Context<Self>) -> Div {
-        let edit = labelled_button(
-            CHARACTER_EDIT_SELECTOR,
-            Some(IconName::Pencil),
-            "Edit\u{2026}",
-            None,
-        )
-        .secondary()
-        .on_click(cx.listener(|library, _, _, cx| library.edit_character_at_cursor(cx)));
-        let duplicate = labelled_button(
-            CHARACTER_DUPLICATE_SELECTOR,
-            Some(IconName::Copy),
-            "Duplicate",
-            None,
-        )
-        .secondary()
-        .on_click(cx.listener(|library, _, _, cx| library.duplicate_character_at_cursor(cx)));
+    /// The actions under a character's or a persona's details, named by the given selectors.
+    fn card_actions(
+        &self,
+        edit_selector: &'static str,
+        duplicate_selector: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let edit = labelled_button(edit_selector, Some(IconName::Pencil), "Edit\u{2026}", None)
+            .secondary()
+            .on_click(cx.listener(|library, _, _, cx| library.edit_card_at_cursor(cx)));
+        let duplicate =
+            labelled_button(duplicate_selector, Some(IconName::Copy), "Duplicate", None)
+                .secondary()
+                .on_click(cx.listener(|library, _, _, cx| library.duplicate_card_at_cursor(cx)));
         detail_panel::footer()
-            .child(marked(CHARACTER_EDIT_SELECTOR, edit))
-            .child(marked(CHARACTER_DUPLICATE_SELECTOR, duplicate))
+            .child(marked(edit_selector, edit))
+            .child(marked(duplicate_selector, duplicate))
     }
 
     fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {

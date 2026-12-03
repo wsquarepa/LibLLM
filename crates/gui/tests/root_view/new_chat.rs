@@ -11,6 +11,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::chat_view::{drawer_row_selector, next_selector};
+use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::new_chat::{
@@ -21,6 +22,9 @@ use adamantine_gui::new_chat::{
     WIZARD_SUMMARY_SELECTOR, new_chat_preset_selector,
 };
 use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
+use adamantine_gui::settings_modal::{
+    DEFAULT_PERSONA_SELECTOR, Section, default_persona_option_selector,
+};
 use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use uuid::Uuid;
 
@@ -1068,4 +1072,68 @@ async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppCo
 
     wait_until(&mut visual, |visual| sidebar_error(&view, visual).is_some());
     assert!(!wizard_is_open(&view, &visual));
+}
+
+#[gpui::test]
+async fn the_default_persona_chosen_in_settings_is_preselected_and_no_other_choice_changes_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    let (charles, dana) = (persona_id(CHARLES_NAME), persona_id(DANA_NAME));
+    open_settings_at(&mut visual, Section::General);
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&dana)),
+    );
+    keys(&mut visual, "escape");
+    assert_eq!(saved_config().default_persona, Some(dana.clone()));
+
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(BOB_NAME)));
+    keys(&mut visual, primary_enter());
+    assert_eq!(
+        persona_labels(&view, &visual),
+        ["No persona", "Charles", "Dana, default"]
+    );
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(dana.clone())
+    );
+
+    click(&mut visual, leak(new_chat_persona(Some(CHARLES_NAME))));
+    assert_eq!(
+        chosen_persona(&view, &visual),
+        PersonaPick::Persona(charles.clone())
+    );
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    let created = open_id(&view, &visual).expect("the new chat is open");
+    assert_eq!(
+        stored_roles(&created),
+        (Some(BOB_NAME.to_owned()), Some(CHARLES_NAME.to_owned()))
+    );
+    assert_eq!(
+        saved_config().default_persona,
+        Some(dana.clone()),
+        "the wizard's choice leaves the setting alone"
+    );
+
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option(Some(DANA_NAME)),
+    );
+    pick(&mut visual, PERSONA_CHIP_SELECTOR, persona_option(None));
+    assert_eq!(
+        stored_roles(&created),
+        (Some(BOB_NAME.to_owned()), None),
+        "the chip changed the chat's persona"
+    );
+    assert_eq!(
+        saved_config().default_persona,
+        Some(dana),
+        "the chip's choice leaves the setting alone"
+    );
 }

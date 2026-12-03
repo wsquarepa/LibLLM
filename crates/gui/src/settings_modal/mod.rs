@@ -34,6 +34,7 @@ use adamantine_app::settings::{
 };
 use adamantine_app::theme_store::{Mode, same_theme_name};
 use adamantine_core::config::{AuthKind, Config, ThemeMode};
+use adamantine_core::persona::PersonaId;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
@@ -174,6 +175,22 @@ pub fn preset_option_selector(id: Uuid) -> String {
     format!("settings-preset-option-{id}")
 }
 
+/// Names the select of the default persona.
+pub const DEFAULT_PERSONA_SELECTOR: &str = "settings-default-persona";
+/// Names Edit… beside the select of the default persona.
+pub const DEFAULT_PERSONA_EDIT_SELECTOR: &str = "settings-default-persona-edit";
+/// Names the error marker of the default persona select, drawn while the persona the config
+/// names is not stored.
+pub const DEFAULT_PERSONA_MARKER_SELECTOR: &str = "settings-default-persona-marker";
+
+/// Names a persona's option, or the "None" option, in the open select of the default persona.
+pub fn default_persona_option_selector(persona: Option<&PersonaId>) -> String {
+    match persona {
+        Some(id) => format!("settings-default-persona-option-{id}"),
+        None => "settings-default-persona-option-none".to_owned(),
+    }
+}
+
 /// Names the input of a retention number.
 pub fn retention_selector(number: RetentionNumber) -> &'static str {
     match number {
@@ -299,6 +316,8 @@ pub enum SettingsEvent {
     },
     /// Edit… beside the select of the theme shown in this mode.
     EditTheme(Mode),
+    /// Edit… beside the select of the default persona, with the persona it names.
+    EditPersona(PersonaId),
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
@@ -354,6 +373,13 @@ impl ThemeSelects {
             Mode::Dark => &mut self.dark,
         }
     }
+}
+
+/// The select of the default persona.
+struct PersonaSelect {
+    select: ChoiceSelect<Option<PersonaId>>,
+    /// The stored personas as last read, in the select's order, or `None` until they are.
+    stored: Option<Vec<(PersonaId, String)>>,
 }
 
 /// The select of one kind of default preset, with the names it lists.
@@ -575,6 +601,7 @@ pub struct SettingsModal {
     themes: ThemeSelects,
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
+    default_persona: PersonaSelect,
     effective: Option<EffectiveSettings>,
     about: About,
     error: Option<SharedString>,
@@ -678,6 +705,13 @@ impl SettingsModal {
             context: preset_select(PresetKind::Context),
             reasoning: preset_select(PresetKind::Reasoning),
         };
+        let (persona_select, persona_subscription) =
+            choice_select(Vec::new(), window, cx, |_, persona, _, cx| {
+                cx.emit(SettingsEvent::Change(SettingChange::DefaultPersona(
+                    persona,
+                )));
+            });
+        subscriptions.push(persona_subscription);
         let mut slot_select = |mode: Mode| {
             let (select, subscription) =
                 choice_select(Vec::new(), window, cx, move |_, name, _, cx| {
@@ -703,6 +737,10 @@ impl SettingsModal {
             themes,
             auth_select,
             presets,
+            default_persona: PersonaSelect {
+                select: persona_select,
+                stored: None,
+            },
             effective: None,
             about,
             error: None,
@@ -977,10 +1015,93 @@ impl SettingsModal {
                 .set_text(kind.value(config), window, cx);
         }
         self.saved = config.clone();
+        self.show_chosen_persona(window, cx);
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         self.effective = Some(settings);
         cx.notify();
+    }
+
+    /// Offers "None" and the stored `personas` as the default persona, showing the one the saved
+    /// config names.
+    pub(crate) fn show_personas(
+        &mut self,
+        personas: Vec<(PersonaId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choices: Vec<_> = std::iter::once(Choice::new(
+            None,
+            "None",
+            default_persona_option_selector(None),
+        ))
+        .chain(personas.iter().map(|(id, name)| {
+            Choice::new(
+                Some(id.clone()),
+                name.clone(),
+                default_persona_option_selector(Some(id)),
+            )
+        }))
+        .collect();
+        self.default_persona.stored = Some(personas);
+        self.default_persona
+            .select
+            .update(cx, |select, cx| select.set_items(choices, window, cx));
+        self.show_chosen_persona(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the persona the saved config names as chosen, or none chosen when it names one that
+    /// is not stored.
+    fn show_chosen_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let configured = self.saved.default_persona.clone();
+        let stored = self.default_persona.stored.is_some();
+        let listed = self.stored_default_persona().is_some();
+        self.default_persona.select.update(cx, |select, cx| {
+            if listed || configured.is_none() {
+                select.set_selected_value(&configured, window, cx);
+            } else if stored {
+                select.set_selected_index(None, window, cx);
+            }
+        });
+    }
+
+    /// The configured default persona, when it is one of the stored personas.
+    fn stored_default_persona(&self) -> Option<&PersonaId> {
+        let configured = self.saved.default_persona.as_ref()?;
+        self.default_persona
+            .stored
+            .as_ref()?
+            .iter()
+            .map(|(id, _)| id)
+            .find(|id| *id == configured)
+    }
+
+    /// Whether the config names a default persona that is not stored.
+    fn default_persona_missing(&self) -> bool {
+        self.saved.default_persona.is_some()
+            && self.default_persona.stored.is_some()
+            && self.stored_default_persona().is_none()
+    }
+
+    /// The names the default persona select lists after "None", in order.
+    pub fn persona_names(&self) -> Vec<String> {
+        self.default_persona
+            .stored
+            .iter()
+            .flatten()
+            .map(|(_, name)| name.clone())
+            .collect()
+    }
+
+    /// The persona the default persona select shows as chosen: `Some(None)` for "None", and
+    /// `None` while it shows no choice.
+    pub fn chosen_default_persona(&self, cx: &App) -> Option<Option<PersonaId>> {
+        self.default_persona
+            .select
+            .read(cx)
+            .selected_value()
+            .cloned()
     }
 
     /// Offers the presets of `library` as defaults, showing the ones `config` uses.

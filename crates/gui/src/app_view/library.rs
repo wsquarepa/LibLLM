@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
@@ -26,6 +27,8 @@ pub(super) enum LibraryStart {
     Preset(EditorStart),
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     Theme(ThemeEditorStart),
+    /// The editor of the stored persona, which finishing leaves the Library from.
+    Persona(PersonaId),
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -241,6 +244,9 @@ impl AppView {
                 LibraryEvent::Character(request) => {
                     view.library_character_request(library, request, window, cx);
                 }
+                LibraryEvent::Persona(request) => {
+                    view.library_persona_request(library, request, window, cx);
+                }
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
                 }
@@ -296,12 +302,14 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (preset, prompt, theme) = match start {
-            LibraryStart::Browse => (None, None, None),
-            LibraryStart::Preset(start) => (Some(start), None, None),
-            LibraryStart::Prompt(start, on_saved) => (None, Some((start, on_saved)), None),
-            LibraryStart::Theme(start) => (None, None, Some(start)),
-        };
+        let (mut preset, mut prompt, mut theme, mut persona) = (None, None, None, None);
+        match start {
+            LibraryStart::Browse => {}
+            LibraryStart::Preset(start) => preset = Some(start),
+            LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
+            LibraryStart::Theme(start) => theme = Some(start),
+            LibraryStart::Persona(id) => persona = Some(id),
+        }
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
@@ -311,6 +319,9 @@ impl AppView {
             library.update(cx, |library, cx| {
                 library.edit_theme_from_outside(start, window, cx);
             });
+        }
+        if let Some(id) = persona {
+            self.edit_persona(&library, id, Arrival::FromOutside, window, cx);
         }
         self.reload_library_entries(&library, cx);
         self.library = Some(library);

@@ -17,6 +17,7 @@ mod library;
 mod new_chat;
 mod os_sign_in;
 mod passkey_change;
+mod personas;
 mod presets;
 mod rebuild_index;
 mod regex_rules;
@@ -75,6 +76,7 @@ pub use self::feedback::{
 };
 use self::hourly_backup::HourlyBackupTimer;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
+use self::personas::PersonaWork;
 use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
 use self::regex_rules::RegexWork;
@@ -293,6 +295,7 @@ pub struct AppView {
     world_book_work: Option<WorldBookWork>,
     /// The read or change of a stored character that is under way.
     character_work: Option<CharacterWork>,
+    persona_work: Option<PersonaWork>,
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
@@ -500,6 +503,7 @@ impl AppView {
             pending_preset_editor: None,
             world_book_work: None,
             character_work: None,
+            persona_work: None,
             library_world_books_reading: None,
             world_book_chip_reading: None,
             world_book_chip_session: None,

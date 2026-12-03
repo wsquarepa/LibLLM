@@ -2067,6 +2067,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                             || view.regex_rules_busy()
                             || view.world_books_busy()
                             || view.characters_busy()
+                            || view.personas_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy()
                             || view.themes_busy(),

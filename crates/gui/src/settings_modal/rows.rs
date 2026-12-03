@@ -18,13 +18,14 @@ use gpui_component::{
 use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONDENSING_ENABLED_SELECTOR,
-    CONNECTION_RESULT_SELECTOR, ConnectionTest, FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR,
-    Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
-    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
-    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
-    preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, theme_slot_edit_selector,
-    theme_slot_marker_selector, theme_slot_selector,
+    CONNECTION_RESULT_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
+    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, FILES_ENABLED_SELECTOR,
+    FORGET_DEVICE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR,
+    SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
+    THEME_SELECTOR, TLS_SELECTOR, limit_selector, preset_select_selector, prompt_expand_selector,
+    prompt_reset_selector, prompt_selector, retention_selector, settings_row_selector,
+    theme_slot_edit_selector, theme_slot_marker_selector, theme_slot_selector,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
@@ -34,6 +35,8 @@ use crate::theme::type_scale::{
 const THEME_SELECT_WIDTH: Pixels = px(140.);
 /// The error marker of a theme select whose configured theme is missing or invalid.
 const THEME_NOT_LOADED: &str = "Could not be loaded";
+/// The error marker of the default persona select whose configured persona is not stored.
+const PERSONA_NOT_FOUND: &str = "Not found";
 /// Wide enough for the longest authentication mode and for typical preset names.
 const SELECT_WIDTH: Pixels = px(200.);
 const FIELD_WIDTH: Pixels = px(240.);
@@ -191,6 +194,35 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::DefaultPersona => {
+                let marker = self
+                    .default_persona_missing()
+                    .then(|| error_marker(DEFAULT_PERSONA_MARKER_SELECTOR, PERSONA_NOT_FOUND, cx));
+                let target = self.stored_default_persona().cloned();
+                (
+                    marker,
+                    h_flex()
+                        .gap(ROW_TEXT_GAP)
+                        .child(select_box(
+                            DEFAULT_PERSONA_SELECTOR,
+                            SELECT_WIDTH,
+                            Select::new(&self.default_persona.select).accessibility_label(title),
+                        ))
+                        .child(button(
+                            DEFAULT_PERSONA_EDIT_SELECTOR,
+                            Button::new(DEFAULT_PERSONA_EDIT_SELECTOR)
+                                .label("Edit…")
+                                .accessibility_label(format!("Edit the {title}"))
+                                .disabled(target.is_none())
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    if let Some(id) = &target {
+                                        cx.emit(SettingsEvent::EditPersona(id.clone()));
+                                    }
+                                })),
+                        ))
+                        .into_any_element(),
+                )
+            }
             Row::ThemeSlot(mode) => {
                 let theme = self.themes.get(mode);
                 let select = Select::new(&theme.select).accessibility_label(title);

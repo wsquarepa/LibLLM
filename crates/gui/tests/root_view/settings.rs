@@ -20,13 +20,14 @@ use adamantine_gui::chat_view::ATTACH_SELECTOR;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
     BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
+    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
     EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, Row, SEARCH_SELECTOR,
     SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    limit_selector, option_title_selector, preset_option_selector, preset_select_selector,
-    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_marker_selector,
-    theme_slot_selector,
+    default_persona_option_selector, limit_selector, option_title_selector, preset_option_selector,
+    preset_select_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
+    section_selector, settings_row_selector, theme_mode_selector, theme_option_selector,
+    theme_slot_marker_selector, theme_slot_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_protocol::client::ApiClient;
@@ -1848,4 +1849,143 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     let shown = settings_modal(&view, &visual)
         .read_with(&visual, |s, cx| s.prompt_text(PromptKind::File, cx));
     assert_eq!(shown, default);
+}
+
+/// The Library's fixture, with the personas Charles and Dana and no default persona.
+fn default_persona_startup() -> adamantine_gui::launch::Startup {
+    let (startup, _) = library_startup();
+    import_persona(&stored_database(), "Dana", "A reader.");
+    startup
+}
+
+#[gpui::test]
+async fn the_default_persona_select_lists_none_and_the_personas_and_saves_a_choice_at_once(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (charles, dana) = (persona_id("Charles"), persona_id("Dana"));
+    open_settings_at(&mut visual, Section::General);
+    let settings = settings_modal(&view, &visual);
+
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.persona_names()),
+        ["Charles", "Dana"]
+    );
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(None)
+    );
+    assert!(rendered(&mut visual, DEFAULT_PERSONA_MARKER_SELECTOR).is_none());
+
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&dana)),
+    );
+    assert_eq!(saved_config().default_persona, Some(dana.clone()));
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(Some(dana))
+    );
+
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&charles)),
+    );
+    assert_eq!(saved_config().default_persona, Some(charles));
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(None),
+    );
+    assert_eq!(saved_config().default_persona, None);
+    assert_eq!(
+        settings.read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(None)
+    );
+}
+
+#[gpui::test]
+async fn a_default_persona_that_is_not_stored_is_marked_and_has_nothing_to_edit(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    adamantine_config::save(&Config {
+        default_persona: Some(adamantine_core::persona::PersonaId::generate()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::General);
+
+    assert!(rendered(&mut visual, DEFAULT_PERSONA_MARKER_SELECTOR).is_some());
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        None,
+        "no option is shown as chosen"
+    );
+    click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
+    assert!(library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_and_finishing_closes_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    let dana = persona_id("Dana");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::General);
+
+    click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+    assert!(
+        view.read_with(&visual, |view, _| view.settings_modal().is_some()),
+        "Edit… has no persona to open while none is the default"
+    );
+    assert!(library_closed(&view, &visual));
+
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&dana)),
+    );
+    click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Personas / Dana")
+    );
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Dana Scully");
+    press(&mut visual, adamantine_gui::keyboard::SAVE_DRAFT_KEYS);
+    assert!(library_closed(&view, &visual), "Save closes the Library");
+    assert_eq!(
+        stored_database()
+            .find_persona("Dana Scully")
+            .expect("read")
+            .map(|(id, _)| id),
+        Some(dana.clone())
+    );
+    assert_eq!(
+        saved_config().default_persona,
+        Some(dana),
+        "a rename keeps the default persona"
+    );
+
+    open_settings_at(&mut visual, Section::General);
+    click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+    click(
+        &mut visual,
+        adamantine_gui::library::PERSONA_EDITOR_CANCEL_SELECTOR,
+    );
+    assert!(library_closed(&view, &visual), "Cancel closes it too");
 }

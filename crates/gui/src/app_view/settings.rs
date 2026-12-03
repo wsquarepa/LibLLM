@@ -2,12 +2,15 @@ use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
+use super::library::LibraryStart;
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
+use super::worker::read_database;
 use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::Leave;
@@ -189,6 +192,45 @@ impl AppView {
         });
     }
 
+    /// Reads the stored personas off the foreground and offers them in the default persona
+    /// select of `modal`.
+    fn publish_personas(
+        &self,
+        modal: &Entity<SettingsModal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(location) = self.database_location() else {
+            return;
+        };
+        let reading = read_database(cx, location, |db| db.list_personas());
+        let modal = modal.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let listed = reading.await;
+            modal
+                .update_in(cx, |modal, window, cx| match listed {
+                    Ok(personas) => modal.show_personas(personas, window, cx),
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.settings_personas");
+                        modal.fail(format!("The personas cannot be listed: {error:#}"), cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the editor of the default persona `id` in place of Settings.
+    fn edit_persona_from_settings(
+        &mut self,
+        id: PersonaId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings(window, cx);
+        self.open_library_editing(LibraryStart::Persona(id), window, cx);
+    }
+
     pub(super) fn publish_presets(
         &self,
         modal: &Entity<SettingsModal>,
@@ -324,8 +366,9 @@ impl AppView {
         });
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
-        self.settings_modal = Some(modal);
+        self.settings_modal = Some(modal.clone());
         self.publish_settings(window, cx);
+        self.publish_personas(&modal, window, cx);
         self.publish_backup_index(cx);
         self.read_os_sign_in(cx);
         self.load_backup_points(cx);
@@ -374,6 +417,7 @@ impl AppView {
                 self.publish_settings(window, cx);
             }
             SettingsEvent::EditTheme(mode) => self.edit_theme_from_settings(mode, window, cx),
+            SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
             SettingsEvent::TestConnection => self.test_connection(window, cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),

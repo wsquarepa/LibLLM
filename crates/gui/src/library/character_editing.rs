@@ -1,5 +1,6 @@
 //! Opening the character editor, on a stored card from the details, the card's menu or F2, or on
-//! a new or duplicated one that only a save stores, and what its Save leads to.
+//! a new or duplicated one that only a save stores, and what its Save leads to. The card menu and
+//! the cursor's Edit and Duplicate serve personas too, by handing them to their own editor.
 
 use std::sync::Arc;
 
@@ -10,18 +11,29 @@ use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
 use super::editing::EditorForm;
-use super::{Arrival, CardGridHost as _, CharacterRequest, Kind, Library, LibraryEvent};
+use super::{Arrival, CardGridHost as _, CharacterRequest, Library, LibraryEvent};
 use crate::portrait::PortraitId;
 
 impl Library {
-    /// The character at the cursor, while the Library shows Characters.
-    fn character_at_cursor(&self) -> Option<CharacterId> {
-        if self.kind != Kind::Character {
-            return None;
+    /// The card at the cursor, while the Library shows Characters or Personas.
+    fn card_at_cursor(&self) -> Option<PortraitId> {
+        self.kind.cards()?;
+        self.selected_portrait().cloned()
+    }
+
+    /// Asks for the stored card `target` to be read and opened in its editor.
+    fn edit_card(&mut self, target: PortraitId, cx: &mut Context<Self>) {
+        match target {
+            PortraitId::Character(id) => self.edit_character(id, cx),
+            PortraitId::Persona(id) => self.edit_persona(id, cx),
         }
-        match self.selected_portrait()? {
-            PortraitId::Character(id) => Some(id.clone()),
-            PortraitId::Persona(_) => None,
+    }
+
+    /// Asks for a copy of the stored card `target` to be read and opened in its editor.
+    fn duplicate_card(&mut self, target: PortraitId, cx: &mut Context<Self>) {
+        match target {
+            PortraitId::Character(id) => self.duplicate_character(id, cx),
+            PortraitId::Persona(id) => self.duplicate_persona(id, cx),
         }
     }
 
@@ -32,10 +44,10 @@ impl Library {
         }
     }
 
-    /// Opens the editor on the character at the cursor, as F2 asks.
-    pub(super) fn edit_character_at_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.character_at_cursor() {
-            self.edit_character(id, cx);
+    /// Opens the editor on the card at the cursor, as F2 asks.
+    pub(super) fn edit_card_at_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.card_at_cursor() {
+            self.edit_card(target, cx);
         }
     }
 
@@ -56,10 +68,10 @@ impl Library {
         }
     }
 
-    /// Opens the editor on a copy of the character at the cursor, as Ctrl/Cmd+D asks.
-    pub(super) fn duplicate_character_at_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.character_at_cursor() {
-            self.duplicate_character(id, cx);
+    /// Opens the editor on a copy of the card at the cursor, as Ctrl/Cmd+D asks.
+    pub(super) fn duplicate_card_at_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.card_at_cursor() {
+            self.duplicate_card(target, cx);
         }
     }
 
@@ -120,19 +132,24 @@ impl Library {
         );
     }
 
-    /// Shows the picture chosen for the character draft of the editor form `requester`: `Ok(None)`
+    /// Shows the picture chosen for the character or persona draft of the editor form `requester`: `Ok(None)`
     /// when the user chose no file, or why the file could not be used. Dropped once that form is
-    /// no longer the open editor, so that it never reaches another character's draft.
+    /// no longer the open editor, so that it never reaches another draft.
     pub(crate) fn draft_picture_chosen(
         &mut self,
         requester: EntityId,
         chosen: Result<Option<Vec<u8>>, String>,
         cx: &mut Context<Self>,
     ) {
-        let open = self
+        if let Some(form) = self
             .character_editor()
-            .filter(|form| form.entity_id() == requester);
-        if let Some(form) = open {
+            .filter(|form| form.entity_id() == requester)
+        {
+            form.update(cx, |form, cx| form.picture_chosen(chosen, cx));
+        } else if let Some(form) = self
+            .persona_editor()
+            .filter(|form| form.entity_id() == requester)
+        {
             form.update(cx, |form, cx| form.picture_chosen(chosen, cx));
         }
     }
@@ -175,7 +192,7 @@ impl Library {
     }
 
     /// Opens the menu of the card at `position` among the listed ones, at `at` in window
-    /// coordinates, with the cursor moved onto it. Only characters have one.
+    /// coordinates, with the cursor moved onto it.
     pub(super) fn open_card_menu(
         &mut self,
         position: usize,
@@ -184,23 +201,21 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.set_cursor(Some(position), cx);
-        let Some(id) = self.character_at_cursor() else {
+        let Some(target) = self.card_at_cursor() else {
             return;
         };
         let library = cx.weak_entity();
         let edit = PopupMenuItem::new("Edit\u{2026}").on_click({
-            let (library, id) = (library.clone(), id.clone());
+            let (library, target) = (library.clone(), target.clone());
             move |_, _, cx| {
                 library
-                    .update(cx, |library, cx| library.edit_character(id.clone(), cx))
+                    .update(cx, |library, cx| library.edit_card(target.clone(), cx))
                     .ok();
             }
         });
         let duplicate = PopupMenuItem::new("Duplicate").on_click(move |_, _, cx| {
             library
-                .update(cx, |library, cx| {
-                    library.duplicate_character(id.clone(), cx)
-                })
+                .update(cx, |library, cx| library.duplicate_card(target.clone(), cx))
                 .ok();
         });
         self.card_menu.update(cx, |menu, cx| {
@@ -209,7 +224,7 @@ impl Library {
     }
 
     /// Moves the cursor onto the card of `target`, when the filter lists it.
-    fn select_card(&mut self, target: &PortraitId, cx: &mut Context<Self>) {
+    pub(super) fn select_card(&mut self, target: &PortraitId, cx: &mut Context<Self>) {
         if let Some(position) = self.grid.position_of(self.all_cards(), target) {
             self.set_cursor(Some(position), cx);
         }

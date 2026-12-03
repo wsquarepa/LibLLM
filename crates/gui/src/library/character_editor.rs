@@ -809,7 +809,7 @@ impl CharacterEditor {
 }
 
 /// Why something was refused, named by `selector`, under what it refused.
-fn alert(selector: &'static str, message: SharedString, cx: &App) -> impl IntoElement {
+pub(super) fn alert(selector: &'static str, message: SharedString, cx: &App) -> impl IntoElement {
     div()
         .id(selector)
         .debug_selector(move || selector.to_owned())

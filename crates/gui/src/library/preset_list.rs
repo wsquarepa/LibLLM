@@ -289,13 +289,15 @@ impl Library {
                     library.new_world_book(window, cx);
                 } else if library.browsing_characters() {
                     library.new_character(window, cx);
+                } else if library.browsing_personas() {
+                    library.new_persona(window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-                if library.browsing_characters() {
-                    library.duplicate_character_at_cursor(cx);
+                if library.browsing_characters() || library.browsing_personas() {
+                    library.duplicate_card_at_cursor(cx);
                     return;
                 }
                 if library.browsing_system_prompts() {

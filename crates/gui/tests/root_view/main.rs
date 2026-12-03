@@ -22,6 +22,7 @@ mod messages;
 mod new_chat;
 mod os_sign_in;
 mod passkey;
+mod personas;
 mod presets;
 mod rebuild;
 mod regex_rules;

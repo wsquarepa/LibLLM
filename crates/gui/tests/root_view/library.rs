@@ -24,9 +24,10 @@ use adamantine_gui::library::{
     EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
-    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
-    SystemPromptEditorStart, rail_count_selector, rail_selector,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
+    PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR, PRESET_DELETE_SELECTOR,
+    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, SystemPromptEditorStart, rail_count_selector,
+    rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -290,7 +291,7 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
 
     for (kind, placeholder, creates, imports) in [
         (Kind::Character, "Filter characters", true, true),
-        (Kind::Persona, "Filter personas", false, true),
+        (Kind::Persona, "Filter personas", true, true),
         (Kind::SystemPrompt, "Filter system prompts", true, true),
         (Kind::SamplingPreset, "Filter sampling presets", true, false),
     ] {
@@ -313,7 +314,9 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
 }
 
 #[gpui::test]
-async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestAppContext) {
+async fn an_empty_library_kind_shows_its_message_and_new_in_place_of_its_cards(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
 
@@ -321,12 +324,11 @@ async fn an_empty_library_kind_without_new_shows_only_its_message(cx: &mut TestA
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
     for selector in [LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR] {
-        assert_eq!(rendered(&mut visual, selector), None, "{selector}");
+        assert!(rendered(&mut visual, selector).is_some(), "{selector}");
     }
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
-    // The filter, the toolbar's Import, the rail and Close: the empty space offers no import of
-    // its own.
-    assert_eq!(tab_stop_count(&mut visual), 4);
+    // The filter, the toolbar's Import and New, the empty space's New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 6);
 }
 
 #[gpui::test]
@@ -424,10 +426,22 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
         PRESET_DELETE_SELECTOR,
     ];
 
-    // The filter, Import, the rail, Close, the grid and Change picture, and for a character New,
-    // Edit… and Duplicate: a persona cannot be created, edited or duplicated from the Library
-    // yet, and no card can be deleted there.
-    for (kind, tab_stops) in [(Kind::Character, 9), (Kind::Persona, 6)] {
+    // The filter, Import, the rail, Close, the grid and Change picture, and for a character or a
+    // persona New, Edit… and Duplicate: no card can be deleted there yet.
+    for (kind, tab_stops, edit, duplicate) in [
+        (
+            Kind::Character,
+            9,
+            CHARACTER_EDIT_SELECTOR,
+            CHARACTER_DUPLICATE_SELECTOR,
+        ),
+        (
+            Kind::Persona,
+            9,
+            PERSONA_EDIT_SELECTOR,
+            PERSONA_DUPLICATE_SELECTOR,
+        ),
+    ] {
         click(&mut visual, leak(rail_selector(kind)));
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -439,16 +453,9 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
                 "{selector} for {kind:?}"
             );
         }
-        assert_eq!(
-            rendered(&mut visual, CHARACTER_EDIT_SELECTOR).is_some(),
-            kind == Kind::Character,
-            "{kind:?}"
-        );
-        assert_eq!(
-            rendered(&mut visual, CHARACTER_DUPLICATE_SELECTOR).is_some(),
-            kind == Kind::Character,
-            "{kind:?}"
-        );
+        for selector in [edit, duplicate] {
+            assert!(rendered(&mut visual, selector).is_some(), "{selector}");
+        }
         assert_eq!(tab_stop_count(&mut visual), tab_stops, "{kind:?}");
     }
 
@@ -697,33 +704,22 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
 }
 
 #[gpui::test]
-async fn a_persona_card_has_no_menu_and_ignores_the_keys_that_change_presets(
-    cx: &mut TestAppContext,
-) {
+async fn a_persona_card_ignores_the_delete_key_until_it_can_be_deleted(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     let cards = card_labels(&view, &visual);
-    let charles = leak(library_card(Kind::Persona, CHARLES_NAME));
 
-    right_click(&mut visual, charles);
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+    press(&mut visual, "delete");
+    settle_stored_work(&mut visual);
+
     assert_eq!(rendered(&mut visual, ROW_MENU_SELECTOR), None);
-    click(&mut visual, charles);
-    for key in ["shift-f10", "f2", "delete", DUPLICATE_ITEM_KEYS] {
-        press(&mut visual, key);
-        settle_stored_work(&mut visual);
-
-        assert_eq!(rendered(&mut visual, ROW_MENU_SELECTOR), None, "{key}");
-        assert_eq!(editor_breadcrumb(&view, &visual), None, "{key}");
-        assert_eq!(
-            rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
-            None,
-            "{key}"
-        );
-        assert_eq!(card_labels(&view, &visual), cards, "{key}");
-        assert_eq!(stored_preset_names(), ["Default"], "{key}");
-    }
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(card_labels(&view, &visual), cards);
+    assert_eq!(stored_preset_names(), ["Default"]);
 }
 
 #[gpui::test]

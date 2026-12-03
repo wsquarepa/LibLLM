@@ -13,6 +13,8 @@ mod detail;
 mod editing;
 mod grid;
 mod importing;
+mod persona_editing;
+mod persona_editor;
 mod preset_detail;
 mod preset_list;
 mod rail;
@@ -44,6 +46,7 @@ use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
 use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
@@ -77,6 +80,14 @@ pub(crate) use self::grid::{
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
+pub(crate) use self::persona_editor::PersonaSave;
+pub use self::persona_editor::{
+    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
+    PERSONA_EDITOR_ERROR_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
+    PERSONA_EDITOR_NAME_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SAVE_SELECTOR, PERSONA_EDITOR_SELECTOR,
+    PersonaEditor,
+};
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
@@ -157,6 +168,10 @@ pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
 pub const CHARACTER_EDIT_SELECTOR: &str = "library-character-edit";
 /// The details' Duplicate of the character at the cursor.
 pub const CHARACTER_DUPLICATE_SELECTOR: &str = "library-character-duplicate";
+/// The details' Edit… of the persona at the cursor.
+pub const PERSONA_EDIT_SELECTOR: &str = "library-persona-edit";
+/// The details' Duplicate of the persona at the cursor.
+pub const PERSONA_DUPLICATE_SELECTOR: &str = "library-persona-duplicate";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -358,6 +373,7 @@ pub(crate) enum LibraryEvent {
     /// [`Library::cancel_picture_change`].
     ChangePicture(PortraitId),
     Character(CharacterRequest),
+    Persona(PersonaRequest),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
@@ -384,7 +400,8 @@ pub(crate) enum CharacterRequest {
     /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
     /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
     Duplicate(CharacterId),
-    /// Ask for a picture for the draft of the editor form that is this entity with the platform's
+    /// Ask for a picture for the character or persona draft of the editor form that is this
+    /// entity with the platform's
     /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
     /// may have left that draft for another before the picture is read.
     ChoosePicture(EntityId),
@@ -392,6 +409,21 @@ pub(crate) enum CharacterRequest {
     /// [`Library::character_saved`], or, when it is not stored, by
     /// [`Library::character_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<CharacterSave>),
+}
+
+/// What the user asked of the stored personas.
+pub(crate) enum PersonaRequest {
+    /// Read the stored persona and its picture and open the editor on it, reached from the list.
+    /// Answered by [`Library::open_persona_editor`], or by a toast when the persona cannot be
+    /// read.
+    Edit(PersonaId),
+    /// Read the stored persona and its picture and open the editor on an unsaved copy. Answered
+    /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
+    Duplicate(PersonaId),
+    /// Store the editor's draft, as a new persona when it has no id. Answered by
+    /// [`Library::persona_saved`], or, when it is not stored, by
+    /// [`Library::persona_name_refused`] or [`Library::draft_save_failed`].
+    Save(Box<PersonaSave>),
 }
 
 /// A change to the stored sampling presets that the user asked for.
@@ -719,6 +751,10 @@ impl Library {
         self.editor.is_none() && self.kind == Kind::Character
     }
 
+    fn browsing_personas(&self) -> bool {
+        self.editor.is_none() && self.kind == Kind::Persona
+    }
+
     fn browsing_presets(&self) -> bool {
         self.editor.is_none() && self.kind == Kind::SamplingPreset
     }
@@ -934,9 +970,9 @@ impl Library {
             // Lines the cards or rows up with the toolbar, outside the space their focus ring
             // reserves.
             .m(-GRID_RING)
-            .when(self.kind == Kind::Character, |items| {
+            .when(self.kind.cards().is_some(), |items| {
                 items.on_action(cx.listener(|library, _: &EditItem, _, cx| {
-                    library.edit_character_at_cursor(cx);
+                    library.edit_card_at_cursor(cx);
                 }))
             })
             .map(|items| match self.kind {

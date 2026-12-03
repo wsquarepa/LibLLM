@@ -88,15 +88,45 @@ pub(super) enum MacroListing {
     Failed,
 }
 
+/// The layout every drawer row shares: an icon, the name, and a detail line that is cut short
+/// first when the drawer is narrow.
+fn row_layout(selector: String, icon: Option<IconName>, name: &str, detail: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .debug_selector(move || selector)
+        .flex_1()
+        .min_w_0()
+        .gap(ROW_GAP)
+        .items_center()
+        .text_size(SECONDARY_SIZE)
+        .line_height(ROW_LINE_HEIGHT)
+        .children(icon.map(|icon| {
+            Icon::new(icon)
+                .with_size(ICON_SIZE)
+                .flex_shrink_0()
+                .text_color(theme.muted_foreground)
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(detail.to_owned()),
+        )
+}
+
 fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
     let theme = cx.theme();
     let listing = slash_commands::listing_of(command);
-    let icon = listing.as_ref().map(|listing| {
-        Icon::new(listing.icon)
-            .with_size(ICON_SIZE)
-            .flex_shrink_0()
-            .text_color(theme.muted_foreground)
-    });
+    let icon = listing.as_ref().map(|listing| listing.icon);
     let category = listing.map(|listing| {
         div()
             .debug_selector(|| drawer_category_selector(command.name))
@@ -113,31 +143,14 @@ fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
             .text_color(theme.muted_foreground)
             .child(listing.category)
     });
-    h_flex()
-        .debug_selector(|| drawer_row_selector(command.name))
-        .flex_1()
-        .min_w_0()
-        .gap(ROW_GAP)
-        .items_center()
-        .text_size(SECONDARY_SIZE)
-        .line_height(ROW_LINE_HEIGHT)
-        .children(icon)
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .child(command.name),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(command.description),
-        )
-        .children(category)
+    row_layout(
+        drawer_row_selector(command.name),
+        icon,
+        command.name,
+        command.description,
+        cx,
+    )
+    .children(category)
 }
 
 /// The heading over the list, in line with the rows' own left edge.
@@ -153,50 +166,22 @@ fn heading(label: &'static str, cx: &App) -> Div {
 }
 
 fn macro_row_content(entry: &MacroEntry, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (selector, icon, name, detail) = match entry {
-        MacroEntry::Stored { name, first_line } => (
+    match entry {
+        MacroEntry::Stored { name, first_line } => row_layout(
             drawer_macro_row_selector(name),
-            IconName::SquareTerminal,
-            name.as_str(),
-            first_line.as_str(),
+            Some(IconName::SquareTerminal),
+            name,
+            first_line,
+            cx,
         ),
-        MacroEntry::New => (
+        MacroEntry::New => row_layout(
             NEW_MACRO_ROW_SELECTOR.to_owned(),
-            IconName::Plus,
+            Some(IconName::Plus),
             NEW_MACRO_LABEL,
             NEW_MACRO_HINT,
+            cx,
         ),
-    };
-    h_flex()
-        .debug_selector(move || selector)
-        .flex_1()
-        .min_w_0()
-        .gap(ROW_GAP)
-        .items_center()
-        .text_size(SECONDARY_SIZE)
-        .line_height(ROW_LINE_HEIGHT)
-        .child(
-            Icon::new(icon)
-                .with_size(ICON_SIZE)
-                .flex_shrink_0()
-                .text_color(theme.muted_foreground),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .child(name.to_owned()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(detail.to_owned()),
-        )
+    }
 }
 
 impl ChatView {

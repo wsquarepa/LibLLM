@@ -452,7 +452,10 @@ async fn a_macro_sends_and_clears_the_pending_attachment(cx: &mut TestAppContext
     let notes = prompt.find("ORIGINAL NOTES").expect("the file is sent");
     let text = prompt.find("Review notes.").expect("the expansion is sent");
     assert!(notes < text, "{prompt}");
-    assert!(thumbnails(&view, &visual).is_empty());
+    assert!(
+        thumbnails(&view, &visual).is_empty(),
+        "sending the expansion takes the pending attachment"
+    );
     assert_eq!(composer_text(&view, &visual), "");
 }
 
@@ -508,7 +511,10 @@ async fn an_at_path_in_a_macro_expansion_stays_plain_text(cx: &mut TestAppContex
     let prompt = &prompts[0];
     assert!(prompt.contains(&expansion), "{prompt}");
     assert!(!prompt.contains(FILE_TEXT), "{prompt}");
-    assert!(thumbnails(&view, &visual).is_empty());
+    assert!(
+        thumbnails(&view, &visual).is_empty(),
+        "an @-path in the expansion attaches nothing"
+    );
     assert_eq!(composer_text(&view, &visual), "");
 }
 

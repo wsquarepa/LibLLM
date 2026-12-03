@@ -122,6 +122,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::import::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, resolve};
     use crate::import::{ImportSurface, read_file};
 
     fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
@@ -297,7 +298,24 @@ mod tests {
 
     #[test]
     fn a_renamed_macro_is_numbered_with_a_hyphen_so_it_stays_a_valid_name() {
-        assert_eq!(numbered_name("greet", 2), "greet-2");
-        assert!(check_macro_name(&numbered_name("greet", 3)).is_ok());
+        let entry = |name| BatchEntry {
+            kind: KIND,
+            name,
+            choice: CollisionChoice::Rename,
+        };
+
+        let resolved = resolve(
+            &[entry("greet"), entry("GREET"), entry("Greet")],
+            &StoredNames::default(),
+        );
+
+        let names: Vec<_> = resolved
+            .iter()
+            .map(|resolution| match resolution {
+                Resolution::Store { name, .. } => name.as_str(),
+                other => panic!("not stored: {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["greet", "GREET-2", "Greet-3"]);
     }
 }

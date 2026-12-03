@@ -16,9 +16,7 @@ use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::characters::{
-    character_picture_key, require_character, require_persona, start_with_greetings,
-};
+use crate::characters::{character_picture_key, require_character, start_with_greetings};
 use crate::display::DisplaySettings;
 use crate::prompt::{RoleNames, persona_name};
 
@@ -340,7 +338,7 @@ pub fn create_session_with(
     persona: Option<&PersonaId>,
 ) -> Result<String, SessionStoreError> {
     if let Some(persona) = persona {
-        require_persona(db, persona)?;
+        db.load_persona(persona)?;
     }
     let id = generate_session_id();
     let session = Session {
@@ -368,7 +366,7 @@ pub struct NewChat<'a> {
 /// Nothing is stored on any error.
 pub fn create_chat(db: &mut Database, chat: &NewChat<'_>) -> Result<String, SessionStoreError> {
     if let Some(persona) = chat.persona {
-        require_persona(db, persona)?;
+        db.load_persona(persona)?;
     }
     let card = require_character(db, chat.character)?;
     let session = character_session(chat.character, &card, chat.persona);

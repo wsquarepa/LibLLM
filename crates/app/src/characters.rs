@@ -375,7 +375,7 @@ pub struct PersonaDraft {
 /// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or another
 /// [`SessionStoreError`] when the database cannot be read.
 pub fn duplicate_persona(db: &Database, id: &PersonaId) -> Result<PersonaDraft, SessionStoreError> {
-    let source = require_persona(db, id)?;
+    let source = db.load_persona(id)?;
     let stored = db.list_personas()?;
     let name = copy_name(&source.name, stored.iter().map(|(_, name)| name.as_str()));
     Ok(PersonaDraft {
@@ -414,7 +414,7 @@ pub fn update_persona(
 /// [`SessionStoreError`] when the database cannot be read.
 pub fn persona_to_edit(db: &Database, id: &PersonaId) -> Result<PersonaDraft, SessionStoreError> {
     Ok(PersonaDraft {
-        persona: require_persona(db, id)?,
+        persona: db.load_persona(id)?,
         picture_png: db.load_persona_picture(id)?,
     })
 }
@@ -669,7 +669,7 @@ pub fn persona_usage(
     config_path: &Path,
     id: &PersonaId,
 ) -> Result<PersonaUsage, PersonaDeleteError> {
-    let persona = require_persona(db, id)?;
+    let persona = db.load_persona(id).map_err(SessionStoreError::from)?;
     let config =
         adamantine_config::load_at(config_path).map_err(PersonaDeleteError::ConfigUnreadable)?;
     Ok(PersonaUsage {
@@ -757,7 +757,7 @@ pub fn set_session_persona(
     id: Option<&PersonaId>,
 ) -> Result<(), SessionStoreError> {
     if let Some(id) = id {
-        require_persona(db, id)?;
+        db.load_persona(id)?;
     }
     db.set_session_persona(session_id, id)?;
     Ok(())
@@ -769,21 +769,10 @@ pub(crate) fn require_character(
     db: &Database,
     id: &CharacterId,
 ) -> Result<CharacterCard, SessionStoreError> {
-    if !db.list_characters()?.iter().any(|(stored, _)| stored == id) {
+    if db.resolve_character(id)?.deleted {
         return Err(SessionStoreError::CharacterNotFound { id: id.clone() });
     }
     Ok(db.load_character(id)?)
-}
-
-/// Loads the persona `id`, or errors with [`SessionStoreError::PersonaNotFound`].
-pub(crate) fn require_persona(
-    db: &Database,
-    id: &PersonaId,
-) -> Result<PersonaFile, SessionStoreError> {
-    if !db.list_personas()?.iter().any(|(stored, _)| stored == id) {
-        return Err(SessionStoreError::PersonaNotFound { id: id.clone() });
-    }
-    Ok(db.load_persona(id)?)
 }
 
 pub(crate) fn binding_for(id: &CharacterId, card: &CharacterCard) -> CharacterBinding {

@@ -166,17 +166,7 @@ pub fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<Resolved
 }
 
 pub fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
-    conn.query_row(
-        "SELECT name FROM characters WHERE id = ?1",
-        [id.to_string()],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to read the name of character {id}"),
-        source,
-    })?
-    .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
+    resolve_character(conn, id).map(|resolved| resolved.name)
 }
 
 pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCard> {

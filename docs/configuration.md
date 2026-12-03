@@ -341,15 +341,6 @@ A remembered device can also require OS sign-in: turn on **Require OS sign-in to
 - **In a terminal on Windows,** `admc` shows the Windows Hello prompt owned by its console window, or by the foreground window when it has no console window. If neither can be found, the check is reported unavailable rather than showing a prompt no window owns.
 - **In a script,** meaning whenever stdin is not a terminal (a pipe, a redirect, cron, CI), `admc` never runs the check, on every platform, so it cannot raise a desktop prompt or wait for one. It prints `Warning: Remembered device not used: OS re-authentication is unavailable: stdin is not a terminal` and goes on to the next source. Give a script `ADAMANTINE_ASKPASS` or a passkey, or leave OS sign-in off for a directory a script opens unattended.
 
-## Macros
-
-```toml
-[macros]
-refactor = "Refactor the following code to be more idiomatic Rust: {{}}"
-compare = "Compare {{1}} with {{2}}"
-translate = "Translate from {{1}} to {{2}}: {{3..}}"
-```
-
 ## Regex Rules
 
 Regex rules live in the database, edited in the desktop app's Library › Regex rules, and are no

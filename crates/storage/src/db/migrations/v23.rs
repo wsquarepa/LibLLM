@@ -7,7 +7,8 @@
 //! whitespace or be blank. Every name is trimmed, and a blank one becomes "Unnamed". The built-ins
 //! keep their names. Then every other preset, in name order, whose folded name a built-in or an
 //! earlier preset already has becomes the first " (2)", " (3)" form whose folded form no built-in,
-//! no earlier preset and no other preset's name has. Each changed name is logged.
+//! no earlier preset and no other preset's name has; of presets whose names trim to the same
+//! name, one already stored that way comes first and keeps it. Each changed name is logged.
 
 use std::collections::HashSet;
 
@@ -132,8 +133,12 @@ fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
         .map(|&(name, _)| base_name(name).to_owned())
         .collect();
     let mut others: Vec<usize> = (0..rows.len()).filter(|&row| !rows[row].1).collect();
-    // Stable, so rows whose names trim to the same base keep their stored order.
-    others.sort_by_key(|&row| base_name(rows[row].0));
+    // Of the rows whose names trim to the same base, one stored as the base already keeps it;
+    // the sort is stable, so the rest keep their stored order.
+    others.sort_by_key(|&row| {
+        let stored = rows[row].0;
+        (base_name(stored), stored != base_name(stored))
+    });
     for row in others {
         let base = base_name(rows[row].0);
         let name = first_free_name(
@@ -154,9 +159,52 @@ fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
 mod tests {
     use adamantine_core::preset::{
         DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID,
+        RAW_INSTRUCT_PRESET_ID,
     };
 
+    use super::distinct_names;
     use crate::db::Database;
+
+    #[test]
+    fn a_name_already_stored_trimmed_keeps_it_over_a_padded_or_blank_one() {
+        let names = distinct_names(&[
+            ("", false),
+            (" Mine ", false),
+            ("Mine", false),
+            ("Unnamed", false),
+        ]);
+
+        assert_eq!(names, ["Unnamed (2)", "Mine (2)", "Mine", "Unnamed"]);
+    }
+
+    #[test]
+    fn a_built_in_keeps_its_name_and_a_suffix_skips_every_name_in_use() {
+        let names = distinct_names(&[("ChatML", true), ("chatml", false), ("ChatML (2)", false)]);
+
+        assert_eq!(names, ["ChatML", "chatml (3)", "ChatML (2)"]);
+    }
+
+    #[test]
+    fn the_database_refuses_to_delete_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(Database::open(&path, None).unwrap());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+
+        let error = conn
+            .execute(
+                "DELETE FROM instruct_presets WHERE id = ?1",
+                [RAW_INSTRUCT_PRESET_ID.to_string()],
+            )
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("the Raw instruct preset cannot be deleted"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_preset_named_like_another_of_its_kind_in_another_case_is_refused() {

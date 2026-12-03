@@ -316,20 +316,23 @@ pub fn restore<T: GlobalPreset>(
     Ok(())
 }
 
-/// Stores every built-in of the kind that is missing again at its fixed UUID, as bundled. A
-/// built-in whose name another preset holds in any case stays missing and is reported in
-/// [`DeletedRestore::refused`]; the others are still restored.
+/// Stores every built-in of the kind that is missing again at its fixed UUID, as bundled, in one
+/// transaction. A built-in whose name another preset holds in any case stays missing and is
+/// reported in [`DeletedRestore::refused`]; the others are still restored. Any other error
+/// restores none of them.
 pub fn restore_deleted<T: GlobalPreset>(db: &Database) -> Result<DeletedRestore> {
-    let stored: Vec<Uuid> = db.list_presets::<T>()?.iter().map(|row| row.id).collect();
-    let mut outcome = DeletedRestore::default();
-    for built_in in T::built_ins()
-        .into_iter()
-        .filter(|built_in| !stored.contains(&built_in.id))
-    {
-        match name_taken(db.insert_preset(built_in.id, &built_in.preset))? {
-            Ok(()) => outcome.restored.push(built_in.preset.name().to_owned()),
-            Err(taken) => outcome.refused.push(taken),
+    db.in_transaction(|db| {
+        let stored: Vec<Uuid> = db.list_presets::<T>()?.iter().map(|row| row.id).collect();
+        let mut outcome = DeletedRestore::default();
+        for built_in in T::built_ins()
+            .into_iter()
+            .filter(|built_in| !stored.contains(&built_in.id))
+        {
+            match name_taken(db.insert_preset(built_in.id, &built_in.preset))? {
+                Ok(()) => outcome.restored.push(built_in.preset.name().to_owned()),
+                Err(taken) => outcome.refused.push(taken),
+            }
         }
-    }
-    Ok(outcome)
+        Ok(outcome)
+    })
 }

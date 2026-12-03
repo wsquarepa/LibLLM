@@ -315,3 +315,52 @@ fn a_reasoning_draft_with_only_a_prefix_splits_nothing() {
     );
     assert_eq!(reply.thought_seconds, None);
 }
+
+#[test]
+fn the_sample_conversation_ignores_the_session_open() {
+    let data = data_dir(&["Hi there", "Hello"]);
+
+    let shown = preview(
+        &data,
+        &PreviewSource::Sample,
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
+    );
+
+    assert!(!text(&shown).contains("Hi there"), "{}", text(&shown));
+    assert!(
+        text(&shown).ends_with("<u>Show me the strangest one.</u><a>"),
+        "{}",
+        text(&shown)
+    );
+}
+
+#[test]
+fn the_current_chat_while_a_message_is_edited_ends_above_it_with_the_edit() {
+    let data = data_dir(&["Hi there", "Hello", "How are you?"]);
+    let session = Database::open(&data.context.database_path, None)
+        .unwrap()
+        .load_session(SESSION_ID)
+        .unwrap();
+    let edited = session
+        .tree
+        .nodes()
+        .iter()
+        .find(|node| node.message.content == "How are you?")
+        .unwrap()
+        .id;
+
+    let shown = preview(
+        &data,
+        &PreviewSource::CurrentChat {
+            session_id: SESSION_ID.to_owned(),
+            composed: "Still there?".to_owned(),
+            editing: Some(edited),
+        },
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
+    );
+
+    assert_eq!(
+        text(&shown),
+        "<u>Hi there</u><a>Hello</a><u>Still there?</u><a>"
+    );
+}

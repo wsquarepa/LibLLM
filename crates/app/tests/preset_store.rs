@@ -658,6 +658,15 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
         }
         other => panic!("expected the save to be blocked, got {other:?}"),
     }
+    let refusal = preset_store::save(&data.db, id, &story("Mine", "{{/if}}{{#if persona}}"))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refusal,
+        "the context preset cannot be saved until its errors are fixed: {{/if}} has no {{#if}} \
+         before it, so it renders as nothing. {{#if}} has no {{/if}} after it, so the story \
+         string is not rendered as written."
+    );
     assert_eq!(
         preset_store::get::<ContextPreset>(&data.db, id)
             .unwrap()
@@ -730,7 +739,7 @@ fn an_unknown_story_string_variable_warns_without_blocking_and_known_ones_do_not
     assert_eq!(
         messages(&diagnostics, Severity::Warning),
         [
-            "Unknown variable {{mood}} renders as nothing.",
+            "Unknown variable {{mood}} is never set, so {{#if mood}} never renders its block.",
             "Unknown variable {{bogus}} renders as nothing.",
         ]
     );
@@ -907,5 +916,58 @@ fn context_and_reasoning_built_ins_restore_like_instruct_ones() {
             .unwrap()
             .preset,
         deepseek.preset
+    );
+}
+
+#[test]
+fn a_failed_restore_of_deleted_built_ins_restores_none_of_them() {
+    let mut data = DataDir::new();
+    let alpaca = builtin_instruct_presets()
+        .into_iter()
+        .find(|built_in| built_in.preset.name == "Alpaca")
+        .unwrap()
+        .id;
+    delete(&mut data, CHATML_ID).unwrap();
+    delete(&mut data, alpaca).unwrap();
+    let last_restored = builtin_instruct_presets()
+        .into_iter()
+        .map(|built_in| built_in.id)
+        .rfind(|id| [CHATML_ID, alpaca].contains(id))
+        .unwrap();
+    rusqlite::Connection::open(data.dir.path().join("data.db"))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON instruct_presets \
+             WHEN NEW.id = '{last_restored}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .unwrap();
+
+    let error = preset_store::restore_deleted::<InstructPreset>(&data.db).unwrap_err();
+
+    assert!(matches!(error, DbError::Query { .. }), "{error:?}");
+    for id in [CHATML_ID, alpaca] {
+        assert!(
+            preset_store::get::<InstructPreset>(&data.db, id).is_err(),
+            "neither built-in is restored"
+        );
+    }
+}
+
+#[test]
+fn restoring_raw_or_off_is_refused_as_nothing_to_restore() {
+    let data = DataDir::new();
+
+    let raw =
+        preset_store::restore::<InstructPreset>(&data.db, RAW_INSTRUCT_PRESET_ID).unwrap_err();
+    let off =
+        preset_store::restore::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap_err();
+
+    assert_eq!(
+        raw.to_string(),
+        "the instruct preset Raw is not an edited built-in, so there is nothing to restore"
+    );
+    assert_eq!(
+        off.to_string(),
+        "the reasoning preset Off is not an edited built-in, so there is nothing to restore"
     );
 }

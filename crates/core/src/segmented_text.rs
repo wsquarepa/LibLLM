@@ -103,3 +103,38 @@ impl fmt::Display for SegmentedText {
             .try_for_each(|segment| f.write_str(&segment.text))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(contributor: Contributor, text: &str) -> Segment {
+        Segment {
+            contributor,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_segment_mapped_to_nothing_goes_and_its_neighbours_join() {
+        let mut text = SegmentedText::default();
+        text.push_preset("<a>");
+        text.push_content("{{gone}}");
+        text.push_preset("<b>");
+
+        let mapped = text.map_text(|text| text.replace("{{gone}}", ""));
+
+        assert_eq!(mapped.segments(), [segment(Contributor::Preset, "<a><b>")]);
+    }
+
+    #[test]
+    fn a_placeholder_split_across_two_segments_is_not_substituted() {
+        let mut text = SegmentedText::default();
+        text.push_preset("{{ch");
+        text.push_content("ar}} and {{char}}");
+
+        let mapped = text.map_text(|text| text.replace("{{char}}", "Ada"));
+
+        assert_eq!(mapped.to_string(), "{{char}} and Ada");
+    }
+}

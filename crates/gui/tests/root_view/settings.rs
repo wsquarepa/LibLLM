@@ -2,6 +2,7 @@
 //! authentication.
 
 use adamantine_app::data_dir::DEV_CHANNEL;
+use adamantine_app::preset_store;
 use adamantine_app::presets::PresetKind;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
@@ -11,15 +12,15 @@ use adamantine_core::config::{
 };
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    builtin_instruct_presets,
+    InstructPreset, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::ATTACH_SELECTOR;
 use adamantine_gui::library::{
-    CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, Kind,
-    REASONING_EDITOR_CANCEL_SELECTOR,
+    CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
+    INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, REASONING_EDITOR_CANCEL_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -565,13 +566,12 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
 async fn a_long_preset_name_stays_on_one_line_inside_its_option(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens")
-        .execute(
-            "UPDATE instruct_presets SET name = 'A preset name far longer than the select ' || name",
-            [],
-        )
-        .expect("the names are lengthened");
+    preset_store::rename::<InstructPreset>(
+        &stored_database(),
+        DEFAULT_INSTRUCT_PRESET_ID,
+        "A preset name far longer than the select Mistral V3-Tekken",
+    )
+    .expect("the name is lengthened");
     let (_view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::Generation);
 
@@ -2186,4 +2186,58 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
     }
     click(&mut visual, REASONING_EDITOR_CANCEL_SELECTOR);
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+}
+
+#[gpui::test]
+async fn edit_says_why_when_the_presets_could_not_be_read(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE instruct_presets SET input_sequence = CAST(x'ff' AS TEXT) WHERE id = ?1",
+            [DEFAULT_INSTRUCT_PRESET_ID.to_string()],
+        )
+        .expect("the preset is corrupted");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::Generation);
+
+    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+
+    assert_toast_text(&shown, "Could not open the preset editor");
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
+    assert!(library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_to_settings(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::Generation);
+    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            view.library()
+                .is_some_and(|library| library.read(cx).instruct_editor().is_some())
+        })
+    });
+    click(&mut visual, INSTRUCT_EDITOR_NAME_SELECTOR);
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "My Tekken");
+
+    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    wait_until(&mut visual, |visual| library_closed(&view, visual));
+
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    assert_eq!(
+        preset_store::get::<InstructPreset>(&stored_database(), DEFAULT_INSTRUCT_PRESET_ID)
+            .expect("the default is stored")
+            .preset
+            .name,
+        "My Tekken"
+    );
 }

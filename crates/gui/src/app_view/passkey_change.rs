@@ -147,6 +147,7 @@ impl AppView {
             self.session.open = Some(open);
             return;
         };
+        self.global_presets.forget_readings();
         // Takes the chat's connection away while the database is gone, so that no count holds a
         // connection across the re-key. `finish_passkey_change` connects it again.
         self.chat.update(cx, |chat, cx| {

@@ -30,7 +30,7 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
+    CONTEXT_EDITOR_ERROR_SELECTOR, CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
     GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR,
@@ -1496,6 +1496,9 @@ async fn off_has_no_edit_or_delete_and_the_context_default_has_no_delete(cx: &mu
     assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
 }
 
+const BLOCKED_STORY_STRING: &str = "the context preset cannot be saved until its errors are \
+    fixed: {{#if}} has no {{/if}} after it, so the story string is not rendered as written.";
+
 #[gpui::test]
 async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown_variable_only_warns(
     cx: &mut TestAppContext,
@@ -1532,6 +1535,14 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
         "Save is blocked"
     );
     assert_eq!(stored_context(DEFAULT_CONTEXT_PRESET_ID), before);
+    let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
+        let editor = library
+            .context_editor()
+            .expect("the context editor is open");
+        editor.read(cx).error().map(str::to_owned)
+    });
+    assert_eq!(refusal.as_deref(), Some(BLOCKED_STORY_STRING));
+    assert!(rendered(&mut visual, CONTEXT_EDITOR_ERROR_SELECTOR).is_some());
 
     keys(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "{{persona}}{{mood}}");
@@ -1919,4 +1930,158 @@ async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut
         Some(&FeedbackText::Toast("Could not export the preset".into()))
     );
     assert!(!view.read_with(&visual, |view, _| view.global_presets_busy()));
+}
+
+#[gpui::test]
+async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(adamantine_core::session::Role::User, "Hello")],
+    );
+    allow_library_reads(&visual);
+    submit(&mut visual, "/library");
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    let preview = instruct_preview(&view, &visual);
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nHello")
+    });
+
+    visual.update(|window, cx| {
+        let composer = view.read(cx).chat().read(cx).composer_focus(cx);
+        window.focus(&composer, cx);
+    });
+    type_text(&mut visual, "zebra");
+
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nzebra")
+    });
+}
+
+#[gpui::test]
+async fn the_first_unlock_after_the_config_names_a_preset_resolves_it_without_a_warning(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    std::fs::write(
+        adamantine_config::config_path(),
+        "instruct_preset = \"ChatML\"\n",
+    )
+    .expect("the config is written");
+    let (logged, _guard) = capture_log_messages();
+    let (view, mut visual) = open_visual_app_with_config(
+        cx,
+        adamantine_config::load().expect("the config loads"),
+        startup,
+    );
+
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    assert_eq!(
+        saved_config().instruct_preset,
+        Some(chatml_id().to_string())
+    );
+    let logged = logged.lock().expect("the log is not poisoned");
+    assert!(
+        !logged
+            .iter()
+            .any(|message| message == "app_view.preset_choice_unresolved"),
+        "{logged:?}"
+    );
+}
+
+#[gpui::test]
+async fn restoring_a_built_in_restored_elsewhere_meanwhile_says_there_is_nothing_to_restore(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        preset_store::save(db, chatml_id(), &edited_chatml()).unwrap();
+    });
+    click(&mut visual, instruct_row(chatml_id()));
+    preset_store::restore::<InstructPreset>(&stored_database(), chatml_id())
+        .expect("restored outside the window");
+
+    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(
+        instruct_note(&view, &visual).as_deref(),
+        Some(
+            "the instruct preset ChatML is not an edited built-in, so there is nothing to restore"
+        )
+    );
+    assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
+}
+
+fn alpaca_id() -> Uuid {
+    builtin_instruct_presets()
+        .into_iter()
+        .find(|stored| stored.preset.name == "Alpaca")
+        .expect("Alpaca is built in")
+        .id
+}
+
+#[gpui::test]
+async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(alpaca_id()));
+
+    click(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR);
+
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Question {
+            title: "Delete preset",
+            body: "Delete the instruct preset \u{201c}Alpaca\u{201d}? This cannot be undone."
+                .into(),
+        })
+    );
+    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_ok());
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert!(preset_store::get::<InstructPreset>(&stored_database(), alpaca_id()).is_err());
+    assert!(
+        !instruct_rows(&view, &visual)
+            .iter()
+            .any(|row| row.starts_with("Alpaca")),
+        "{:?}",
+        instruct_rows(&view, &visual)
+    );
+}
+
+#[gpui::test]
+async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, INSTRUCT_EDITOR_NAME_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "alpaca");
+
+    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
+        let editor = library.instruct_editor().expect("the editor stays open");
+        editor.read(cx).error().map(str::to_owned)
+    });
+    assert_eq!(
+        refusal.as_deref(),
+        Some("another instruct preset is named \"alpaca\"")
+    );
+    assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
 }

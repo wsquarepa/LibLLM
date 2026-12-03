@@ -26,6 +26,8 @@ use crate::library::{
 use crate::settings_modal::Section;
 
 const PRESET_EXPORT_FAILED: &str = "Could not export the preset";
+const EDITOR_NOT_OPENED: &str = "Could not open the preset editor";
+const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";
 
 static GLOBAL_PRESET_WORK: WorkSlot<GlobalPresetWork> = WorkSlot {
     running: |view| &mut view.global_presets.work,
@@ -99,6 +101,14 @@ impl GlobalPresets {
         }
     }
 
+    /// Drops every kind's reading and the editor waiting for it, which a closed database leaves
+    /// with nothing to read.
+    pub(super) fn forget_readings(&mut self) {
+        self.instruct = KindReading::default();
+        self.context = KindReading::default();
+        self.reasoning = KindReading::default();
+    }
+
     /// Whether a change is under way or any kind is still being read.
     fn busy(&self) -> bool {
         self.work.is_some()
@@ -135,11 +145,17 @@ fn deletion_consequence(kind: &str, name: &str, fallback: Option<&str>) -> Strin
     format!("Delete the {kind} preset \u{201c}{name}\u{201d}?{fallback} This cannot be undone.")
 }
 
-/// What a restore confirmation says: the preset, and that the edits made to it are lost.
-fn restoration_consequence(kind: &str, name: &str) -> String {
+/// What a restore confirmation says: the preset, the `bundled` name it takes back when it was
+/// renamed, and that the edits made to it are lost.
+fn restoration_consequence(kind: &str, name: &str, bundled: &str) -> String {
+    let bundled_name = if name == bundled {
+        "name".to_owned()
+    } else {
+        format!("name, \u{201c}{bundled}\u{201d},")
+    };
     format!(
-        "Reset the {kind} preset \u{201c}{name}\u{201d} to its bundled name and content? Your \
-         changes to it are lost. This cannot be undone."
+        "Reset the {kind} preset \u{201c}{name}\u{201d} to its bundled {bundled_name} and \
+         content? Your changes to it are lost. This cannot be undone."
     )
 }
 
@@ -475,7 +491,14 @@ impl AppView {
         let Some(name) = library.read(cx).global_preset_name::<T>(id) else {
             return;
         };
-        let consequence = restoration_consequence(T::KIND, &name);
+        let bundled = T::built_ins()
+            .into_iter()
+            .find(|built_in| built_in.id == id)
+            .map_or_else(
+                || name.clone(),
+                |built_in| built_in.preset.name().to_owned(),
+            );
+        let consequence = restoration_consequence(T::KIND, &name, &bundled);
         let library = library.downgrade();
         let this = cx.weak_entity();
         confirm::destructive(
@@ -609,8 +632,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Ok(chat_library)) = &self.session.library else {
-            return;
+        let chat_library = match &self.session.library {
+            Some(Ok(chat_library)) => chat_library,
+            Some(Err(error)) => {
+                feedback::failure(EDITOR_NOT_OPENED, error_chain(&**error), window, cx);
+                return;
+            }
+            None => {
+                feedback::failure(EDITOR_NOT_OPENED, PRESETS_UNREAD, window, cx);
+                return;
+            }
         };
         let id = chat_library
             .presets
@@ -625,7 +656,7 @@ impl AppView {
 fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut Context<AppView>) {
     match refused {
         EditorRefused::Busy => feedback::failure(
-            "Could not open the preset editor",
+            EDITOR_NOT_OPENED,
             "The Library has an editor or an import open.",
             window,
             cx,
@@ -645,7 +676,7 @@ mod tests {
     use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, InstructPreset};
     use gpui::Task;
 
-    use super::{GlobalPresets, PendingEditor, deletion_consequence};
+    use super::{GlobalPresets, PendingEditor, deletion_consequence, restoration_consequence};
     use crate::library::Arrival;
     use crate::settings_modal::Section;
 
@@ -697,6 +728,21 @@ mod tests {
 
         presets.kind_mut(PresetKind::Instruct).reading = None;
         assert!(!presets.busy());
+    }
+
+    #[test]
+    fn a_restore_confirmation_names_the_bundled_name_only_for_a_renamed_built_in() {
+        assert_eq!(
+            restoration_consequence("instruct", "ChatML", "ChatML"),
+            "Reset the instruct preset \u{201c}ChatML\u{201d} to its bundled name and content? \
+             Your changes to it are lost. This cannot be undone."
+        );
+        assert_eq!(
+            restoration_consequence("instruct", "Mine", "ChatML"),
+            "Reset the instruct preset \u{201c}Mine\u{201d} to its bundled name, \
+             \u{201c}ChatML\u{201d}, and content? Your changes to it are lost. This cannot be \
+             undone."
+        );
     }
 
     #[test]

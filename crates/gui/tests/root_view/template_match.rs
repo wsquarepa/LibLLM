@@ -270,10 +270,14 @@ async fn another_preset_chosen_while_the_server_is_away_is_named_on_the_banner(
     assert_eq!(props_requests(&runtime, &server), 2);
 }
 
-#[gpui::test]
-async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let runtime = Runtime::new().expect("runtime starts");
+/// Opens a chat under Ask against a server whose first model reports ChatML, waits for its
+/// banner, then makes the server report another model, whose props `mount_later_props` mounts
+/// after the first two props requests, and waits until that model is matched.
+fn swap_models(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    mount_later_props: impl FnOnce(&MockServer),
+) -> (Entity<AppView>, VisualTestContext) {
     let server = runtime.block_on(MockServer::start());
     runtime.block_on(async {
         Mock::given(method("GET"))
@@ -289,8 +293,17 @@ async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &m
             )
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/props"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "chat_template": CHATML_TEMPLATE,
+                "default_generation_settings": { "n_ctx": 4096 },
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
     });
-    mount_props_reporting_the_template_first(&runtime, &server);
+    mount_later_props(&server);
     let answering = Arc::new(AtomicBool::new(true));
     let still_answering = answering.clone();
     runtime.block_on(
@@ -327,8 +340,51 @@ async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &m
         matches!(backend(&view, visual).model, ModelStatus::Ready(ref model) if model == "swapped")
             && !template_match_busy(&view, visual)
     });
+    (view, visual)
+}
+
+/// Mounts props that report `template`, or no template for `None`, after the first two.
+fn later_props(runtime: &Runtime, template: Option<&'static str>) -> impl FnOnce(&MockServer) {
+    move |server| {
+        let body = match template {
+            Some(template) => json!({
+                "chat_template": template,
+                "default_generation_settings": { "n_ctx": 4096 },
+            }),
+            None => json!({ "default_generation_settings": { "n_ctx": 4096 } }),
+        };
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/props"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(server),
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, visual) = swap_models(cx, &runtime, later_props(&runtime, None));
 
     assert_eq!(banner_text(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_model_swap_matches_the_new_models_template(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, visual) = swap_models(
+        cx,
+        &runtime,
+        later_props(&runtime, Some(UNLIKE_ANY_TEMPLATE)),
+    );
+
+    assert_eq!(
+        banner_text(&view, &visual).as_deref(),
+        Some("The loaded model's chat template matches no instruct preset.")
+    );
 }
 
 #[gpui::test]
@@ -677,4 +733,103 @@ async fn under_always_forget_leaves_an_instruct_preset_chosen_after_the_switch(
     assert_eq!(instruct_default(), Some(llama.to_string()));
     assert_eq!(shown.borrow().len(), toasts);
     assert_eq!(banner_text(&view, &visual), None);
+}
+
+fn choose_match_mode(visual: &mut VisualTestContext, mode: ServerTemplateMatch) {
+    open_settings_at(visual, Section::Generation);
+    click_in_settings(visual, SERVER_TEMPLATE_MATCH_SELECTOR);
+    click(visual, server_template_match_option_selector(mode));
+    keys(visual, "escape");
+}
+
+#[gpui::test]
+async fn moving_off_the_matching_preset_raises_the_banner(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let config = Config {
+        instruct_preset: Some(chatml().to_string()),
+        ..matching(ServerTemplateMatch::Ask)
+    };
+    let (view, mut visual, server) = open_chat_against(cx, &runtime, CHATML_TEMPLATE, config);
+    wait_for_template_match(&view, &mut visual, &runtime, &server, 2);
+    assert_eq!(banner_text(&view, &visual), None);
+    open_settings_at(&mut visual, Section::Generation);
+
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Instruct),
+        preset_option_selector(builtin_instruct("Llama 3 Instruct")),
+    );
+
+    assert_eq!(
+        wait_for_banner(&view, &mut visual),
+        "The loaded model's chat template matches ChatML; you are using Llama 3 Instruct."
+    );
+    assert_eq!(props_requests(&runtime, &server), 2, "no new probe");
+}
+
+#[gpui::test]
+async fn choosing_never_takes_the_banner_away(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Ask),
+    );
+    wait_for_banner(&view, &mut visual);
+
+    choose_match_mode(&mut visual, ServerTemplateMatch::Never);
+
+    wait_until(&mut visual, |visual| {
+        banner_text(&view, visual).is_none() && !template_match_busy(&view, visual)
+    });
+}
+
+#[gpui::test]
+async fn leaving_never_asks_the_server_for_its_template(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Never),
+    );
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual).context_size.is_some() && !template_match_busy(&view, visual)
+    });
+    assert_eq!(
+        props_requests(&runtime, &server),
+        1,
+        "only the context size"
+    );
+
+    choose_match_mode(&mut visual, ServerTemplateMatch::Ask);
+
+    assert_eq!(
+        wait_for_banner(&view, &mut visual),
+        "The loaded model's chat template matches ChatML; you are using Mistral V3-Tekken."
+    );
+    assert_eq!(props_requests(&runtime, &server), 2);
+}
+
+#[gpui::test]
+async fn choosing_always_switches_to_the_match_on_screen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Ask),
+    );
+    wait_for_banner(&view, &mut visual);
+
+    choose_match_mode(&mut visual, ServerTemplateMatch::Always);
+
+    wait_until(&mut visual, |_| instruct_default().is_some());
+    assert_eq!(instruct_default(), Some(chatml().to_string()));
+    wait_until(&mut visual, |visual| banner_text(&view, visual).is_none());
 }

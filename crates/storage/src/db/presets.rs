@@ -105,6 +105,21 @@ fn refuse_locked<T: PresetRow>(id: Uuid) -> Result<()> {
 }
 
 impl Database {
+    /// Runs `write` against this database in one transaction, kept only when `write` succeeds,
+    /// so a run of preset writes either all land or none do. A statement `write` turns into an
+    /// outcome instead of an error (a name in use it reports, say) does not undo the others. Errors with
+    /// what `write` returns, or a [`DbError`] when the transaction cannot start or commit,
+    /// which includes starting one inside another.
+    pub fn in_transaction<R, E: From<DbError>>(
+        &self,
+        write: impl FnOnce(&Self) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
+        let transaction = self.conn.unchecked_transaction().map_err(DbError::from)?;
+        let outcome = write(self)?;
+        transaction.commit().map_err(DbError::from)?;
+        Ok(outcome)
+    }
+
     /// The presets of kind `T`, ordered by name as stored.
     pub fn list_presets<T: PresetRow>(&self) -> Result<Vec<Stored<T>>> {
         let mut statement = self

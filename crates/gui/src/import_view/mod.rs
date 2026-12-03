@@ -614,11 +614,15 @@ impl ImportView {
             Ok(read) => read.map_err(|error| unreadable_reason(&error)),
             Err(error) => Err(error_chain(&error)),
         };
+        let mut master_export = false;
         let content = match read {
             Ok(parsed) => {
-                // A master export has no kind of its own: each of its rows names its kind.
-                if let (Some(select), Some(kind)) = (&file.kind_select, parsed.kind()) {
-                    show_choice(select, &kind, window, cx);
+                match (&file.kind_select, parsed.kind()) {
+                    (Some(select), Some(kind)) => show_choice(select, &kind, window, cx),
+                    // A master export has no kind of its own: each of its rows names its kind,
+                    // and forcing one kind on the whole file would read it as that kind.
+                    (_, None) => master_export = true,
+                    (None, Some(_)) => {}
                 }
                 Content::Read(
                     parsed
@@ -648,6 +652,10 @@ impl ImportView {
         if let Some(file) = self.files.get_mut(index) {
             file.content = content;
             file.reading = None;
+            if master_export {
+                file.kind_select = None;
+                file._kind_subscription = None;
+            }
         }
         self.sync_choices(window, cx);
         cx.notify();

@@ -22,7 +22,7 @@ use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::theme_editor::ThemeEditor;
-use super::turn_prompt_preview::{PreviewWanted, TurnPromptPreviewPane};
+use super::turn_prompt_preview::{Pace, PreviewWanted, TurnPromptPreviewPane};
 use super::world_book_editor::WorldBookEditor;
 use super::{
     CharacterRequest, Kind, Library, LibraryEvent, MacroRequest, PersonaRequest, PresetRequest,
@@ -554,7 +554,7 @@ impl Library {
         let preview = form.turn_prompt_preview(cx);
         self.open_editor(form, arrival, None, subscription, window, cx);
         if let Some(preview) = preview {
-            preview.update(cx, |preview, cx| preview.request(cx));
+            preview.update(cx, |preview, cx| preview.request(Pace::Now, cx));
         }
     }
 

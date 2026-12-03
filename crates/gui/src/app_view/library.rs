@@ -417,6 +417,10 @@ impl AppView {
         self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
         self.show_library_global_presets::<ContextPreset>(&library, &mut global, window, cx);
         self.show_library_global_presets::<ReasoningPreset>(&library, &mut global, window, cx);
+        debug_assert!(
+            global.is_none(),
+            "every global preset kind claims its editor"
+        );
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_macros(&library, window, cx);

@@ -99,7 +99,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library, MacroRequest};
+use crate::library::{EditorStart, Library, MacroRequest, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -216,6 +216,9 @@ pub struct AppView {
     /// The theme editor's draft, which the window shows in place of the configured theme while
     /// the editor is open.
     theme_preview: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The turn prompt preview panes that asked for a render, asked again when what the current
+    /// chat would send changes.
+    turn_prompt_previews: Vec<WeakEntity<TurnPromptPreviewPane>>,
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     process: ProcessInputs,
@@ -461,6 +464,7 @@ impl AppView {
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
+                ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
                 ChatViewEvent::Template(action) => {
                     view.template_banner_action(action, window, cx);
                 }
@@ -487,6 +491,7 @@ impl AppView {
             theme_tasks: 0,
             theme_fallback,
             theme_preview: None,
+            turn_prompt_previews: Vec::new(),
             update_check,
             update_status: UpdateStatus::NotStarted,
             process,

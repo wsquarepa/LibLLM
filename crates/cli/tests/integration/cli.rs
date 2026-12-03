@@ -2003,3 +2003,68 @@ async fn a_character_session_links_roleplay_and_renders_the_card_at_every_turn()
         ROLEPLAY_SYSTEM_PROMPT_ID
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_tls_warning_comes_before_the_passkey_is_asked_for() {
+    let dir = common::temp_dir();
+    let (opened, _) = adamantine_app::data_dir::set_up_passkey(
+        dir.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+    std::fs::write(dir.path().join("config.toml"), "tls_skip_verify = true\n").unwrap();
+    let tools = common::temp_dir();
+    let askpass = common::askpass_script(tools.path(), "exit 1");
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["-m", "hello", "--api-url", "http://127.0.0.1:9/v1"])
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env("ADAMANTINE_ASKPASS", askpass)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let warning = stderr
+        .find("Warning: TLS certificate verification is disabled.")
+        .unwrap_or_else(|| panic!("no TLS warning: {stderr}"));
+    let failure = stderr
+        .find("askpass")
+        .unwrap_or_else(|| panic!("no askpass failure: {stderr}"));
+    assert!(warning < failure, "{stderr}");
+}
+
+#[tokio::test]
+async fn a_message_to_a_locked_directory_is_answered_and_not_saved() {
+    let data = tempfile::tempdir().unwrap();
+    let (opened, keys) = adamantine_app::data_dir::set_up_passkey(
+        data.path(),
+        zeroize::Zeroizing::new("test-passkey".to_owned()),
+    )
+    .unwrap();
+    drop(opened);
+
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .arg("-d")
+        .arg(data.path())
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS");
+    let (stderr, _) = send_one_message(command).await;
+
+    assert!(!stderr.contains("Session: "), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "Warning: the session was not saved because no passkey for the encrypted database \
+             was given."
+        ),
+        "stderr: {stderr}"
+    );
+    let db = Database::open_for_reading(&data.path().join("data.db"), Some(keys.db_key())).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 0);
+}

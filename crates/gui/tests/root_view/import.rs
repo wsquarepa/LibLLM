@@ -1856,6 +1856,10 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
     drop_files(&mut visual, position, &paths);
     let rows = import_rows(&view, &mut visual);
 
+    assert!(
+        rendered(&mut visual, leak(kind_select_selector(0))).is_none(),
+        "no one kind can be forced on a master export"
+    );
     assert_eq!(
         row_summaries(&rows),
         [

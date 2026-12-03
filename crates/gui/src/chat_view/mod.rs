@@ -410,6 +410,9 @@ pub enum ChatViewEvent {
     Condensed,
     /// A button of the Server template banner. The owner acts on the suggestion it shows.
     Template(TemplateBannerAction),
+    /// What sending would build may have changed: the composer, the shown session or the
+    /// connection, and with it the presets. The owner renders the turn prompt previews again.
+    PromptChanged,
 }
 
 /// The header over one message row.
@@ -2265,6 +2268,7 @@ impl ChatView {
     /// file are picked up at the next change of the draft, the session or the connection. While
     /// the server cannot count, each count asks the owner to probe it again.
     pub(crate) fn recount_prompt(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ChatViewEvent::PromptChanged);
         if self.connection.is_none() || self.shown.is_none() {
             self.count_task = None;
             self.prompt_tokens = None;

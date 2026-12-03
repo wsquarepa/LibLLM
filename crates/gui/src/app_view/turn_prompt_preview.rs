@@ -6,13 +6,23 @@ use gpui::{Context, Window};
 
 use super::AppView;
 use crate::chat_view::COUNT_DEBOUNCE;
-use crate::library::{PreviewOutcome, PreviewSourceKind, PreviewWanted};
+use crate::library::{Pace, PreviewOutcome, PreviewSourceKind, PreviewWanted};
 use crate::tokio_bridge;
 
 const NO_CONNECTION: &str = "No preview while the chat has no connection.";
 
 impl AppView {
-    /// Renders what `wanted` asks for once changes have paused, and shows it in its pane. The
+    /// Asks every preview pane on screen to render again, once changes have paused: the
+    /// presets, the regex rules, the composer or the shown session behind the current chat may
+    /// have changed.
+    pub(super) fn refresh_turn_prompt_previews(&mut self, cx: &mut Context<Self>) {
+        self.turn_prompt_previews.retain(|pane| {
+            pane.update(cx, |pane, cx| pane.request(Pace::AfterPause, cx))
+                .is_ok()
+        });
+    }
+
+    /// Renders what `wanted` asks for, at its pace, and shows it in its pane. The
     /// current chat is rendered unless the sample was chosen or no session is open. A render
     /// asked for again replaces the one under way.
     pub(super) fn preview_turn_prompt(
@@ -24,9 +34,14 @@ impl AppView {
         let Some(pane) = wanted.preview.upgrade() else {
             return;
         };
+        self.turn_prompt_previews
+            .retain(|shown| shown.upgrade().is_some() && shown.entity_id() != pane.entity_id());
+        self.turn_prompt_previews.push(wanted.preview.clone());
         let wanted = wanted.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(COUNT_DEBOUNCE).await;
+            if wanted.pace == Pace::AfterPause {
+                cx.background_executor().timer(COUNT_DEBOUNCE).await;
+            }
             let Ok((source, chat_available, tokenizer, reading)) = this.update(cx, |view, cx| {
                 let chat = view.chat.read(cx);
                 let current = chat.preview_source(cx);
@@ -57,8 +72,12 @@ impl AppView {
                     Err(error) => Err(error_chain(&error)),
                 },
             };
-            if let Err(error) = &result {
-                tracing::warn!(error = %error, "app_view.turn_prompt_preview");
+            match &result {
+                Err(error) if error == NO_CONNECTION => {
+                    tracing::debug!(result = "no_connection", "app_view.turn_prompt_preview");
+                }
+                Err(error) => tracing::warn!(error = %error, "app_view.turn_prompt_preview"),
+                Ok(_) => {}
             }
             let outcome = PreviewOutcome {
                 source,

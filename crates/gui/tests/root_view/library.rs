@@ -1488,6 +1488,49 @@ async fn macro_draft_creates_and_edits_a_stored_macro(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    for (name, template) in [("greet", "Hi {{}}"), ("Translate", "Original")] {
+        adamantine_app::macros::create(
+            &stored_database(),
+            &adamantine_core::macros::Macro {
+                name: name.to_owned(),
+                template: template.to_owned(),
+            },
+        )
+        .unwrap();
+    }
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, "library-macro-row-greet");
+    keys(&mut visual, "f2");
+    assert!(rendered(&mut visual, "macro-editor-name").is_some());
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "tRANSLATE");
+    keys(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    assert!(rendered(&mut visual, "macro-editor").is_some());
+    let stored = |name| {
+        adamantine_app::macros::find(&stored_database(), name)
+            .unwrap()
+            .map(|stored| (stored.name, stored.template))
+    };
+    assert_eq!(
+        stored("greet"),
+        Some(("greet".to_owned(), "Hi {{}}".to_owned()))
+    );
+    assert_eq!(
+        stored("translate"),
+        Some(("Translate".to_owned(), "Original".to_owned()))
+    );
+}
+
+#[gpui::test]
 async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions(
     cx: &mut TestAppContext,
 ) {

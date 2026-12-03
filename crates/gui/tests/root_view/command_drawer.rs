@@ -20,8 +20,8 @@ use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Background, Bounds, Entity, Hsla, Keystroke, Pixels, TestAppContext, VisualTestContext, px,
-    size,
+    Background, Bounds, ClipboardItem, Entity, Hsla, Keystroke, Pixels, TestAppContext,
+    VisualTestContext, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -914,12 +914,23 @@ async fn the_list_is_read_when_the_mode_is_entered_not_on_every_keystroke(cx: &m
 }
 
 #[gpui::test]
-async fn a_read_that_ends_after_the_composer_left_macro_mode_is_dropped(cx: &mut TestAppContext) {
+async fn a_read_that_fails_after_the_composer_left_macro_mode_shows_no_note(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("first", "One");
-    paste_into_composer(&mut visual, "/macro ");
-    // Both inputs are dispatched without pumping the foreground executor between them.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch("ALTER TABLE macros RENAME TO macros_gone")
+        .expect("the macros can no longer be listed");
+    focus_composer(&mut visual);
+    visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
+    // Each update ends by handling the events it raised, so the first enters Macro mode and asks
+    // for the list. Nothing pumps the foreground executor until both have run, so the read can
+    // only answer after the second has left Macro mode.
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(PASTE_KEYS).expect("parses"), cx);
+    });
     visual.update(|window, cx| {
         window.dispatch_keystroke(Keystroke::parse(SELECT_ALL_KEYS).expect("parses"), cx);
         window.dispatch_keystroke(Keystroke::parse("h").expect("parses"), cx);
@@ -928,7 +939,18 @@ async fn a_read_that_ends_after_the_composer_left_macro_mode_is_dropped(cx: &mut
 
     assert_eq!(composer_text(&view, &visual), "h");
     assert!(!drawer_open(&view, &visual));
-    assert!(drawer_macros(&view, &visual).is_empty());
+    assert_eq!(
+        chat_note(&view, &visual),
+        None,
+        "the late failure is dropped"
+    );
+
+    replace_composer_text(&mut visual, "/macro ");
+    settle_stored_work(&mut visual);
+    assert!(
+        chat_note(&view, &visual).is_some(),
+        "the same read fails in Macro mode"
+    );
 }
 
 #[gpui::test]

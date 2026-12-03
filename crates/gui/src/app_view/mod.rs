@@ -43,6 +43,7 @@ use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
+use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
@@ -68,7 +69,7 @@ use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FEEDBACK_REVEAL_SELECTOR, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR,
+    FEEDBACK_REVEAL_SELECTOR, FeedbackText, MACROS_MIGRATED_SELECTOR, REGEX_RULES_SKIPPED_SELECTOR,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::hourly_backup::HourlyBackupTimer;
@@ -226,6 +227,9 @@ pub struct AppView {
     /// `[[regex]]` entries removed from the config unimported that the user has not been told
     /// about yet.
     unimported_regex_rules: Vec<UnimportedRegexRules>,
+    /// `[macros]` entries renamed by the import or removed from the config unimported that the
+    /// user has not been told about yet.
+    macro_migrations: Vec<MacroMigrationReport>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
@@ -463,6 +467,7 @@ impl AppView {
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
             unimported_regex_rules: Vec::new(),
+            macro_migrations: Vec::new(),
             library: None,
             _library_subscription: None,
             new_chat: None,

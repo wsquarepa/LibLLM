@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
@@ -24,6 +25,7 @@ pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
 pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
 pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
 pub const REGEX_RULES_SKIPPED_SELECTOR: &str = "regex-rules-skipped";
+pub const MACROS_MIGRATED_SELECTOR: &str = "macros-migrated";
 
 const BACKUP_INDEX_UNAVAILABLE: &str = "Backups are paused: an interrupted passkey change left the \
      backup index unable to open. Data & security has the steps to fix it.";
@@ -286,6 +288,28 @@ pub(super) fn regex_rules_not_imported(
         Some(file) => notification.action(move |_, _, _| show_in_folder_button(&file)),
         None => notification,
     };
+    window.push_notification(notification, cx);
+}
+
+/// One sticky toast that names every `[macros]` entry the import renamed and every entry removed
+/// from `config.toml` without being imported, with an action that opens the Library.
+pub(super) fn macros_migrated(
+    report: &MacroMigrationReport,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
+    const TITLE: &str = "Macros were renamed or not imported";
+    let message = SharedString::from(report.lines().join("\n"));
+    observe(cx, || FeedbackText::Toast(message.clone()));
+    // The Library has no Macros view yet, so the action opens the Library as it is; once that
+    // view exists, the action should open it.
+    let notification = with_view_action(
+        Notification::warning(message).title(TITLE).autohide(false),
+        MACROS_MIGRATED_SELECTOR,
+        "Open Library",
+        AppView::open_library,
+        cx,
+    );
     window.push_notification(notification, cx);
 }
 

@@ -15,6 +15,7 @@ use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 #[cfg(unix)]
 use adamantine_core::system_prompt::ROLEPLAY_SYSTEM_PROMPT_ID;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::migrations::rewind::rewind_schema;
 use clap::Parser;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1308,6 +1309,72 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
     assert_eq!(
         std::fs::read_to_string(data.path().join("config.toml")).unwrap(),
         ""
+    );
+}
+
+#[test]
+fn a_writing_run_imports_the_config_macros_once_and_names_each_rename_on_stderr() {
+    let data = tempfile::tempdir().unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(data.path()).unwrap());
+    let connection = rusqlite::Connection::open(data.path().join("data.db")).unwrap();
+    rewind_schema(&connection, 21).unwrap();
+    drop(connection);
+    let config = data.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "tls_skip_verify = false # kept\n[macros]\ntr = \"Translate {{1}}\"\n\
+         TR = \"{{0}} stays invalid\"\n\"two  words\" = \"{{}}\"\n\"\" = \"nameless\"\n",
+    )
+    .unwrap();
+    let run = |command: &[&str]| {
+        let output = plaintext_run(data.path()).args(command).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{command:?}: {stderr}");
+        (String::from_utf8_lossy(&output.stdout).into_owned(), stderr)
+    };
+
+    let (_, stderr) = run(&["db", "sql", "--write", "SELECT 1;"]);
+
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "tls_skip_verify = false # kept\n"
+    );
+    let renames: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("Warning: Macro "))
+        .collect();
+    assert_eq!(
+        renames,
+        [
+            r#"Warning: Macro "" was imported as "macro": a macro needs a name"#,
+            r#"Warning: Macro "tr" was imported as "tr-2": an earlier macro has that name, ignoring case"#,
+            r#"Warning: Macro "two  words" was imported as "two-words": a macro name cannot contain whitespace"#,
+        ],
+        "stderr: {stderr}"
+    );
+    let (rows, _) = run(&[
+        "db",
+        "sql",
+        "SELECT name || '=' || template AS row FROM macros ORDER BY name_key;",
+    ]);
+    let rows: Vec<&str> = rows
+        .lines()
+        .filter(|line| line.contains('='))
+        .map(str::trim_end)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "macro=nameless",
+            "TR={{0}} stays invalid",
+            "tr-2=Translate {{1}}",
+            "two-words={{}}",
+        ]
+    );
+    let (_, stderr) = run(&["db", "sql", "--write", "SELECT 1;"]);
+    assert!(
+        !stderr.contains("Macro"),
+        "a second run reports again: {stderr}"
     );
 }
 

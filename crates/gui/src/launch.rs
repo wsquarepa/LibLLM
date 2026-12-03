@@ -159,7 +159,9 @@ fn dev_gate_failure() -> Failure {
 fn config_failure(error: &ConfigError) -> Failure {
     let fix = match error {
         ConfigError::RemovedKeys { .. } => "Edit the file as described, then start the app again.",
-        ConfigError::Parse { .. } | ConfigError::LegacyRegex { .. } => {
+        ConfigError::Parse { .. }
+        | ConfigError::LegacyRegex { .. }
+        | ConfigError::LegacyMacros { .. } => {
             "Correct the file, or move it aside to start from the defaults, then start the app again."
         }
         ConfigError::Read { .. } => "Make the file readable, then start the app again.",

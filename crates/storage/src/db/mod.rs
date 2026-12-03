@@ -21,6 +21,7 @@ mod dismissed_templates;
 pub mod file_summaries;
 mod instruct_presets;
 mod library;
+mod macros;
 pub mod migrations;
 mod personas;
 mod prompts;
@@ -37,8 +38,10 @@ pub use dismissed_templates::{
 };
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
+pub use macros::{Macro, MacroNameError, check_macro_name};
 pub use migrations::{
-    CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
+    CONTENT_TABLES, CURRENT_VERSION, ContentTable, LegacyMacro, MACRO_IMPORT_VERSION,
+    MigrationInputs, PRESET_IMPORT_VERSION, legacy_macros,
 };
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};
@@ -207,8 +210,8 @@ impl Database {
     /// Opens the database at `path`, creating it when missing, and migrates its schema to
     /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
     /// A writer must open a data directory through `adamantine_app::data_dir::open_database`:
-    /// this migrates with default [`MigrationInputs`], so a pending preset or regex rule import
-    /// would be skipped for good.
+    /// this migrates with default [`MigrationInputs`], so a pending preset, regex rule or macro
+    /// import would be skipped for good.
     pub fn open(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         Self::open_with_inputs(path, key, &MigrationInputs::default())
     }

@@ -20,12 +20,20 @@ pub(crate) fn open_database(
     Ok(opened.database)
 }
 
-/// Names on stderr each preset file the import left on disk and each `[[regex]]` entry removed
-/// from `config.toml` without being imported. Every writing open of the database can be the one
-/// that did either, so every such open must pass its report here.
+/// Names on stderr each preset file the import left on disk, each `[[regex]]` entry removed
+/// from `config.toml` without being imported, and each `[macros]` entry the import renamed or
+/// that was removed without being imported. Every writing open of the database can be the one
+/// that did any of these, so every such open must pass its report here.
 pub(crate) fn warn_skipped_imports(opened: &MainDatabase) {
     warn_rejected_presets(&opened.rejected_presets);
     warn_unimported_regex_rules(opened.unimported_regex_rules.as_ref());
+    for line in opened
+        .macro_migration
+        .iter()
+        .flat_map(|report| report.lines())
+    {
+        eprintln!("Warning: {line}");
+    }
 }
 
 fn warn_unimported_regex_rules(report: Option<&UnimportedRegexRules>) {

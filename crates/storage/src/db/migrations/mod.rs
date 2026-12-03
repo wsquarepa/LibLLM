@@ -23,6 +23,7 @@ mod v19;
 mod v2;
 mod v20;
 mod v21;
+mod v22;
 mod v3;
 mod v4;
 mod v5;
@@ -30,6 +31,8 @@ mod v6;
 mod v7;
 mod v8;
 mod v9;
+
+use std::collections::HashMap;
 
 use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::PresetFiles;
@@ -40,7 +43,9 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v21::VERSION;
+pub use v22::{LegacyMacro, legacy_macros};
+
+pub const CURRENT_VERSION: i64 = v22::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -60,6 +65,9 @@ pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
 /// The migration that imports the preset files: [`MigrationInputs::preset_files`] only reaches a
 /// database whose schema is older than this.
 pub const PRESET_IMPORT_VERSION: i64 = v16::VERSION;
+
+/// The migration that creates the macro table and imports [`MigrationInputs::macros`] into it.
+pub const MACRO_IMPORT_VERSION: i64 = v22::VERSION;
 
 /// A table of the user's content, with the migration that created it and the name the user knows
 /// its rows by.
@@ -106,6 +114,11 @@ pub const CONTENT_TABLES: &[ContentTable] = &[
         table: "regex_rules",
         label: "regex rules",
     },
+    ContentTable {
+        added_in: MACRO_IMPORT_VERSION,
+        table: "macros",
+        label: "macros",
+    },
 ];
 
 /// What the migrations take from outside the database. Every migration is handed all of it.
@@ -117,6 +130,9 @@ pub struct MigrationInputs {
     pub preset_files: PresetFiles,
     /// The `[[regex]]` entries of `config.toml`, in order, imported into the regex rule table.
     pub regex_rules: Vec<RegexRule>,
+    /// The 3.x `[macros]` table of `config.toml`, name to template, imported into the macro
+    /// table.
+    pub macros: HashMap<String, String>,
 }
 
 type Migration = fn(&Connection, &MigrationInputs) -> Result<()>;
@@ -143,6 +159,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v19::VERSION, |conn, _| v19::migrate(conn)),
     (v20::VERSION, v20::migrate),
     (v21::VERSION, |conn, _| v21::migrate(conn)),
+    (v22::VERSION, v22::migrate),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

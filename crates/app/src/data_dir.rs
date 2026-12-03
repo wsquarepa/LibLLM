@@ -23,13 +23,16 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use adamantine_core::worldinfo::{names_legacy_worldbooks, resolve_configured_worldbooks};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, MigrationInputs, PRESET_IMPORT_VERSION};
+use adamantine_storage::db::{
+    Database, LegacyMacro, MACRO_IMPORT_VERSION, MigrationInputs, PRESET_IMPORT_VERSION,
+};
 use rusqlite::ErrorCode;
 use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::data_dir_validation::has_legacy_data;
+use crate::macro_migration::{self, MacroMigrationReport};
 use crate::presets::PresetLibrary;
 use crate::regex_rules;
 use crate::unimported_regex::{self, UnimportedRegexRules};
@@ -135,6 +138,10 @@ pub struct MainDatabase {
     /// The `[[regex]]` entries this call found in `config.toml` after the regex rule import that
     /// the database did not already hold, and where their text went.
     pub unimported_regex_rules: Option<UnimportedRegexRules>,
+    /// The `[macros]` entries the macro import run by this call renamed, and those of a
+    /// `[macros]` table this call removed from `config.toml` that the database did not hold.
+    /// `None` when there are neither.
+    pub macro_migration: Option<MacroMigrationReport>,
 }
 
 /// A database that has just been opened.
@@ -142,6 +149,8 @@ struct Opening {
     database: Database,
     /// What the migrations took from the preset files, if the preset import ran just now.
     import: Option<PresetScan>,
+    /// The entries the macro import renamed, if it ran just now.
+    renamed_macros: Vec<LegacyMacro>,
 }
 
 /// A data directory whose writer lock this process holds.
@@ -397,6 +406,7 @@ pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<MainDataba
                 let opening = Opening {
                     database,
                     import: None,
+                    renamed_macros: Vec::new(),
                 };
                 return Ok(finish_migrations(path, opening));
             }
@@ -419,6 +429,11 @@ fn migrate_database(
     let import = (schema_version < PRESET_IMPORT_VERSION)
         .then(|| scan_preset_files(&path.join(PRESET_FILES_DIR)))
         .transpose()?;
+    let renamed_macros = if schema_version < MACRO_IMPORT_VERSION {
+        macro_migration::renames(&config.macros)
+    } else {
+        Vec::new()
+    };
     let inputs = MigrationInputs {
         sampling: SamplingParams::default().with_overrides(&config.sampling),
         preset_files: import
@@ -426,6 +441,7 @@ fn migrate_database(
             .map(|scan| scan.files.clone())
             .unwrap_or_default(),
         regex_rules: config.regex,
+        macros: config.macros,
     };
     let database = Database::open_with_inputs(&path.join(DATABASE_FILE), key, &inputs)
         .map_err(|source| database_open_error(path, key, source))?;
@@ -436,7 +452,11 @@ fn migrate_database(
             "preset_migration.file_not_imported"
         );
     }
-    Ok(Opening { database, import })
+    Ok(Opening {
+        database,
+        import,
+        renamed_macros,
+    })
 }
 
 fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -> DataDirError {
@@ -454,11 +474,16 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
 }
 
 /// Finishes what the committed migrations left outside the database: `config.toml` is rewritten,
-/// then, whether or not the rewrite succeeded, the imported preset files are deleted along with
-/// the preset folders that leaves empty.
+/// and its `[macros]` table removed, then, whether or not either succeeded, the imported preset
+/// files are deleted along with the preset folders that leaves empty.
 fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
-    let Opening { database, import } = opening;
+    let Opening {
+        database,
+        import,
+        renamed_macros,
+    } = opening;
     let unimported_regex_rules = rewrite_config_after_migrations(path, &database);
+    let unheld_macros = macro_migration::remove_config_macros(&path.join("config.toml"), &database);
     let rejected_presets = import.map_or_else(Vec::new, |scan| {
         delete_imported_files(&scan.imported);
         remove_empty_preset_folders(&path.join(PRESET_FILES_DIR));
@@ -468,6 +493,7 @@ fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
         database,
         rejected_presets,
         unimported_regex_rules,
+        macro_migration: MacroMigrationReport::of(renamed_macros, unheld_macros),
     }
 }
 

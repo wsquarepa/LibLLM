@@ -9,7 +9,8 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 10] = [
+const UNDO: [(i64, &str); 11] = [
+    (22, "DROP TABLE macros;"),
     (
         21,
         "DROP TABLE session_worldbooks;

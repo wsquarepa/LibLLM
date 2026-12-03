@@ -17,8 +17,8 @@ use adamantine_core::config::Config;
 #[cfg(unix)]
 use adamantine_gui::app_view::REMEMBERED_DEVICE_SETTINGS_SELECTOR;
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText, Screen,
-    observe_path_reveals,
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
+    MACROS_MIGRATED_SELECTOR, Screen, observe_path_reveals,
 };
 use adamantine_gui::launch::{self, Args, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -725,6 +725,37 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
         std::fs::read_to_string(&config).expect("the config is read"),
         ""
     );
+}
+
+#[gpui::test]
+async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_opens_the_library(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let config = adamantine_config::data_dir().join("config.toml");
+    std::fs::write(&config, "[macros]\nlate = \"Say {{1}}\"\n").expect("the config is written");
+
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert_eq!(
+        std::fs::read_to_string(&config).expect("the config is read"),
+        ""
+    );
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+    assert_eq!(toast_count(&mut visual), 1);
+    assert_toast_mentions(
+        &feedback,
+        &[
+            r#"Macro "late" (template "Say {{1}}") was removed from config.toml without being imported"#,
+        ],
+    );
+    click(&mut visual, MACROS_MIGRATED_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.library().is_some())
+    });
 }
 
 #[gpui::test]

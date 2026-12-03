@@ -60,7 +60,9 @@ pub struct Config {
     pub tls_skip_verify: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub default_persona: Option<String>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// The 3.x `[macros]` table, name to template, read only by the migration that imports it
+    /// into the database and by the config rewrite after it, which removes it. Never written.
+    #[serde(default, skip_serializing)]
     pub macros: HashMap<String, String>,
     #[serde(default)]
     pub backup: BackupConfig,

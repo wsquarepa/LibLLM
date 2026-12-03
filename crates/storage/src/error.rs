@@ -68,6 +68,22 @@ pub enum DbError {
     #[error("cannot move a regex rule to index {index} of a list of {len}")]
     RegexRuleIndexOutOfRange { index: usize, len: usize },
 
+    /// No Macro has this name, ignoring case.
+    #[error("no macro named {name:?}")]
+    MacroNotFound { name: String },
+
+    /// Another Macro's name equals this one ignoring case.
+    #[error("a macro named {name:?} already exists")]
+    MacroNameInUse { name: String },
+
+    /// The name breaks the Macro name rule.
+    #[error("{name:?} cannot be a macro name")]
+    InvalidMacroName {
+        name: String,
+        #[source]
+        reason: crate::db::MacroNameError,
+    },
+
     /// The requested character was not found.
     #[error("character not found: {slug}")]
     CharacterNotFound { slug: String },

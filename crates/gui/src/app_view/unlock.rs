@@ -226,9 +226,11 @@ impl AppView {
             database,
             rejected_presets,
             unimported_regex_rules,
+            macro_migration,
         } = opened;
         self.rejected_presets.extend(rejected_presets);
         self.unimported_regex_rules.extend(unimported_regex_rules);
+        self.macro_migrations.extend(macro_migration);
         let Some(directory) = self.session.opening.take() else {
             return;
         };
@@ -254,8 +256,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// Says which preset files the import left on disk and which `[[regex]]` entries were
-    /// removed from the config unimported, once each.
+    /// Says which preset files the import left on disk, which `[[regex]]` entries were removed
+    /// from the config unimported, and which `[macros]` entries were renamed or removed
+    /// unimported, once each.
     pub(super) fn report_skipped_imports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rejected = std::mem::take(&mut self.rejected_presets);
         if !rejected.is_empty() {
@@ -263,6 +266,9 @@ impl AppView {
         }
         for unimported in std::mem::take(&mut self.unimported_regex_rules) {
             feedback::regex_rules_not_imported(&unimported, window, cx);
+        }
+        for report in std::mem::take(&mut self.macro_migrations) {
+            feedback::macros_migrated(&report, window, cx);
         }
     }
 
@@ -418,6 +424,8 @@ impl AppView {
                             .extend(unlocked.opened.rejected_presets);
                         view.unimported_regex_rules
                             .extend(unlocked.opened.unimported_regex_rules);
+                        view.macro_migrations
+                            .extend(unlocked.opened.macro_migration);
                         if matches!(view.screen, Screen::Main) {
                             view.report_skipped_imports(window, cx);
                         }

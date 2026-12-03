@@ -12,9 +12,10 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
-    FIRST_MESSAGE_SELECTOR, Kind, Layout, Library, PERSONA_DUPLICATE_SELECTOR,
-    PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR, chat_count_label,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
+    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR, FIRST_MESSAGE_SELECTOR, Kind, Layout,
+    Library, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
+    PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -29,6 +30,13 @@ const IDENTITY: IdentityShape = IdentityShape {
     line_gap: px(6.),
 };
 pub(crate) const NO_DESCRIPTION: &str = "No description";
+
+/// The selectors of a card kind's actions under its details.
+struct CardActions {
+    edit: &'static str,
+    duplicate: &'static str,
+    delete: &'static str,
+}
 
 /// The rendered markdown of the selected object, parsed when the selection changes and prepared
 /// as a chat message is, so that a tag shown as written wraps in the narrow panel.
@@ -94,8 +102,8 @@ impl Library {
     }
 
     /// What the panel holds for the card at the cursor: its details, and below a character's or
-    /// persona's its actions. `None` without a card there. In the narrow layout, a view of its own, the details
-    /// start with Back.
+    /// persona's its actions. `None` without a card there. In the narrow layout, a view of its
+    /// own, the details start with Back.
     pub(super) fn card_detail(
         &self,
         layout: Layout,
@@ -143,38 +151,43 @@ impl Library {
         );
         let details = detail_panel::scrolled(SharedString::from(id), contents).into_any_element();
         let actions = match self.kind {
-            Kind::Character => Some((CHARACTER_EDIT_SELECTOR, CHARACTER_DUPLICATE_SELECTOR)),
-            Kind::Persona => Some((PERSONA_EDIT_SELECTOR, PERSONA_DUPLICATE_SELECTOR)),
+            Kind::Character => Some(CardActions {
+                edit: CHARACTER_EDIT_SELECTOR,
+                duplicate: CHARACTER_DUPLICATE_SELECTOR,
+                delete: CHARACTER_DELETE_SELECTOR,
+            }),
+            Kind::Persona => Some(CardActions {
+                edit: PERSONA_EDIT_SELECTOR,
+                duplicate: PERSONA_DUPLICATE_SELECTOR,
+                delete: PERSONA_DELETE_SELECTOR,
+            }),
             _ => None,
         };
         Some(match actions {
-            Some((edit, duplicate)) => {
-                vec![
-                    details,
-                    self.card_actions(edit, duplicate, cx).into_any_element(),
-                ]
+            Some(actions) => {
+                vec![details, self.card_actions(actions, cx).into_any_element()]
             }
             None => vec![details],
         })
     }
 
-    /// The actions under a character's or a persona's details, named by the given selectors.
-    fn card_actions(
-        &self,
-        edit_selector: &'static str,
-        duplicate_selector: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
-        let edit = labelled_button(edit_selector, Some(IconName::Pencil), "Edit\u{2026}", None)
+    /// The actions under a character's or a persona's details, named by `actions`: Edit… and
+    /// Duplicate, and Delete held apart from them.
+    fn card_actions(&self, actions: CardActions, cx: &Context<Self>) -> Div {
+        let edit = labelled_button(actions.edit, Some(IconName::Pencil), "Edit\u{2026}", None)
             .secondary()
             .on_click(cx.listener(|library, _, _, cx| library.edit_card_at_cursor(cx)));
-        let duplicate =
-            labelled_button(duplicate_selector, Some(IconName::Copy), "Duplicate", None)
-                .secondary()
-                .on_click(cx.listener(|library, _, _, cx| library.duplicate_card_at_cursor(cx)));
+        let duplicate = labelled_button(actions.duplicate, Some(IconName::Copy), "Duplicate", None)
+            .secondary()
+            .on_click(cx.listener(|library, _, _, cx| library.duplicate_card_at_cursor(cx)));
+        let delete = labelled_button(actions.delete, Some(IconName::Trash), "Delete", None)
+            .ghost()
+            .on_click(cx.listener(|library, _, _, cx| library.delete_card_at_cursor(cx)));
         detail_panel::footer()
-            .child(marked(edit_selector, edit))
-            .child(marked(duplicate_selector, duplicate))
+            .child(marked(actions.edit, edit))
+            .child(marked(actions.duplicate, duplicate))
+            .child(h_flex().flex_1())
+            .child(marked(actions.delete, delete))
     }
 
     fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {

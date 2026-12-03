@@ -5,12 +5,12 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::branches;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
+use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::NodeId;
@@ -48,6 +48,7 @@ fn load_open_session(
             )
         }
     };
+    let deleted = characters::deleted_cast(&session, db)?.is_some();
     let names = authors.role_names();
     let shown = shown_branch(&session, names.as_ref(), display);
     Ok(OpenSession {
@@ -57,6 +58,7 @@ fn load_open_session(
             persona: session.persona.clone(),
             group: session.is_group(),
             character_name: authors.character_name().map(str::to_owned),
+            deleted,
             persona_name: authors.persona_name().map(str::to_owned),
         },
         message_count: session.tree.node_count(),

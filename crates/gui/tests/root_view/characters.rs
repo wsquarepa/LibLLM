@@ -1,23 +1,35 @@
-//! Characters in the Library: the editor, how it opens, what it refuses and what it stores.
+//! Characters and personas in the Library: the editor, how it opens, what it refuses and what
+//! it stores, and deleting them with what that leaves in the chats that used them.
 
+use std::cell::RefCell;
+
+use adamantine_app::sessions_store;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
-use adamantine_gui::app_view::AppView;
-use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
+use adamantine_core::config::Config;
+use adamantine_core::session::Role;
+use adamantine_gui::app_view::{AppView, FeedbackText};
+use adamantine_gui::chat_view::{CHOOSE_CHARACTER_SELECTOR, DOCKED_BANNER_SELECTOR};
+use adamantine_gui::composer_chips::ChipKind;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
 };
 use adamantine_gui::library::{
-    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
-    CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
-    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
-    CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor, CharacterField, EMPTY_NEW_SELECTOR, Kind,
-    NEW_SELECTOR, alternate_greeting_selector, remove_greeting_selector,
+    CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
+    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR,
+    CharacterEditor, CharacterField, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
+    PERSONA_DELETE_SELECTOR, alternate_greeting_selector, rail_selector, remove_greeting_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+use adamantine_gui::settings_modal::{DEFAULT_PERSONA_MARKER_SELECTOR, Section, section_selector};
+use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use gpui::{App, Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use tokio::runtime::Runtime;
 
 use crate::support::*;
 
@@ -801,4 +813,218 @@ async fn a_duplicate_opens_as_an_unsaved_copy_of_every_field_and_the_picture(
         copy_breadcrumb("Bob Builder (copy)")
     );
     assert_eq!(stored_names().len(), 3);
+}
+
+fn questions(shown: &RefCell<Vec<FeedbackText>>) -> Vec<(&'static str, String)> {
+    shown
+        .borrow()
+        .iter()
+        .filter_map(|text| match text {
+            FeedbackText::Question { title, body } => Some((*title, body.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    let question = (
+        "Delete character",
+        "Delete \"Ada Lovelace\"? The card and its picture are removed for good. Chats that \
+         used it keep their messages. Used by 2 chats."
+            .to_owned(),
+    );
+    click(&mut visual, ada_card());
+
+    press(&mut visual, "delete");
+
+    assert_eq!(questions(&shown), std::slice::from_ref(&question));
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    activate_focused(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(
+        stored_card(&ada).description,
+        "The model-facing definition.",
+        "Cancel has the focus"
+    );
+
+    right_click(&mut visual, ada_card());
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    assert_eq!(questions(&shown), [question.clone(), question.clone()]);
+    press(&mut visual, "escape");
+
+    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    assert_eq!(questions(&shown).len(), 3);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(stored_card(&ada).name, ADA_NAME);
+    assert_eq!(stored_card(&ada).description, "");
+    assert_eq!(stored_picture(&ada), None);
+    assert_eq!(
+        stored_database()
+            .find_character(ADA_NAME)
+            .expect("looked up"),
+        None
+    );
+    assert!(!library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_the_config(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, _) = library_startup();
+    let charles = persona_id(CHARLES_NAME);
+    adamantine_config::save(&Config {
+        default_persona: Some(charles.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+
+    press(&mut visual, "delete");
+
+    assert_eq!(
+        questions(&shown),
+        [(
+            "Delete persona",
+            "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
+             chat; it continues without a persona. It is also the default persona for new \
+             chats."
+                .to_owned()
+        )]
+    );
+    activate_focused(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert!(
+        stored_database()
+            .find_persona(CHARLES_NAME)
+            .expect("read")
+            .is_some()
+    );
+
+    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert!(card_labels(&view, &visual).is_empty());
+    assert!(
+        stored_database()
+            .find_persona(CHARLES_NAME)
+            .expect("read")
+            .is_none()
+    );
+    assert!(stored_sessions().iter().all(|summary| {
+        sessions_store::open_session(&stored_database(), &summary.id)
+            .expect("opens")
+            .persona
+            .is_none()
+    }));
+    assert_eq!(saved_config().default_persona, None);
+}
+
+#[gpui::test]
+async fn settings_shows_no_default_persona_once_the_default_is_deleted(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let charles = persona_id(CHARLES_NAME);
+    adamantine_config::save(&Config {
+        default_persona: Some(charles.clone()),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::General);
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(Some(charles))
+    );
+    press(&mut visual, "escape");
+
+    submit(&mut visual, "/library");
+    let shown = library(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        shown.read_with(visual, |library, _| library.is_loaded())
+    });
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+    click(&mut visual, CLOSE_SELECTOR);
+    assert!(library_closed(&view, &visual));
+    click(&mut visual, SETTINGS_BUTTON_SELECTOR);
+    click(&mut visual, section_selector(Section::General));
+
+    assert!(rendered(&mut visual, DEFAULT_PERSONA_MARKER_SELECTOR).is_none());
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(None)
+    );
+}
+
+#[gpui::test]
+async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), ADA_NAME);
+    assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
+    submit(&mut visual, "/library");
+    click(&mut visual, ada_card());
+    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    click(&mut visual, CLOSE_SELECTOR);
+    assert!(library_closed(&view, &visual));
+
+    assert_eq!(
+        chip_label(&view, &visual, ChipKind::Character),
+        "Deleted character"
+    );
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR).is_some());
+    let greeter = chat_value(&view, &visual, |chat, _| {
+        chat.shown()
+            .map(|shown| shown.authors.author(Role::Assistant, None).name.to_owned())
+    });
+    assert_eq!(
+        greeter.as_deref(),
+        Some(ADA_NAME),
+        "the messages keep her name"
+    );
+    type_message(&mut visual, "Still there?");
+    press_enter(&mut visual);
+    assert!(completion_prompts(&runtime, &server).is_empty());
+    assert_eq!(composer_text(&view, &visual), "Still there?");
+
+    click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    click(&mut visual, leak(character_option(Some(BOB_NAME))));
+
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), BOB_NAME);
+    assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
+    focus_composer(&mut visual);
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(completion_prompts(&runtime, &server).len(), 1);
 }

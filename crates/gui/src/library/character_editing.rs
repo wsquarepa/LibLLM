@@ -1,6 +1,7 @@
 //! Opening the character editor, on a stored card from the details, the card's menu or F2, or on
-//! a new or duplicated one that only a save stores, and what its Save leads to. The card menu and
-//! the cursor's Edit and Duplicate serve personas too, by handing them to their own editor.
+//! a new or duplicated one that only a save stores, and what its Save leads to; and the card's
+//! menu itself. The card menu and the cursor's Edit and Duplicate serve personas too, by handing
+//! them to their own editor, and the menu's Delete serves both kinds.
 
 use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::{CharacterCard, CharacterId};
@@ -212,13 +213,17 @@ impl Library {
                     .ok();
             }
         });
-        let duplicate = PopupMenuItem::new("Duplicate").on_click(move |_, _, cx| {
-            library
-                .update(cx, |library, cx| library.duplicate_card(target.clone(), cx))
-                .ok();
+        let duplicate = PopupMenuItem::new("Duplicate").on_click({
+            let target = target.clone();
+            move |_, _, cx| {
+                library
+                    .update(cx, |library, cx| library.duplicate_card(target.clone(), cx))
+                    .ok();
+            }
         });
+        let delete = self.delete_menu_item(target, cx);
         self.card_menu.update(cx, |menu, cx| {
-            menu.open(at, vec![edit, duplicate], window, cx)
+            menu.open(at, vec![edit, duplicate, delete], window, cx)
         });
     }
 

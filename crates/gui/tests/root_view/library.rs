@@ -18,19 +18,19 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR,
-    CHARACTER_EDIT_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR,
-    EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
+    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
-    PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR, PRESET_DELETE_SELECTOR,
-    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, SystemPromptEditorStart, rail_count_selector,
-    rail_selector,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR,
+    PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
+    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+    SystemPromptEditorStart, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
-use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
@@ -426,20 +426,22 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
         PRESET_DELETE_SELECTOR,
     ];
 
-    // The filter, Import, the rail, Close, the grid and Change picture, and for a character or a
-    // persona New, Edit… and Duplicate: no card can be deleted there yet.
-    for (kind, tab_stops, edit, duplicate) in [
+    // The filter, Import, New, the rail, Close, the grid, Change picture, Edit…, Duplicate and
+    // Delete, for a character and a persona alike.
+    for (kind, tab_stops, edit, duplicate, delete) in [
         (
             Kind::Character,
-            9,
+            10,
             CHARACTER_EDIT_SELECTOR,
             CHARACTER_DUPLICATE_SELECTOR,
+            CHARACTER_DELETE_SELECTOR,
         ),
         (
             Kind::Persona,
-            9,
+            10,
             PERSONA_EDIT_SELECTOR,
             PERSONA_DUPLICATE_SELECTOR,
+            PERSONA_DELETE_SELECTOR,
         ),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
@@ -453,7 +455,7 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
                 "{selector} for {kind:?}"
             );
         }
-        for selector in [edit, duplicate] {
+        for selector in [edit, duplicate, delete] {
             assert!(rendered(&mut visual, selector).is_some(), "{selector}");
         }
         assert_eq!(tab_stop_count(&mut visual), tab_stops, "{kind:?}");
@@ -704,22 +706,29 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
 }
 
 #[gpui::test]
-async fn a_persona_card_ignores_the_delete_key_until_it_can_be_deleted(cx: &mut TestAppContext) {
+async fn a_persona_card_asks_before_it_is_deleted_from_its_menu_or_the_delete_key(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     let cards = card_labels(&view, &visual);
 
-    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+    let charles = leak(library_card(Kind::Persona, CHARLES_NAME));
+    right_click(&mut visual, charles);
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    press(&mut visual, "escape");
+    click(&mut visual, charles);
     press(&mut visual, "delete");
     settle_stored_work(&mut visual);
 
-    assert_eq!(rendered(&mut visual, ROW_MENU_SELECTOR), None);
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    press(&mut visual, "escape");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(card_labels(&view, &visual), cards);
-    assert_eq!(stored_preset_names(), ["Default"]);
 }
 
 #[gpui::test]

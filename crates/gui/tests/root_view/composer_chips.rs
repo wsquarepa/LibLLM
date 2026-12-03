@@ -395,6 +395,7 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
             persona: None,
             group: false,
             character_name: Some("Ada Lovelace".to_owned()),
+            deleted: false,
             persona_name: None,
         })
     );

@@ -15,6 +15,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::dock::CHARACTER_DELETED;
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
@@ -222,6 +223,8 @@ impl ChatView {
                     .clone()
                     .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
             )
+        } else if self.character_deleted(cx) {
+            Some(CHARACTER_DELETED.into())
         } else if self.attachments.is_reading() {
             Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {

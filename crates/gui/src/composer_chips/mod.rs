@@ -75,6 +75,7 @@ const NO_CHOICE: &str = "None";
 /// could not be read.
 const UNREADABLE_NAME: &str = "Unreadable name";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
+const DELETED_CHARACTER: &str = "Deleted character";
 const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
@@ -283,9 +284,12 @@ pub struct Chosen {
     pub persona: Option<PersonaId>,
     /// Whether the session is a group chat, which has characters but no single `character`.
     pub group: bool,
-    /// The name stored for `character`, live or deleted, when it could be read. It labels the
-    /// chip when the character is not among the choices, as a deleted one is not.
+    /// The name stored for `character`, when it could be read. It labels the chip when the
+    /// character is not among the choices.
     pub character_name: Option<String>,
+    /// Whether every character of the session is a deleted character, which the chip names
+    /// instead of any of them.
+    pub deleted: bool,
     /// The name of `persona`, when it could be read. It labels the chip when the persona is not
     /// among the choices.
     pub persona_name: Option<String>,
@@ -510,9 +514,10 @@ impl ComposerChips {
         }
     }
 
-    /// The text on a chip: the choice's name, the stored slug when the card or persona is no
-    /// longer stored, why there is nothing to choose, or for the World books chip how many books
-    /// apply and how many entries are active.
+    /// The text on a chip: the choice's name, "Deleted character" when every character of the
+    /// session was deleted, the stored name when the card or persona is not among the choices,
+    /// why there is nothing to choose, or for the World books chip how many books apply and how
+    /// many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
         if self.needs_character(kind) {
             return CHOOSE_CHARACTER_FIRST.into();
@@ -547,6 +552,9 @@ impl ComposerChips {
         let Some(chosen) = self.chosen.as_ref() else {
             return role.nothing_chosen().into();
         };
+        if matches!(role, RoleKind::Character) && chosen.deleted {
+            return DELETED_CHARACTER.into();
+        }
         match chosen.portrait(role) {
             None => role.nothing_chosen().into(),
             Some(id) => self

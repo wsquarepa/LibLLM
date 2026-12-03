@@ -11,8 +11,8 @@ use gpui_kit_assets::IconName;
 
 use super::condensing::CONDENSE_FAILED_TITLE;
 use super::{
-    BANNER_DISMISS_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, ChatView,
-    DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    BANNER_DISMISS_SELECTOR, CHOOSE_CHARACTER_SELECTOR, CONDENSE_DETAILS_SELECTOR,
+    CONDENSE_RETRY_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
 };
 use crate::composer_chips::ChipKind;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
@@ -40,6 +40,8 @@ const BUTTON_RADIUS: Pixels = px(8.);
 const TEXT_LINE_HEIGHT: Pixels = px(16.);
 
 const ROLE_BANNER_TITLE: &str = "Check this session's roles";
+pub(super) const CHARACTER_DELETED: &str = "This chat's character was deleted.";
+const CHOOSE_CHARACTER_LABEL: &str = "Choose a character\u{2026}";
 const REVIEW_ROLES_LABEL: &str = "Review roles";
 const DISMISS_LABEL: &str = "Dismiss banner";
 const RETRY_LABEL: &str = "Retry";
@@ -57,11 +59,15 @@ pub(super) fn docked_surface() -> Div {
 }
 
 impl ChatView {
-    /// What rests on the card: the open command drawer, or else a banner, the one about a failed
-    /// condensing first.
+    /// What rests on the card: the open command drawer, or else a banner, the one about a
+    /// deleted character first, then the one about a failed condensing.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.drawer_element(cx)
             .map(IntoElement::into_any_element)
+            .or_else(|| {
+                self.deleted_character_banner(cx)
+                    .map(IntoElement::into_any_element)
+            })
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
     }
@@ -115,6 +121,20 @@ impl ChatView {
                 )
                 .child(h_flex().child(review)),
         )
+    }
+
+    /// The banner of a session whose every character was deleted, which cannot send until
+    /// another character is chosen. It cannot be dismissed.
+    fn deleted_character_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.character_deleted(cx) {
+            return None;
+        }
+        let choose = banner_button(CHOOSE_CHARACTER_SELECTOR, CHOOSE_CHARACTER_LABEL)
+            .primary()
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.open_chip_menu(ChipKind::Character, window, cx);
+            }));
+        Some(banner(CHARACTER_DELETED, None, cx).child(h_flex().child(choose)))
     }
 
     /// The banner about a condensing that failed, with Retry, disabled while a request or

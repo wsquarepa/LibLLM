@@ -1,7 +1,10 @@
-//! The database work behind the Library's characters: reading a card into the editor, the
-//! picture chosen for its draft, and storing the draft.
+//! The database work behind the Library's characters and personas: reading a card into the
+//! editor, duplicating one, the picture chosen for its draft, storing the draft as a new or
+//! changed card, and deleting a card.
 
-use adamantine_app::characters::{self, CharacterDuplicate, CharacterSaveError};
+use adamantine_app::characters::{
+    self, CharacterDuplicate, CharacterSaveError, CharacterUsage, PersonaUsage,
+};
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, EntityId, Window};
@@ -9,6 +12,7 @@ use gpui::{Context, Entity, EntityId, Window};
 use super::library::{prompt_for_picture, read_picture_file};
 use super::worker::{WorkSlot, run_blocking};
 use super::{AppView, feedback};
+use crate::confirm::{self, Reported};
 use crate::library::{CharacterRequest, CharacterSave, Library};
 use crate::portrait::PortraitId;
 
@@ -26,6 +30,58 @@ pub(super) enum CharacterWork {
     Save(CharacterId),
     /// Storing a new card.
     Create,
+    /// Reading what the confirmation of a deletion names.
+    AskDelete(PortraitId),
+    Delete(PortraitId),
+}
+
+/// What deleting a card is called in its confirmation's title and danger button, and the title
+/// of the failure to ask.
+fn deletion_verb(card: &PortraitId) -> (&'static str, &'static str) {
+    match card {
+        PortraitId::Character(_) => ("Delete character", "Could not delete the character"),
+        PortraitId::Persona(_) => ("Delete persona", "Could not delete the persona"),
+    }
+}
+
+/// `N chat` or `N chats`.
+fn chats(count: usize) -> String {
+    match count {
+        1 => "1 chat".to_owned(),
+        count => format!("{count} chats"),
+    }
+}
+
+/// The question that confirms deleting a character.
+fn character_deletion_question(usage: &CharacterUsage) -> String {
+    let mut question = format!(
+        "Delete \"{}\"? The card and its picture are removed for good. Chats that used it keep \
+         their messages.",
+        usage.name
+    );
+    if usage.chats > 0 {
+        question.push_str(&format!(" Used by {}.", chats(usage.chats)));
+    }
+    question
+}
+
+/// The question that confirms deleting a persona.
+fn persona_deletion_question(usage: &PersonaUsage) -> String {
+    let mut question = format!(
+        "Delete \"{}\"? The persona and its picture are removed for good.",
+        usage.name
+    );
+    match usage.chats {
+        0 => {}
+        1 => question.push_str(" Used by 1 chat; it continues without a persona."),
+        count => question.push_str(&format!(
+            " Used by {count} chats; they continue without a persona."
+        )),
+    }
+    if usage.is_default {
+        question.push_str(" It is also the default persona for new chats.");
+    }
+    question
 }
 
 /// What the editor says at its Name field about a save that refused the name, or `None` when
@@ -239,6 +295,173 @@ impl AppView {
             },
             window,
             cx,
+        );
+    }
+
+    /// Asks before deleting the character or persona `card`, naming the chats that use it.
+    pub(super) fn confirm_card_deletion(
+        &mut self,
+        library: &Entity<Library>,
+        card: PortraitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let config_path = adamantine_config::config_path();
+        let read = card.clone();
+        self.request_work(
+            &CHARACTER_WORK,
+            CharacterWork::AskDelete(card.clone()),
+            move |db| -> anyhow::Result<String> {
+                Ok(match &read {
+                    PortraitId::Character(id) => {
+                        character_deletion_question(&characters::character_usage(db, id)?)
+                    }
+                    PortraitId::Persona(id) => {
+                        persona_deletion_question(&characters::persona_usage(db, &config_path, id)?)
+                    }
+                })
+            },
+            move |_, asked, window, cx| match asked {
+                Ok(question) => {
+                    let this = cx.weak_entity();
+                    let (verb, _) = deletion_verb(&card);
+                    confirm::destructive_reported(
+                        verb,
+                        question,
+                        verb,
+                        window,
+                        cx,
+                        move |reported, window, cx| {
+                            this.update(cx, |view, cx| {
+                                view.delete_card(&library, card.clone(), reported, window, cx);
+                            })
+                            .ok();
+                        },
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.card_delete");
+                    let (_, failed) = deletion_verb(&card);
+                    feedback::failure(failed, format!("{error:#}"), window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Deletes `card` and answers the confirmation: it closes, or says in place why the card
+    /// could not be deleted. The Library then lists the cards the deletion left, and the
+    /// sidebar its sessions, whose open chat shows what became of its character or persona. A
+    /// default persona the deletion cleared from `config.toml` is cleared from the config
+    /// Settings shows too.
+    fn delete_card(
+        &mut self,
+        library: &Entity<Library>,
+        card: PortraitId,
+        reported: Reported,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.character_work.is_some() {
+            reported.refuse(CHARACTER_WORK.busy, window, cx);
+            return;
+        }
+        let library = library.clone();
+        let config_path = adamantine_config::config_path();
+        let deleted = card.clone();
+        self.request_work(
+            &CHARACTER_WORK,
+            CharacterWork::Delete(card),
+            move |db| -> anyhow::Result<_> {
+                // Whether the deletion cleared the default persona in `config.toml`.
+                let outcome: anyhow::Result<bool> = match &deleted {
+                    PortraitId::Character(id) => characters::delete_character(db, id)
+                        .map(|_| false)
+                        .map_err(anyhow::Error::new),
+                    PortraitId::Persona(id) => characters::delete_persona(db, &config_path, id)
+                        .map(|deletion| deletion.default_cleared)
+                        .map_err(anyhow::Error::new),
+                };
+                Ok((outcome, characters::list_library(db).map_err(anyhow::Error::new)))
+            },
+            move |view, done, window, cx| {
+                let failure = match done {
+                    Ok((outcome, entries)) => {
+                        library.update(cx, |library, cx| library.card_deleted(entries, cx));
+                        view.relist_sessions(cx);
+                        match outcome {
+                            Ok(default_cleared) => {
+                                if default_cleared {
+                                    view.saved_config.default_persona = None;
+                                }
+                                None
+                            }
+                            Err(error) => Some(error),
+                        }
+                    }
+                    Err(error) => Some(error),
+                };
+                match failure {
+                    None => {
+                        reported.finish(window, cx);
+                        library.update(cx, |library, cx| library.focus_items(window, cx));
+                    }
+                    Some(error) => {
+                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.card_delete");
+                        reported.fail(format!("{error:#}"), window, cx);
+                    }
+                }
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_question_names_its_chats_only_when_it_has_some() {
+        let usage = |chats| CharacterUsage {
+            name: "Ada".to_owned(),
+            chats,
+        };
+        let base = "Delete \"Ada\"? The card and its picture are removed for good. Chats that \
+                    used it keep their messages.";
+        assert_eq!(character_deletion_question(&usage(0)), base);
+        assert_eq!(
+            character_deletion_question(&usage(1)),
+            format!("{base} Used by 1 chat.")
+        );
+        assert_eq!(
+            character_deletion_question(&usage(3)),
+            format!("{base} Used by 3 chats.")
+        );
+    }
+
+    #[test]
+    fn a_persona_question_names_its_chats_and_whether_it_is_the_default() {
+        let usage = |chats, is_default| PersonaUsage {
+            name: "Charles".to_owned(),
+            chats,
+            is_default,
+        };
+        let base = "Delete \"Charles\"? The persona and its picture are removed for good.";
+        assert_eq!(persona_deletion_question(&usage(0, false)), base);
+        assert_eq!(
+            persona_deletion_question(&usage(2, false)),
+            format!("{base} Used by 2 chats; they continue without a persona.")
+        );
+        assert_eq!(
+            persona_deletion_question(&usage(1, true)),
+            format!(
+                "{base} Used by 1 chat; it continues without a persona. It is also the default \
+                 persona for new chats."
+            )
         );
     }
 }

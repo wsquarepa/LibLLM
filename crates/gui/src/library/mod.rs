@@ -6,6 +6,7 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod card_deleting;
 mod character_editing;
 mod character_editor;
 mod colour_field;
@@ -173,6 +174,10 @@ pub const CHARACTER_DUPLICATE_SELECTOR: &str = "library-character-duplicate";
 pub const PERSONA_EDIT_SELECTOR: &str = "library-persona-edit";
 /// The details' Duplicate of the persona at the cursor.
 pub const PERSONA_DUPLICATE_SELECTOR: &str = "library-persona-duplicate";
+/// The details' Delete of the character at the cursor.
+pub const CHARACTER_DELETE_SELECTOR: &str = "library-character-delete";
+/// The details' Delete of the persona at the cursor.
+pub const PERSONA_DELETE_SELECTOR: &str = "library-persona-delete";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -375,6 +380,9 @@ pub(crate) enum LibraryEvent {
     ChangePicture(PortraitId),
     Character(CharacterRequest),
     Persona(PersonaRequest),
+    /// Delete this character or persona once the user confirms it. Answered by
+    /// [`Library::card_deleted`].
+    DeleteCard(PortraitId),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
@@ -974,6 +982,11 @@ impl Library {
             .when(self.kind.cards().is_some(), |items| {
                 items.on_action(cx.listener(|library, _: &EditItem, _, cx| {
                     library.edit_card_at_cursor(cx);
+                }))
+            })
+            .when(self.kind.cards().is_some(), |items| {
+                items.on_action(cx.listener(|library, _: &DeleteItem, _, cx| {
+                    library.delete_card_at_cursor(cx);
                 }))
             })
             .map(|items| match self.kind {

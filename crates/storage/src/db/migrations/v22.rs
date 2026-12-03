@@ -14,6 +14,7 @@
 //! created hold, the card stored under its [`slugify`]d form. One that names no card becomes a
 //! deleted character
 //! named after it, so the messages it spoke still read; a blank one names nothing and is dropped.
+//! A group's own character column is a stale mirror and is not resolved.
 //! Such a member leaves its group's cast unless no live member would be left: a group left with
 //! one live member becomes a one-character session, and one left with none keeps its deleted
 //! members. A persona reference that names no persona is set to null. Each kind of loss is
@@ -404,7 +405,8 @@ fn store_casts(
 }
 
 /// Links each session's character and persona by UUID, as a group left with one member links
-/// that member, and drops the slug columns. Returns how many character and persona references
+/// that member, and drops the slug columns. A group's own character column is a stale mirror
+/// and is ignored, so it links no character. Returns how many character and persona references
 /// named nothing.
 fn link_sessions(
     conn: &Connection,
@@ -425,11 +427,19 @@ fn link_sessions(
     .map_err(query_error(
         "failed to add the sessions' character and persona links",
     ))?;
+    let groups: HashSet<String> = read_rows(
+        conn,
+        "SELECT session_id FROM session_characters GROUP BY session_id HAVING COUNT(*) > 1",
+        |row| row.get(0),
+    )?
+    .into_iter()
+    .collect();
     let solo: HashMap<&str, Uuid> = solo.iter().map(|(id, only)| (id.as_str(), *only)).collect();
     let (mut dropped_characters, mut dropped_personas) = (0, 0);
     for (session_id, character, persona) in sessions {
         let character = match (solo.get(session_id.as_str()), character) {
             (Some(only), _) => Some(*only),
+            (None, _) if groups.contains(&session_id) => None,
             (None, Some(stored)) => {
                 let id = references.resolve(&stored)?;
                 dropped_characters += usize::from(id.is_none());
@@ -855,6 +865,42 @@ mod tests {
         );
         assert_eq!(cast(&conn, "lost"), [Some(gone), Some(character("nobody"))]);
         assert_eq!(session_link(&conn, "lost", "character_id"), None);
+    }
+
+    #[test]
+    fn a_groups_stale_legacy_character_is_ignored_and_mints_no_deleted_character() {
+        let conn = v21_with(
+            "INSERT INTO characters (slug, name, created_at, updated_at) VALUES
+                 ('ada', 'Ada', 'then', 'then'),
+                 ('bob', 'Bob', 'then', 'then');
+             INSERT INTO sessions (id, character, created_at, updated_at) VALUES
+                 ('group', 'Long Gone', 'then', 'then'),
+                 ('lost', 'ada', 'then', 'then');
+             INSERT INTO session_characters (session_id, slug, attach_index) VALUES
+                 ('group', 'ada', 0), ('group', 'bob', 1),
+                 ('lost', 'Gone Away', 0), ('lost', 'nobody', 1);",
+        );
+
+        run_migrations(&conn).unwrap();
+
+        assert_eq!(
+            texts(
+                &conn,
+                "SELECT name FROM characters WHERE deleted_at IS NOT NULL ORDER BY name"
+            ),
+            [Some("Gone Away".to_owned()), Some("nobody".to_owned())],
+            "only the cast's own references become deleted characters"
+        );
+        assert_eq!(session_link(&conn, "group", "character_id"), None);
+        assert_eq!(session_link(&conn, "lost", "character_id"), None);
+        assert_eq!(
+            texts(&conn, "SELECT display_name FROM sessions ORDER BY id"),
+            [
+                Some("Ada, Bob".to_owned()),
+                Some("Gone Away, nobody".to_owned())
+            ],
+            "a group is listed under its cast"
+        );
     }
 
     #[test]

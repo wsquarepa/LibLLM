@@ -360,8 +360,9 @@ impl TurnPrompt {
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
+        let user = user_name(persona.as_ref());
         let names = solo_character_name(session, db, system.card)?
-            .map(|character| RoleNames::new(character, user_name(persona.as_ref())));
+            .map(|character| RoleNames::new(character, user.as_str()));
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
@@ -373,7 +374,6 @@ impl TurnPrompt {
             Some(names) => block_text.map(|text| names.fill(&text)),
             None => block_text,
         };
-        let user_name = user_name(persona.as_ref());
         let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
         let worldbooks = load_runtime_worldbooks(&applying, db)?;
         Ok(Self {
@@ -390,7 +390,7 @@ impl TurnPrompt {
             session_note: session.author_note.clone(),
             post_history: system
                 .card
-                .and_then(|card| post_history_instructions(card, &user_name)),
+                .and_then(|card| post_history_instructions(card, &user)),
             rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),

@@ -69,7 +69,7 @@ impl LookupSlot {
     /// Takes one of the places `running` counts, or `None` while every one is held.
     fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
         running
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 (held < MAX_RUNNING_LOOKUPS).then_some(held + 1)
             })
             .ok()

@@ -27,6 +27,7 @@ mod v22;
 mod v23;
 mod v24;
 mod v25;
+mod v26;
 mod v3;
 mod v4;
 mod v5;
@@ -48,7 +49,7 @@ use crate::error::{DbError, Result};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
-pub const CURRENT_VERSION: i64 = v25::VERSION;
+pub const CURRENT_VERSION: i64 = v26::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -58,9 +59,10 @@ fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
     }
 }
 
-/// The migrations that add a column referencing another table with a non-NULL default, which
-/// SQLite only allows with foreign keys off: see [`without_foreign_keys`].
-const REFERENCING_COLUMN_ADDED_IN: [i64; 2] = [v14::VERSION, v19::VERSION];
+/// The migrations SQLite only allows with foreign keys off (see [`without_foreign_keys`]): adding
+/// a column referencing another table with a non-NULL default, and rebuilding a table that
+/// another references.
+const FOREIGN_KEYS_OFF_IN: [i64; 3] = [v14::VERSION, v19::VERSION, v26::VERSION];
 
 /// The migration that creates the sampling preset table.
 pub const SAMPLING_PRESET_VERSION: i64 = v14::VERSION;
@@ -166,6 +168,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v23::VERSION, |conn, _| v23::migrate(conn)),
     (v24::VERSION, |conn, _| v24::migrate(conn)),
     (v25::VERSION, v25::migrate),
+    (v26::VERSION, |conn, _| v26::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -202,7 +205,7 @@ pub(super) fn run_migrations_with_inputs(
         for &(target, migrate) in MIGRATIONS {
             if version < target {
                 let apply = || apply_migration(conn, target, |conn| migrate(conn, inputs));
-                if REFERENCING_COLUMN_ADDED_IN.contains(&target) {
+                if FOREIGN_KEYS_OFF_IN.contains(&target) {
                     without_foreign_keys(conn, apply)?;
                 } else {
                     apply()?;
@@ -289,9 +292,9 @@ fn apply_migration(
     Ok(())
 }
 
-/// SQLite refuses to add a column that references another table with a non-NULL default while
-/// foreign keys are enforced, and it ignores the pragma inside a transaction, so enforcement is
-/// switched off around the whole migration.
+/// SQLite refuses the schema changes of [`FOREIGN_KEYS_OFF_IN`] while foreign keys are enforced,
+/// and it ignores the pragma inside a transaction, so enforcement is switched off around the
+/// whole migration.
 fn without_foreign_keys(conn: &Connection, migrate: impl FnOnce() -> Result<()>) -> Result<()> {
     let enabled: bool = conn
         .pragma_query_value(None, "foreign_keys", |row| row.get(0))

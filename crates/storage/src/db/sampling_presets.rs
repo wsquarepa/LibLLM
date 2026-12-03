@@ -1,6 +1,10 @@
 //! Sampling preset rows and their session links.
+//!
+//! Names follow the other preset kinds' rule (ADR-0018): stored trimmed, never empty, and unique
+//! regardless of case through a folded name stored beside each under a unique index.
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams, SamplingPreset};
+use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params, types::Type};
 use uuid::Uuid;
 
@@ -41,11 +45,13 @@ fn validate_parameters(id: Uuid, sampling: &SamplingParams) -> Result<()> {
     Ok(())
 }
 
-fn validate_name(name: &str) -> Result<()> {
-    if name.trim().is_empty() {
+/// The trimmed `name`. Errors with [`DbError::BlankSamplingPresetName`] when nothing is left.
+fn stored_name(name: &str) -> Result<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
         return Err(DbError::BlankSamplingPresetName);
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {
@@ -68,39 +74,11 @@ fn require_preset(changed: usize, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn insert(
-    conn: &Connection,
-    id: Uuid,
-    name: &str,
-    sampling: &SamplingParams,
-) -> Result<()> {
-    validate_name(name)?;
-    validate_parameters(id, sampling)?;
-    conn.execute(
-        "INSERT INTO sampling_presets
-             (id, name, temperature, top_k, top_p, min_p, repeat_last_n, repeat_penalty, max_tokens)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            id.to_string(),
-            name,
-            sampling.temperature,
-            sampling.top_k,
-            sampling.top_p,
-            sampling.min_p,
-            sampling.repeat_last_n,
-            sampling.repeat_penalty,
-            sampling.max_tokens,
-        ],
-    )
-    .map_err(|source| named_write_error(source, id, name, "insert"))?;
-    Ok(())
-}
-
 impl Database {
     pub fn list_sampling_presets(&self) -> Result<Vec<SamplingPreset>> {
-        let mut statement = self.conn.prepare(&format!(
-            "{SELECT_PRESET} ORDER BY name COLLATE NOCASE, name"
-        ))?;
+        let mut statement = self
+            .conn
+            .prepare(&format!("{SELECT_PRESET} ORDER BY name_key, name"))?;
         Ok(statement
             .query_map([], read_preset)?
             .collect::<rusqlite::Result<_>>()?)
@@ -117,44 +95,74 @@ impl Database {
             .ok_or(DbError::SamplingPresetNotFound { id })
     }
 
+    /// Stores a preset as `id`, its name trimmed. Errors with
+    /// [`DbError::BlankSamplingPresetName`], [`DbError::SamplingPresetNameInUse`] when another
+    /// preset has the name in any case, or [`DbError::NonFiniteSamplingParameter`].
     pub fn insert_sampling_preset(
         &self,
         id: Uuid,
         name: &str,
         sampling: &SamplingParams,
     ) -> Result<()> {
-        insert(&self.conn, id, name, sampling)
+        let name = stored_name(name)?;
+        validate_parameters(id, sampling)?;
+        self.conn
+            .execute(
+                "INSERT INTO sampling_presets (id, name, name_key, temperature, top_k, top_p,
+                     min_p, repeat_last_n, repeat_penalty, max_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id.to_string(),
+                    name,
+                    folded_name(name),
+                    sampling.temperature,
+                    sampling.top_k,
+                    sampling.top_p,
+                    sampling.min_p,
+                    sampling.repeat_last_n,
+                    sampling.repeat_penalty,
+                    sampling.max_tokens,
+                ],
+            )
+            .map_err(|source| named_write_error(source, id, name, "insert"))?;
+        Ok(())
     }
 
+    /// Changes only the name of preset `id`, trimmed. Errors as
+    /// [`Database::save_sampling_preset`] does.
     pub fn rename_sampling_preset(&self, id: Uuid, name: &str) -> Result<()> {
-        validate_name(name)?;
+        let name = stored_name(name)?;
         let changed = self
             .conn
             .execute(
-                "UPDATE sampling_presets SET name = ?1 WHERE id = ?2",
-                params![name, id.to_string()],
+                "UPDATE sampling_presets SET name = ?1, name_key = ?2 WHERE id = ?3",
+                params![name, folded_name(name), id.to_string()],
             )
             .map_err(|source| named_write_error(source, id, name, "rename"))?;
         require_preset(changed, id)
     }
 
-    /// Replaces the name and every parameter in one statement.
+    /// Replaces the name, trimmed, and every parameter in one statement. Errors with
+    /// [`DbError::BlankSamplingPresetName`], [`DbError::SamplingPresetNameInUse`],
+    /// [`DbError::NonFiniteSamplingParameter`] or [`DbError::SamplingPresetNotFound`].
     pub fn save_sampling_preset(
         &self,
         id: Uuid,
         name: &str,
         sampling: &SamplingParams,
     ) -> Result<()> {
-        validate_name(name)?;
+        let name = stored_name(name)?;
         validate_parameters(id, sampling)?;
         let changed = self
             .conn
             .execute(
-                "UPDATE sampling_presets SET name = ?1, temperature = ?2, top_k = ?3, top_p = ?4,
-                 min_p = ?5, repeat_last_n = ?6, repeat_penalty = ?7, max_tokens = ?8
-             WHERE id = ?9",
+                "UPDATE sampling_presets SET name = ?1, name_key = ?2, temperature = ?3,
+                     top_k = ?4, top_p = ?5, min_p = ?6, repeat_last_n = ?7,
+                     repeat_penalty = ?8, max_tokens = ?9
+                 WHERE id = ?10",
                 params![
                     name,
+                    folded_name(name),
                     sampling.temperature,
                     sampling.top_k,
                     sampling.top_p,
@@ -280,6 +288,28 @@ mod tests {
         }
         assert_eq!(db.get_sampling_preset(id).unwrap().name, "Kept");
         assert_eq!(db.list_sampling_presets().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_name_is_stored_trimmed_and_refused_when_another_has_it_in_any_case() {
+        let (_dir, db) = database();
+        let params = SamplingParams::default();
+        let id = Uuid::new_v4();
+
+        db.insert_sampling_preset(id, "  Warm ", &params).unwrap();
+        let taken = [
+            db.insert_sampling_preset(Uuid::new_v4(), "WARM", &params),
+            db.rename_sampling_preset(id, " default"),
+            db.save_sampling_preset(id, "DEFAULT ", &params),
+        ];
+
+        assert_eq!(db.get_sampling_preset(id).unwrap().name, "Warm");
+        for result in taken {
+            assert!(
+                matches!(result, Err(DbError::SamplingPresetNameInUse { .. })),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

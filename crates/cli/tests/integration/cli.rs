@@ -1275,6 +1275,29 @@ async fn importing_preset_files_rewrites_the_config_and_names_the_unreadable_one
 }
 
 #[tokio::test]
+async fn a_configured_preset_that_is_not_stored_warns_and_the_run_uses_the_default() {
+    let data = tempfile::tempdir().unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(data.path()).unwrap());
+    let gone = uuid::Uuid::new_v4();
+    std::fs::write(
+        data.path().join("config.toml"),
+        format!("instruct_preset = \"{gone}\"\n"),
+    )
+    .unwrap();
+
+    let (stderr, body) = send_one_message(plaintext_run(data.path())).await;
+
+    assert!(
+        stderr.contains(&format!(
+            "the preset \"{gone}\" named by instruct_preset in config.toml is not available to \
+             this run; using Mistral V3-Tekken."
+        )),
+        "stderr: {stderr}"
+    );
+    assert_eq!(body["prompt"], "[INST]hello[/INST]", "{body}");
+}
+
+#[tokio::test]
 async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_named_on_stderr() {
     let data = tempfile::tempdir().unwrap();
     drop(adamantine_app::data_dir::set_up_plaintext(data.path()).unwrap());

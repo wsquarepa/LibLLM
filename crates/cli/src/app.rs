@@ -245,22 +245,9 @@ pub async fn run() -> anyhow::Result<()> {
         return edit::handle_edit_command(kind, name, &mut db);
     }
 
-    let cfg = {
-        let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
-        adamantine_config::load()?
-    };
-
     let Some(message) = args.message.as_ref() else {
         return Ok(());
     };
-    if args.tls_skip_verify || cfg.tls_skip_verify {
-        crossterm::execute!(
-            io::stderr(),
-            SetForegroundColor(Color::Yellow),
-            Print("Warning: TLS certificate verification is disabled.\n"),
-            ResetColor,
-        )?;
-    }
     let mut overrides = args.cli_overrides();
     if !args.character.is_empty() {
         overrides.talkativeness =
@@ -273,6 +260,21 @@ pub async fn run() -> anyhow::Result<()> {
         phase = "open_turn_database" ;
         { open_turn_database(&args, passkey, sources) }
     )?;
+    // Read after the database opens, which finishes an upgrade by rewriting the preset names in
+    // `config.toml` to the UUIDs that alone resolve.
+    let cfg = {
+        let _span = tracing::info_span!("startup.phase", phase = "config_load").entered();
+        adamantine_config::load()?
+    };
+
+    if args.tls_skip_verify || cfg.tls_skip_verify {
+        crossterm::execute!(
+            io::stderr(),
+            SetForegroundColor(Color::Yellow),
+            Print("Warning: TLS certificate verification is disabled.\n"),
+            ResetColor,
+        )?;
+    }
     let (presets, sessionless_sampling, sessionless_rules) = match db.as_ref() {
         Some(db) => (PresetLibrary::load(db)?, None, Vec::new()),
         None => {

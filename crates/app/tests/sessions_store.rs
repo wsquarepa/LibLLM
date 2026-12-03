@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use adamantine_app::display::DisplaySettings;
+use adamantine_app::presets::PresetLibrary;
 use adamantine_app::sessions_store::{
     SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
     rename_session,
@@ -13,6 +14,7 @@ use adamantine_app::sessions_store::{
 use adamantine_app::{sampling_presets, session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
+use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
@@ -1193,3 +1195,48 @@ fn importing_the_same_preset_files_into_a_restored_older_backup_gives_them_the_s
     }
 }
 
+#[test]
+fn a_configured_preset_resolves_only_by_uuid_and_any_other_value_falls_back_to_the_default() {
+    let (_dir, db) = database();
+    let library = PresetLibrary::load(&db).unwrap();
+    let chatml = id_named(&builtin_instruct_presets(), "ChatML");
+    let by_uuid = Config {
+        instruct_preset: Some(chatml.to_string()),
+        reasoning_preset: Some(DEEPSEEK_REASONING_PRESET_ID.to_string()),
+        ..Config::default()
+    };
+    let by_name = Config {
+        instruct_preset: Some("ChatML".to_owned()),
+        template_preset: Some("default".to_owned()),
+        reasoning_preset: Some(String::new()),
+        ..Config::default()
+    };
+
+    assert_eq!(library.instruct(&by_uuid).id, chatml);
+    assert_eq!(library.reasoning(&by_uuid).id, DEEPSEEK_REASONING_PRESET_ID);
+    assert_eq!(library.unresolved_choices(&by_uuid), []);
+    assert_eq!(library.instruct(&by_name).id, DEFAULT_INSTRUCT_PRESET_ID);
+    assert_eq!(library.context(&by_name).id, DEFAULT_CONTEXT_PRESET_ID);
+    assert_eq!(library.reasoning(&by_name).id, OFF_REASONING_PRESET_ID);
+    let unresolved: Vec<_> = library
+        .unresolved_choices(&by_name)
+        .into_iter()
+        .map(|choice| (choice.setting, choice.value, choice.used))
+        .collect();
+    assert_eq!(
+        unresolved,
+        [
+            (
+                "instruct_preset",
+                "ChatML".to_owned(),
+                "Mistral V3-Tekken".to_owned()
+            ),
+            (
+                "template_preset",
+                "default".to_owned(),
+                "Default".to_owned()
+            ),
+            ("reasoning_preset", String::new(), "Off".to_owned()),
+        ]
+    );
+}

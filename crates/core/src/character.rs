@@ -109,19 +109,38 @@ struct RawUnkept {
     tags: Option<Value>,
     creator: Option<Value>,
     character_version: Option<Value>,
+    creator_notes_multilingual: Option<Value>,
+    source: Option<Value>,
+    creation_date: Option<Value>,
+    modification_date: Option<Value>,
     character_book: Option<Value>,
 }
 
-/// The unkept fields in the order they are reported.
-const UNKEPT_FIELDS: [&str; 4] = ["tags", "creator", "character_version", "character_book"];
+/// The unkept fields in the order they are reported: tags, the creator metadata other than About
+/// (V2's `creator` and `character_version`, V3's multilingual notes, sources and dates), and
+/// the character book.
+const UNKEPT_FIELDS: [&str; 8] = [
+    "tags",
+    "creator",
+    "character_version",
+    "creator_notes_multilingual",
+    "source",
+    "creation_date",
+    "modification_date",
+    "character_book",
+];
 
 impl RawUnkept {
     /// Whether each of [`UNKEPT_FIELDS`] is held, in its order.
-    fn held(&self) -> [bool; 4] {
+    fn held(&self) -> [bool; UNKEPT_FIELDS.len()] {
         [
             &self.tags,
             &self.creator,
             &self.character_version,
+            &self.creator_notes_multilingual,
+            &self.source,
+            &self.creation_date,
+            &self.modification_date,
             &self.character_book,
         ]
         .map(|value| value.as_ref().is_some_and(holds))
@@ -189,8 +208,8 @@ struct RawDepthPrompt {
 #[derive(Debug, Clone)]
 pub struct ParsedCard {
     pub card: CharacterCard,
-    /// The JSON keys dropped, each once: `tags`, `creator`, `character_version`, `character_book`,
-    /// then the keys of `extensions` other than `depth_prompt` in alphabetical order. A key that
+    /// The JSON keys dropped, each once: those in [`UNKEPT_FIELDS`] in its order, then the keys
+    /// of `extensions` other than `depth_prompt` in alphabetical order. A key that
     /// is absent, null or empty is not listed.
     pub dropped: Vec<String>,
 }
@@ -640,6 +659,22 @@ mod tests {
                 "character_book",
                 "fav",
                 "talkativeness"
+            ]
+        );
+    }
+
+    #[test]
+    fn v3_creator_metadata_other_than_about_is_named_as_dropped() {
+        let json = r#"{"spec":"chara_card_v3","data":{"name":"Ada","creator_notes":"About",
+            "creator_notes_multilingual":{"fr":"Notes"},"source":["https://example.com"],
+            "creation_date":1700000000,"modification_date":1700000001}}"#;
+        assert_eq!(
+            dropped(json),
+            [
+                "creator_notes_multilingual",
+                "source",
+                "creation_date",
+                "modification_date"
             ]
         );
     }

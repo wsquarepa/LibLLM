@@ -884,7 +884,7 @@ impl GenerationTask {
             }
             Outcome::Completed => match store_reply(self.storage, message).await {
                 Ok(node_id) => ChatEvent::Finished { node_id },
-                Err((error, reply)) => storage_failed(&error, reply),
+                Err((error, reply)) => storage_failed(&error, *reply),
             },
             Outcome::Stopped
                 if self.reply.raw().is_empty() || message.content.trim().is_empty() =>
@@ -895,7 +895,7 @@ impl GenerationTask {
                 Ok(node_id) => ChatEvent::Stopped {
                     node_id: Some(node_id),
                 },
-                Err((error, reply)) => storage_failed(&error, reply),
+                Err((error, reply)) => storage_failed(&error, *reply),
             },
             Outcome::Failed(error) => self.failure_event(&error),
         };
@@ -1014,8 +1014,8 @@ enum StoreError {
 async fn store_reply(
     storage: ReplyStorage,
     message: Message,
-) -> Result<NodeId, (StoreError, UnsavedReply)> {
-    let unsaved = storage.unsaved(message.clone());
+) -> Result<NodeId, (StoreError, Box<UnsavedReply>)> {
+    let unsaved = Box::new(storage.unsaved(message.clone()));
     match tokio::task::spawn_blocking(move || storage.append_reply(message)).await {
         Ok(Ok(node_id)) => Ok(node_id),
         Ok(Err(error)) => Err((StoreError::Database(error), unsaved)),

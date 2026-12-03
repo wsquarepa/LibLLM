@@ -2000,3 +2000,95 @@ async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
     assert!(names.contains(&"Master ChatML".to_owned()), "{names:?}");
     assert!(names.contains(&"Fixture ChatML".to_owned()), "{names:?}");
 }
+
+const CONTEXT_FILE: &str = include_str!("../../../cli/tests/fixtures/preset-context.json");
+const REASONING_FILE: &str = include_str!("../../../cli/tests/fixtures/preset-reasoning.json");
+const SAMPLING_FILE: &str = include_str!("../../../cli/tests/fixtures/preset-sampling.json");
+
+#[gpui::test]
+async fn an_import_lists_the_new_item_in_the_open_library_list_of_each_preset_and_prompt_kind(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let cases = [
+        (Kind::SystemPrompt, "Muse.txt", "Be poetic.", "Muse"),
+        (
+            Kind::InstructPreset,
+            "instruct.json",
+            INSTRUCT_FILE,
+            "Fixture ChatML",
+        ),
+        (
+            Kind::ContextPreset,
+            "context.json",
+            CONTEXT_FILE,
+            "Fixture Story",
+        ),
+        (
+            Kind::ReasoningPreset,
+            "reasoning.json",
+            REASONING_FILE,
+            "Fixture Think",
+        ),
+    ];
+
+    for (kind, file, contents, name) in cases {
+        let (_files, paths) = files_to_import(&[(file, contents)]);
+        click(&mut visual, leak(rail_selector(kind)));
+        import_through_the_dialog(&mut visual, &paths);
+        import_rows(&view, &mut visual);
+        commit_import(&view, &mut visual);
+        click(&mut visual, IMPORT_BACK_SELECTOR);
+
+        let library = library(&view, &visual);
+        match kind {
+            Kind::SystemPrompt => {
+                let stored = stored_database()
+                    .list_system_prompts()
+                    .expect("the prompts are read")
+                    .into_iter()
+                    .find(|prompt| prompt.name == name)
+                    .expect("the prompt is stored");
+                let row = leak(format!("library-system-prompt-{}", stored.id));
+                wait_until(&mut visual, |visual| rendered(visual, row).is_some());
+            }
+            _ => wait_until(&mut visual, |visual| {
+                library.read_with(visual, |library, _| {
+                    library
+                        .global_preset_rows(kind)
+                        .iter()
+                        .any(|row| row.contains(name))
+                })
+            }),
+        }
+    }
+}
+
+#[gpui::test]
+async fn an_imported_sampling_preset_is_listed_without_reopening_the_library(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("sampling.json", SAMPLING_FILE)]);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    click(&mut visual, IMPORT_BACK_SELECTOR);
+    click(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
+
+    let library = library(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        library.read_with(visual, |library, _| {
+            library
+                .preset_names()
+                .iter()
+                .any(|name| name == "Fixture Creative")
+        })
+    });
+}

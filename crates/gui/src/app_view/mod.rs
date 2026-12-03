@@ -309,6 +309,8 @@ pub struct AppView {
     prompt_chip_session: Option<String>,
     /// Only the latest Macro submission can still apply an expansion.
     macro_reading: Option<Task<()>>,
+    /// Keeps a Macro submission's lookup waiting while a test holds it.
+    macro_lookup_gate: Option<macros::LookupGate>,
     /// Only the latest read of the Macros for the command drawer can still show them.
     macro_list_reading: Option<Task<()>>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
@@ -540,6 +542,7 @@ impl AppView {
             prompt_chip_reading: None,
             prompt_chip_session: None,
             macro_reading: None,
+            macro_lookup_gate: None,
             macro_list_reading: None,
             pending_preset_editor: None,
             world_book_work: None,

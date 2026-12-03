@@ -1,5 +1,8 @@
 //! Macro storage for the Library and expansion for the composer.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use adamantine_app::macros;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -16,6 +19,16 @@ static MACRO_WORK: WorkSlot<MacroRequest> = WorkSlot {
     running: |view| &mut view.macro_work,
     busy: "Another change to Macros is under way. Try again once it ends.",
 };
+
+/// What a Macro submission's lookup waits on before it reads: it goes on once the paired
+/// [`MacroLookupHold`] is dropped.
+pub(super) type LookupGate = Arc<Mutex<Receiver<()>>>;
+
+/// Keeps every Macro submission's lookup waiting until it is dropped.
+#[doc(hidden)]
+pub struct MacroLookupHold {
+    _release: Sender<()>,
+}
 
 const MACRO_EXPORT_FAILED: &str = "Could not export the macro";
 const INVALID_TEMPLATE_EXPORTED: &str =
@@ -223,7 +236,15 @@ impl AppView {
         };
         let invocation = invocation.to_owned();
         let typed = invocation.clone();
+        let gate = self.macro_lookup_gate.clone();
         let reading = read_database(cx, location, move |db| {
+            if let Some(gate) = gate {
+                // A disconnected channel is the release.
+                gate.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv()
+                    .ok();
+            }
             macros::expand_invocation(db, &typed)
         });
         let session = self.open_session_id().map(str::to_owned);
@@ -267,6 +288,15 @@ impl AppView {
     /// Opens Library › Macros at a new draft, which Save and Cancel leave for the composer.
     pub(super) fn open_new_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library_editing(LibraryStart::NewMacro, window, cx);
+    }
+
+    /// Holds the lookups of Macro submissions made from now until the returned hold is dropped, so
+    /// a test can change the Session or screen while one is under way.
+    #[doc(hidden)]
+    pub fn hold_macro_lookups(&mut self) -> MacroLookupHold {
+        let (sender, receiver) = channel();
+        self.macro_lookup_gate = Some(Arc::new(Mutex::new(receiver)));
+        MacroLookupHold { _release: sender }
     }
 
     /// Whether the composer or Library still has Macro database work in flight.

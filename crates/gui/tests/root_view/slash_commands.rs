@@ -16,6 +16,7 @@ use adamantine_gui::composer_chips::ChipKind;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
+use adamantine_gui::sidebar::row_selector;
 use gpui::{
     Entity, InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
 };
@@ -245,6 +246,38 @@ async fn changing_the_draft_drops_a_pending_macro_result(cx: &mut TestAppContext
         assert!(stored_messages(&id).is_empty());
         assert!(completion_prompts(&runtime, &server).is_empty());
     }
+}
+
+#[gpui::test]
+async fn a_macro_looked_up_in_one_session_is_not_run_in_another(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("First", 0), ("Second", 0)]);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    store_macro("greet", "Hello {{1}}!");
+    click_row(&mut visual, &ids[0]);
+    let hold = view.update(&mut visual, |view, _| view.hold_macro_lookups());
+    let invocation = "/macro greet Ada";
+
+    paste_into_composer(&mut visual, invocation);
+    press_enter(&mut visual);
+    // A click that settled the view would wait for the held lookup.
+    let second_row = rendered(&mut visual, leak(row_selector(&ids[1]))).expect("the row is shown");
+    visual.simulate_click(second_row.center(), Modifiers::none());
+    wait_until(&mut visual, |visual| {
+        open_id(&view, visual).as_deref() == Some(ids[1].as_str())
+    });
+    drop(hold);
+    settle_stored_work(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    for id in &ids {
+        assert_eq!(stored_messages(id), Vec::new());
+    }
+    assert!(completion_prompts(&runtime, &server).is_empty());
+    assert_eq!(composer_text(&view, &visual), invocation);
 }
 
 #[gpui::test]

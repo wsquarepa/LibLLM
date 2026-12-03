@@ -8,6 +8,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
 use adamantine_app::theme_store::{ThemeStore, same_theme_name};
 use adamantine_core::config::BackupConfig;
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{
@@ -425,6 +426,11 @@ impl AppView {
         let library = self.library.clone();
         if let Some(library) = &library {
             self.reload_library_entries(library, cx);
+            self.show_library_presets(library, None, window, cx);
+            self.show_library_global_presets::<InstructPreset>(library, &mut None, window, cx);
+            self.show_library_global_presets::<ContextPreset>(library, &mut None, window, cx);
+            self.show_library_global_presets::<ReasoningPreset>(library, &mut None, window, cx);
+            self.show_library_system_prompts(library, None, window, cx);
             self.show_library_world_books(library, window, cx);
             self.show_library_macros(library, window, cx);
         }

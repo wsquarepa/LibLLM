@@ -2,18 +2,25 @@
 
 use std::ops::Range;
 use std::panic::catch_unwind;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use gpui::{App, Entity, Window};
+use gpui::{
+    AnyElement, App, Empty, Entity, IntoElement as _, ParentElement as _, Pixels, SharedString,
+    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin, TextView, TextViewState, markdown_ast::Node,
+    MarkdownPlugin, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
 };
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 use markdown::{ParseOptions, to_mdast};
 
+use crate::copy_feedback::{copied_status, copy_icon};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
+use crate::theme::type_scale::SECONDARY_SIZE;
 
 // The leading element decides whether the block stays with gpui-base 0.11's HTML renderer.
 // Ceiling: elements nested inside such a block are not checked against this list, so an
@@ -85,18 +92,153 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         .block_parser(literal_html_block)
 });
 
-/// Draws `state`, whose text [`prepare`] made, as read-only Markdown.
+/// Where gpui-base 0.11 draws a code block's actions: this far in from its top right corner.
+const TOOLKIT_ACTIONS_INSET: Pixels = px(8.);
+/// The height of a code block's header, that of its extra-small Copy button.
+const CODE_BLOCK_HEADER_HEIGHT: Pixels = px(20.);
+/// The space between a code block's header and its first line of code.
+const CODE_BLOCK_HEADER_CLEARANCE: Pixels = px(6.);
+const CODE_BLOCK_HEADER_GAP: Pixels = px(8.);
+const COPY_LABEL: &str = "Copy";
+
+/// Runs when a code block's Copy is pressed, with where the block starts in the rendered
+/// markdown and its code.
+pub(crate) type CopyCodeFn = dyn Fn(usize, SharedString, &mut Window, &mut App) + Send + Sync;
+
+/// The header over each code block: the language on its fence, then its Copy button. What
+/// shows the button, and what a copy does, are the owner's.
+pub(crate) struct CodeBlockHeader {
+    /// Whether the Copy buttons are visible. A hidden one stays a Tab stop, transparent rather
+    /// than invisible, so the focus reaching it can be what shows it.
+    pub(crate) shown: bool,
+    /// Where the block whose Copy shows a check starts in the rendered markdown.
+    pub(crate) copied: Option<usize>,
+    pub(crate) on_copy: Arc<CopyCodeFn>,
+}
+
+impl CodeBlockHeader {
+    /// The header of the code block that starts at `start` in the rendered markdown. A block
+    /// with no place in the markdown, which is one drawn from an HTML `<pre>`, has none.
+    fn render(
+        &self,
+        start: Option<usize>,
+        lang: Option<SharedString>,
+        code: SharedString,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(start) = start else {
+            return Empty.into_any_element();
+        };
+        let lang = lang.filter(|lang| !lang.is_empty());
+        let copied = self.copied == Some(start);
+        let on_copy = self.on_copy.clone();
+        let copy = Button::new("copy-code")
+            .ghost()
+            .xsmall()
+            .icon(copy_icon(copied))
+            .label(COPY_LABEL)
+            .accessibility_label(code_block_copy_label(lang.as_deref()))
+            .on_click(move |_, window, cx| on_copy(start, code.clone(), window, cx));
+        let theme = cx.theme();
+        h_flex()
+            .h(CODE_BLOCK_HEADER_HEIGHT)
+            .gap(CODE_BLOCK_HEADER_GAP)
+            .font_family(theme.font_family.clone())
+            .text_size(SECONDARY_SIZE)
+            .text_color(theme.muted_foreground)
+            .children(lang)
+            .child(
+                div()
+                    .when(!self.shown, |button| button.opacity(0.))
+                    .child(copy),
+            )
+            .when(copied, |header| header.child(copied_status()))
+            .into_any_element()
+    }
+}
+
+/// What the Copy button of a code block whose fence names `lang` is called.
+pub(crate) fn code_block_copy_label(lang: Option<&str>) -> String {
+    match lang {
+        Some(lang) => format!("Copy {lang} code"),
+        None => "Copy code".to_owned(),
+    }
+}
+
+/// The code block style that keeps the first line of code below the header, which the toolkit
+/// draws over the block.
+fn below_the_header() -> StyleRefinement {
+    StyleRefinement::default()
+        .pt(TOOLKIT_ACTIONS_INSET + CODE_BLOCK_HEADER_HEIGHT + CODE_BLOCK_HEADER_CLEARANCE)
+}
+
+/// Draws `state`, whose text [`prepare`] made, as read-only Markdown, with `header` over each
+/// code block. Without one, a block shows only its language, in the toolkit's own corner label.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
+    header: Option<CodeBlockHeader>,
     window: &Window,
     cx: &App,
 ) -> TextView {
-    theme::focus_ring(
-        TextView::new(state).markdown_extensions(EXTENSIONS.clone()),
-        state.read(cx).focus_handle().is_focused(window),
-        cx,
-    )
-    .on_link_click(open_link)
+    let view = TextView::new(state).markdown_extensions(EXTENSIONS.clone());
+    let view = match header {
+        Some(header) => view
+            .style(TextViewStyle::default().code_block(below_the_header()))
+            .code_block_actions(move |block, _, cx| {
+                header.render(
+                    block.span.map(|span| span.start),
+                    block.lang(),
+                    block.code(),
+                    cx,
+                )
+            }),
+        None => view,
+    };
+    theme::focus_ring(view, state.read(cx).focus_handle().is_focused(window), cx)
+        .on_link_click(open_link)
+}
+
+/// A code block of rendered markdown, as the toolkit draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeBlockSource {
+    /// Where the block starts in the markdown.
+    pub(crate) start: usize,
+    /// The language on its fence, as written.
+    pub(crate) lang: Option<String>,
+    /// The code between its fences, without the indentation of a list item or block quote it
+    /// is in.
+    pub(crate) code: String,
+}
+
+/// The code blocks of `markdown`, in order: the blocks the toolkit draws as code blocks and
+/// keeps the place of, which are fenced and indented code and display math. Empty for markdown
+/// that cannot be parsed.
+pub(crate) fn code_blocks(markdown: &str) -> Vec<CodeBlockSource> {
+    let mut blocks = Vec::new();
+    if let Some(root) = parse(markdown) {
+        collect_code_blocks(&root, &mut blocks);
+    }
+    blocks
+}
+
+fn collect_code_blocks(node: &Node, blocks: &mut Vec<CodeBlockSource>) {
+    let (position, lang, code) = match node {
+        Node::Code(code) => (&code.position, code.lang.clone(), &code.value),
+        Node::Math(math) => (&math.position, None, &math.value),
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_code_blocks(child, blocks);
+            }
+            return;
+        }
+    };
+    if let Some(position) = position {
+        blocks.push(CodeBlockSource {
+            start: position.start.offset,
+            lang,
+            code: code.clone(),
+        });
+    }
 }
 
 /// Markdown that renders as `text` exactly, every ASCII punctuation character escaped so that
@@ -400,7 +542,9 @@ fn after_tag(tag: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_markdown, parse, prepare};
+    use super::{
+        CodeBlockSource, code_block_copy_label, code_blocks, literal_markdown, parse, prepare,
+    };
 
     #[test]
     fn a_tag_shown_as_written_is_escaped_into_text_and_formatting_is_left_alone() {
@@ -489,5 +633,49 @@ mod tests {
         let root = parse(&literal_markdown(text)).expect("escaped text parses");
 
         assert_eq!(root.to_string(), text);
+    }
+
+    #[test]
+    fn a_code_blocks_code_leaves_out_its_fences_and_the_indentation_of_its_container() {
+        let markdown = "Top:\n\n```Python extra\nprint(1)\n```\n\n- item\n\n  ```rust\n  fn a() {}\n  ```\n\n> ```\n> quoted\n>   indented\n> ```\n\n$$\nx^2\n$$";
+        let fence =
+            |from: usize, written: &str| from + markdown[from..].find(written).expect("written");
+
+        assert_eq!(
+            code_blocks(markdown),
+            [
+                CodeBlockSource {
+                    start: fence(0, "```Python"),
+                    lang: Some("Python".to_owned()),
+                    code: "print(1)".to_owned(),
+                },
+                CodeBlockSource {
+                    start: fence(0, "```rust"),
+                    lang: Some("rust".to_owned()),
+                    code: "fn a() {}".to_owned(),
+                },
+                CodeBlockSource {
+                    start: fence(fence(0, "> "), "```"),
+                    lang: None,
+                    code: "quoted\n  indented".to_owned(),
+                },
+                CodeBlockSource {
+                    start: fence(0, "$$"),
+                    lang: None,
+                    code: "x^2".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_code_is_no_code_block() {
+        assert_eq!(code_blocks("Run `ls` now."), []);
+    }
+
+    #[test]
+    fn a_copy_button_is_named_for_its_blocks_language_as_written() {
+        assert_eq!(code_block_copy_label(Some("Python")), "Copy Python code");
+        assert_eq!(code_block_copy_label(None), "Copy code");
     }
 }

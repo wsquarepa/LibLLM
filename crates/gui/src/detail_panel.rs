@@ -137,7 +137,7 @@ pub(crate) fn markdown_text(text: &Entity<TextViewState>, window: &Window, cx: &
         // Lines the text up with the labels, outside the space its focus ring reserves.
         div()
             .m(-theme::FOCUS_RING_WIDTH)
-            .child(read_only_markdown(text, window, cx)),
+            .child(read_only_markdown(text, None, window, cx)),
     )
 }
 

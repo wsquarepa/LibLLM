@@ -41,6 +41,8 @@ pub use self::attachment_viewer::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
+pub use self::code_blocks::CodeCopy;
+use self::code_blocks::{Copied, CopyFeedback};
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, drawer_category_selector,
     drawer_row_selector,
@@ -67,6 +69,7 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod attach;
 mod attachment_viewer;
+mod code_blocks;
 mod command_drawer;
 mod composer;
 mod composer_edit;
@@ -629,6 +632,8 @@ struct Editing {
 struct RowBody {
     /// The text the row was last prepared from.
     text: String,
+    /// That text as the renderer was handed it.
+    markdown: String,
     /// Whether that text has a table, which needs the whole width of the message's column.
     has_table: bool,
     state: Entity<TextViewState>,
@@ -638,6 +643,7 @@ impl RowBody {
     fn new(cx: &mut App) -> Self {
         Self {
             text: String::new(),
+            markdown: String::new(),
             has_table: false,
             state: cx.new(|cx| TextViewState::markdown("", cx)),
         }
@@ -652,6 +658,7 @@ impl RowBody {
         self.state
             .update(cx, |state, cx| state.set_text(&prepared.markdown, cx));
         text.clone_into(&mut self.text);
+        self.markdown = prepared.markdown;
         self.has_table = prepared.has_table;
     }
 }
@@ -688,6 +695,8 @@ pub struct ChatView {
     show_thinking: bool,
     /// The row the pointer is over.
     hovered_row: Option<usize>,
+    /// The Copy button that confirms the last copy, while it does.
+    copy_feedback: Option<CopyFeedback>,
     row_menu: Entity<RowMenu>,
     shown: Option<ShownSession>,
     /// Where replies are requested from. Each turn and each count reads `config.toml` again
@@ -847,6 +856,7 @@ impl ChatView {
             draft_reasoning: DraftReasoning::Thinking,
             show_thinking: false,
             hovered_row: None,
+            copy_feedback: None,
             row_menu: cx.new(|_| RowMenu::default()),
             shown: None,
             connection: None,
@@ -1291,6 +1301,7 @@ impl ChatView {
             self.cut_summaries.clear();
             self.reasoning_choices.clear();
             self.hovered_row = None;
+            self.copy_feedback = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.follow.resume();
             self.last_drop = 0;
@@ -2003,7 +2014,7 @@ impl ChatView {
     }
 
     /// Copies the text of row `index`, which for the streaming reply is what has arrived.
-    fn copy_message(&self, index: usize, cx: &mut Context<Self>) {
+    fn copy_message(&mut self, index: usize, cx: &mut Context<Self>) {
         let streaming = self
             .draft_shown
             .as_ref()
@@ -2012,6 +2023,7 @@ impl ChatView {
         let stored = self.messages().get(index).map(|message| &message.text);
         if let Some(text) = stored.or(streaming) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            self.confirm_copy(index, Copied::Message, cx);
         }
     }
 

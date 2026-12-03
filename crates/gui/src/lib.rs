@@ -11,6 +11,7 @@ mod chip_field;
 pub mod command_suggestions;
 pub mod composer_chips;
 pub mod confirm;
+pub mod copy_feedback;
 mod detail_panel;
 mod dialog_controls;
 pub mod form;

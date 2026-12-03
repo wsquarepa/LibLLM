@@ -43,14 +43,31 @@ impl RowMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_with(
+            position,
+            move |menu, _, _| items.into_iter().fold(menu, PopupMenu::item),
+            window,
+            cx,
+        );
+    }
+
+    /// [`Self::open`] for a menu that `build` fills, which can add submenus, which need the
+    /// window and the menu to build.
+    pub fn open_with(
+        &mut self,
+        position: Point<Pixels>,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let previous_focus = window.focused(cx);
         let returns_focus_to = previous_focus.clone();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let menu = match previous_focus {
                 Some(focus) => menu.action_context(focus),
                 None => menu,
             };
-            items.into_iter().fold(menu, PopupMenu::item)
+            build(menu, window, cx)
         });
         let focus = menu.focus_handle(cx);
         let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close(cx));

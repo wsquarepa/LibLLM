@@ -767,6 +767,30 @@ fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
 }
 
 #[test]
+fn a_config_name_that_a_preset_has_exactly_binds_that_preset_before_a_3x_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = adamantine_app::data_dir::set_up_plaintext(dir.path())
+        .unwrap()
+        .database;
+    let mine = uuid::Uuid::new_v4();
+    let preset = InstructPreset {
+        name: "mistral".to_owned(),
+        ..InstructPreset::default()
+    };
+    db.insert_preset(mine, &preset).unwrap();
+    drop(db);
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "instruct_preset = \"mistral\"\n").unwrap();
+
+    drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
+
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        format!("instruct_preset = \"{mine}\"\n")
+    );
+}
+
+#[test]
 fn a_new_encrypted_directory_imports_the_preset_files_already_in_it() {
     let dir = tempfile::tempdir().unwrap();
     write_preset_file(dir.path(), "reasoning", "Mine", r#"{"name":"Mine"}"#);

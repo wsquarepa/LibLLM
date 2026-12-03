@@ -131,17 +131,18 @@ impl<T: NamedPreset + Clone> Shelf<T> {
         self.by_id(Uuid::parse_str(choice).ok()?)
     }
 
-    /// The row a choice names for the one-time config rewrite: by identity, or by the name a
+    /// The row a choice names for the config rewrite: by identity, or by the name a
     /// config holds until it has been rewritten, which was written for 3.x. Such a name is, in
     /// order: a sentinel; the file stem the import derived a row's UUID from, which stays that
-    /// row's 3.x identity even after the upgrade renames it; an alias; a name as spelled; and,
-    /// since 3.x matched names in any case, a name in any case.
+    /// row's 3.x identity even after the upgrade renames it; a name as spelled, which a preset
+    /// named like an alias holds before the alias; an alias; and, since 3.x matched names in any
+    /// case, a name in any case.
     fn named_by(&self, choice: &str, legacy: LegacyNames) -> Option<&Stored<T>> {
         self.with_id(choice)
             .or_else(|| (legacy.sentinel)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| self.by_id(migrated_id(T::KIND, choice)))
-            .or_else(|| (legacy.alias)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| find_by_name(&self.rows, choice))
+            .or_else(|| (legacy.alias)(choice).and_then(|id| self.by_id(id)))
             .or_else(|| {
                 let lowercase = choice.to_lowercase();
                 self.rows

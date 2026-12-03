@@ -249,8 +249,8 @@ once, and the name-to-UUID rewrite of `config.toml` runs whenever the desktop ap
 - Preset names in `config.toml` are rewritten to identities. A name still means the preset it
   meant in 3.x, even when that preset was renamed above. As in 3.x, a name there matches in any
   case, with an exact match preferred, and `Raw` and `Off` always mean the built-ins. The 3.x
-  aliases `llama2` and `mistral` mean `Mistral V3-Tekken`, and an empty `reasoning_preset` means
-  `Off`. A name that matches no preset is left as it is, and is tried again on the next open, as
+  aliases `llama2` and `mistral` mean `Mistral V3-Tekken` unless a preset has exactly that name,
+  and an empty `reasoning_preset` means `Off`. A name that matches no preset is left as it is, and is tried again on the next open, as
   is a file that cannot be rewritten.
 - Imported files are then deleted, along with the preset folders that leaves empty. A file that
   cannot be read or parsed stays where it is. `admc` names it on stderr, and the desktop app names

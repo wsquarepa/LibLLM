@@ -426,6 +426,7 @@ impl AppView {
         if let Some(library) = &library {
             self.reload_library_entries(library, cx);
             self.show_library_world_books(library, window, cx);
+            self.show_library_macros(library, window, cx);
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {

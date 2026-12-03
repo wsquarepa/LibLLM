@@ -311,6 +311,8 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
             true,
             true,
         ),
+        (Kind::Macro, "Filter macros", true, true),
+        (Kind::Theme, "Filter themes", true, true),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
         assert_eq!(

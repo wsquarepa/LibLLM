@@ -90,11 +90,13 @@ pub enum TemplateDecision {
 }
 
 /// Compares `server_template` with every instruct preset in `db`, the one `config` uses winning
-/// a tie, and decides what `config`'s `server_template_match` does with the outcome. A dismissed
-/// template is left alone in every mode. Errors if the presets or the dismissals cannot be read.
+/// a tie, and decides what `config`'s `server_template_match` does with the outcome. Under
+/// Always a confident match is switched to even when its template was dismissed; a dismissal
+/// only stops the banner. Under Never nothing is decided. Errors if the presets or the
+/// dismissals cannot be read.
 pub fn decide(db: &Database, config: &Config, server_template: &str) -> Result<TemplateDecision> {
-    let hash = template_hash(server_template);
-    if db.is_template_dismissed(&hash)? {
+    let mode = config.server_template_match;
+    if mode == ServerTemplateMatch::Never {
         return Ok(TemplateDecision::Quiet);
     }
     let library = PresetLibrary::load(db)?;
@@ -113,13 +115,16 @@ pub fn decide(db: &Database, config: &Config, server_template: &str) -> Result<T
         {
             return Ok(TemplateDecision::Quiet);
         }
-        MatchOutcome::Confident { preset, .. } => {
-            let name = name_of(preset);
-            if config.server_template_match == ServerTemplateMatch::Always {
-                return Ok(TemplateDecision::Switch { preset, name });
-            }
-            Suggestion::Confident { preset, name }
+        MatchOutcome::Confident { preset, .. } if mode == ServerTemplateMatch::Always => {
+            return Ok(TemplateDecision::Switch {
+                preset,
+                name: name_of(preset),
+            });
         }
+        MatchOutcome::Confident { preset, .. } => Suggestion::Confident {
+            preset,
+            name: name_of(preset),
+        },
         MatchOutcome::BestGuess { preset, score } => Suggestion::BestGuess {
             preset,
             name: name_of(preset),
@@ -127,6 +132,10 @@ pub fn decide(db: &Database, config: &Config, server_template: &str) -> Result<T
         },
         MatchOutcome::NoMatch { .. } => Suggestion::NoMatch,
     };
+    let hash = template_hash(server_template);
+    if db.is_template_dismissed(&hash)? {
+        return Ok(TemplateDecision::Quiet);
+    }
     Ok(TemplateDecision::Ask(TemplateSuggestion {
         suggestion,
         current: current.preset.name().to_owned(),

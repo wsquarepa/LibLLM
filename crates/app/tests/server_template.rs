@@ -180,6 +180,16 @@ async fn under_never_the_server_is_not_asked_for_its_template() {
 }
 
 #[tokio::test]
+async fn a_template_already_fetched_is_left_alone_once_the_setting_is_never() {
+    let data = DataDir::new();
+    let config = config(ServerTemplateMatch::Never, DEFAULT_INSTRUCT_PRESET_ID);
+
+    let decision = server_template::decide(&data.db, &config, CHATML_TEMPLATE).unwrap();
+
+    assert_eq!(decision, TemplateDecision::Quiet);
+}
+
+#[tokio::test]
 async fn a_server_without_a_template_or_props_endpoint_reports_nothing() {
     let empty = server_reporting(json!({ "chat_template": "" })).await;
     let missing =
@@ -214,8 +224,11 @@ async fn a_dismissed_template_is_not_offered_again_until_dismissals_are_forgotte
     };
     assert_eq!(
         decision_for(&data, &always, CHATML_TEMPLATE).await,
-        TemplateDecision::Quiet,
-        "a dismissed template is not switched to either"
+        TemplateDecision::Switch {
+            preset: chatml_id(),
+            name: "ChatML".to_owned(),
+        },
+        "a dismissal stops the banner, not a confident switch under Always"
     );
     assert!(matches!(
         decision_for(&data, &config, NEAR_CHATML_TEMPLATE).await,

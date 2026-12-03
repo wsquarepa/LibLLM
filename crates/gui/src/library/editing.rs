@@ -745,10 +745,9 @@ impl Library {
             EditorForm::Instruct(form) => Ok(LibraryEvent::InstructPreset(
                 GlobalPresetChange::Save(form.read(cx).draft(cx)),
             )),
-            EditorForm::Context(form) => form
-                .read(cx)
-                .savable_draft(cx)
-                .map(|draft| LibraryEvent::ContextPreset(GlobalPresetChange::Save(draft))),
+            EditorForm::Context(form) => Ok(LibraryEvent::ContextPreset(GlobalPresetChange::Save(
+                form.read(cx).draft(cx),
+            ))),
             EditorForm::Reasoning(form) => Ok(LibraryEvent::ReasoningPreset(
                 GlobalPresetChange::Save(form.read(cx).draft(cx)),
             )),

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, Stored};
+use adamantine_core::preset::{
+    ContextPreset, InstructPreset, ReasoningPreset, Severity, Stored, blocks_save,
+};
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, PresetRow};
@@ -72,6 +74,20 @@ pub enum PresetDeleteError {
     Config(#[source] ConfigError),
 }
 
+/// Why a preset was not saved.
+#[derive(Debug, Error)]
+pub enum PresetSaveError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    /// The content has errors, so it would not work as written: every message the editor shows
+    /// as an error.
+    #[error("the {kind} preset cannot be saved until its errors are fixed: {}", .errors.join(" "))]
+    Blocked {
+        kind: &'static str,
+        errors: Vec<String>,
+    },
+}
+
 fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
     match built_ins.iter().find(|built_in| built_in.id == row.id) {
         None => Origin::Authored,
@@ -122,11 +138,37 @@ pub fn create<T: GlobalPreset>(db: &Database, preset: &T) -> Result<Uuid> {
     Ok(id)
 }
 
+/// Refuses `preset` when its diagnostics include one that blocks saving. [`save`] applies it, and
+/// a caller that stores a new preset from an editor applies it before [`create`], which allows
+/// such content so that an import can keep what it was given. Errors with
+/// [`PresetSaveError::Blocked`].
+pub fn ensure_savable<T: GlobalPreset>(preset: &T) -> std::result::Result<(), PresetSaveError> {
+    let diagnostics = preset.diagnostics();
+    if !blocks_save(&diagnostics) {
+        return Ok(());
+    }
+    let errors = diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    Err(PresetSaveError::Blocked {
+        kind: T::KIND,
+        errors,
+    })
+}
+
 /// Replaces the name and content of preset `id` together, or neither. Errors with
-/// [`DbError::LockedPreset`], [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`] or
-/// [`DbError::PresetNotFound`].
-pub fn save<T: GlobalPreset>(db: &Database, id: Uuid, preset: &T) -> Result<()> {
-    db.save_preset(id, preset)
+/// [`PresetSaveError::Blocked`] as [`ensure_savable`] does, or [`PresetSaveError::Database`]
+/// holding [`DbError::LockedPreset`], [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`]
+/// or [`DbError::PresetNotFound`].
+pub fn save<T: GlobalPreset>(
+    db: &Database,
+    id: Uuid,
+    preset: &T,
+) -> std::result::Result<(), PresetSaveError> {
+    ensure_savable(preset)?;
+    Ok(db.save_preset(id, preset)?)
 }
 
 /// Changes only the name of preset `id`. Errors as [`save`] does.

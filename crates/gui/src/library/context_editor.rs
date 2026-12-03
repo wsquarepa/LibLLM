@@ -2,7 +2,7 @@
 //! story string's diagnostics under it, and the draft they spell. An error blocks Save; a warning
 //! does not.
 
-use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _, blocks_save};
+use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
     SharedString, Subscription, Window, div, prelude::*,
@@ -33,7 +33,6 @@ const STORY_SELECTORS: LongTextSelectors = LongTextSelectors {
     expand: CONTEXT_EDITOR_EXPAND_SELECTOR,
 };
 const NEW_PRESET_TITLE: &str = "New preset";
-const BLOCKED_SAVE: &str = "Fix the errors in the story string before saving.";
 
 pub struct ContextEditor {
     /// The draft as it started, which the form is compared with to tell whether it changed.
@@ -131,14 +130,6 @@ impl ContextEditor {
     /// What is wrong with the story string as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
         self.draft(cx).preset.diagnostics()
-    }
-
-    /// The draft, unless the story string has an error, which says why in the message.
-    pub(super) fn savable_draft(&self, cx: &App) -> Result<GlobalDraft<ContextPreset>, String> {
-        if blocks_save(&self.diagnostics(cx)) {
-            return Err(BLOCKED_SAVE.to_owned());
-        }
-        Ok(self.draft(cx))
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {

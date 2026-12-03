@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_app::preset_store::{self, Origin, PresetDeleteError, PresetEntry};
+use adamantine_app::preset_store::{self, Origin, PresetDeleteError, PresetEntry, PresetSaveError};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
     ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
@@ -106,6 +106,14 @@ fn names(entries: &[PresetEntry<InstructPreset>]) -> Vec<&str> {
         .iter()
         .map(|entry| entry.preset.name.as_str())
         .collect()
+}
+
+/// The database refusal a save ended in, for a save whose content has no errors.
+fn database<T>(result: Result<T, PresetSaveError>) -> Result<T, DbError> {
+    result.map_err(|error| match error {
+        PresetSaveError::Database(error) => error,
+        blocked @ PresetSaveError::Blocked { .. } => panic!("unexpected {blocked:?}"),
+    })
 }
 
 fn assert_name_in_use<T: std::fmt::Debug>(result: Result<T, DbError>, taken: &str) {
@@ -222,7 +230,11 @@ fn a_name_must_be_given_and_unique_regardless_of_case() {
     }
     assert_name_in_use(preset_store::create(&data.db, &named("chatml")), "chatml");
     assert_name_in_use(
-        preset_store::save(&data.db, mine, &named(" MISTRAL v3-tekken ")),
+        database(preset_store::save(
+            &data.db,
+            mine,
+            &named(" MISTRAL v3-tekken "),
+        )),
         "MISTRAL v3-tekken",
     );
     assert_name_in_use(
@@ -242,7 +254,11 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
 
     let stored = preset_store::get::<InstructPreset>(&data.db, id).unwrap();
     assert_eq!(stored.preset, full_preset("Renamed"));
-    let missing = preset_store::save(&data.db, Uuid::new_v4(), &named("Other"));
+    let missing = database(preset_store::save(
+        &data.db,
+        Uuid::new_v4(),
+        &named("Other"),
+    ));
     assert!(
         matches!(
             missing,
@@ -267,11 +283,11 @@ fn the_built_in_default_can_be_edited_and_renamed_but_raw_is_locked() {
         Origin::EditedBuiltIn
     );
 
-    assert_locked(preset_store::save(
+    assert_locked(database(preset_store::save(
         &data.db,
         RAW_INSTRUCT_PRESET_ID,
         &full_preset("Raw"),
-    ));
+    )));
     assert_locked(preset_store::rename::<InstructPreset>(
         &data.db,
         RAW_INSTRUCT_PRESET_ID,
@@ -521,11 +537,11 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
             "{result:?}"
         );
     };
-    locked(preset_store::save(
+    locked(database(preset_store::save(
         &data.db,
         OFF_REASONING_PRESET_ID,
         &thinking("Off", "<think>", "</think>"),
-    ));
+    )));
     locked(preset_store::rename::<ReasoningPreset>(
         &data.db,
         OFF_REASONING_PRESET_ID,
@@ -601,6 +617,45 @@ fn an_unbalanced_story_string_is_an_error_that_blocks_saving() {
     }
     let closed = story("Closed", "{{#if persona}}{{persona}}\n{{/if}}{{trim}}").diagnostics();
     assert_eq!(closed, []);
+}
+
+#[test]
+fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
+    let data = DataDir::new();
+    let id = preset_store::create(&data.db, &story("Mine", "{{description}}")).unwrap();
+
+    let refused = preset_store::save(&data.db, id, &story("Mine", "{{#if persona}}{{persona}}"));
+
+    match refused {
+        Err(PresetSaveError::Blocked {
+            kind: "context",
+            errors,
+        }) => {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("{{/if}}"), "{errors:?}");
+        }
+        other => panic!("expected the save to be blocked, got {other:?}"),
+    }
+    assert_eq!(
+        preset_store::get::<ContextPreset>(&data.db, id)
+            .unwrap()
+            .preset,
+        story("Mine", "{{description}}")
+    );
+
+    preset_store::save(&data.db, id, &story("Mine", "{{bogus}}")).unwrap();
+    preset_store::create(&data.db, &story("Broken", "{{/if}}")).unwrap();
+    let missing = preset_store::save(&data.db, Uuid::new_v4(), &story("Other", ""));
+    assert!(
+        matches!(
+            missing,
+            Err(PresetSaveError::Database(DbError::PresetNotFound {
+                kind: "context",
+                ..
+            }))
+        ),
+        "{missing:?}"
+    );
 }
 
 #[test]

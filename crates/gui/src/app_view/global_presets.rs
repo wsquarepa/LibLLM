@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry};
+use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry, PresetSaveError};
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
@@ -267,7 +267,9 @@ impl AppView {
             move |db| {
                 let saved = match id {
                     Some(id) => preset_store::save(db, id, &preset).map(|()| id),
-                    None => preset_store::create(db, &preset),
+                    None => preset_store::ensure_savable(&preset).and_then(|()| {
+                        preset_store::create(db, &preset).map_err(PresetSaveError::from)
+                    }),
                 };
                 saved.map(|id| changed::<_, T>(db, &config, id))
             },

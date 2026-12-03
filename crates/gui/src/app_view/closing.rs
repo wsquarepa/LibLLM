@@ -114,11 +114,8 @@ impl AppView {
             self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
             return false;
         }
-        // A passkey change or a restore has the database on loan, so a running operation also
-        // means the directory is unlocked.
-        let unlocked = self.session.open.is_some() || self.data_operations.running().is_some();
         match self.close_progress {
-            CloseProgress::NotStarted if unlocked => {
+            CloseProgress::NotStarted if self.unlocked() => {
                 self.start_close_backup(request, window, cx);
                 false
             }
@@ -165,7 +162,7 @@ impl AppView {
 
     /// Closes the window, and quits with it when `target` is the app, once nothing holds the
     /// close back.
-    pub(super) fn close_window(
+    pub(crate) fn close_window(
         &mut self,
         target: CloseTarget,
         window: &mut Window,
@@ -177,6 +174,32 @@ impl AppView {
     /// Quits after saving window geometry and attempting the close backup, without prompting.
     pub(crate) fn quit_from_signal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(CloseRequest::Signal, window, cx);
+    }
+
+    /// Saves the window geometry not written yet. A quit that comes from the platform (Dock Quit,
+    /// logging out) arrives here without a close request and skips the closing backup: GPUI waits
+    /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
+    /// backup here needs a GPUI that can.
+    pub(super) fn app_quitting(&mut self) {
+        self.settings.flush();
+        let backup_unfinished = match self.close_progress {
+            CloseProgress::NotStarted => self.unlocked(),
+            CloseProgress::BackingUp => true,
+            CloseProgress::BackupAttempted | CloseProgress::FinishingWrites => false,
+        };
+        if backup_unfinished {
+            tracing::warn!(
+                result = "skipped",
+                reason = "platform_quit",
+                "app_view.close_backup"
+            );
+        }
+    }
+
+    /// Whether the data directory is unlocked. A passkey change or a restore has the database on
+    /// loan, so a running operation also means that it is.
+    fn unlocked(&self) -> bool {
+        self.session.open.is_some() || self.data_operations.running().is_some()
     }
 
     fn close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {

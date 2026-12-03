@@ -109,7 +109,8 @@ actions!(
         OpenSettings,
         OpenCommandDrawer,
         AttachFiles,
-        ForgetThisDevice
+        ForgetThisDevice,
+        Quit
     ]
 );
 
@@ -367,6 +368,10 @@ impl AppView {
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);
+            }),
+            cx.on_app_quit(|view, _| {
+                view.app_quitting();
+                std::future::ready(())
             }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);

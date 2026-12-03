@@ -16,17 +16,15 @@ use adamantine_core::config::{Config, WindowConfig};
 #[cfg(unix)]
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
-#[cfg(windows)]
-use gpui::Window;
 use gpui::{
-    App, AppContext, Bounds, Pixels, Point, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Menu, MenuItem, Pixels, Point,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::app_view::AppView;
+use crate::app_view::{AppView, CloseTarget, Quit};
 use crate::assets;
 use crate::keyboard;
 use crate::launch::Startup;
@@ -166,20 +164,52 @@ fn record_prompt_owner(window: &Window, slot: &AppWindowSlot) {
 /// without one quits the app outright, as does a window that is gone. `Break` means that no
 /// window is left to answer another signal.
 pub fn answer_quit_signal(window: WindowHandle<Root>, cx: &mut App) -> ControlFlow<()> {
-    let routed = window.update(cx, |root, window, cx| {
-        let Ok(view) = root.view().clone().downcast::<AppView>() else {
-            tracing::error!(window = ?window.window_handle(), "launch.signal_app_view_missing");
+    quit_through(window, cx, AppView::quit_from_signal)
+}
+
+/// Sets the app's menu, which only macOS shows, and answers its Quit by closing `window` as its
+/// close button does, so the unsaved-changes guard and the closing backup come first. A window
+/// that is gone quits the app outright. Call after [`init`], whose key bindings the menu shows.
+pub fn set_app_menu(cx: &mut App, window: WindowHandle<Root>) {
+    cx.on_action(move |_: &Quit, cx| {
+        // The focused window dispatches the action from within its own update, and a window
+        // cannot be updated again until that ends.
+        cx.defer(move |cx| {
+            let _ = quit_through(window, cx, |view, window, cx| {
+                view.close_window(CloseTarget::App, window, cx);
+            });
+        });
+    });
+    cx.set_menus([
+        Menu::new(WINDOW_TITLE).items([MenuItem::action(format!("Quit {WINDOW_TITLE}"), Quit)])
+    ]);
+}
+
+/// Has the app view of `window` quit through `close`. A window without one quits the app
+/// outright, as does a window that is gone, which is `Break`.
+fn quit_through(
+    window: WindowHandle<Root>,
+    cx: &mut App,
+    close: impl FnOnce(&mut AppView, &mut Window, &mut Context<AppView>),
+) -> ControlFlow<()> {
+    // Updating the window without its root leaves the root free for the dialogs `close` opens.
+    let routed = AnyWindowHandle::from(window).update(cx, |root, window, cx| {
+        let view = root
+            .downcast::<Root>()
+            .and_then(|root| root.read(cx).view().clone().downcast::<AppView>());
+        let Ok(view) = view else {
+            tracing::error!(window = ?window.window_handle(), "launch.quit_app_view_missing");
             cx.quit();
             return;
         };
-        view.update(cx, |view, cx| view.quit_from_signal(window, cx));
+        view.update(cx, |view, cx| close(view, window, cx));
     });
     match routed {
         Ok(()) => ControlFlow::Continue(()),
         Err(error) => {
             tracing::debug!(
                 error = format_args!("{error:#}"),
-                "launch.signal_window_unavailable"
+                "launch.quit_window_unavailable"
             );
             cx.quit();
             ControlFlow::Break(())

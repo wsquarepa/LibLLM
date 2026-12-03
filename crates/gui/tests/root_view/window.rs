@@ -1,5 +1,5 @@
 //! The window itself: title, bundled fonts, backend status, pane layout, theme,
-//! config saving and closing on a quit signal.
+//! config saving and the ways to quit.
 
 use std::ops::ControlFlow;
 #[cfg(target_os = "linux")]
@@ -7,16 +7,22 @@ use std::sync::Arc;
 
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeMode};
-use adamantine_gui::app_view::{BackendState, ModelStatus, TOGGLE_SIDEBAR_KEYS, ToggleSidebar};
+use adamantine_gui::app_view::{
+    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
+};
 use adamantine_gui::chat_view::SEND_SELECTOR;
+use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 #[cfg(target_os = "linux")]
 use adamantine_gui::startup::init;
 use adamantine_gui::startup::{
-    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, window_options,
+    APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, set_app_menu,
+    window_options,
 };
-use gpui::{Focusable as _, Modifiers, MouseButton, TestAppContext, point, px, size};
+use gpui::{
+    Focusable as _, Modifiers, MouseButton, OwnedMenuItem, TestAppContext, point, px, size,
+};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
@@ -359,6 +365,72 @@ async fn a_quit_signal_closes_through_the_app_view_without_asking_about_a_draft(
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert!(saved_config().window.sidebar_collapsed);
     assert_eq!(stored_preset(creative).name, "Creative");
+}
+
+#[gpui::test]
+async fn the_menus_quit_asks_about_a_draft_then_backs_up_and_closes_the_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    cx.update(|cx| set_app_menu(cx, window));
+    show_presets(&mut visual);
+    edit_from_list(&mut visual, creative);
+    type_into_focus(&mut visual, "!");
+    let menus = cx.update(|cx| cx.get_menus()).expect("the app has a menu");
+    let quit = menus
+        .iter()
+        .flat_map(|menu| &menu.items)
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. } if name == "Quit Adamantine Chat" => {
+                Some(action.boxed_clone())
+            }
+            _ => None,
+        })
+        .expect("the menu has Quit");
+
+    cx.update(|cx| cx.dispatch_action(quit.as_ref()));
+    visual.run_until_parked();
+    assert!(guard_open(&mut visual));
+    let backups = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    assert!(!backups.exists(), "nothing has closed yet");
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+
+    // The test platform's quit does nothing, so only the close flow closes the window.
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert!(backups.exists());
+    assert_eq!(stored_preset(creative).name, "Creative");
+}
+
+#[gpui::test]
+async fn the_menus_quit_closes_a_window_that_is_not_active(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view, mut visual) = open_visual_app(cx, Config::default());
+    cx.update(|cx| set_app_menu(cx, window));
+    visual.deactivate_window();
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+
+    cx.update(|cx| cx.dispatch_action(&Quit));
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn a_quit_from_the_platform_saves_a_geometry_change_still_waiting_to_be_written(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+    assert!(!adamantine_config::config_path().exists());
+
+    cx.quit();
+
+    let saved = saved_config().window;
+    assert_eq!((saved.width, saved.height), (1000.0, 700.0));
 }
 
 #[gpui::test]

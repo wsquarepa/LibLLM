@@ -5,7 +5,7 @@ use gpui_component::input::Escape;
 
 use crate::app_view::{
     ATTACH_FILES_KEYS, AttachFiles, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
-    OpenCommandDrawer, OpenSettings, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
+    OpenCommandDrawer, OpenSettings, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
 };
 use crate::composer_chips::{DuplicatePreset, EditPreset, NewPreset};
 use crate::library::{
@@ -216,6 +216,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(NEW_ITEM_KEYS, NewPreset, Some(SAMPLING_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
     ]);
+    // Only macOS shows the app menu that Quit is in.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    }
     bind_new_chat_keys(cx);
 }
 

@@ -310,7 +310,7 @@ enum PromptEnd {
 ///
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
 /// activated World book entries and the card's and session's author's notes placed at their
-/// depths, the names filled in, the prompt-send regex rules applied, and, once
+/// depths, then the speaking character's post-history instructions, the names filled in, the prompt-send regex rules applied, and, once
 /// [`Self::with_files`] allows it, `@` tokens that name a user message's own attachments
 /// rewritten.
 pub struct TurnPrompt {
@@ -323,6 +323,11 @@ pub struct TurnPrompt {
     missing_worldbooks: Vec<Uuid>,
     card_note: Option<AuthorNote>,
     session_note: Option<AuthorNote>,
+    /// The speaking character's post-history instructions with `{{char}}` and `{{user}}` filled,
+    /// sent after the branch path and before the reply prefix. `None` when they are blank.
+    post_history: Option<String>,
+    /// The name that fills `{{user}}` in text this prompt fills for a speaker.
+    user_name: String,
     rules: Vec<CompiledRule>,
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
@@ -363,6 +368,7 @@ impl TurnPrompt {
             Some(names) => block_text.map(|text| names.fill(&text)),
             None => block_text,
         };
+        let user_name = user_name(persona.as_ref());
         let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
         let worldbooks = load_runtime_worldbooks(&applying, db)?;
         Ok(Self {
@@ -377,6 +383,10 @@ impl TurnPrompt {
             missing_worldbooks: worldbooks.missing,
             card_note: load_active_card_author_note(session, db)?,
             session_note: session.author_note.clone(),
+            post_history: system
+                .card
+                .and_then(|card| post_history_instructions(card, &user_name)),
+            user_name,
             rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
@@ -397,6 +407,13 @@ impl TurnPrompt {
     /// Replaces the session note for this turn. `None` clears it for the turn.
     pub(crate) fn with_session_note(mut self, note: Option<AuthorNote>) -> Self {
         self.session_note = note;
+        self
+    }
+
+    /// The prompt for a turn spoken by `card`'s character: that card's post-history instructions
+    /// are the only ones sent. Used where the session has no single character, as in a group chat.
+    pub fn speaking(mut self, card: &CharacterCard) -> Self {
+        self.post_history = post_history_instructions(card, &self.user_name);
         self
     }
 
@@ -477,8 +494,16 @@ impl TurnPrompt {
             self.card_note.as_ref(),
             self.session_note.as_ref(),
         );
-        // World book entries and author's notes are system messages, so the user messages keep
-        // their order and pair up with `attachments`.
+        if let Some(instructions) = &self.post_history {
+            let at = match self.end {
+                PromptEnd::NewReply => named.len(),
+                // The reply being continued is the reply prefix, so the instructions go before it.
+                PromptEnd::ContinueReply => named.len().saturating_sub(1),
+            };
+            named.insert(at, Message::new(Role::System, instructions.clone()));
+        }
+        // World book entries, author's notes and post-history instructions are system messages,
+        // so the user messages keep their order and pair up with `attachments`.
         let outgoing: Vec<Message> = named
             .into_iter()
             .map(|message| {
@@ -530,6 +555,13 @@ impl TurnPrompt {
         };
         Message { content, ..message }
     }
+}
+
+/// `card`'s post-history instructions as `card`'s character says them to `user`, or `None` when
+/// they hold nothing but whitespace.
+fn post_history_instructions(card: &CharacterCard, user: &str) -> Option<String> {
+    (!card.post_history_instructions.trim().is_empty())
+        .then(|| apply_template_vars(&card.post_history_instructions, &card.name, user))
 }
 
 /// The basenames of the file snapshots directly above each user message in `messages`, one
@@ -618,6 +650,7 @@ mod tests {
     use adamantine_core::character::CharacterId;
     use adamantine_core::config::FilesConfig;
     use adamantine_core::files::build_snapshot_body;
+    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::worldinfo::Entry;
@@ -1063,5 +1096,139 @@ mod tests {
         assert!(note < plan && plan < lore && lore < second, "{prompt}");
         assert!(prompt.contains("first [notes.md] @plan.md"), "{prompt}");
         assert!(prompt.contains("second @notes.md [plan.md]"), "{prompt}");
+    }
+
+    fn framed_instruct() -> InstructPreset {
+        InstructPreset {
+            input_sequence: "<U>".to_owned(),
+            input_suffix: "</U>".to_owned(),
+            output_sequence: "<A>".to_owned(),
+            output_suffix: "</A>".to_owned(),
+            system_sequence: "<S>".to_owned(),
+            system_suffix: "</S>".to_owned(),
+            ..InstructPreset::default()
+        }
+    }
+
+    fn card_with_instructions(name: &str, instructions: &str) -> CharacterCard {
+        CharacterCard {
+            post_history_instructions: instructions.to_owned(),
+            ..named_card(name)
+        }
+    }
+
+    /// The prompt for `session` as a turn builds it, with the reply prefix `<think>` and no system
+    /// block, so the text after the branch path is only what this ticket orders.
+    fn turn_prompt(session: &Session, db: &Database, card: Option<&CharacterCard>) -> TurnPrompt {
+        let context = ContextPreset {
+            story_string: String::new(),
+            ..ContextPreset::default()
+        };
+        let reasoning = ReasoningPreset {
+            name: "test".to_owned(),
+            prefix: "<think>".to_owned(),
+            suffix: String::new(),
+            separator: String::new(),
+        };
+        TurnPrompt::load(
+            session,
+            Some(db),
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &TurnPresets {
+                instruct: &framed_instruct(),
+                reasoning: Some(&reasoning),
+                context: &context,
+            },
+            &SystemBlockInputs {
+                card,
+                ..SystemBlockInputs::default()
+            },
+        )
+        .expect("prompt loads")
+    }
+
+    fn solo_session(character: &CharacterId) -> Session {
+        Session {
+            character: Some(character.clone()),
+            ..session_with_user_message("hello")
+        }
+    }
+
+    #[test]
+    fn post_history_instructions_sit_between_the_branch_path_and_the_reply_prefix() {
+        let (_dir, db) = database();
+        let ada = store_card(
+            &db,
+            &card_with_instructions("Ada", "Stay in character as {{char}}, talking to {{user}}."),
+        );
+        let session = solo_session(&ada);
+        let card = session_card(&session, Some(&db)).expect("card is read");
+
+        let text = turn_prompt(&session, &db, card.as_ref()).render(0).text;
+
+        assert_eq!(
+            text,
+            "<U>hello</U><S>Stay in character as Ada, talking to User.</S><A><think>"
+        );
+    }
+
+    #[test]
+    fn a_continued_reply_follows_the_instructions_as_the_reply_prefix() {
+        let (_dir, db) = database();
+        let ada = store_card(&db, &card_with_instructions("Ada", "Stay in character."));
+        let mut session = solo_session(&ada);
+        session.tree.push(
+            session.tree.head(),
+            Message::new(Role::Assistant, "Hi, I".to_owned()),
+        );
+        let card = session_card(&session, Some(&db)).expect("card is read");
+
+        let text = turn_prompt(&session, &db, card.as_ref())
+            .continuing()
+            .render(0)
+            .text;
+
+        assert_eq!(text, "<U>hello</U><S>Stay in character.</S><A>Hi, I");
+    }
+
+    #[test]
+    fn blank_post_history_instructions_leave_the_prompt_as_it_was() {
+        let (_dir, db) = database();
+        let render = |name: &str, instructions: &str| {
+            let ada = store_card(&db, &card_with_instructions(name, instructions));
+            let session = solo_session(&ada);
+            let card = session_card(&session, Some(&db)).expect("card is read");
+            turn_prompt(&session, &db, card.as_ref()).render(0).text
+        };
+
+        let empty = render("Ada", "");
+        let whitespace = render("Bea", " \n\t");
+
+        assert_eq!(empty, "<U>hello</U><A><think>");
+        assert_eq!(whitespace, empty);
+    }
+
+    #[test]
+    fn a_group_turn_sends_only_the_speakers_instructions_after_the_branch_path() {
+        let (_dir, db) = database();
+        let ada = card_with_instructions("Ada", "ADA-INSTRUCTIONS for {{char}}");
+        let bob = card_with_instructions("Bob", "BOB-INSTRUCTIONS for {{char}}");
+        let group = Session {
+            characters: [&ada, &bob]
+                .map(|card| CharacterAttachment::new(store_card(&db, card)))
+                .into(),
+            ..session_with_user_message("hello")
+        };
+
+        let silent = turn_prompt(&group, &db, None).render(0).text;
+        let spoken_by_bob = turn_prompt(&group, &db, None).speaking(&bob).render(0).text;
+
+        assert_eq!(silent, "<U>hello</U><A><think>");
+        assert_eq!(
+            spoken_by_bob,
+            "<U>hello</U><S>BOB-INSTRUCTIONS for Bob</S><A><think>"
+        );
     }
 }

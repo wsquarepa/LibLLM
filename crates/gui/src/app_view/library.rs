@@ -226,6 +226,9 @@ impl AppView {
                 LibraryEvent::ThemeDraft(request) => {
                     view.theme_draft_request(library, request, window, cx);
                 }
+                LibraryEvent::TurnPromptPreview(wanted) => {
+                    view.preview_turn_prompt(wanted, window, cx);
+                }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow => view.close_window(window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {

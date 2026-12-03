@@ -2,6 +2,7 @@
 //! wraps, the first and last overrides, the separator, the stop sequences as ordered rows, and
 //! the two switches, and the draft they spell.
 
+use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{InstructPreset, StopSequence};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
@@ -14,6 +15,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h
 
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::global_preset_list::GlobalDraft;
+use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -211,6 +213,7 @@ pub struct InstructEditor {
     system_same_as_user: bool,
     sequences_as_stop_strings: bool,
     error: Option<SharedString>,
+    preview: Entity<TurnPromptPreviewPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,10 +231,12 @@ impl InstructEditor {
         name.update(cx, |name, cx| {
             name.set_value(preset.name.clone(), window, cx);
         });
-        let mut subscriptions = vec![cx.subscribe(&name, Self::clear_error_on_change)];
+        let (preview, relay) =
+            editor_preview(PresetDraft::Instruct(Box::new(preset.clone())), window, cx);
+        let mut subscriptions = vec![relay, cx.subscribe(&name, Self::changed_on_input)];
         let fields = InstructField::ALL.map(|field| {
             let input = Self::text_input(field.value(preset), window, cx);
-            subscriptions.push(cx.subscribe(&input, Self::clear_error_on_change));
+            subscriptions.push(cx.subscribe(&input, Self::changed_on_input));
             input
         });
         let stop_list = cx.new(|_| OrderedList::default());
@@ -239,7 +244,7 @@ impl InstructEditor {
             cx.subscribe(&stop_list, |editor, _, &RowMoved(from, to), cx| {
                 let row = editor.stops.remove(from);
                 editor.stops.insert(to, row);
-                editor.clear_error(cx);
+                editor.draft_changed(cx);
                 cx.notify();
             }),
         );
@@ -253,6 +258,7 @@ impl InstructEditor {
             stop_scroll: ScrollHandle::new(),
             add_stop_focus: cx.focus_handle().tab_stop(true),
             error: None,
+            preview,
             _subscriptions: subscriptions,
             original,
         };
@@ -275,14 +281,9 @@ impl InstructEditor {
         input
     }
 
-    fn clear_error_on_change<E>(
-        &mut self,
-        _: Entity<E>,
-        event: &InputEvent,
-        cx: &mut Context<Self>,
-    ) {
+    fn changed_on_input<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
         if matches!(event, InputEvent::Change) {
-            self.clear_error(cx);
+            self.draft_changed(cx);
         }
     }
 
@@ -290,7 +291,7 @@ impl InstructEditor {
         let input = Self::text_input(&value, window, cx);
         self.stops.push(StopRow {
             focus: cx.focus_handle().tab_stop(true),
-            _changes: cx.subscribe(&input, Self::clear_error_on_change),
+            _changes: cx.subscribe(&input, Self::changed_on_input),
             input,
         });
     }
@@ -358,10 +359,19 @@ impl InstructEditor {
         cx.notify();
     }
 
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
+    /// Clears the refusal of the last save and previews the changed draft.
+    fn draft_changed(&mut self, cx: &mut Context<Self>) {
         if self.error.take().is_some() {
             cx.notify();
         }
+        let draft = PresetDraft::Instruct(Box::new(self.draft(cx).preset));
+        self.preview
+            .update(cx, |preview, cx| preview.set_draft(draft, cx));
+    }
+
+    /// The turn prompt preview beside the form.
+    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
+        &self.preview
     }
 
     fn add_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -387,7 +397,7 @@ impl InstructEditor {
             .map_or_else(|| self.add_stop_focus.clone(), |row| row.focus.clone());
         window.focus(&next, cx);
         self.stop_list.update(cx, |list, cx| list.clear_status(cx));
-        self.clear_error(cx);
+        self.draft_changed(cx);
         cx.notify();
     }
 
@@ -499,7 +509,7 @@ impl InstructEditor {
                     .checked(checked)
                     .on_click(cx.listener(move |editor, checked: &bool, _, cx| {
                         set(editor, *checked);
-                        editor.clear_error(cx);
+                        editor.draft_changed(cx);
                         cx.notify();
                     })),
             )
@@ -543,8 +553,7 @@ impl Render for InstructEditor {
             )
             .child(self.stop_section(cx))
             .child(self.switches(cx));
-        v_flex()
-            .debug_selector(|| INSTRUCT_EDITOR_SELECTOR.to_owned())
+        let form = v_flex()
             .size_full()
             .gap_3()
             .child(fields)
@@ -552,7 +561,12 @@ impl Render for InstructEditor {
                 INSTRUCT_EDITOR_ERROR_SELECTOR,
                 self.error.clone(),
                 cx,
-            ))
+            ));
+        v_flex()
+            .debug_selector(|| INSTRUCT_EDITOR_SELECTOR.to_owned())
+            .size_full()
+            .gap_3()
+            .child(beside_preview(form, &self.preview))
             .child(editor_footer(
                 FOOTER_SELECTORS,
                 None,

@@ -32,6 +32,7 @@ mod theme_editor;
 mod theme_list;
 mod toolbar;
 mod toolkit_colour;
+mod turn_prompt_preview;
 mod world_book_detail;
 mod world_book_draft;
 mod world_book_editing;
@@ -136,6 +137,11 @@ pub use self::theme_editor::{
 };
 use self::theme_list::ThemeList;
 pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};
+pub(crate) use self::turn_prompt_preview::{PreviewOutcome, PreviewWanted};
+pub use self::turn_prompt_preview::{
+    PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_SOURCE_SELECTOR,
+    TURN_PROMPT_PREVIEW_TOKENS_SELECTOR, TurnPromptPreviewPane, source_option_selector,
+};
 pub use self::world_book_detail::{
     WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
     WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
@@ -413,6 +419,8 @@ pub(crate) enum LibraryEvent {
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind.
     ChooseImportFiles(ImportKind),
+    /// Render a turn prompt preview and hand it to its pane.
+    TurnPromptPreview(PreviewWanted),
 }
 
 /// A change to the stored sampling presets that the user asked for.
@@ -530,8 +538,12 @@ pub struct Library {
     /// The files dragged from the platform, while they are over the Library.
     file_drag: Option<ExternalPaths>,
     data_operations: DataOperations,
+    /// The sample-conversation preview of the instruct, context or reasoning preset at the
+    /// cursor.
+    detail_preview: Entity<TurnPromptPreviewPane>,
     _filter_subscription: Subscription,
     _rows_changed: Subscription,
+    _detail_preview_wanted: Subscription,
 }
 
 impl EventEmitter<LibraryEvent> for Library {}
@@ -564,7 +576,13 @@ impl Library {
             library.regex.rows.close_orphaned_menu(window, cx);
             library.themes.close_orphaned_menu(window, cx);
             library.world_books.rows.close_orphaned_menu(window, cx);
+            library.preview_selected_preset(cx);
         });
+        let detail_preview = cx.new(|_| TurnPromptPreviewPane::read_only());
+        let detail_preview_wanted =
+            cx.subscribe(&detail_preview, |_, _, wanted: &PreviewWanted, cx| {
+                cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));
+            });
         Self {
             entries: None,
             kind,
@@ -593,8 +611,10 @@ impl Library {
             held_import: None,
             file_drag: None,
             data_operations,
+            detail_preview,
             _filter_subscription: filter_subscription,
             _rows_changed: rows_changed,
+            _detail_preview_wanted: detail_preview_wanted,
         }
     }
 

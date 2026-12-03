@@ -16,7 +16,7 @@ use adamantine_gui::chat_view::{
     TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
 };
 use adamantine_gui::launch::{self, Target};
-use adamantine_gui::library::{Kind, global_preset_row_selector};
+use adamantine_gui::library::{Kind, PreviewSourceKind, global_preset_row_selector};
 use adamantine_gui::settings_modal::{
     FORGET_DISMISSED_TEMPLATES_SELECTOR, Row, SERVER_TEMPLATE_MATCH_SELECTOR, Section,
     preset_option_selector, preset_select_selector, server_template_match_option_selector,
@@ -404,6 +404,15 @@ async fn a_best_guess_states_its_similarity_and_compare_opens_the_presets_editor
         Some("Library / Instruct presets / ChatML")
     );
     assert_eq!(instruct_default(), None, "Compare switches nothing");
+    let preview = view.read_with(&visual, |view, cx| {
+        let library = view.library().expect("the Library is open").read(cx);
+        let editor = library.instruct_editor().expect("the editor is open");
+        editor.read(cx).preview().clone()
+    });
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::CurrentChat)
+            && text.contains("<|im_start|>user\nHello<|im_end|>")
+    });
 }
 
 #[gpui::test]

@@ -1,14 +1,16 @@
 //! The selected instruct, context or reasoning preset's details: its name, badges and actions.
 //! Edit… is absent for a locked preset, and Delete for the kind's default and a locked preset.
 
-use gpui::{AnyElement, Context, SharedString, div, prelude::*};
+use adamantine_app::turn_prompt_preview::PresetDraft;
+use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, Icon};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::global_preset_list::{LibraryPreset, badges, kept_reason};
-use super::{Layout, Library};
+use super::turn_prompt_preview::TurnPromptPreviewPane;
+use super::{Kind, Layout, Library};
 use crate::detail_panel;
 use crate::dialog_controls::{icon_button, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -20,6 +22,41 @@ pub const GLOBAL_PRESET_DELETE_SELECTOR: &str = "library-global-preset-delete";
 pub const GLOBAL_PRESET_BADGES_SELECTOR: &str = "library-global-preset-badges";
 
 impl Library {
+    /// The preview under the details: the instruct, context or reasoning preset at the cursor,
+    /// rendered for the sample conversation. Left as it is while an editor or an import is open.
+    pub(super) fn preview_selected_preset(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() || self.import.is_some() {
+            return;
+        }
+        let draft = match self.kind {
+            Kind::InstructPreset => self
+                .instruct
+                .rows
+                .selected()
+                .map(|entry| PresetDraft::Instruct(Box::new(entry.preset.clone()))),
+            Kind::ContextPreset => self
+                .context
+                .rows
+                .selected()
+                .map(|entry| PresetDraft::Context(entry.preset.clone())),
+            Kind::ReasoningPreset => self
+                .reasoning
+                .rows
+                .selected()
+                .map(|entry| PresetDraft::Reasoning(entry.preset.clone())),
+            _ => None,
+        };
+        if let Some(draft) = draft {
+            self.detail_preview
+                .update(cx, |preview, cx| preview.set_draft(draft, cx));
+        }
+    }
+
+    /// The preview the details of an instruct, context or reasoning preset show.
+    pub fn detail_preview(&self) -> &Entity<TurnPromptPreviewPane> {
+        &self.detail_preview
+    }
+
     /// What the panel holds for the preset of kind `T` at the cursor: its details, and below
     /// them its actions. `None` without a preset there. In the narrow layout, a view of its own,
     /// the details start with Back.
@@ -50,6 +87,7 @@ impl Library {
         if let Some(reason) = kept {
             contents.push(detail_panel::hint(reason, cx).into_any_element());
         }
+        contents.push(self.detail_preview.clone().into_any_element());
 
         let edit = (!entry.locked).then(|| {
             marked(

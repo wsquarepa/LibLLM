@@ -35,9 +35,10 @@ use adamantine_gui::library::{
     INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR, INSTRUCT_STOP_ADD_SELECTOR,
     INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR,
-    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, REASONING_EDITOR_SAVE_SELECTOR,
-    REASONING_EDITOR_SUFFIX_SELECTOR, editor_diagnostic_selector, global_preset_row_selector,
-    instruct_field_selector, rail_selector, slider_selector,
+    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, PreviewSourceKind,
+    REASONING_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR, TurnPromptPreviewPane,
+    editor_diagnostic_selector, global_preset_row_selector, instruct_field_selector, rail_selector,
+    slider_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1316,6 +1317,69 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
         "{:?}",
         instruct_rows(&view, &visual)
     );
+}
+
+fn instruct_preview(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Entity<TurnPromptPreviewPane> {
+    library(view, visual).read_with(visual, |library, cx| {
+        library
+            .instruct_editor()
+            .expect("the instruct editor is open")
+            .read(cx)
+            .preview()
+            .clone()
+    })
+}
+
+#[gpui::test]
+async fn an_instruct_editors_preview_follows_its_draft(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    let preview = instruct_preview(&view, &visual);
+
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::Sample)
+            && text.contains("<|im_start|>user\nShow me the strangest one.")
+    });
+    click(
+        &mut visual,
+        instruct_field_selector(InstructField::InputSequence),
+    );
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "[me]");
+
+    wait_for_turn_prompt_preview(&mut visual, &preview, |_, text| {
+        text.contains("[me]Show me the strangest one.")
+            && !text.contains("<|im_start|>user\nShow me")
+    });
+    assert!(
+        preview
+            .read_with(&visual, |preview, _| preview.token_count())
+            .is_some_and(|count| count > 0)
+    );
+}
+
+#[gpui::test]
+async fn a_reasoning_presets_details_preview_the_sample_conversation(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(
+            Kind::ReasoningPreset,
+            DEEPSEEK_REASONING_PRESET_ID,
+        )),
+    );
+    let preview =
+        library(&view, &visual).read_with(&visual, |library, _| library.detail_preview().clone());
+
+    wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+        source == Some(PreviewSourceKind::Sample) && text.ends_with("<think>\n")
+    });
 }
 
 /// The Library on `kind`, over the built-ins alone.

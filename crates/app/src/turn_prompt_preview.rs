@@ -18,7 +18,7 @@ use crate::prompt::{RoleNames, TurnPresets, TurnPrompt};
 /// An unsaved preset of one kind, previewed in place of the configured preset of that kind.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresetDraft {
-    Instruct(InstructPreset),
+    Instruct(Box<InstructPreset>),
     Context(ContextPreset),
     Reasoning(ReasoningPreset),
 }
@@ -28,7 +28,7 @@ impl PresetDraft {
     fn substituted(&self, ctx: &ChatContext) -> ChatContext {
         let mut ctx = ctx.clone();
         match self {
-            Self::Instruct(preset) => ctx.instruct_preset = preset.clone(),
+            Self::Instruct(preset) => ctx.instruct_preset = (**preset).clone(),
             Self::Context(preset) => ctx.context_preset = preset.clone(),
             Self::Reasoning(preset) => ctx.reasoning_preset = Some(preset.clone()),
         }

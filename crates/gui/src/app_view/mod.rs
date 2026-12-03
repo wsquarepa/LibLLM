@@ -30,6 +30,7 @@ mod sessions;
 mod settings;
 mod system_prompts;
 mod themes;
+mod turn_prompt_preview;
 mod unlock;
 mod updates;
 mod verify;

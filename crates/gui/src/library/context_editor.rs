@@ -2,6 +2,7 @@
 //! story string's diagnostics under it, and the draft they spell. An error blocks Save; a warning
 //! does not.
 
+use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
@@ -14,6 +15,7 @@ use super::editing::{
     EditorEvent, FooterSelectors, FormState, editor_diagnostics, editor_error, editor_footer,
 };
 use super::global_preset_list::GlobalDraft;
+use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
@@ -40,7 +42,8 @@ pub struct ContextEditor {
     name: Entity<InputState>,
     story: Entity<LongTextField>,
     error: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    preview: Entity<TurnPromptPreviewPane>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<EditorEvent> for ContextEditor {}
@@ -68,24 +71,40 @@ impl ContextEditor {
         });
         let name_changed = cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                editor.error = None;
-                cx.notify();
+                editor.draft_changed(cx);
             }
         });
         let story_changed =
             cx.subscribe(&story, |editor: &mut Self, _, event: &LongTextEvent, cx| {
                 if matches!(event, LongTextEvent::Changed) {
-                    editor.error = None;
+                    editor.draft_changed(cx);
                 }
                 cx.notify();
             });
+        let (preview, relay) =
+            editor_preview(PresetDraft::Context(original.preset.clone()), window, cx);
         Self {
             original,
             name,
             story,
             error: None,
-            _subscriptions: [name_changed, story_changed],
+            preview,
+            _subscriptions: [name_changed, story_changed, relay],
         }
+    }
+
+    /// Clears the refusal of the last save and previews the changed draft.
+    fn draft_changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        let draft = PresetDraft::Context(self.draft(cx).preset);
+        self.preview
+            .update(cx, |preview, cx| preview.set_draft(draft, cx));
+        cx.notify();
+    }
+
+    /// The turn prompt preview beside the form.
+    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
+        &self.preview
     }
 
     pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
@@ -146,8 +165,7 @@ impl Render for ContextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.story.read(cx).is_expanded();
         let diagnostics = self.diagnostics(cx);
-        v_flex()
-            .debug_selector(|| CONTEXT_EDITOR_SELECTOR.to_owned())
+        let form = v_flex()
             .size_full()
             .gap_3()
             .when(!expanded, |form| {
@@ -165,9 +183,14 @@ impl Render for ContextEditor {
                 CONTEXT_EDITOR_ERROR_SELECTOR,
                 self.error.clone(),
                 cx,
-            ))
-            .when(!expanded, |form| {
-                form.child(editor_footer(
+            ));
+        v_flex()
+            .debug_selector(|| CONTEXT_EDITOR_SELECTOR.to_owned())
+            .size_full()
+            .gap_3()
+            .child(beside_preview(form, &self.preview))
+            .when(!expanded, |editor| {
+                editor.child(editor_footer(
                     FOOTER_SELECTORS,
                     None,
                     FormState::Editing,

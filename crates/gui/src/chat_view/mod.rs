@@ -48,6 +48,7 @@ pub use self::command_drawer::{
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
 use self::condensing::{ActiveCondensing, CondensingRequest};
+pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
@@ -83,6 +84,7 @@ mod pending_write;
 mod prompt_reads;
 mod summary_row;
 mod template_banner;
+mod turn_prompt_preview;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -237,7 +239,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 const DRAWER_TRIGGER: &str = "/";
 /// Changes pause this long before the next prompt is counted, so a burst of keystrokes costs one
 /// count.
-const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
+pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
@@ -440,7 +442,7 @@ enum DraftReasoning {
     Finished { seconds: Option<u32> },
 }
 
-fn thought_label(seconds: Option<u32>) -> String {
+pub(crate) fn thought_label(seconds: Option<u32>) -> String {
     match seconds {
         Some(seconds) => format!("Thought for {seconds}s"),
         None => "Thought".to_owned(),

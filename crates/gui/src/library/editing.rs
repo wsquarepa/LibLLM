@@ -19,6 +19,7 @@ use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::theme_editor::ThemeEditor;
+use super::turn_prompt_preview::{PreviewWanted, TurnPromptPreviewPane};
 use super::world_book_editor::WorldBookEditor;
 use super::{
     Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
@@ -91,6 +92,8 @@ pub(super) enum EditorEvent {
     Preview(serde_json::Map<String, serde_json::Value>),
     /// Discard the theme draft and open the editor again on its file as the folder now holds it.
     Reload,
+    /// Render the editor's turn prompt preview.
+    TurnPrompt(PreviewWanted),
 }
 
 /// The names headless tests find an editor's Cancel and Save by.
@@ -273,6 +276,20 @@ impl EditorForm {
             Self::Regex(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::WorldBook(form) => form.update(cx, |form, cx| form.fail(message, cx)),
             Self::Theme(form) => form.update(cx, |form, cx| form.fail(message, cx)),
+        }
+    }
+
+    /// The turn prompt preview of an instruct, context or reasoning preset's editor.
+    fn turn_prompt_preview(&self, cx: &App) -> Option<Entity<TurnPromptPreviewPane>> {
+        match self {
+            Self::Instruct(form) => Some(form.read(cx).preview().clone()),
+            Self::Context(form) => Some(form.read(cx).preview().clone()),
+            Self::Reasoning(form) => Some(form.read(cx).preview().clone()),
+            Self::Sampling(_)
+            | Self::SystemPrompt(_)
+            | Self::Regex(_)
+            | Self::WorldBook(_)
+            | Self::Theme(_) => None,
         }
     }
 
@@ -471,7 +488,11 @@ impl Library {
         }
         T::shelf_mut(self).settle(cx);
         let (form, subscription) = T::form(self, draft, window, cx);
+        let preview = form.turn_prompt_preview(cx);
         self.open_editor(form, arrival, None, subscription, window, cx);
+        if let Some(preview) = preview {
+            preview.update(cx, |preview, cx| preview.request(cx));
+        }
     }
 
     pub(super) fn new_regex_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,6 +640,9 @@ impl Library {
                         ThemeDraftRequest::Preview(theme.clone()),
                     )),
                     EditorEvent::Reload => library.reload_theme_draft(window, cx),
+                    EditorEvent::TurnPrompt(wanted) => {
+                        cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));
+                    }
                 }
             },
         )

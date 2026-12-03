@@ -138,7 +138,7 @@ fn the_current_chat_renders_with_the_instruct_draft_and_what_is_composed() {
     let shown = preview(
         &data,
         &current_chat("How are you?"),
-        PresetDraft::Instruct(tagged_instruct()),
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
     );
 
     assert_eq!(
@@ -159,7 +159,7 @@ fn the_token_count_is_of_the_prompt_shown() {
     let shown = preview(
         &data,
         &current_chat(""),
-        PresetDraft::Instruct(tagged_instruct()),
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
     );
 
     let counted = tokio::runtime::Runtime::new().unwrap().block_on(
@@ -178,7 +178,7 @@ fn the_sample_conversation_renders_its_character_persona_and_system_prompt() {
     let shown = preview(
         &data,
         &PreviewSource::Sample,
-        PresetDraft::Instruct(tagged_instruct()),
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
     );
 
     assert_eq!(
@@ -210,7 +210,7 @@ fn story_string_literals_and_sequences_are_marked_as_the_presets() {
     let shown = preview(
         &data,
         &PreviewSource::Sample,
-        PresetDraft::Instruct(tagged_instruct()),
+        PresetDraft::Instruct(Box::new(tagged_instruct())),
     );
 
     // The Default story string ends each field it shows with a line break, and trims the last.

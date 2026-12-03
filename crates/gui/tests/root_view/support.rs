@@ -54,7 +54,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    Kind, Library, parameter_selector, preset_row_selector, rail_selector,
+    Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, parameter_selector,
+    preset_row_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -1859,6 +1860,28 @@ pub(crate) fn wait_for_strip(
 }
 
 pub(crate) const STRIP_WAIT_STEPS: u32 = 400;
+
+/// Lets the pause before a turn prompt preview pass until `pane` shows a prompt that `expected`
+/// accepts along with the source it was rendered from.
+pub(crate) fn wait_for_turn_prompt_preview(
+    visual: &mut VisualTestContext,
+    pane: &Entity<TurnPromptPreviewPane>,
+    expected: impl Fn(Option<PreviewSourceKind>, &str) -> bool,
+) {
+    visual.executor().allow_parking();
+    let mut last = None;
+    for _ in 0..STRIP_WAIT_STEPS {
+        visual.executor().advance_clock(COUNT_PAUSE);
+        visual.run_until_parked();
+        let (source, text) = pane.read_with(visual, |pane, _| (pane.source(), pane.text()));
+        if text.as_deref().is_some_and(|text| expected(source, text)) {
+            return;
+        }
+        last = Some((source, text));
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("the turn prompt preview still reads {last:?}");
+}
 
 pub(crate) fn wait_for_strip_reading(
     view: &Entity<AppView>,

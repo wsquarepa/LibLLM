@@ -368,8 +368,9 @@ impl TurnPrompt {
     /// Reads what the turn's prompt needs for `session` from `db`. `global_worldbooks` are the
     /// World books the config applies to every session, and `regex` the stored rules. A World
     /// book UUID that names no book is skipped, and [`Self::fitted`] warns about it.
-    /// The system block is rendered as [`Self::assemble`] says, with the session's Persona.
-    /// Errors when a card, persona or World book the prompt names exists but cannot be read.
+    /// The system block is rendered from `presets.context` and `system`, whose `persona` is
+    /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the
+    /// messages'. Errors when a card, persona or World book the prompt names exists but cannot be read.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
@@ -420,9 +421,8 @@ impl TurnPrompt {
         Self::assemble(&sample_session(), &context, read, regex, presets, &system)
     }
 
-    /// The prompt of `session` from what was read for it. The system block is rendered from
-    /// `presets.context` and `system`, whose `persona` is replaced by `read`'s, and its
-    /// `{{char}}` and `{{user}}` are filled like the messages'.
+    /// The prompt of `session` from what was read for it, with its system block rendered as
+    /// [`Self::load`] says from `read`'s Persona.
     fn assemble(
         session: &Session,
         context: &ContextManager,

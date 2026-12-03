@@ -1,6 +1,7 @@
 //! The reasoning preset editor's form: a name, the prefix that ends the turn prompt and the
 //! suffix that closes a thinking block, with the draft's diagnostics under them.
 
+use adamantine_app::turn_prompt_preview::PresetDraft;
 use adamantine_core::preset::{Diagnostic, NamedPreset as _, ReasoningPreset};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
@@ -13,6 +14,7 @@ use super::editing::{
     EditorEvent, FooterSelectors, FormState, editor_diagnostics, editor_error, editor_footer,
 };
 use super::global_preset_list::GlobalDraft;
+use super::turn_prompt_preview::{TurnPromptPreviewPane, beside_preview, editor_preview};
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_NAME_SELECTOR: &str = "reasoning-editor-name";
@@ -36,7 +38,8 @@ pub struct ReasoningEditor {
     prefix: Entity<TextareaState>,
     suffix: Entity<TextareaState>,
     error: Option<SharedString>,
-    _subscriptions: [Subscription; 3],
+    preview: Entity<TurnPromptPreviewPane>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<EditorEvent> for ReasoningEditor {}
@@ -54,10 +57,13 @@ impl ReasoningEditor {
         });
         let prefix = Self::text_input(&original.preset.prefix, window, cx);
         let suffix = Self::text_input(&original.preset.suffix, window, cx);
+        let (preview, relay) =
+            editor_preview(PresetDraft::Reasoning(original.preset.clone()), window, cx);
         let subscriptions = [
-            cx.subscribe(&name, Self::clear_error_on_change),
-            cx.subscribe(&prefix, Self::clear_error_on_change),
-            cx.subscribe(&suffix, Self::clear_error_on_change),
+            cx.subscribe(&name, Self::draft_changed),
+            cx.subscribe(&prefix, Self::draft_changed),
+            cx.subscribe(&suffix, Self::draft_changed),
+            relay,
         ];
         Self {
             original,
@@ -65,20 +71,25 @@ impl ReasoningEditor {
             prefix,
             suffix,
             error: None,
+            preview,
             _subscriptions: subscriptions,
         }
     }
 
-    fn clear_error_on_change<E>(
-        &mut self,
-        _: Entity<E>,
-        event: &InputEvent,
-        cx: &mut Context<Self>,
-    ) {
+    /// Clears the refusal of the last save and previews the changed draft.
+    fn draft_changed<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
         if matches!(event, InputEvent::Change) {
             self.error = None;
+            let draft = PresetDraft::Reasoning(self.draft(cx).preset);
+            self.preview
+                .update(cx, |preview, cx| preview.set_draft(draft, cx));
             cx.notify();
         }
+    }
+
+    /// The turn prompt preview beside the form.
+    pub fn preview(&self) -> &Entity<TurnPromptPreviewPane> {
+        &self.preview
     }
 
     fn text_input(
@@ -169,8 +180,7 @@ impl ReasoningEditor {
 impl Render for ReasoningEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let diagnostics = self.diagnostics(cx);
-        v_flex()
-            .debug_selector(|| REASONING_EDITOR_SELECTOR.to_owned())
+        let form = v_flex()
             .size_full()
             .gap_3()
             .child(
@@ -203,7 +213,12 @@ impl Render for ReasoningEditor {
                 REASONING_EDITOR_ERROR_SELECTOR,
                 self.error.clone(),
                 cx,
-            ))
+            ));
+        v_flex()
+            .debug_selector(|| REASONING_EDITOR_SELECTOR.to_owned())
+            .size_full()
+            .gap_3()
+            .child(beside_preview(form, &self.preview))
             .child(editor_footer(
                 FOOTER_SELECTORS,
                 None,

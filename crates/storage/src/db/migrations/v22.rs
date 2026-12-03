@@ -9,8 +9,10 @@
 //! row's old slug, trimmed, and a name whose folded form an earlier row of its kind already has
 //! gets the first free " (2)", " (3)" suffix; the renames are counted in one warning.
 //!
-//! A character reference names the card stored under it as a slug or, as sessions `admc -c`
-//! created hold, under its [`slugify`]d form. One that names no card becomes a deleted character
+//! A character reference names a card as 4.0 looked it up: the card stored under it as a slug,
+//! else the first card by rowid whose stored name equals it exactly, else, as sessions `admc -c`
+//! created hold, the card stored under its [`slugify`]d form. One that names no card becomes a
+//! deleted character
 //! named after it, so the messages it spoke still read; a blank one names nothing and is dropped.
 //! Such a member leaves its group's cast unless no live member would be left: a group left with
 //! one live member becomes a one-character session, and one left with none keeps its deleted
@@ -95,9 +97,16 @@ fn keyed_rows(conn: &Connection, table: &str) -> Result<Vec<KeyedRow>> {
     )
 }
 
+/// Each stored card's UUID by its slug and by its name as stored before the migration renamed
+/// it, the first card by rowid holding a name.
+struct MigratedCards {
+    by_slug: HashMap<String, Uuid>,
+    by_stored_name: HashMap<String, Uuid>,
+}
+
 /// Rebuilds the characters table keyed by UUID, copying each row's content column for column.
-/// Returns each stored slug's UUID.
-fn rekey_characters(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)> {
+/// Returns the cards' UUIDs and how many names were suffixed.
+fn rekey_characters(conn: &Connection) -> Result<(MigratedCards, usize)> {
     let rows = keyed_rows(conn, "characters")?;
     let (names, renamed) = distinct_names(&rows);
     conn.execute_batch(
@@ -130,7 +139,10 @@ fn rekey_characters(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)>
     .map_err(query_error(
         "failed to rebuild the characters table keyed by UUID",
     ))?;
-    let mut ids = HashMap::new();
+    let mut cards = MigratedCards {
+        by_slug: HashMap::new(),
+        by_stored_name: HashMap::new(),
+    };
     for (row, name) in rows.iter().zip(&names) {
         let id = migrated_id(CHARACTER_KIND, &row.slug);
         conn.execute(
@@ -149,13 +161,14 @@ fn rekey_characters(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)>
             context: format!("failed to key the character {:?} by UUID {id}", row.slug),
             source,
         })?;
-        ids.insert(row.slug.clone(), id);
+        cards.by_slug.insert(row.slug.clone(), id);
+        cards.by_stored_name.entry(row.name.clone()).or_insert(id);
     }
     conn.execute_batch("DROP TABLE characters_by_slug;")
         .map_err(query_error(
             "failed to drop the slug-keyed characters table",
         ))?;
-    Ok((ids, renamed))
+    Ok((cards, renamed))
 }
 
 /// Rebuilds the personas table keyed by UUID. Returns each stored slug's UUID.
@@ -204,7 +217,7 @@ fn rekey_personas(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)> {
 /// that names no card.
 struct CharacterReferences<'a> {
     conn: &'a Connection,
-    cards: HashMap<String, Uuid>,
+    cards: MigratedCards,
     /// The UUID of every deleted character stored so far.
     deleted: HashSet<Uuid>,
     now: String,
@@ -216,8 +229,10 @@ impl CharacterReferences<'_> {
     fn resolve(&mut self, stored: &str) -> Result<Option<Uuid>> {
         if let Some(id) = self
             .cards
+            .by_slug
             .get(stored)
-            .or_else(|| self.cards.get(&slugify(stored)))
+            .or_else(|| self.cards.by_stored_name.get(stored))
+            .or_else(|| self.cards.by_slug.get(&slugify(stored)))
         {
             return Ok(Some(*id));
         }
@@ -735,6 +750,57 @@ mod tests {
         assert_eq!(
             texts(&conn, "SELECT display_name FROM sessions ORDER BY id"),
             [Some("Bob".to_owned()), Some("Ada Lovelace".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_reference_holding_a_cards_exact_stored_name_links_that_card() {
+        let conn = v21_with(
+            "INSERT INTO characters (slug, name, created_at, updated_at) VALUES
+                 ('Grace_Hopper', 'Grace Hopper', 'then', 'then'),
+                 ('bob', 'Bob', 'then', 'then');
+             INSERT INTO sessions (id, character, created_at, updated_at) VALUES
+                 ('solo', 'Grace Hopper', 'then', 'then'),
+                 ('group', NULL, 'then', 'then');
+             INSERT INTO session_characters (session_id, slug, attach_index) VALUES
+                 ('group', 'Grace Hopper', 0), ('group', 'bob', 1);
+             INSERT INTO messages (id, session_id, role, content, timestamp, speaker_slug,
+                 pre_turn_action_points)
+             VALUES (0, 'group', 'assistant', 'Hello', 'then', 'Grace Hopper',
+                 '{\"Grace Hopper\": 0.5}');",
+        );
+
+        run_migrations(&conn).unwrap();
+
+        let grace = character("Grace_Hopper");
+        assert_eq!(
+            texts(
+                &conn,
+                "SELECT id FROM characters WHERE deleted_at IS NOT NULL"
+            ),
+            Vec::<Option<String>>::new(),
+            "no reference 4.0 linked becomes a deleted character"
+        );
+        assert_eq!(
+            session_link(&conn, "solo", "character_id"),
+            Some(grace.clone())
+        );
+        assert_eq!(
+            cast(&conn, "group"),
+            [Some(grace.clone()), Some(character("bob"))]
+        );
+        assert_eq!(
+            texts(&conn, "SELECT speaker_id FROM messages"),
+            [Some(grace.clone())]
+        );
+        let snapshot: String = conn
+            .query_row("SELECT pre_turn_action_points FROM messages", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&snapshot).unwrap(),
+            serde_json::json!({ grace: 0.5 })
         );
     }
 

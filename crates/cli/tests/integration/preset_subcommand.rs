@@ -1,10 +1,5 @@
 //! `admc preset`, and that `admc` itself never offers a server template match.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers: a failed setup step should panic at its call site"
-)]
-
 use std::process::{Command, Output};
 
 use adamantine_app::data_dir::set_up_plaintext;

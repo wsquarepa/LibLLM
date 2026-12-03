@@ -73,7 +73,7 @@ async fn decision_for(data: &DataDir, config: &Config, template: &str) -> Templa
     let server = server_reporting(json!({ "chat_template": template })).await;
     let fetched = server_template::probe(&client(&server), config.server_template_match)
         .await
-        .expect("the server reports its template");
+        .unwrap();
     server_template::decide(&data.db, config, &fetched).unwrap()
 }
 

@@ -3,6 +3,7 @@ use crate::common;
 use std::process::Command;
 
 use adamantine_app::sessions;
+use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::Session;
 use common::{client_bin, import_card, import_persona, temp_dir};
@@ -86,13 +87,16 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
         1,
         "synthesis from sessions.character should produce one attachment"
     );
-    assert_eq!(loaded.characters[0].slug, "alice");
+    assert_eq!(loaded.characters[0].id.as_slug(), "alice");
     assert!(
         (loaded.characters[0].talkativeness - 1.0).abs() < 1e-6,
         "synthesized attachment must use talkativeness=1.0"
     );
     // sessions.character is preserved as the legacy mirror column.
-    assert_eq!(loaded.character.as_deref(), Some("alice"));
+    assert_eq!(
+        loaded.character.as_ref().map(CharacterId::as_slug),
+        Some("alice")
+    );
     // The column was originally added in v5 with DEFAULT 'round_robin'; v9 renames it but
     // preserves the default, so legacy sessions without an explicit value load as RoundRobin.
     assert!(matches!(loaded.chat_mode, ChatMode::RoundRobin));
@@ -103,15 +107,17 @@ fn next_speaker_skips_spoken_characters_and_breaks_ties_by_attachment_order() {
     let mut session = Session {
         characters: ["alice", "bob", "carol"]
             .into_iter()
-            .map(|slug| CharacterAttachment::new(slug.to_owned()))
+            .map(|slug| CharacterAttachment::new(CharacterId::from_slug(slug)))
             .collect(),
         ..Session::default()
     };
     session.characters[0].spoke_this_round = true;
     session.characters[1].action_points = 10.0;
     session.characters[2].action_points = 10.0;
-    let cards =
-        std::collections::HashMap::from([("bob".to_owned(), common::simple_character("Bob", ""))]);
+    let cards = std::collections::HashMap::from([(
+        CharacterId::from_slug("bob"),
+        common::simple_character("Bob", ""),
+    )]);
     assert_eq!(
         sessions::predict_next_speaker(&session, &cards).as_deref(),
         Some("Bob")

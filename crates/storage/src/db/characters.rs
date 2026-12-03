@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::picture_key;
 use crate::error::{DbError, Result};
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
 
 /// Column tuple selected by `load_character`, in `SELECT` order.
@@ -37,10 +37,11 @@ fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
 
 pub fn insert_character(
     conn: &Connection,
-    slug: &str,
+    id: &CharacterId,
     card: &CharacterCard,
     picture_png: Option<&[u8]>,
 ) -> Result<()> {
+    let slug = id.as_slug();
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -90,7 +91,8 @@ pub fn insert_character(
     )
 }
 
-pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
+pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCard> {
+    let slug = id.as_slug();
     adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", slug = slug ; {
         let (
             name,
@@ -176,19 +178,23 @@ pub fn load_character(conn: &Connection, slug: &str) -> Result<CharacterCard> {
     })
 }
 
-pub fn list_characters(conn: &Connection) -> Result<Vec<(String, String)>> {
+pub fn list_characters(conn: &Connection) -> Result<Vec<(CharacterId, String)>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
         let entries = super::query_slug_name_pairs(
             conn,
             "SELECT slug, name FROM characters ORDER BY name",
             "failed to list characters",
-        )?;
+        )?
+        .into_iter()
+        .map(|(slug, name)| (CharacterId::from_slug(slug), name))
+        .collect::<Vec<_>>();
         tracing::debug!(count = entries.len(), "db.character.list");
         Ok(entries)
     })
 }
 
-pub fn load_picture_key(conn: &Connection, slug: &str) -> Result<Option<String>> {
+pub fn load_picture_key(conn: &Connection, id: &CharacterId) -> Result<Option<String>> {
+    let slug = id.as_slug();
     conn.query_row(
         "SELECT picture_key FROM characters WHERE slug = ?1",
         [slug],
@@ -202,7 +208,12 @@ pub fn load_picture_key(conn: &Connection, slug: &str) -> Result<Option<String>>
     })
 }
 
-pub fn load_picture(conn: &Connection, slug: &str, key: Option<&str>) -> Result<Option<Vec<u8>>> {
+pub fn load_picture(
+    conn: &Connection,
+    id: &CharacterId,
+    key: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
+    let slug = id.as_slug();
     match conn.query_row(
         "SELECT picture_png FROM characters WHERE slug = ?1 AND (?2 IS NULL OR picture_key = ?2)",
         params![slug, key],
@@ -220,7 +231,8 @@ pub fn load_picture(conn: &Connection, slug: &str, key: Option<&str>) -> Result<
     }
 }
 
-pub fn set_picture(conn: &Connection, slug: &str, png: &[u8]) -> Result<()> {
+pub fn set_picture(conn: &Connection, id: &CharacterId, png: &[u8]) -> Result<()> {
+    let slug = id.as_slug();
     let affected = conn
         .execute(
             "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE slug = ?4",
@@ -238,7 +250,8 @@ pub fn set_picture(conn: &Connection, slug: &str, png: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> Result<()> {
+pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+    let slug = id.as_slug();
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -293,17 +306,18 @@ pub fn update_character(conn: &Connection, slug: &str, card: &CharacterCard) -> 
 /// Returns an error for an unknown slug or a database failure, and then changes nothing.
 pub fn replace_character(
     conn: &mut Connection,
-    slug: &str,
+    id: &CharacterId,
     card: &CharacterCard,
     picture_png: Option<&[u8]>,
 ) -> Result<()> {
+    let slug = id.as_slug();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|source| DbError::Query {
             context: format!("failed to begin character replace: {slug}"),
             source,
         })?;
-    update_character(&tx, slug, card)?;
+    update_character(&tx, id, card)?;
     tx.execute(
         "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE slug = ?3",
         params![picture_png, picture_png.map(picture_key), slug],
@@ -318,7 +332,8 @@ pub fn replace_character(
     })
 }
 
-pub fn delete_character(conn: &Connection, slug: &str) -> Result<()> {
+pub fn delete_character(conn: &Connection, id: &CharacterId) -> Result<()> {
+    let slug = id.as_slug();
     adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", slug = slug ; {
         let affected = conn
             .execute("DELETE FROM characters WHERE slug = ?1", params![slug])
@@ -336,19 +351,21 @@ pub fn delete_character(conn: &Connection, slug: &str) -> Result<()> {
 
 pub fn rename_character(
     conn: &mut Connection,
-    slug: &str,
-    new_slug: &str,
+    id: &CharacterId,
+    new_id: &CharacterId,
     card: &CharacterCard,
 ) -> Result<()> {
+    let slug = id.as_slug();
+    let new_slug = new_id.as_slug();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|source| DbError::Query {
             context: format!("failed to begin character rename from {slug} to {new_slug}"),
             source,
         })?;
-    let picture = load_picture(&tx, slug, None)?;
-    delete_character(&tx, slug)?;
-    insert_character(&tx, new_slug, card, picture.as_deref()).map_err(|source| match source {
+    let picture = load_picture(&tx, id, None)?;
+    delete_character(&tx, id)?;
+    insert_character(&tx, new_id, card, picture.as_deref()).map_err(|source| match source {
         DbError::Query { source, .. } => DbError::Query {
             context: format!("failed to rename character from {slug} to {new_slug}"),
             source,
@@ -381,7 +398,7 @@ mod tests {
     fn loading_an_unknown_character_is_a_typed_not_found() {
         let conn = setup_db();
 
-        let error = load_character(&conn, "ghost").unwrap_err();
+        let error = load_character(&conn, &CharacterId::from_slug("ghost")).unwrap_err();
 
         assert!(
             matches!(&error, DbError::CharacterNotFound { slug } if slug == "ghost"),
@@ -413,13 +430,34 @@ mod tests {
             name: "Other card".to_owned(),
             ..CharacterCard::default()
         };
-        insert_character(&conn, "aria", &original, None).unwrap();
-        insert_character(&conn, "other-card", &destination, None).unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &original, None).unwrap();
+        insert_character(
+            &conn,
+            &CharacterId::from_slug("other-card"),
+            &destination,
+            None,
+        )
+        .unwrap();
 
-        assert!(rename_character(&mut conn, "aria", "other-card", &destination).is_err());
-        assert_eq!(load_character(&conn, "aria").unwrap().name, original.name);
+        assert!(
+            rename_character(
+                &mut conn,
+                &CharacterId::from_slug("aria"),
+                &CharacterId::from_slug("other-card"),
+                &destination
+            )
+            .is_err()
+        );
         assert_eq!(
-            load_character(&conn, "other-card").unwrap().name,
+            load_character(&conn, &CharacterId::from_slug("aria"))
+                .unwrap()
+                .name,
+            original.name
+        );
+        assert_eq!(
+            load_character(&conn, &CharacterId::from_slug("other-card"))
+                .unwrap()
+                .name,
             destination.name
         );
     }
@@ -429,8 +467,8 @@ mod tests {
         let conn = setup_db();
         let card = make_card();
 
-        insert_character(&conn, "aria", &card, None).unwrap();
-        let loaded = load_character(&conn, "aria").unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
+        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
 
         assert_eq!(loaded.name, card.name);
         assert_eq!(loaded.description, card.description);
@@ -456,32 +494,32 @@ mod tests {
         let mut card_a = make_card();
         card_a.name = "Aria".to_owned();
 
-        insert_character(&conn, "zara", &card_b, None).unwrap();
-        insert_character(&conn, "aria", &card_a, None).unwrap();
+        insert_character(&conn, &CharacterId::from_slug("zara"), &card_b, None).unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &card_a, None).unwrap();
 
         let list = list_characters(&conn).unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0], ("aria".to_owned(), "Aria".to_owned()));
-        assert_eq!(list[1], ("zara".to_owned(), "Zara".to_owned()));
+        assert_eq!(list[0], (CharacterId::from_slug("aria"), "Aria".to_owned()));
+        assert_eq!(list[1], (CharacterId::from_slug("zara"), "Zara".to_owned()));
     }
 
     #[test]
     fn update_and_delete_character() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, "aria", &card, None).unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.name = "Aria Updated".to_owned();
         updated.alternate_greetings = vec!["New greeting".to_owned()];
-        update_character(&conn, "aria", &updated).unwrap();
+        update_character(&conn, &CharacterId::from_slug("aria"), &updated).unwrap();
 
-        let loaded = load_character(&conn, "aria").unwrap();
+        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
         assert_eq!(loaded.name, "Aria Updated");
         assert_eq!(loaded.alternate_greetings, vec!["New greeting".to_owned()]);
 
-        delete_character(&conn, "aria").unwrap();
-        assert!(load_character(&conn, "aria").is_err());
+        delete_character(&conn, &CharacterId::from_slug("aria")).unwrap();
+        assert!(load_character(&conn, &CharacterId::from_slug("aria")).is_err());
     }
 
     #[test]
@@ -494,8 +532,8 @@ mod tests {
             at_top: false,
         });
 
-        insert_character(&conn, "aria", &card, None).unwrap();
-        let loaded = load_character(&conn, "aria").unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
+        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
 
         assert_eq!(loaded.author_note, card.author_note);
     }
@@ -504,7 +542,7 @@ mod tests {
     fn character_author_note_update_round_trip() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, "aria", &card, None).unwrap();
+        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.author_note = Some(adamantine_core::author_note::AuthorNote {
@@ -512,9 +550,9 @@ mod tests {
             depth: 1,
             at_top: true,
         });
-        update_character(&conn, "aria", &updated).unwrap();
+        update_character(&conn, &CharacterId::from_slug("aria"), &updated).unwrap();
 
-        let loaded = load_character(&conn, "aria").unwrap();
+        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
         assert_eq!(loaded.author_note, updated.author_note);
     }
 }

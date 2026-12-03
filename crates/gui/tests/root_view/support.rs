@@ -26,10 +26,12 @@ use adamantine_app::settings::{Environment, RetentionNumber};
 use adamantine_app::theme_store::Mode;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
 };
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
+use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -58,6 +60,7 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
+use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -1903,7 +1906,7 @@ pub(crate) const BOB_CARD: &str = r#"{
 pub(crate) fn import_card(db: &Database, json: &str) -> String {
     let card = adamantine_core::character::parse_card_json(json).expect("the card parses");
     let slug = adamantine_core::character::slugify(&card.name);
-    db.insert_character(&slug, &card)
+    db.insert_character(&CharacterId::from_slug(&slug), &card)
         .expect("the card is stored");
     slug
 }
@@ -1911,7 +1914,7 @@ pub(crate) fn import_card(db: &Database, json: &str) -> String {
 pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> String {
     let slug = adamantine_core::character::slugify(name);
     db.insert_persona(
-        &slug,
+        &PersonaId::from_slug(&slug),
         &adamantine_core::persona::PersonaFile {
             name: name.to_owned(),
             persona: text.to_owned(),
@@ -1957,6 +1960,15 @@ pub(crate) fn chips_value<T>(
     read: impl FnOnce(&ComposerChips) -> T,
 ) -> T {
     composer_chips(view, visual).read_with(visual, |chips, _| read(chips))
+}
+
+/// The chips' picture key for a character or persona chip; other chips have no pictures.
+pub(crate) fn chip_portrait(kind: ChipKind, slug: &str) -> PortraitId {
+    match kind {
+        ChipKind::Character => PortraitId::Character(CharacterId::from_slug(slug)),
+        ChipKind::Persona => PortraitId::Persona(PersonaId::from_slug(slug)),
+        other => panic!("the {other:?} chip has no pictures"),
+    }
 }
 
 pub(crate) fn chosen_roles(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Chosen> {
@@ -2033,7 +2045,10 @@ pub(crate) fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let session = sessions_store::open_session(&db, id).expect("session opens");
-    (session.character, session.persona)
+    (
+        session.character.map(CharacterId::into_slug),
+        session.persona.map(PersonaId::into_slug),
+    )
 }
 
 /// Opens a menu by clicking `opener` and picks the entry named by `option`.
@@ -2079,7 +2094,7 @@ pub(crate) fn send_message(view: &Entity<AppView>, visual: &mut VisualTestContex
 pub(crate) fn save_chat_config(server: &MockServer, default_persona: Option<&str>) {
     adamantine_config::save(&Config {
         api_url: Some(mock_backend_url(server)),
-        default_persona: default_persona.map(str::to_owned),
+        default_persona: default_persona.map(PersonaId::from_slug),
         ..Config::default()
     })
     .expect("config is saved");
@@ -2427,7 +2442,7 @@ pub(crate) fn library_startup() -> (Startup, String) {
     let id = sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: ADA_SLUG,
+            character: &CharacterId::from_slug(ADA_SLUG),
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -2436,8 +2451,8 @@ pub(crate) fn library_startup() -> (Startup, String) {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: ADA_SLUG,
-            persona: Some(CHARLES_SLUG),
+            character: &CharacterId::from_slug(ADA_SLUG),
+            persona: Some(&PersonaId::from_slug(CHARLES_SLUG)),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )

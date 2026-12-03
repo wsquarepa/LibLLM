@@ -206,6 +206,7 @@ fn discard_replacement(replacement: &Path) {
 #[cfg(test)]
 mod tests {
     use adamantine_core::persona::PersonaFile;
+    use adamantine_core::persona::PersonaId;
     use adamantine_storage::db::Database;
 
     use super::*;
@@ -216,7 +217,7 @@ mod tests {
         let database = Database::open(&path, None).expect("the copy is created");
         database
             .insert_persona(
-                slug,
+                &PersonaId::from_slug(slug),
                 &PersonaFile {
                     name: slug.to_owned(),
                     persona: "from the copy".to_owned(),

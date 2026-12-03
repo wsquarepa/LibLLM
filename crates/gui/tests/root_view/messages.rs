@@ -2,7 +2,9 @@
 //! message menu.
 
 use adamantine_app::sessions_store::{self};
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
@@ -382,20 +384,24 @@ fn store_cast_session(
         .expect("the database opens");
     let mut session = sessions_store::open_session(&db, &id).expect("session opens");
     match characters {
-        [solo] => session.character = Some((*solo).to_owned()),
+        [solo] => session.character = Some(CharacterId::from_slug(*solo)),
         group => {
             session.characters = group
                 .iter()
-                .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(*slug))
+                .map(|slug| {
+                    adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
+                        *slug,
+                    ))
+                })
                 .collect();
         }
     }
-    session.persona = persona.map(str::to_owned);
+    session.persona = persona.map(PersonaId::from_slug);
     let mut parent = None;
     for (role, speaker) in messages {
         let mut message = adamantine_core::session::Message::new(*role, "Words".to_owned());
         message.timestamp = SENT_AT.to_owned();
-        message.speaker = speaker.map(str::to_owned);
+        message.speaker = speaker.map(CharacterId::from_slug);
         parent = Some(session.tree.push(parent, message));
     }
     db.save_session(&id, &session).expect("session is stored");
@@ -698,10 +704,15 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_character_picture(&db, "ada-lovelace", picture)
-        .expect("the character picture is stored");
-    let character = adamantine_app::characters::character_picture(&db, "ada-lovelace")
-        .expect("the picture is read");
+    adamantine_app::characters::set_character_picture(
+        &db,
+        &CharacterId::from_slug("ada-lovelace"),
+        picture,
+    )
+    .expect("the character picture is stored");
+    let character =
+        adamantine_app::characters::character_picture(&db, &CharacterId::from_slug("ada-lovelace"))
+            .expect("the picture is read");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
@@ -718,8 +729,12 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
 
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(db, "charles", picture)
-            .expect("the persona picture is stored");
+        adamantine_app::characters::set_persona_picture(
+            db,
+            &PersonaId::from_slug("charles"),
+            picture,
+        )
+        .expect("the persona picture is stored");
     });
     click_row(&mut visual, &id);
 

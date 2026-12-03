@@ -1,4 +1,5 @@
 use crate::common;
+use adamantine_core::character::CharacterId;
 
 use adamantine_core::crypto;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
@@ -125,13 +126,13 @@ fn group_session_scenario_and_chat_mode_round_trip() {
     let session = Session {
         characters: vec![
             CharacterAttachment {
-                slug: "alice".to_owned(),
+                id: CharacterId::from_slug("alice"),
                 talkativeness: 0.4,
                 action_points: 0.0,
                 spoke_this_round: false,
             },
             CharacterAttachment {
-                slug: "bob".to_owned(),
+                id: CharacterId::from_slug("bob"),
                 talkativeness: 0.6,
                 action_points: 0.0,
                 spoke_this_round: false,
@@ -161,12 +162,13 @@ fn session_scenario_is_independent_of_card_scenario_after_save() {
     let db = Database::open(&db_path, None).expect("open db");
 
     let card = common::simple_character("Alice", "An adventurer.");
-    db.insert_character("alice", &card).expect("insert card");
+    db.insert_character(&CharacterId::from_slug("alice"), &card)
+        .expect("insert card");
 
     let mut session = Session {
         scenario: Some("In a tavern.".to_owned()),
         characters: vec![CharacterAttachment {
-            slug: "alice".to_owned(),
+            id: CharacterId::from_slug("alice"),
             talkativeness: 1.0,
             action_points: 0.0,
             spoke_this_round: false,
@@ -187,7 +189,9 @@ fn session_scenario_is_independent_of_card_scenario_after_save() {
     }
 
     let db4 = Database::open(&db_path, None).expect("reopen for verify");
-    let reloaded_card = db4.load_character("alice").expect("load card");
+    let reloaded_card = db4
+        .load_character(&CharacterId::from_slug("alice"))
+        .expect("load card");
     assert_eq!(
         reloaded_card.scenario.as_str(),
         "",

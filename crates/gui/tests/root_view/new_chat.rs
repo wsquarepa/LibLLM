@@ -5,7 +5,9 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self};
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
@@ -53,7 +55,7 @@ fn open_wizard_app(
 ) -> (Entity<AppView>, VisualTestContext, String, Uuid) {
     let (startup, first, warm) = wizard_startup();
     adamantine_config::save(&Config {
-        default_persona: default_persona.map(str::to_owned),
+        default_persona: default_persona.map(PersonaId::from_slug),
         ..Config::default()
     })
     .expect("config is saved");
@@ -71,7 +73,7 @@ fn wizard_cards(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<Strin
 
 fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard| {
-        wizard.chosen_character().map(str::to_owned)
+        wizard.chosen_character().map(|id| id.as_slug().to_owned())
     })
 }
 
@@ -208,18 +210,18 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
     );
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+        PersonaPick::Persona(PersonaId::from_slug(CHARLES_SLUG))
     );
     keys(&mut visual, "tab right");
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(CHARLES_SLUG.to_owned()),
+        PersonaPick::Persona(PersonaId::from_slug(CHARLES_SLUG)),
         "arrows move the cursor without picking"
     );
     keys(&mut visual, "space");
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(DANA_SLUG.to_owned())
+        PersonaPick::Persona(PersonaId::from_slug(DANA_SLUG))
     );
     keys(&mut visual, "left space");
     keys(&mut visual, primary_enter());
@@ -467,7 +469,7 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
     let (startup, _, _) = wizard_startup();
     adamantine_app::characters::set_character_picture(
         &stored_database(),
-        ADA_SLUG,
+        &CharacterId::from_slug(ADA_SLUG),
         include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
     )
     .expect("the picture is stored");
@@ -477,9 +479,13 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
 
     let wizard = wizard(&view, &visual);
     wait_until(&mut visual, |visual| {
-        wizard.read_with(visual, |wizard, _| wizard.picture(ADA_SLUG).is_some())
+        wizard.read_with(visual, |wizard, _| {
+            wizard.picture(&CharacterId::from_slug(ADA_SLUG)).is_some()
+        })
     });
-    assert!(wizard.read_with(&visual, |wizard, _| wizard.picture(BOB_SLUG).is_none()));
+    assert!(wizard.read_with(&visual, |wizard, _| {
+        wizard.picture(&CharacterId::from_slug(BOB_SLUG)).is_none()
+    }));
 }
 
 #[gpui::test]
@@ -599,7 +605,7 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     assert_eq!(persona_labels(&view, &visual), ["Dana"]);
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+        PersonaPick::Persona(PersonaId::from_slug(CHARLES_SLUG))
     );
 
     keys(&mut visual, "tab");
@@ -641,7 +647,7 @@ async fn space_places_the_persona_cursor_before_picking_a_card(cx: &mut TestAppC
     assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(CHARLES_SLUG.to_owned())
+        PersonaPick::Persona(PersonaId::from_slug(CHARLES_SLUG))
     );
 
     keys(&mut visual, "space");
@@ -750,7 +756,7 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
     assert_eq!(announced(&view, &visual), "Step 2 of 3");
     assert_eq!(
         chosen_persona(&view, &visual),
-        PersonaPick::Persona(DANA_SLUG.to_owned())
+        PersonaPick::Persona(PersonaId::from_slug(DANA_SLUG))
     );
     click(&mut visual, WIZARD_BACK_SELECTOR);
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
@@ -933,15 +939,19 @@ async fn the_wizard_shows_the_stored_pictures_of_its_personas(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_persona_picture(&stored_database(), CHARLES_SLUG, picture)
-        .expect("the persona picture is stored");
+    adamantine_app::characters::set_persona_picture(
+        &stored_database(),
+        &PersonaId::from_slug(CHARLES_SLUG),
+        picture,
+    )
+    .expect("the persona picture is stored");
 
     open_wizard(&view, &mut visual);
 
     for (slug, expected) in [(CHARLES_SLUG, true), (DANA_SLUG, false)] {
         assert_eq!(
             wizard_value(&view, &visual, |wizard| wizard
-                .persona_picture(slug)
+                .persona_picture(&PersonaId::from_slug(slug))
                 .is_some()),
             expected,
             "{slug}"

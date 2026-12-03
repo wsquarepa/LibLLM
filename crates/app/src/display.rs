@@ -158,6 +158,7 @@ fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> (Option
 mod tests {
     use std::collections::BTreeSet;
 
+    use adamantine_core::character::CharacterId;
     use adamantine_core::files::build_snapshot_body;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
@@ -261,7 +262,7 @@ mod tests {
     #[test]
     fn display_rules_run_before_the_names_are_filled_in() {
         let mut session = session_with(Role::Assistant, "{{char}} waves");
-        session.character = Some("Ada".to_owned());
+        session.character = Some(CharacterId::from_slug("Ada"));
         let rewriting = DisplaySettings::new(
             &[display_rule(r"\{\{char\}\}", "Someone", Target::Assistant)],
             None,

@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::AuthorNote;
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::persona::PersonaFile;
+use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::text::error_chain;
 
@@ -358,7 +358,7 @@ impl Database {
         sessions::set_session_character(&mut self.conn, id, binding)
     }
 
-    pub fn set_session_persona(&self, id: &str, persona: Option<&str>) -> Result<()> {
+    pub fn set_session_persona(&self, id: &str, persona: Option<&PersonaId>) -> Result<()> {
         sessions::set_session_persona(&self.conn, id, persona)
     }
 
@@ -566,21 +566,21 @@ impl Database {
         sessions::update_preferred_child(&self.conn, session_id, parent_id, child_id)
     }
 
-    pub fn insert_character(&self, slug: &str, card: &CharacterCard) -> Result<()> {
-        self.insert_character_with_picture(slug, card, None)
+    pub fn insert_character(&self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+        self.insert_character_with_picture(id, card, None)
     }
 
     /// Lists characters by name with their session counts and Library detail fields.
     ///
     /// Returns an error if the query fails.
-    pub fn library_characters(&self) -> Result<Vec<LibraryEntry>> {
+    pub fn library_characters(&self) -> Result<Vec<LibraryEntry<CharacterId>>> {
         library::characters(&self.conn)
     }
 
     /// Lists personas by name with their session counts and Library detail fields.
     ///
     /// Returns an error if the query fails.
-    pub fn library_personas(&self) -> Result<Vec<LibraryEntry>> {
+    pub fn library_personas(&self) -> Result<Vec<LibraryEntry<PersonaId>>> {
         library::personas(&self.conn)
     }
 
@@ -589,56 +589,60 @@ impl Database {
     /// Returns a database error if the row cannot be inserted.
     pub fn insert_character_with_picture(
         &self,
-        slug: &str,
+        id: &CharacterId,
         card: &CharacterCard,
         picture_png: Option<&[u8]>,
     ) -> Result<()> {
-        characters::insert_character(&self.conn, slug, card, picture_png)
+        characters::insert_character(&self.conn, id, card, picture_png)
     }
 
-    pub fn load_character(&self, slug: &str) -> Result<CharacterCard> {
-        characters::load_character(&self.conn, slug)
+    pub fn load_character(&self, id: &CharacterId) -> Result<CharacterCard> {
+        characters::load_character(&self.conn, id)
     }
 
-    /// Loads a character's optional PNG bytes. Returns an error for an unknown slug or read failure.
-    pub fn load_character_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
-        characters::load_picture(&self.conn, slug, None)
+    /// Loads a character's optional PNG bytes. Returns an error for an unknown id or read failure.
+    pub fn load_character_picture(&self, id: &CharacterId) -> Result<Option<Vec<u8>>> {
+        characters::load_picture(&self.conn, id, None)
     }
 
     /// Returns the stored content key for a character's picture, if present.
-    pub fn load_character_picture_key(&self, slug: &str) -> Result<Option<String>> {
-        characters::load_picture_key(&self.conn, slug)
+    pub fn load_character_picture_key(&self, id: &CharacterId) -> Result<Option<String>> {
+        characters::load_picture_key(&self.conn, id)
     }
 
     /// Loads PNG bytes only if the picture still matches the supplied content key.
-    pub fn load_character_picture_for_key(&self, slug: &str, key: &str) -> Result<Option<Vec<u8>>> {
-        characters::load_picture(&self.conn, slug, Some(key))
+    pub fn load_character_picture_for_key(
+        &self,
+        id: &CharacterId,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        characters::load_picture(&self.conn, id, Some(key))
     }
 
-    /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.
-    pub fn set_character_picture(&self, slug: &str, png: &[u8]) -> Result<()> {
-        characters::set_picture(&self.conn, slug, png)
+    /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
+    pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<()> {
+        characters::set_picture(&self.conn, id, png)
     }
 
-    pub fn list_characters(&self) -> Result<Vec<(String, String)>> {
+    pub fn list_characters(&self) -> Result<Vec<(CharacterId, String)>> {
         characters::list_characters(&self.conn)
     }
 
-    pub fn update_character(&self, slug: &str, card: &CharacterCard) -> Result<()> {
-        characters::update_character(&self.conn, slug, card)
+    pub fn update_character(&self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+        characters::update_character(&self.conn, id, card)
     }
 
     /// Overwrites every field of the character at `slug`, its picture included, in one
     /// transaction. `None` clears the picture.
     ///
-    /// Returns an error for an unknown slug or a database failure, and then changes nothing.
+    /// Returns an error for an unknown id or a database failure, and then changes nothing.
     pub fn replace_character(
         &mut self,
-        slug: &str,
+        id: &CharacterId,
         card: &CharacterCard,
         picture_png: Option<&[u8]>,
     ) -> Result<()> {
-        characters::replace_character(&mut self.conn, slug, card, picture_png)
+        characters::replace_character(&mut self.conn, id, card, picture_png)
     }
 
     /// Replaces a character with its edited card at a new slug, carrying its picture over.
@@ -646,59 +650,63 @@ impl Database {
     /// Returns an error for an unknown source, an occupied destination, or a database failure.
     pub fn rename_character(
         &mut self,
-        slug: &str,
-        new_slug: &str,
+        id: &CharacterId,
+        new_id: &CharacterId,
         card: &CharacterCard,
     ) -> Result<()> {
-        characters::rename_character(&mut self.conn, slug, new_slug, card)
+        characters::rename_character(&mut self.conn, id, new_id, card)
     }
 
-    pub fn delete_character(&self, slug: &str) -> Result<()> {
-        characters::delete_character(&self.conn, slug)
+    pub fn delete_character(&self, id: &CharacterId) -> Result<()> {
+        characters::delete_character(&self.conn, id)
     }
 
-    pub fn insert_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
-        personas::insert_persona(&self.conn, slug, persona)
+    pub fn insert_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
+        personas::insert_persona(&self.conn, id, persona)
     }
 
-    pub fn load_persona(&self, slug: &str) -> Result<PersonaFile> {
-        personas::load_persona(&self.conn, slug)
+    pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
+        personas::load_persona(&self.conn, id)
     }
 
-    /// Loads a persona's optional PNG bytes. Returns an error for an unknown slug or read failure.
-    pub fn load_persona_picture(&self, slug: &str) -> Result<Option<Vec<u8>>> {
-        personas::load_picture(&self.conn, slug, None)
+    /// Loads a persona's optional PNG bytes. Returns an error for an unknown id or read failure.
+    pub fn load_persona_picture(&self, id: &PersonaId) -> Result<Option<Vec<u8>>> {
+        personas::load_picture(&self.conn, id, None)
     }
 
     /// Returns the stored content key for a persona's picture, if present.
-    pub fn load_persona_picture_key(&self, slug: &str) -> Result<Option<String>> {
-        personas::load_picture_key(&self.conn, slug)
+    pub fn load_persona_picture_key(&self, id: &PersonaId) -> Result<Option<String>> {
+        personas::load_picture_key(&self.conn, id)
     }
 
     /// Loads PNG bytes only if the picture still matches the supplied content key.
-    pub fn load_persona_picture_for_key(&self, slug: &str, key: &str) -> Result<Option<Vec<u8>>> {
-        personas::load_picture(&self.conn, slug, Some(key))
+    pub fn load_persona_picture_for_key(
+        &self,
+        id: &PersonaId,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        personas::load_picture(&self.conn, id, Some(key))
     }
 
-    /// Stores validated PNG bytes. Returns an error for an unknown slug or write failure.
-    pub fn set_persona_picture(&self, slug: &str, png: &[u8]) -> Result<()> {
-        personas::set_picture(&self.conn, slug, png)
+    /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
+    pub fn set_persona_picture(&self, id: &PersonaId, png: &[u8]) -> Result<()> {
+        personas::set_picture(&self.conn, id, png)
     }
 
-    pub fn list_personas(&self) -> Result<Vec<(String, String)>> {
+    pub fn list_personas(&self) -> Result<Vec<(PersonaId, String)>> {
         personas::list_personas(&self.conn)
     }
 
     /// Overwrites every field of the persona at `slug`, clearing its picture, since a persona
     /// file carries none.
     ///
-    /// Returns an error for an unknown slug or a database failure, and then changes nothing.
-    pub fn replace_persona(&self, slug: &str, persona: &PersonaFile) -> Result<()> {
-        personas::replace_persona(&self.conn, slug, persona)
+    /// Returns an error for an unknown id or a database failure, and then changes nothing.
+    pub fn replace_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
+        personas::replace_persona(&self.conn, id, persona)
     }
 
-    pub fn delete_persona(&self, slug: &str) -> Result<()> {
-        personas::delete_persona(&self.conn, slug)
+    pub fn delete_persona(&self, id: &PersonaId) -> Result<()> {
+        personas::delete_persona(&self.conn, id)
     }
 
     /// Re-encrypts the database from `old_key`, which opened this connection, to `new_key` in one
@@ -738,13 +746,13 @@ impl Database {
         sessions::session_exists(&self.conn, id)
     }
 
-    /// The sessions the character at `slug` leads or is in the cast of.
-    pub fn count_sessions_with_character(&self, slug: &str) -> Result<usize> {
-        session_usage::with_character(&self.conn, slug)
+    /// The sessions the character `id` leads or is in the cast of.
+    pub fn count_sessions_with_character(&self, id: &CharacterId) -> Result<usize> {
+        session_usage::with_character(&self.conn, id)
     }
 
-    pub fn count_sessions_with_persona(&self, slug: &str) -> Result<usize> {
-        session_usage::with_persona(&self.conn, slug)
+    pub fn count_sessions_with_persona(&self, id: &PersonaId) -> Result<usize> {
+        session_usage::with_persona(&self.conn, id)
     }
 
     /// The sessions the World book `id` is attached to.

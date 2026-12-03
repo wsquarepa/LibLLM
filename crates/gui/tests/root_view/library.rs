@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::{Config, ThemeMode};
 use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Session;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
@@ -28,6 +30,7 @@ use adamantine_gui::library::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
     SystemPromptEditorStart, card_selector, rail_count_selector, rail_selector,
 };
+use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
@@ -48,11 +51,19 @@ fn many_characters_startup(count: usize) -> Startup {
             name: format!("Card {index:03}"),
             ..Default::default()
         };
-        db.insert_character(&format!("card-{index:03}"), &card)
+        db.insert_character(&CharacterId::from_slug(format!("card-{index:03}")), &card)
             .expect("the card is stored");
     }
     drop(db);
     launch::acquire(&Target::explicit(&dir))
+}
+
+fn card_portrait(kind: Kind, slug: &str) -> PortraitId {
+    match kind {
+        Kind::Character => PortraitId::Character(CharacterId::from_slug(slug)),
+        Kind::Persona => PortraitId::Persona(PersonaId::from_slug(slug)),
+        other => panic!("{other:?} cards have no pictures"),
+    }
 }
 
 fn character_card(slug: &str) -> &'static str {
@@ -61,7 +72,9 @@ fn character_card(slug: &str) -> &'static str {
 
 fn selected_card(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     library(view, visual).read_with(visual, |library, _| {
-        library.selected_slug().map(str::to_owned)
+        library
+            .selected_portrait()
+            .map(|portrait| portrait.as_slug().to_owned())
     })
 }
 
@@ -764,7 +777,9 @@ fn library_picture(
     slug: &str,
 ) -> Option<Vec<u8>> {
     library(view, visual).read_with(visual, |library, _| {
-        library.picture(kind, slug).map(|image| image.bytes.clone())
+        library
+            .picture(&card_portrait(kind, slug))
+            .map(|image| image.bytes.clone())
     })
 }
 
@@ -775,7 +790,9 @@ fn chip_picture(
     slug: &str,
 ) -> Option<Vec<u8>> {
     chips_value(view, visual, |chips| {
-        chips.picture(kind, slug).map(|image| image.bytes.clone())
+        chips
+            .picture(&chip_portrait(kind, slug))
+            .map(|image| image.bytes.clone())
     })
 }
 
@@ -808,7 +825,7 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
         view.read_with(visual, |view, _| {
             adamantine_app::characters::character_picture(
                 view.database().expect("the database is open"),
-                ADA_SLUG,
+                &CharacterId::from_slug(ADA_SLUG),
             )
             .expect("the picture is read")
         })
@@ -885,7 +902,9 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     submit(&mut visual, "/library");
     wait_until(&mut visual, |visual| {
         library(&view, visual).read_with(visual, |library, _| {
-            library.picture(Kind::Character, ADA_SLUG).is_some()
+            library
+                .picture(&card_portrait(Kind::Character, ADA_SLUG))
+                .is_some()
         })
     });
     assert_eq!(
@@ -928,7 +947,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     let stored = view.read_with(&visual, |view, _| {
         adamantine_app::characters::persona_picture(
             view.database().expect("the database is open"),
-            CHARLES_SLUG,
+            &PersonaId::from_slug(CHARLES_SLUG),
         )
         .expect("the picture is read")
     });
@@ -963,10 +982,18 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_character_picture(db, ADA_SLUG, picture)
-            .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(db, CHARLES_SLUG, picture)
-            .expect("the persona picture is stored");
+        adamantine_app::characters::set_character_picture(
+            db,
+            &CharacterId::from_slug(ADA_SLUG),
+            picture,
+        )
+        .expect("the character picture is stored");
+        adamantine_app::characters::set_persona_picture(
+            db,
+            &PersonaId::from_slug(CHARLES_SLUG),
+            picture,
+        )
+        .expect("the persona picture is stored");
     });
     new_blank_chat(&mut visual);
     let chip_pictures = [
@@ -974,8 +1001,10 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         (Kind::Persona, ChipKind::Persona, CHARLES_SLUG),
     ]
     .map(|(kind, chip, slug)| {
-        let shown = chips_value(&view, &visual, |chips| chips.picture(chip, slug).cloned())
-            .expect("the chips have the picture");
+        let shown = chips_value(&view, &visual, |chips| {
+            chips.picture(&chip_portrait(chip, slug)).cloned()
+        })
+        .expect("the chips have the picture");
         (kind, slug, shown)
     });
     // Bytes that change under the same content key show up only if they are read again.
@@ -999,7 +1028,9 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         wait_until(&mut visual, |visual| {
             library_picture(&view, visual, kind, slug).is_some()
         });
-        let shown = opened.read_with(&visual, |library, _| library.picture(kind, slug).cloned());
+        let shown = opened.read_with(&visual, |library, _| {
+            library.picture(&card_portrait(kind, slug)).cloned()
+        });
         assert!(
             shown.is_some_and(|shown| Arc::ptr_eq(&shown, &chip_picture)),
             "{slug}"
@@ -1043,7 +1074,7 @@ async fn library_details_of_another_card_start_at_the_top(cx: &mut TestAppContex
             first_mes: "A paragraph of the greeting.\n\n".repeat(60),
             ..Default::default()
         };
-        db.insert_character(slug, &card)
+        db.insert_character(&CharacterId::from_slug(slug), &card)
             .expect("the card is stored");
     }
     drop(db);
@@ -1174,8 +1205,8 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     db.insert_session("plain", &Session::default()).unwrap();
     let group = Session {
         characters: vec![
-            CharacterAttachment::new("ada".to_owned()),
-            CharacterAttachment::new("bob".to_owned()),
+            CharacterAttachment::new(CharacterId::from_slug("ada")),
+            CharacterAttachment::new(CharacterId::from_slug("bob")),
         ],
         ..Session::default()
     };

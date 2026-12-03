@@ -7,6 +7,7 @@ use crate::common;
 use adamantine_app::data_dir_validation::{
     DataDirContents, is_adamantine_data_dir, validate_data_dir,
 };
+use adamantine_core::persona::PersonaId;
 
 use std::process::Command;
 
@@ -65,7 +66,7 @@ fn config_save_load_roundtrip() {
         reasoning_preset: Some("deepseek".to_owned()),
         worldbooks: vec!["lore.worldbook".to_owned()],
         tls_skip_verify: true,
-        default_persona: Some("tester".to_owned()),
+        default_persona: Some(PersonaId::from_slug("tester")),
         sampling: adamantine_core::sampling::SamplingOverrides {
             temperature: Some(0.7),
             top_k: Some(40),
@@ -84,7 +85,10 @@ fn config_save_load_roundtrip() {
     assert_eq!(loaded.reasoning_preset.as_deref(), Some("deepseek"));
     assert_eq!(loaded.worldbooks, vec!["lore.worldbook"]);
     assert!(loaded.tls_skip_verify);
-    assert_eq!(loaded.default_persona.as_deref(), Some("tester"));
+    assert_eq!(
+        loaded.default_persona.as_ref().map(PersonaId::as_slug),
+        Some("tester")
+    );
     assert_eq!(loaded.sampling.temperature, Some(0.7));
     assert_eq!(loaded.sampling.top_k, Some(40));
 }

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
+use adamantine_core::character::CharacterId;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels,
     Subscription, Window, div, prelude::*,
@@ -21,6 +22,7 @@ use crate::library::{
     CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
     PictureRequest, matching_positions, render_card_grid,
 };
+use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -31,11 +33,11 @@ const NOTHING_LISTED: &str = "No character to show";
 pub(super) struct CharacterStep {
     grid: CardGrid,
     filter: Entity<InputState>,
-    /// The slug of the character whose texts `detail_text` holds.
-    described: Option<String>,
+    /// The character whose texts `detail_text` holds.
+    described: Option<CharacterId>,
     detail_text: DetailText,
-    /// The slug of the chosen character, which the filter can hide without dropping.
-    chosen: Option<String>,
+    /// The chosen character, which the filter can hide without dropping.
+    chosen: Option<CharacterId>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -79,29 +81,31 @@ impl NewChatWizard {
     }
 
     /// The picture the character's card shows, once it has arrived.
-    pub fn picture(&self, slug: &str) -> Option<&Arc<Image>> {
-        self.character.grid.picture(CardKind::Character, slug)
+    pub fn picture(&self, id: &CharacterId) -> Option<&Arc<Image>> {
+        self.character
+            .grid
+            .picture(&PortraitId::Character(id.clone()))
     }
 
-    /// The slug of the chosen character.
-    pub fn chosen_character(&self) -> Option<&str> {
-        self.character.chosen.as_deref()
+    /// The chosen character.
+    pub fn chosen_character(&self) -> Option<&CharacterId> {
+        self.character.chosen.as_ref()
     }
 
-    pub(super) fn chosen_entry(&self) -> Option<&LibraryEntry> {
+    pub(super) fn chosen_entry(&self) -> Option<&LibraryEntry<CharacterId>> {
         let chosen = self.chosen_character()?;
         self.loaded()?
             .characters
             .iter()
-            .find(|entry| entry.slug == chosen)
+            .find(|entry| entry.id == *chosen)
     }
 
-    /// Why the character with `slug` cannot be read, if it cannot.
-    fn card_problem(&self, slug: &str) -> Option<&str> {
+    /// Why the character `id` cannot be read, if it cannot.
+    fn card_problem(&self, id: &CharacterId) -> Option<&str> {
         self.loaded()?
             .cards
             .iter()
-            .find(|card| card.slug == slug)?
+            .find(|card| card.id == *id)?
             .problem
             .as_deref()
     }
@@ -115,16 +119,16 @@ impl NewChatWizard {
 
     /// The card the detail panel describes: the one at the cursor, or without a cursor the first
     /// listed one.
-    pub(super) fn described_character(&self) -> Option<&LibraryEntry> {
+    pub(super) fn described_character(&self) -> Option<&LibraryEntry<CharacterId>> {
         self.cursor_card()
             .or_else(|| self.character.grid.entry(self.all_cards(), 0))
     }
 
     /// Parses the texts of the character the panel now shows, if it shows another one.
     fn describe_character(&mut self, cx: &mut Context<Self>) {
-        let slug = self.described_character().map(|entry| entry.slug.clone());
-        if slug != self.character.described {
-            self.character.described = slug;
+        let described = self.described_character().map(|entry| entry.id.clone());
+        if described != self.character.described {
+            self.character.described = described;
             let text = DetailText::of(self.described_character(), cx);
             self.character.detail_text = text;
         }
@@ -133,16 +137,16 @@ impl NewChatWizard {
 
     /// Chooses the character, or drops it when it is the chosen one. A chat takes one
     /// character, so a second one is refused.
-    fn toggle_character(&mut self, slug: String, cx: &mut Context<Self>) {
+    fn toggle_character(&mut self, id: CharacterId, cx: &mut Context<Self>) {
         self.note = None;
         match &self.character.chosen {
-            Some(chosen) if *chosen == slug => self.character.chosen = None,
+            Some(chosen) if *chosen == id => self.character.chosen = None,
             Some(_) => self.note = Some(GROUPS_UNAVAILABLE.into()),
-            None => match self.card_problem(&slug) {
+            None => match self.card_problem(&id) {
                 Some(problem) => {
                     self.note = Some(format!("This card cannot be read: {problem}").into());
                 }
-                None => self.character.chosen = Some(slug),
+                None => self.character.chosen = Some(id),
             },
         }
         cx.notify();
@@ -191,13 +195,13 @@ impl NewChatWizard {
                 cx,
             );
         };
-        let picture = self.picture(&entry.slug).cloned();
+        let picture = self.picture(&entry.id).cloned();
         let text = &self.character.detail_text;
         let mut contents = vec![
             detail_panel::identity(DETAIL_IDENTITY, &entry.name, picture.clone(), Vec::new())
                 .into_any_element(),
         ];
-        contents.extend(self.card_problem(&entry.slug).map(|problem| {
+        contents.extend(self.card_problem(&entry.id).map(|problem| {
             div()
                 .text_size(SUPPORTING_SIZE)
                 .text_color(cx.theme().danger)
@@ -220,7 +224,7 @@ impl NewChatWizard {
         }
         // Without its own id every character would share one scroll position.
         side_panel(
-            format!("new-chat-detail-scroll-{}", entry.slug).into(),
+            format!("new-chat-detail-scroll-{}", entry.id.as_slug()).into(),
             contents,
             cx,
         )
@@ -228,6 +232,8 @@ impl NewChatWizard {
 }
 
 impl CardGridHost for NewChatWizard {
+    type Id = CharacterId;
+
     const SOURCE: &'static str = "the characters";
 
     fn card_grid(&self) -> &CardGrid {
@@ -238,19 +244,19 @@ impl CardGridHost for NewChatWizard {
         &mut self.character.grid
     }
 
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>> {
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<CharacterId>], &str>> {
         Some(match self.offer.as_ref()? {
             Ok(offer) => Ok(offer.characters.as_slice()),
             Err(error) => Err(error.as_str()),
         })
     }
 
-    fn card_element_selector(&self, _: CardKind, slug: &str) -> String {
-        new_chat_card_selector(slug)
+    fn card_element_selector(&self, _: CardKind, id: &CharacterId) -> String {
+        new_chat_card_selector(id.as_slug())
     }
 
-    fn card_mark(&self, slug: &str) -> Option<bool> {
-        Some(self.chosen_character() == Some(slug))
+    fn card_mark(&self, id: &CharacterId) -> Option<bool> {
+        Some(self.chosen_character() == Some(id))
     }
 
     fn card_width(&self, _: CardState) -> Pixels {
@@ -269,17 +275,17 @@ impl CardGridHost for NewChatWizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(slug) = self
+        let Some(id) = self
             .character
             .grid
             .entry(self.all_cards(), position)
-            .map(|entry| entry.slug.clone())
+            .map(|entry| entry.id.clone())
         else {
             return;
         };
         self.set_card_cursor(Some(position), cx);
         window.focus(self.character.grid.focus(), cx);
-        self.toggle_character(slug, cx);
+        self.toggle_character(id, cx);
     }
 
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {

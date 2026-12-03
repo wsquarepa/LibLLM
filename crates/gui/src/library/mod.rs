@@ -128,6 +128,7 @@ use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 pub use crate::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
 };
+use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
@@ -319,21 +320,14 @@ fn chat_count_label(count: u32) -> String {
     }
 }
 
-fn card_label(entry: &LibraryEntry) -> String {
+fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
     format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
-}
-
-/// The object a picture belongs to.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PictureTarget {
-    pub(crate) kind: CardKind,
-    pub(crate) slug: String,
 }
 
 /// A picture the grid is about to draw, with its stored content key.
 #[derive(Clone, Debug)]
 pub(crate) struct PictureRequest {
-    pub(crate) target: PictureTarget,
+    pub(crate) target: PortraitId,
     pub(crate) key: String,
 }
 
@@ -342,7 +336,7 @@ pub(crate) enum LibraryEvent {
     /// Ask the user for a new picture of this object and store it. Answered by
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or
     /// [`Library::cancel_picture_change`].
-    ChangePicture(PictureTarget),
+    ChangePicture(PortraitId),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
@@ -440,12 +434,43 @@ pub(crate) enum WorldBookRequest {
 }
 
 struct PictureFailure {
-    target: PictureTarget,
+    target: PortraitId,
     message: SharedString,
 }
 
+/// The Library's characters and personas, each entry under the [`PortraitId`] its card shows.
+struct PortraitEntries {
+    characters: Vec<LibraryEntry<PortraitId>>,
+    personas: Vec<LibraryEntry<PortraitId>>,
+}
+
+impl PortraitEntries {
+    fn of(entries: LibraryEntries) -> Self {
+        Self {
+            characters: portrait_entries(entries.characters),
+            personas: portrait_entries(entries.personas),
+        }
+    }
+}
+
+fn portrait_entries<Id: Into<PortraitId>>(
+    entries: Vec<LibraryEntry<Id>>,
+) -> Vec<LibraryEntry<PortraitId>> {
+    entries
+        .into_iter()
+        .map(|entry| LibraryEntry {
+            id: entry.id.into(),
+            name: entry.name,
+            chat_count: entry.chat_count,
+            about: entry.about,
+            first_message: entry.first_message,
+            picture_key: entry.picture_key,
+        })
+        .collect()
+}
+
 pub struct Library {
-    entries: Option<Result<LibraryEntries, String>>,
+    entries: Option<Result<PortraitEntries, String>>,
     kind: Kind,
     filter: Entity<InputState>,
     grid: CardGrid,
@@ -541,7 +566,11 @@ impl Library {
 
     /// Shows the stored objects, or why they could not be read.
     pub(crate) fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
-        self.entries = Some(entries.map_err(|error| format!("{error:#}")));
+        self.entries = Some(
+            entries
+                .map(PortraitEntries::of)
+                .map_err(|error| format!("{error:#}")),
+        );
         // The presets do not wait for these, so a selection among them is left alone.
         match self.kind.cards() {
             Some(_) => self.refilter(cx),
@@ -578,13 +607,13 @@ impl Library {
         }
     }
 
-    pub fn selected_slug(&self) -> Option<&str> {
-        self.selected().map(|entry| entry.slug.as_str())
+    pub fn selected_portrait(&self) -> Option<&PortraitId> {
+        self.selected().map(|entry| &entry.id)
     }
 
     /// The picture shown for the object, once it has arrived.
-    pub fn picture(&self, kind: Kind, slug: &str) -> Option<&Arc<Image>> {
-        self.grid.picture(kind.cards()?, slug)
+    pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
+        self.grid.picture(portrait)
     }
 
     /// Why the last picture change of the selected object failed.
@@ -598,7 +627,7 @@ impl Library {
 
     pub(crate) fn show_changed_picture(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
@@ -609,7 +638,7 @@ impl Library {
 
     pub(crate) fn fail_picture_change(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         message: String,
         cx: &mut Context<Self>,
     ) {
@@ -636,16 +665,12 @@ impl Library {
         cx.notify();
     }
 
-    fn selected(&self) -> Option<&LibraryEntry> {
+    fn selected(&self) -> Option<&LibraryEntry<PortraitId>> {
         self.cursor_card()
     }
 
-    fn selected_target(&self) -> Option<PictureTarget> {
-        let kind = self.kind.cards()?;
-        self.selected().map(|entry| PictureTarget {
-            kind,
-            slug: entry.slug.clone(),
-        })
+    fn selected_target(&self) -> Option<PortraitId> {
+        self.kind.cards().and(self.selected_portrait().cloned())
     }
 
     fn browsing_presets(&self) -> bool {
@@ -900,6 +925,8 @@ impl Library {
 }
 
 impl CardGridHost for Library {
+    type Id = PortraitId;
+
     const SOURCE: &'static str = "the Library";
 
     fn card_grid(&self) -> &CardGrid {
@@ -910,7 +937,7 @@ impl CardGridHost for Library {
         &mut self.grid
     }
 
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>> {
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<PortraitId>], &str>> {
         Some(match self.entries.as_ref()? {
             Ok(entries) => Ok(match self.kind {
                 Kind::Character => entries.characters.as_slice(),
@@ -925,8 +952,8 @@ impl CardGridHost for Library {
         })
     }
 
-    fn card_element_selector(&self, kind: CardKind, slug: &str) -> String {
-        card_selector(kind.kind(), slug)
+    fn card_element_selector(&self, kind: CardKind, id: &PortraitId) -> String {
+        card_selector(kind.kind(), id.as_slug())
     }
 
     fn card_width(&self, state: CardState) -> Pixels {

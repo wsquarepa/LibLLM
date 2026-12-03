@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use adamantine_app::message_header::PortraitOf;
 use adamantine_app::sessions_store::SessionStoreError;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{
     Div, FontWeight, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled,
@@ -18,6 +21,45 @@ const MONOGRAM_SCALE: f32 = 0.45;
 const MONOGRAM_COLORS: [u32; 8] = [
     0x5a345e, 0x214d4a, 0x794228, 0x32466d, 0x67354c, 0x4d5130, 0x4d3f70, 0x2d4b65,
 ];
+
+/// A stored character or persona: the object a portrait, a portrait card or a chip's choice
+/// shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PortraitId {
+    Character(CharacterId),
+    Persona(PersonaId),
+}
+
+impl PortraitId {
+    /// The slug the object is stored under, which names its elements for headless tests.
+    pub fn as_slug(&self) -> &str {
+        match self {
+            Self::Character(id) => id.as_slug(),
+            Self::Persona(id) => id.as_slug(),
+        }
+    }
+}
+
+impl From<CharacterId> for PortraitId {
+    fn from(id: CharacterId) -> Self {
+        Self::Character(id)
+    }
+}
+
+impl From<PersonaId> for PortraitId {
+    fn from(id: PersonaId) -> Self {
+        Self::Persona(id)
+    }
+}
+
+impl From<PortraitOf<'_>> for PortraitId {
+    fn from(portrait: PortraitOf<'_>) -> Self {
+        match portrait {
+            PortraitOf::Character(id) => Self::Character(id.clone()),
+            PortraitOf::Persona(id) => Self::Persona(id.clone()),
+        }
+    }
+}
 
 /// Shares live portrait images across views by the stored picture's content key.
 #[derive(Default)]

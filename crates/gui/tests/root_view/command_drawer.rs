@@ -1,6 +1,7 @@
 //! The command drawer and the banner docked on the composer card.
 
 use adamantine_core::commands::COMMANDS;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
@@ -563,7 +564,7 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
         chosen_roles(&view, &visual).and_then(|chosen| chosen.persona),
-        Some("charles".to_owned())
+        Some(PersonaId::from_slug("charles"))
     );
     assert_eq!(
         rendered(&mut visual, DOCKED_BANNER_SELECTOR),

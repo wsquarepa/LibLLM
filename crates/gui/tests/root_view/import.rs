@@ -7,7 +7,9 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_app::theme_store::Mode;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
@@ -812,7 +814,7 @@ fn library_startup_with_ada_in_three_chats() -> Startup {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: ADA_SLUG,
+            character: &CharacterId::from_slug(ADA_SLUG),
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -968,7 +970,7 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
     assert_eq!(backup_point_count(), points_before + 1);
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     let ada = stored_database()
-        .load_character(ADA_SLUG)
+        .load_character(&CharacterId::from_slug(ADA_SLUG))
         .expect("Ada keeps her key");
     assert_eq!(ada.description, "Another Ada.");
     assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_SLUG));
@@ -985,8 +987,8 @@ fn startup_with_ada_and_charles() -> Startup {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: ADA_SLUG,
-            persona: Some(CHARLES_SLUG),
+            character: &CharacterId::from_slug(ADA_SLUG),
+            persona: Some(&PersonaId::from_slug(CHARLES_SLUG)),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )
@@ -1061,7 +1063,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     assert_eq!(
         stored_database()
-            .load_character(ADA_SLUG)
+            .load_character(&CharacterId::from_slug(ADA_SLUG))
             .expect("Ada is stored")
             .description,
         "The model-facing definition."
@@ -1082,7 +1084,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
     );
     assert_eq!(
         stored_database()
-            .load_character(ADA_SLUG)
+            .load_character(&CharacterId::from_slug(ADA_SLUG))
             .expect("Ada is stored")
             .description,
         "Another Ada."

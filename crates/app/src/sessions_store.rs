@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -72,8 +73,8 @@ pub struct SessionSummary {
     /// The solo character's card name, or its slug when the card no longer exists. `None` for a
     /// session with no character or a group.
     pub character: Option<String>,
-    /// The solo character's stored slug.
-    pub character_slug: Option<String>,
+    /// The solo character.
+    pub character_id: Option<CharacterId>,
     /// A content key for the solo character's picture, if present.
     pub character_picture_key: Option<String>,
     /// Who sent the last message and the first line of its text as the chat shows it, without
@@ -216,14 +217,15 @@ struct ListedCard {
     picture_key: Option<String>,
 }
 
-/// Reads the card stored under `slug`. What cannot be read is logged and left out.
-fn listed_card(db: &Database, slug: &str) -> ListedCard {
+/// Reads the card `id`. What cannot be read is logged and left out.
+fn listed_card(db: &Database, id: &CharacterId) -> ListedCard {
+    let slug = id.as_slug();
     let without_card = |fills_macros| ListedCard {
         name: slug.to_owned(),
         fills_macros,
         picture_key: None,
     };
-    let name = match db.load_character(slug) {
+    let name = match db.load_character(id) {
         Ok(card) => card.name,
         Err(DbError::CharacterNotFound { .. }) => return without_card(true),
         Err(error) => {
@@ -231,7 +233,7 @@ fn listed_card(db: &Database, slug: &str) -> ListedCard {
             return without_card(false);
         }
     };
-    let picture_key = character_picture_key(db, slug).unwrap_or_else(|error| {
+    let picture_key = character_picture_key(db, id).unwrap_or_else(|error| {
         tracing::warn!(slug, error = %error_chain(&error), "sessions_store.character_picture_unreadable");
         None
     });
@@ -242,16 +244,16 @@ fn listed_card(db: &Database, slug: &str) -> ListedCard {
     }
 }
 
-/// The name that fills `{{user}}` under the persona `slug`. One that cannot be read is logged and
+/// The name that fills `{{user}}` under the persona `id`. One that cannot be read is logged and
 /// leaves the macros as stored.
-fn user_name(db: &Database, slug: Option<&str>) -> Option<String> {
+fn user_name(db: &Database, id: Option<&PersonaId>) -> Option<String> {
     let session = Session {
-        persona: slug.map(str::to_owned),
+        persona: id.cloned(),
         ..Session::default()
     };
     persona_name(&session, Some(db))
         .inspect_err(|error| {
-            tracing::warn!(persona = slug, error = %error_chain(&error), "sessions_store.persona_unreadable");
+            tracing::warn!(persona = id.map(PersonaId::as_slug), error = %error_chain(&error), "sessions_store.persona_unreadable");
         })
         .ok()
 }
@@ -262,22 +264,22 @@ pub fn list_sessions(
     db: &Database,
     display: &DisplaySettings,
 ) -> Result<Vec<SessionSummary>, SessionStoreError> {
-    let mut cards: HashMap<String, ListedCard> = HashMap::new();
-    let mut users: HashMap<Option<String>, Option<String>> = HashMap::new();
+    let mut cards: HashMap<CharacterId, ListedCard> = HashMap::new();
+    let mut users: HashMap<Option<PersonaId>, Option<String>> = HashMap::new();
     Ok(db
         .list_sessions()?
         .into_iter()
         .map(|entry| {
-            let card = entry.character.as_ref().map(|slug| {
+            let card = entry.character.as_ref().map(|id| {
                 &*cards
-                    .entry(slug.clone())
-                    .or_insert_with(|| listed_card(db, slug))
+                    .entry(id.clone())
+                    .or_insert_with(|| listed_card(db, id))
             });
             let preview = entry.last_message.as_ref().and_then(|message| {
                 let names = card.filter(|card| card.fills_macros).and_then(|card| {
                     let user = users
                         .entry(entry.persona.clone())
-                        .or_insert_with_key(|slug| user_name(db, slug.as_deref()));
+                        .or_insert_with_key(|id| user_name(db, id.as_ref()));
                     Some(RoleNames::new(&card.name, user.as_deref()?))
                 });
                 let character = card.map(|card| card.name.as_str());
@@ -300,7 +302,7 @@ pub fn list_sessions(
                 name: entry.name,
                 character: card.map(|card| card.name.clone()),
                 character_picture_key: card.and_then(|card| card.picture_key.clone()),
-                character_slug: entry.character,
+                character_id: entry.character,
                 preview,
                 last_message_at,
                 last_activity: entry.updated_at,
@@ -317,31 +319,31 @@ pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
     Ok(id)
 }
 
-/// Stores a blank session with an optional persona slug and returns its id.
+/// Stores a blank session with an optional persona and returns its id.
 ///
 /// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or
 /// [`SessionStoreError::Storage`] if the session cannot be stored.
 pub fn create_session_with(
     db: &mut Database,
-    persona: Option<&str>,
+    persona: Option<&PersonaId>,
 ) -> Result<String, SessionStoreError> {
-    if let Some(slug) = persona {
-        require_persona(db, slug)?;
+    if let Some(persona) = persona {
+        require_persona(db, persona)?;
     }
     let id = generate_session_id();
     let session = Session {
-        persona: persona.map(str::to_owned),
+        persona: persona.cloned(),
         ..Session::default()
     };
     db.insert_session(&id, &session)?;
     Ok(id)
 }
 
-/// What a new chat with one character starts with. `character` and `persona` are slugs.
+/// What a new chat with one character starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewChat<'a> {
-    pub character: &'a str,
-    pub persona: Option<&'a str>,
+    pub character: &'a CharacterId,
+    pub persona: Option<&'a PersonaId>,
     pub sampling_preset: Uuid,
 }
 
@@ -350,11 +352,11 @@ pub struct NewChat<'a> {
 /// the card's name.
 ///
 /// Errors with [`SessionStoreError::CharacterNotFound`] or [`SessionStoreError::PersonaNotFound`]
-/// for an unknown slug, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
+/// for an unknown id, and with [`SessionStoreError::Storage`] for an unknown sampling preset.
 /// Nothing is stored on any error.
 pub fn create_chat(db: &mut Database, chat: &NewChat<'_>) -> Result<String, SessionStoreError> {
-    if let Some(slug) = chat.persona {
-        require_persona(db, slug)?;
+    if let Some(persona) = chat.persona {
+        require_persona(db, persona)?;
     }
     let card = require_character(db, chat.character)?;
     let session = character_session(chat.character, &card, chat.persona);
@@ -363,11 +365,15 @@ pub fn create_chat(db: &mut Database, chat: &NewChat<'_>) -> Result<String, Sess
     Ok(id)
 }
 
-fn character_session(slug: &str, card: &CharacterCard, persona: Option<&str>) -> Session {
+fn character_session(
+    character: &CharacterId,
+    card: &CharacterCard,
+    persona: Option<&PersonaId>,
+) -> Session {
     let mut session = Session {
-        character: Some(slug.to_owned()),
-        characters: vec![CharacterAttachment::new(slug.to_owned())],
-        persona: persona.map(str::to_owned),
+        character: Some(character.clone()),
+        characters: vec![CharacterAttachment::new(character.clone())],
+        persona: persona.cloned(),
         ..Session::default()
     };
     if let Some(greeting) = greeting(card) {
@@ -420,6 +426,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use adamantine_core::character::CharacterId;
+    use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::{DEEPSEEK_REASONING_PRESET_ID, builtin_reasoning_presets};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
     use adamantine_core::session::{Message, Role};
@@ -480,8 +488,14 @@ mod tests {
             .map(|m| m.content)
             .collect();
         assert_eq!(shown, ["I am Ada Lovelace. Welcome, Charles!"]);
-        assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
-        assert_eq!(stored.persona.as_deref(), Some("charles"));
+        assert_eq!(
+            stored.character.as_ref().map(CharacterId::as_slug),
+            Some("ada-lovelace")
+        );
+        assert_eq!(
+            stored.persona.as_ref().map(PersonaId::as_slug),
+            Some("charles")
+        );
         assert_eq!(
             db.session_system_prompt(&id).expect("the link is read").id,
             ROLEPLAY_SYSTEM_PROMPT_ID
@@ -559,7 +573,7 @@ mod tests {
         let character = create_chat(
             &mut db,
             &NewChat {
-                character: "ghost",
+                character: &CharacterId::from_slug("ghost"),
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
@@ -569,7 +583,7 @@ mod tests {
             &mut db,
             &NewChat {
                 character: &slug,
-                persona: Some("ghost"),
+                persona: Some(&PersonaId::from_slug("ghost")),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
@@ -603,8 +617,14 @@ mod tests {
         let id = create_chat(&mut db, &chat).expect("the chat is created");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character.as_deref(), Some("ada"));
-        assert_eq!(stored.persona.as_deref(), Some("charles"));
+        assert_eq!(
+            stored.character.as_ref().map(CharacterId::as_slug),
+            Some("ada")
+        );
+        assert_eq!(
+            stored.persona.as_ref().map(PersonaId::as_slug),
+            Some("charles")
+        );
         assert_eq!(stored.tree.node_count(), 1);
         assert_eq!(
             sampling_presets::for_session(&db, &id)
@@ -822,9 +842,9 @@ mod tests {
     fn a_card_that_is_gone_or_unreadable_is_listed_by_its_slug() {
         let (_dir, mut db) = database();
         let damaged = import_card(&db, "Ada", "", "");
-        for (id, character) in [("damaged", damaged.as_str()), ("gone", "ghost")] {
+        for (id, character) in [("damaged", damaged.as_slug()), ("gone", "ghost")] {
             let mut talked = Session {
-                character: Some(character.to_owned()),
+                character: Some(CharacterId::from_slug(character)),
                 ..Session::default()
             };
             talked.tree.push(

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
 use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
@@ -36,7 +36,7 @@ pub fn session_card(
     session: &Session,
     db: Option<&Database>,
 ) -> Result<Option<CharacterCard>, DbError> {
-    let (Some(character), Some(db)) = (session.character.as_deref(), db) else {
+    let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
         return Ok(None);
     };
     if let Some(card) = optional(db.load_character(character))? {
@@ -45,9 +45,9 @@ pub fn session_card(
     match db
         .list_characters()?
         .into_iter()
-        .find(|(_, name)| name == character)
+        .find(|(_, name)| name == character.as_slug())
     {
-        Some((slug, _)) => db.load_character(&slug).map(Some),
+        Some((id, _)) => db.load_character(&id).map(Some),
         None => Ok(None),
     }
 }
@@ -56,14 +56,14 @@ pub fn session_card(
 /// while a session just built from a card keeps its name, so a value that is no card's slug is
 /// already the name. A card that exists but cannot be read is the error.
 pub(crate) fn character_display_name(
-    character: &str,
+    character: &CharacterId,
     db: Option<&Database>,
 ) -> Result<String, DbError> {
     let card = match db {
         Some(db) => optional(db.load_character(character))?,
         None => None,
     };
-    Ok(card.map_or_else(|| character.to_owned(), |card| card.name))
+    Ok(card.map_or_else(|| character.as_slug().to_owned(), |card| card.name))
 }
 
 /// The character and persona names that fill `{{char}}` and `{{user}}` in a session's
@@ -99,7 +99,7 @@ impl RoleNames {
         db: Option<&Database>,
         user: String,
     ) -> Result<Option<Self>, DbError> {
-        let Some(stored) = session.character.as_deref() else {
+        let Some(stored) = session.character.as_ref() else {
             return Ok(None);
         };
         Ok(Some(Self::new(character_display_name(stored, db)?, user)))
@@ -637,7 +637,7 @@ pub fn replace_template_vars<F>(
     resolve_speaker_name: F,
 ) -> Vec<Message>
 where
-    F: Fn(&str) -> Option<String>,
+    F: Fn(&CharacterId) -> Option<String>,
 {
     if session.character.is_none() && session.characters.is_empty() {
         return messages;
@@ -646,19 +646,20 @@ where
     let default_char_name: String = session
         .character
         .clone()
+        .map(CharacterId::into_slug)
         .or_else(|| {
             session
                 .characters
                 .first()
-                .map(|c| resolve_speaker_name(&c.slug).unwrap_or_else(|| c.slug.clone()))
+                .map(|c| resolve_speaker_name(&c.id).unwrap_or_else(|| c.id.as_slug().to_owned()))
         })
         .unwrap_or_default();
 
     messages
         .into_iter()
         .map(|mut msg| {
-            let char_name = match msg.speaker.as_deref() {
-                Some(slug) => resolve_speaker_name(slug).unwrap_or_else(|| slug.to_owned()),
+            let char_name = match msg.speaker.as_ref() {
+                Some(id) => resolve_speaker_name(id).unwrap_or_else(|| id.as_slug().to_owned()),
                 None => default_char_name.clone(),
             };
             msg.content = apply_template_vars(&msg.content, &char_name, user_name);
@@ -671,8 +672,10 @@ where
 mod tests {
     use super::*;
     use adamantine_core::character::CharacterCard;
+    use adamantine_core::character::CharacterId;
     use adamantine_core::config::FilesConfig;
     use adamantine_core::files::build_snapshot_body;
+    use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::worldinfo::Entry;
     use adamantine_storage::DbError;
@@ -845,8 +848,8 @@ mod tests {
 
     fn character_session(character: &str, persona: Option<&str>) -> Session {
         Session {
-            character: Some(character.to_owned()),
-            persona: persona.map(str::to_owned),
+            character: Some(CharacterId::from_slug(character)),
+            persona: persona.map(PersonaId::from_slug),
             ..Session::default()
         }
     }
@@ -867,7 +870,7 @@ mod tests {
     fn the_message_authors_name_the_roles_as_role_names_does() {
         let (_dir, db) = database();
         db.insert_character(
-            "ada",
+            &CharacterId::from_slug("ada"),
             &CharacterCard {
                 name: "Ada Lovelace".to_owned(),
                 ..CharacterCard::default()
@@ -878,13 +881,13 @@ mod tests {
             name: "Charles".to_owned(),
             persona: String::new(),
         };
-        db.insert_persona("charles", &named)
+        db.insert_persona(&PersonaId::from_slug("charles"), &named)
             .expect("persona is stored");
         let unnamed = adamantine_core::persona::PersonaFile {
             name: String::new(),
             persona: String::new(),
         };
-        db.insert_persona("blank", &unnamed)
+        db.insert_persona(&PersonaId::from_slug("blank"), &unnamed)
             .expect("persona is stored");
 
         for session in [
@@ -909,7 +912,7 @@ mod tests {
     fn a_card_that_cannot_be_read_is_reported_instead_of_its_slug() {
         let (_dir, db) = database();
         db.insert_character(
-            "ada",
+            &CharacterId::from_slug("ada"),
             &CharacterCard {
                 name: "Ada".to_owned(),
                 ..CharacterCard::default()
@@ -960,7 +963,8 @@ mod tests {
             personality: "Curious".to_owned(),
             ..CharacterCard::default()
         };
-        db.insert_character("ada", &card).expect("card is stored");
+        db.insert_character(&CharacterId::from_slug("ada"), &card)
+            .expect("card is stored");
         let context = ContextPreset {
             story_string: "{{char}}'s personality: {{personality}}. Talk to {{user}}.".to_owned(),
             ..ContextPreset::default()

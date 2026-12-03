@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{MessageTree, Session};
 use adamantine_storage::DbError;
@@ -14,7 +14,7 @@ use adamantine_storage::error::optional;
 /// attach index.
 pub fn predict_next_speaker(
     session: &Session,
-    cards: &HashMap<String, CharacterCard>,
+    cards: &HashMap<CharacterId, CharacterCard>,
 ) -> Option<String> {
     let chars = &session.characters;
     if chars.len() < 2 {
@@ -26,11 +26,11 @@ pub fn predict_next_speaker(
         .filter(|(_, c)| !c.spoke_this_round)
         .map(|(i, c)| (i, c.action_points))
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
-    let slug = chars[idx].slug.as_str();
+    let id = &chars[idx].id;
     let name = cards
-        .get(slug)
+        .get(id)
         .map(|c| c.name.clone())
-        .unwrap_or_else(|| slug.to_owned());
+        .unwrap_or_else(|| id.as_slug().to_owned());
     Some(name)
 }
 
@@ -40,8 +40,8 @@ pub fn load_active_persona(
     session: &Session,
     db: Option<&Database>,
 ) -> Result<Option<PersonaFile>, DbError> {
-    match (session.persona.as_deref(), db) {
-        (Some(slug), Some(db)) => optional(db.load_persona(slug)),
+    match (session.persona.as_ref(), db) {
+        (Some(id), Some(db)) => optional(db.load_persona(id)),
         _ => Ok(None),
     }
 }
@@ -53,10 +53,12 @@ pub fn load_active_card_author_note(
     session: &Session,
     db: Option<&Database>,
 ) -> Result<Option<adamantine_core::author_note::AuthorNote>, DbError> {
-    let (Some(name), Some(db)) = (session.character.as_deref(), db) else {
+    let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
         return Ok(None);
     };
-    let card = optional(db.load_character(&adamantine_core::character::slugify(name)))?;
+    // A session stored by 3.x may hold the card's name instead of its slug, so the stored value
+    // is resolved as a name, which leaves a slug as it is.
+    let card = optional(db.load_character(&CharacterId::from_name(character.as_slug())))?;
     Ok(card.and_then(|card| card.author_note))
 }
 

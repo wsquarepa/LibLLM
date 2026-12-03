@@ -1,13 +1,16 @@
 //! Library projections of authored objects and their session links.
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use rusqlite::Connection;
 
 use crate::error::{DbError, Result};
 
-/// The stored fields the Library displays, read without parsing the prompt definition.
+/// The stored fields the Library displays, read without parsing the prompt definition. `Id` is
+/// the id type of the object's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryEntry {
-    pub slug: String,
+pub struct LibraryEntry<Id> {
+    pub id: Id,
     pub name: String,
     /// How many sessions are linked to the object.
     pub chat_count: u32,
@@ -18,7 +21,7 @@ pub struct LibraryEntry {
     pub picture_key: Option<String>,
 }
 
-pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry>> {
+pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry<CharacterId>>> {
     // A session's legacy `character` column counts only when it has no attachment rows, which is
     // how `load_session` reads it. UNION counts a session once per character.
     entries(
@@ -34,10 +37,11 @@ pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry>> {
          FROM characters c LEFT JOIN counts ON counts.slug = c.slug
          ORDER BY c.name COLLATE NOCASE, c.slug",
         "failed to list Library characters",
+        CharacterId::from_slug,
     )
 }
 
-pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry>> {
+pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry<PersonaId>>> {
     entries(
         conn,
         "WITH counts AS (
@@ -47,15 +51,22 @@ pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry>> {
          FROM personas p LEFT JOIN counts ON counts.persona = p.slug
          ORDER BY p.name COLLATE NOCASE, p.slug",
         "failed to list Library personas",
+        PersonaId::from_slug,
     )
 }
 
-fn entries(conn: &Connection, sql: &str, context: &str) -> Result<Vec<LibraryEntry>> {
+/// The rows of `sql`, whose first column is the stored key that `id` turns into the object's id.
+fn entries<Id>(
+    conn: &Connection,
+    sql: &str,
+    context: &str,
+    id: fn(String) -> Id,
+) -> Result<Vec<LibraryEntry<Id>>> {
     let query = || {
         conn.prepare(sql)?
             .query_map([], |row| {
                 Ok(LibraryEntry {
-                    slug: row.get(0)?,
+                    id: id(row.get(0)?),
                     name: row.get(1)?,
                     chat_count: row.get(2)?,
                     about: row.get(3)?,

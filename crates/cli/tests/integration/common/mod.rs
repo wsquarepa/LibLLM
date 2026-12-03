@@ -9,6 +9,7 @@ use std::path::Path;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::persona::PersonaFile;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 
@@ -212,7 +213,7 @@ pub fn seed_search_db(rows: &[(&str, &str, &str)]) -> tempfile::TempDir {
 pub fn seed_persona_db(db_path: &Path) {
     let db = adamantine_storage::db::Database::open(db_path, None).expect("open plain db");
     db.insert_persona(
-        "alice",
+        &PersonaId::from_slug("alice"),
         &PersonaFile {
             name: "alice".to_owned(),
             persona: "curious".to_owned(),

@@ -37,6 +37,35 @@ impl From<serde_json::Error> for CharacterError {
     }
 }
 
+/// The identity of a stored Character card: what sessions, their casts and message speakers
+/// refer to it by. It holds the card's slug, and serializes as that bare string. It is never a
+/// display name; a name typed by the user becomes an id only through [`CharacterId::from_name`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CharacterId(String);
+
+impl CharacterId {
+    /// The id of the card stored under `slug`, as storage or a stored reference holds it.
+    pub fn from_slug(slug: impl Into<String>) -> Self {
+        Self(slug.into())
+    }
+
+    /// Resolves a card name given at an input boundary (`admc` arguments, `admc edit`, import)
+    /// to the id of the card it names: the name's [`slugify`]d form.
+    pub fn from_name(name: &str) -> Self {
+        Self(slugify(name))
+    }
+
+    /// The slug the card is stored under.
+    pub fn as_slug(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_slug(self) -> String {
+        self.0
+    }
+}
+
 /// A character card following the SillyTavern V2 spec, with optional V1 fallback fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CharacterCard {
@@ -304,6 +333,14 @@ mod tests {
         assert_eq!(slugify("  spaces  "), "spaces");
         assert_eq!(slugify("CamelCase"), "camelcase");
         assert_eq!(slugify("special!@#chars"), "special-chars");
+    }
+
+    #[test]
+    fn a_character_name_resolves_to_its_slug_and_a_slug_to_itself() {
+        let id = CharacterId::from_name("Ada Lovelace!");
+        assert_eq!(id, CharacterId::from_slug("ada-lovelace"));
+        assert_eq!(CharacterId::from_name(id.as_slug()), id);
+        assert_eq!(serde_json::to_string(&id).unwrap(), r#""ada-lovelace""#);
     }
 
     #[test]

@@ -303,6 +303,7 @@ fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::character::CharacterId;
     use adamantine_core::text::error_chain;
     use rusqlite::Connection;
 
@@ -876,7 +877,10 @@ mod tests {
         let listed = super::super::sessions::list_sessions(&conn).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "Aria");
-        assert_eq!(listed[0].character.as_deref(), Some("aria"));
+        assert_eq!(
+            listed[0].character.as_ref().map(CharacterId::as_slug),
+            Some("aria")
+        );
     }
 
     #[test]

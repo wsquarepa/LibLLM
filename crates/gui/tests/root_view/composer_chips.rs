@@ -9,7 +9,9 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
@@ -199,10 +201,18 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_character_picture(db, "ada-lovelace", picture)
-            .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(db, "charles", picture)
-            .expect("the persona picture is stored");
+        adamantine_app::characters::set_character_picture(
+            db,
+            &CharacterId::from_slug("ada-lovelace"),
+            picture,
+        )
+        .expect("the character picture is stored");
+        adamantine_app::characters::set_persona_picture(
+            db,
+            &PersonaId::from_slug("charles"),
+            picture,
+        )
+        .expect("the persona picture is stored");
     });
 
     new_blank_chat(&mut visual);
@@ -213,7 +223,9 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
         (ChipKind::Persona, "charles", true),
     ] {
         assert_eq!(
-            chips_value(&view, &visual, |chips| chips.picture(kind, slug).is_some()),
+            chips_value(&view, &visual, |chips| chips
+                .picture(&chip_portrait(kind, slug))
+                .is_some()),
             expected,
             "{slug}"
         );
@@ -228,12 +240,18 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(db, "charles", picture)
-            .expect("the persona picture is stored");
+        adamantine_app::characters::set_persona_picture(
+            db,
+            &PersonaId::from_slug("charles"),
+            picture,
+        )
+        .expect("the persona picture is stored");
     });
     let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
         chips_value(view, visual, |chips| {
-            chips.picture(ChipKind::Persona, "charles").cloned()
+            chips
+                .picture(&chip_portrait(ChipKind::Persona, "charles"))
+                .cloned()
         })
         .expect("the chips have the persona picture")
     };
@@ -363,7 +381,11 @@ async fn a_group_chat_has_characters_so_its_persona_chip_is_enabled(cx: &mut Tes
     import_persona(&db, "Charles", "An inventor of engines.");
     let group = adamantine_core::session::Session {
         characters: ["ada-lovelace", "bob-builder"]
-            .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(slug.to_owned()))
+            .map(|slug| {
+                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
+                    slug.to_owned(),
+                ))
+            })
             .into(),
         ..adamantine_core::session::Session::default()
     };
@@ -398,7 +420,7 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
     assert_eq!(
         chosen_roles(&view, &visual),
         Some(Chosen {
-            character: Some("ada-lovelace".to_owned()),
+            character: Some(CharacterId::from_slug("ada-lovelace")),
             persona: None,
             group: false
         })
@@ -447,7 +469,7 @@ async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
     );
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.persona),
-        Some(Some("charles".to_owned()))
+        Some(Some(PersonaId::from_slug("charles")))
     );
     send_message(&view, &mut visual, "Hello there");
     let prompts = completion_prompts(&runtime, &server);
@@ -546,7 +568,7 @@ async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
     click_row(&mut visual, &first);
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some("ada-lovelace".to_owned()))
+        Some(Some(CharacterId::from_slug("ada-lovelace")))
     );
 }
 
@@ -583,7 +605,7 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
     assert_eq!(stored_roles(&created).0.as_deref(), Some("ada-lovelace"));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some("ada-lovelace".to_owned()))
+        Some(Some(CharacterId::from_slug("ada-lovelace")))
     );
 }
 
@@ -624,7 +646,7 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     assert_eq!(stored_roles(&blank), (None, Some("charles".to_owned())));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.persona),
-        Some(Some("charles".to_owned()))
+        Some(Some(PersonaId::from_slug("charles")))
     );
 
     new_chat_with(&view, &mut visual, ADA_SLUG);
@@ -764,7 +786,7 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
         chips
             .characters()
             .iter()
-            .map(|entry| (entry.slug.clone(), entry.problem.is_some()))
+            .map(|entry| (entry.id.as_slug().to_owned(), entry.problem.is_some()))
             .collect::<Vec<_>>()
     });
     assert_eq!(
@@ -813,7 +835,7 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some("ada-lovelace".to_owned()))
+        Some(Some(CharacterId::from_slug("ada-lovelace")))
     );
     assert!(roles_error(&view, &visual).is_some());
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR).unwrap();
@@ -1519,7 +1541,11 @@ async fn a_group_chat_says_each_speakers_card_may_override_the_prompt(cx: &mut T
     }
     let group = adamantine_core::session::Session {
         characters: ["ada-lovelace", "grace-hopper"]
-            .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(slug.to_owned()))
+            .map(|slug| {
+                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
+                    slug.to_owned(),
+                ))
+            })
             .into(),
         ..adamantine_core::session::Session::default()
     };
@@ -1891,7 +1917,11 @@ async fn a_group_chat_says_each_speakers_card_note_is_added_on_their_turn(cx: &m
     }
     let group = adamantine_core::session::Session {
         characters: ["ada-lovelace", "cora-card"]
-            .map(|slug| adamantine_core::group_chat::CharacterAttachment::new(slug.to_owned()))
+            .map(|slug| {
+                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
+                    slug.to_owned(),
+                ))
+            })
             .into(),
         ..adamantine_core::session::Session::default()
     };

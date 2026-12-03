@@ -1,4 +1,6 @@
 use crate::common;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -183,10 +185,12 @@ fn import_round_trip_unencrypted() {
 
     {
         let plain = Database::open(&dump_path, None).expect("open dump");
-        plain.delete_persona("alice").expect("delete alice in dump");
+        plain
+            .delete_persona(&PersonaId::from_slug("alice"))
+            .expect("delete alice in dump");
         plain
             .insert_persona(
-                "carol",
+                &PersonaId::from_slug("carol"),
                 &PersonaFile {
                     name: "Carol".to_owned(),
                     persona: "new".to_owned(),
@@ -216,7 +220,10 @@ fn import_round_trip_unencrypted() {
 
     let after = Database::open(&db_path, None).expect("reopen data.db");
     let personas = after.list_personas().expect("list");
-    assert_eq!(personas, vec![("carol".to_owned(), "Carol".to_owned())]);
+    assert_eq!(
+        personas,
+        vec![(PersonaId::from_slug("carol"), "Carol".to_owned())]
+    );
 }
 
 #[test]
@@ -346,7 +353,7 @@ fn import_creates_backup_first_encrypted() {
     {
         let db = Database::open(&db_path, Some(&key)).expect("open enc");
         db.insert_persona(
-            "alice",
+            &PersonaId::from_slug("alice"),
             &PersonaFile {
                 name: "Alice".to_owned(),
                 persona: "curious".to_owned(),
@@ -628,7 +635,9 @@ fn sql_write_allows_update() {
     );
 
     let db = Database::open(&db_path, None).expect("open db");
-    let loaded = db.load_persona("alice").expect("load alice");
+    let loaded = db
+        .load_persona(&PersonaId::from_slug("alice"))
+        .expect("load alice");
     assert_eq!(loaded.name, "AliceX");
 }
 
@@ -666,7 +675,7 @@ fn sql_emits_csv_format() {
     {
         let db = Database::open(&db_path, None).expect("open db");
         db.replace_persona(
-            "alice",
+            &PersonaId::from_slug("alice"),
             &PersonaFile {
                 name: "Alice Liddell".to_owned(),
                 persona: "curious".to_owned(),
@@ -706,7 +715,7 @@ fn dump_round_trip_encrypted() {
     {
         let db = Database::open(&db_path, Some(&key)).expect("open enc");
         db.insert_persona(
-            "bob",
+            &PersonaId::from_slug("bob"),
             &PersonaFile {
                 name: "Bob".to_owned(),
                 persona: "wise".to_owned(),
@@ -737,7 +746,10 @@ fn dump_round_trip_encrypted() {
 
     let dumped = Database::open(&dump_path, None).expect("open dump as plain");
     let personas = dumped.list_personas().expect("list");
-    assert_eq!(personas, vec![("bob".to_owned(), "Bob".to_owned())]);
+    assert_eq!(
+        personas,
+        vec![(PersonaId::from_slug("bob"), "Bob".to_owned())]
+    );
 }
 
 #[test]
@@ -772,7 +784,7 @@ fn dump_handles_output_path_with_tmp_extension() {
     let dumped = adamantine_storage::db::Database::open(&out, None).expect("open dump");
     let personas = dumped.list_personas().expect("list");
     assert_eq!(personas.len(), 1);
-    assert_eq!(personas[0].0, "alice");
+    assert_eq!(personas[0].0, PersonaId::from_slug("alice"));
 }
 
 #[test]
@@ -965,8 +977,8 @@ fn db_dump_import_round_trips_group_session() {
             "g1",
             &adamantine_core::session::Session {
                 characters: vec![
-                    CharacterAttachment::new("alice"),
-                    CharacterAttachment::new("bob"),
+                    CharacterAttachment::new(CharacterId::from_slug("alice")),
+                    CharacterAttachment::new(CharacterId::from_slug("bob")),
                 ],
                 chat_mode: ChatMode::WeightedRandom,
                 ..Default::default()

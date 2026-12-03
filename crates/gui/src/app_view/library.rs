@@ -15,9 +15,10 @@ use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
-    Arrival, CardGridHost, CardKind, DIALOG_WIDTH, EditorStart, Library, LibraryEvent,
-    PictureRequest, PictureTarget, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
+    Arrival, CardGridHost, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
+    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
+use crate::portrait::PortraitId;
 
 pub(super) enum LibraryStart {
     Browse,
@@ -28,7 +29,7 @@ pub(super) enum LibraryStart {
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
-    target: PictureTarget,
+    target: PortraitId,
     picture: Option<Arc<Image>>,
     cx: &mut Context<H>,
 ) {
@@ -48,24 +49,21 @@ fn read_picture(
     request: &PictureRequest,
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
     let PictureRequest { target, key } = request;
-    match target.kind {
-        CardKind::Character => characters::character_picture_for_key(db, &target.slug, key),
-        CardKind::Persona => characters::persona_picture_for_key(db, &target.slug, key),
+    match target {
+        PortraitId::Character(id) => characters::character_picture_for_key(db, id, key),
+        PortraitId::Persona(id) => characters::persona_picture_for_key(db, id, key),
     }
 }
 
-fn read_stored(
-    db: &Database,
-    PictureTarget { kind, slug }: &PictureTarget,
-) -> Result<StoredPicture, SessionStoreError> {
-    let (key, png) = match kind {
-        CardKind::Character => (
-            characters::character_picture_key(db, slug)?,
-            characters::character_picture(db, slug)?,
+fn read_stored(db: &Database, target: &PortraitId) -> Result<StoredPicture, SessionStoreError> {
+    let (key, png) = match target {
+        PortraitId::Character(id) => (
+            characters::character_picture_key(db, id)?,
+            characters::character_picture(db, id)?,
         ),
-        CardKind::Persona => (
-            characters::persona_picture_key(db, slug)?,
-            characters::persona_picture(db, slug)?,
+        PortraitId::Persona(id) => (
+            characters::persona_picture_key(db, id)?,
+            characters::persona_picture(db, id)?,
         ),
     };
     Ok(StoredPicture { key, png })
@@ -75,7 +73,7 @@ fn read_stored(
 /// the detail panel shows it.
 fn replace_picture(
     (path, key): DatabaseLocation,
-    target: &PictureTarget,
+    target: &PortraitId,
     file: &Path,
 ) -> anyhow::Result<StoredPicture> {
     let name = file.file_name().map_or_else(
@@ -85,15 +83,14 @@ fn replace_picture(
     let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
     let db =
         Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
-    let slug = &target.slug;
-    match target.kind {
-        CardKind::Character => characters::set_character_picture(&db, slug, &bytes),
-        CardKind::Persona => characters::set_persona_picture(&db, slug, &bytes),
+    match target {
+        PortraitId::Character(id) => characters::set_character_picture(&db, id, &bytes),
+        PortraitId::Persona(id) => characters::set_persona_picture(&db, id, &bytes),
     }
     .map_err(|error| {
         // The text shown leaves out the detected format and the decoder's own error, so these
         // two keep only the picture error's own message.
-        tracing::warn!(slug = %slug, error = ?error, "app_view.picture_rejected");
+        tracing::warn!(slug = target.as_slug(), error = ?error, "app_view.picture_rejected");
         match error {
             PictureError::UnsupportedFormat { .. } => {
                 anyhow::Error::msg(format!("Could not use {name}: {error}."))
@@ -351,7 +348,7 @@ impl AppView {
     /// application crate decides which files it accepts.
     fn change_picture(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
@@ -399,7 +396,7 @@ impl AppView {
     /// whose Library has been closed is a toast.
     fn finish_picture_change(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         outcome: anyhow::Result<Option<StoredPicture>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -422,7 +419,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::warn!(
-                    slug = %target.slug,
+                    slug = target.as_slug(),
                     error = %error_chain(error.as_ref()),
                     "app_view.change_picture"
                 );

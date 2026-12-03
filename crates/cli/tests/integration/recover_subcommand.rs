@@ -1,4 +1,5 @@
 use crate::common;
+use adamantine_core::persona::PersonaId;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -220,14 +221,15 @@ fn recover_restore_round_trip() {
     {
         let db = Database::open(&db_path, None).expect("open db for mutation");
         db.insert_persona(
-            "bob",
+            &PersonaId::from_slug("bob"),
             &PersonaFile {
                 name: "bob".to_owned(),
                 persona: "wise".to_owned(),
             },
         )
         .expect("insert bob");
-        db.delete_persona("alice").expect("delete alice");
+        db.delete_persona(&PersonaId::from_slug("alice"))
+            .expect("delete alice");
     }
 
     let output = Command::new(client_bin())
@@ -252,7 +254,7 @@ fn recover_restore_round_trip() {
     let personas = db.list_personas().expect("list personas");
     assert_eq!(
         personas,
-        vec![("alice".to_owned(), "alice".to_owned())],
+        vec![(PersonaId::from_slug("alice"), "alice".to_owned())],
         "restored db must match original state"
     );
 }
@@ -322,7 +324,7 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     {
         let db = Database::open(&db_path, None).expect("open db for diff mutation");
         db.insert_persona(
-            "bob",
+            &PersonaId::from_slug("bob"),
             &PersonaFile {
                 name: "bob".to_owned(),
                 persona: "wise".to_owned(),
@@ -365,7 +367,7 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     {
         let db = Database::open(&db_path, None).expect("open db for post-diff mutation");
         db.insert_persona(
-            "carol",
+            &PersonaId::from_slug("carol"),
             &PersonaFile {
                 name: "carol".to_owned(),
                 persona: "calm".to_owned(),
@@ -397,8 +399,8 @@ fn recover_rebuild_index_preserves_diff_restore_points() {
     assert_eq!(
         personas,
         vec![
-            ("alice".to_owned(), "alice".to_owned()),
-            ("bob".to_owned(), "bob".to_owned()),
+            (PersonaId::from_slug("alice"), "alice".to_owned()),
+            (PersonaId::from_slug("bob"), "bob".to_owned()),
         ],
         "restore after rebuild must preserve diff snapshot state"
     );
@@ -450,7 +452,7 @@ fn foreign_chain_dir() -> (tempfile::TempDir, tempfile::TempDir) {
     {
         let db = Database::open(&db_path_a, Some(key_a.db_key())).expect("open encrypted dir_a db");
         db.insert_persona(
-            "alice",
+            &PersonaId::from_slug("alice"),
             &adamantine_core::persona::PersonaFile {
                 name: "alice".to_owned(),
                 persona: "curious".to_owned(),
@@ -560,7 +562,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
         let db =
             Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
         db.insert_persona(
-            "bob",
+            &PersonaId::from_slug("bob"),
             &PersonaFile {
                 name: "bob".to_owned(),
                 persona: "calm".to_owned(),
@@ -626,7 +628,7 @@ fn recover_rebuild_index_recovers_encrypted_backup_end_to_end() {
         let db =
             Database::open(&data_dir.join("data.db"), Some(key.db_key())).expect("open enc db");
         db.insert_persona(
-            "carol",
+            &PersonaId::from_slug("carol"),
             &PersonaFile {
                 name: "carol".to_owned(),
                 persona: "wise".to_owned(),
@@ -677,7 +679,7 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     {
         let db = Database::open(&db_path, Some(keys.db_key())).expect("open encrypted db");
         db.insert_persona(
-            "alice",
+            &PersonaId::from_slug("alice"),
             &PersonaFile {
                 name: "alice".to_owned(),
                 persona: "curious".to_owned(),
@@ -694,7 +696,7 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
 
     let live = Database::open(&db_path, Some(keys.db_key())).expect("reopen encrypted db");
     live.insert_persona(
-        "bob",
+        &PersonaId::from_slug("bob"),
         &PersonaFile {
             name: "bob".to_owned(),
             persona: "wise".to_owned(),
@@ -761,14 +763,14 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     let db = Database::open(&db_path, Some(keys.db_key())).expect("open restored db with key");
     assert_eq!(
         db.list_personas().expect("list restored personas"),
-        vec![("alice".to_owned(), "alice".to_owned())]
+        vec![(PersonaId::from_slug("alice"), "alice".to_owned())]
     );
     let safety = Database::open(safety_db, Some(keys.db_key())).expect("open safety db");
     assert_eq!(
         safety.list_personas().expect("list safety personas"),
         vec![
-            ("alice".to_owned(), "alice".to_owned()),
-            ("bob".to_owned(), "bob".to_owned()),
+            (PersonaId::from_slug("alice"), "alice".to_owned()),
+            (PersonaId::from_slug("bob"), "bob".to_owned()),
         ]
     );
 }

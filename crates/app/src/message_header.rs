@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -23,11 +25,11 @@ pub fn role_name(role: Role) -> &'static str {
     }
 }
 
-/// Whose stored picture is a message's portrait, by slug.
+/// Whose stored picture is a message's portrait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortraitOf<'a> {
-    Character(&'a str),
-    Persona(&'a str),
+    Character(&'a CharacterId),
+    Persona(&'a PersonaId),
 }
 
 /// Who one message is from. A portrait of nobody is drawn from the name alone.
@@ -37,10 +39,10 @@ pub struct Author<'a> {
     pub portrait: Option<PortraitOf<'a>>,
 }
 
-/// A stored character or persona, by slug and the name it gives.
+/// A stored character or persona, by id and the name it gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Member {
-    slug: String,
+struct Member<Id> {
+    id: Id,
     name: String,
 }
 
@@ -48,11 +50,11 @@ struct Member {
 /// named by its role.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageAuthors {
-    persona: Option<Member>,
+    persona: Option<Member<PersonaId>>,
     /// The solo character.
-    character: Option<Member>,
-    /// The names of the characters that messages record as their speaker, by slug.
-    speakers: BTreeMap<String, String>,
+    character: Option<Member<CharacterId>>,
+    /// The names of the characters that messages record as their speaker.
+    speakers: BTreeMap<CharacterId, String>,
 }
 
 impl MessageAuthors {
@@ -60,26 +62,26 @@ impl MessageAuthors {
     /// named by its slug and a persona that no longer exists as the unnamed user. Errors when a
     /// card or persona exists but cannot be read.
     pub fn of(session: &Session, db: Option<&Database>) -> Result<Self, DbError> {
-        let persona = match session.persona.as_deref() {
-            Some(slug) => Some(Member {
-                slug: slug.to_owned(),
+        let persona = match session.persona.as_ref() {
+            Some(id) => Some(Member {
+                id: id.clone(),
                 name: persona_name(session, db)?,
             }),
             None => None,
         };
-        let character = match session.character.as_deref() {
-            Some(slug) => Some(Member {
-                slug: slug.to_owned(),
-                name: character_display_name(slug, db)?,
+        let character = match session.character.as_ref() {
+            Some(id) => Some(Member {
+                id: id.clone(),
+                name: character_display_name(id, db)?,
             }),
             None => None,
         };
         let mut speakers = BTreeMap::new();
         for node in session.tree.nodes() {
-            if let Some(slug) = node.message.speaker.as_deref()
-                && !speakers.contains_key(slug)
+            if let Some(id) = node.message.speaker.as_ref()
+                && !speakers.contains_key(id)
             {
-                speakers.insert(slug.to_owned(), character_display_name(slug, db)?);
+                speakers.insert(id.clone(), character_display_name(id, db)?);
             }
         }
         Ok(Self {
@@ -103,7 +105,7 @@ impl MessageAuthors {
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
     /// written it, which a group chat's replies do; without one a reply is the solo
     /// character's.
-    pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a str>) -> Author<'a> {
+    pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a CharacterId>) -> Author<'a> {
         let unknown = |name| Author {
             name,
             portrait: None,
@@ -113,19 +115,19 @@ impl MessageAuthors {
                 || unknown(role_name(role)),
                 |persona| Author {
                     name: &persona.name,
-                    portrait: Some(PortraitOf::Persona(&persona.slug)),
+                    portrait: Some(PortraitOf::Persona(&persona.id)),
                 },
             ),
             Role::Assistant => match speaker {
-                Some(slug) => Author {
-                    name: self.speakers.get(slug).map_or(slug, String::as_str),
-                    portrait: Some(PortraitOf::Character(slug)),
+                Some(id) => Author {
+                    name: self.speakers.get(id).map_or(id.as_slug(), String::as_str),
+                    portrait: Some(PortraitOf::Character(id)),
                 },
                 None => self.character.as_ref().map_or_else(
                     || unknown(role_name(role)),
                     |character| Author {
                         name: &character.name,
-                        portrait: Some(PortraitOf::Character(&character.slug)),
+                        portrait: Some(PortraitOf::Character(&character.id)),
                     },
                 ),
             },
@@ -163,6 +165,7 @@ mod tests {
     use chrono::FixedOffset;
 
     use super::*;
+    use adamantine_core::character::CharacterId;
 
     fn two_hours_east(timestamp: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(timestamp)
@@ -222,23 +225,23 @@ mod tests {
     #[test]
     fn a_recorded_speaker_is_the_author_of_a_reply_rather_than_the_solo_character() {
         let session = Session {
-            character: Some("ada".to_owned()),
+            character: Some(CharacterId::from_slug("ada")),
             ..Session::default()
         };
         let authors = MessageAuthors::of(&session, None).unwrap();
 
         assert_eq!(
-            authors.author(Role::Assistant, Some("bob")),
+            authors.author(Role::Assistant, Some(&CharacterId::from_slug("bob"))),
             Author {
                 name: "bob",
-                portrait: Some(PortraitOf::Character("bob"))
+                portrait: Some(PortraitOf::Character(&CharacterId::from_slug("bob")))
             }
         );
         assert_eq!(
             authors.author(Role::Assistant, None),
             Author {
                 name: "ada",
-                portrait: Some(PortraitOf::Character("ada"))
+                portrait: Some(PortraitOf::Character(&CharacterId::from_slug("ada")))
             }
         );
     }

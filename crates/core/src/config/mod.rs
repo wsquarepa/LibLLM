@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::persona::PersonaId;
 use crate::sampling::SamplingOverrides;
 
 /// Top-level application configuration, serialized as `config.toml` in the data directory.
@@ -59,7 +60,7 @@ pub struct Config {
     #[serde(default)]
     pub tls_skip_verify: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub default_persona: Option<String>,
+    pub default_persona: Option<PersonaId>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub macros: HashMap<String, String>,
     #[serde(default)]

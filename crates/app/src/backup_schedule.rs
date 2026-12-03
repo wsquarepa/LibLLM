@@ -88,6 +88,7 @@ mod tests {
 
     use adamantine_backup::index::load_index;
     use adamantine_core::config::BackupConfig;
+    use adamantine_core::persona::PersonaId;
     use adamantine_storage::db::Database;
 
     use super::{
@@ -204,7 +205,7 @@ mod tests {
     fn change_the_database(database: &Database) {
         database
             .insert_persona(
-                "alice",
+                &PersonaId::from_slug("alice"),
                 &adamantine_core::persona::PersonaFile {
                     name: "Alice".to_owned(),
                     persona: "curious".to_owned(),

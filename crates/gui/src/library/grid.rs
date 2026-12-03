@@ -15,9 +15,10 @@ use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_virtua
 
 use super::{
     CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
-    PictureRequest, PictureTarget, card_label,
+    PictureRequest, card_label,
 };
 use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
+use crate::portrait::PortraitId;
 use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
 
@@ -75,7 +76,7 @@ pub(crate) fn name_matches(name: &str, query: &str) -> bool {
 }
 
 /// Positions of the entries whose name [matches](name_matches) `query`.
-pub(crate) fn matching_positions(entries: &[LibraryEntry], query: &str) -> Vec<usize> {
+pub(crate) fn matching_positions<Id>(entries: &[LibraryEntry<Id>], query: &str) -> Vec<usize> {
     entries
         .iter()
         .enumerate()
@@ -92,7 +93,7 @@ pub(crate) struct CardGrid {
     /// The cursor's position among the listed cards.
     cursor: Option<usize>,
     /// An entry is present once its picture was asked for, and holds it once it arrived.
-    pictures: HashMap<PictureTarget, Option<Arc<Image>>>,
+    pictures: HashMap<PortraitId, Option<Arc<Image>>>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
 }
@@ -135,36 +136,31 @@ impl CardGrid {
     }
 
     /// The entry of the card at `position` among the listed ones.
-    pub(crate) fn entry<'a>(
+    pub(crate) fn entry<'a, Id>(
         &self,
-        entries: &'a [LibraryEntry],
+        entries: &'a [LibraryEntry<Id>],
         position: usize,
-    ) -> Option<&'a LibraryEntry> {
+    ) -> Option<&'a LibraryEntry<Id>> {
         entries.get(*self.filtered.get(position)?)
     }
 
     /// The accessible labels of the listed cards, in order.
-    pub(crate) fn labels(&self, entries: &[LibraryEntry]) -> Vec<String> {
+    pub(crate) fn labels<Id>(&self, entries: &[LibraryEntry<Id>]) -> Vec<String> {
         (0..self.filtered.len())
             .filter_map(|position| self.entry(entries, position))
             .map(card_label)
             .collect()
     }
 
-    pub(crate) fn picture(&self, kind: CardKind, slug: &str) -> Option<&Arc<Image>> {
-        self.pictures
-            .get(&PictureTarget {
-                kind,
-                slug: slug.to_owned(),
-            })?
-            .as_ref()
+    pub(crate) fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
+        self.pictures.get(portrait)?.as_ref()
     }
 
     /// Records a picture read for a request, and says whether it is the one now shown. A
     /// picture that arrived in the meantime, from a change, is newer and is kept.
     pub(crate) fn show_loaded_picture(
         &mut self,
-        target: PictureTarget,
+        target: PortraitId,
         picture: Option<Arc<Image>>,
     ) -> bool {
         let shown = self.pictures.entry(target).or_default();
@@ -175,30 +171,33 @@ impl CardGrid {
         true
     }
 
-    pub(crate) fn replace_picture(&mut self, target: PictureTarget, picture: Option<Arc<Image>>) {
+    pub(crate) fn replace_picture(&mut self, target: PortraitId, picture: Option<Arc<Image>>) {
         self.pictures.insert(target, picture);
     }
 }
 
 /// A view that shows a [`CardGrid`] over its own entries.
 pub(crate) trait CardGridHost: Render {
+    /// The id of the objects the grid shows, which names the portrait each card draws.
+    type Id: Clone + PartialEq + Into<PortraitId> + 'static;
+
     fn card_grid(&self) -> &CardGrid;
 
     fn card_grid_mut(&mut self) -> &mut CardGrid;
 
     /// The entries the grid draws from, `None` while they load, or why they cannot be read.
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry], &str>>;
+    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<Self::Id>], &str>>;
 
     /// Where the entries are read from, as the grid's loading and failure lines name it:
     /// "the Library".
     const SOURCE: &'static str;
 
     /// Names an object's card so headless tests can find it.
-    fn card_element_selector(&self, kind: CardKind, slug: &str) -> String;
+    fn card_element_selector(&self, kind: CardKind, id: &Self::Id) -> String;
 
     /// In a grid that selects apart from its cursor, whether the object is selected. `None`
     /// makes the card at the cursor the selected one.
-    fn card_mark(&self, _slug: &str) -> Option<bool> {
+    fn card_mark(&self, _id: &Self::Id) -> Option<bool> {
         None
     }
 
@@ -222,12 +221,12 @@ pub(crate) trait CardGridHost: Render {
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
 
     /// Every stored entry, listed or filtered out; empty while they load or cannot be read.
-    fn all_cards(&self) -> &[LibraryEntry] {
+    fn all_cards(&self) -> &[LibraryEntry<Self::Id>] {
         self.stored_cards().and_then(Result::ok).unwrap_or_default()
     }
 
     /// The entry of the card at the cursor.
-    fn cursor_card(&self) -> Option<&LibraryEntry> {
+    fn cursor_card(&self) -> Option<&LibraryEntry<Self::Id>> {
         let grid = self.card_grid();
         grid.entry(self.all_cards(), grid.cursor?)
     }
@@ -251,12 +250,7 @@ fn move_cursor<H: CardGridHost>(
 }
 
 /// Asks once for the pictures of the cards at `positions`.
-fn request_pictures<H: CardGridHost>(
-    host: &mut H,
-    kind: CardKind,
-    positions: Range<usize>,
-    cx: &mut Context<H>,
-) {
+fn request_pictures<H: CardGridHost>(host: &mut H, positions: Range<usize>, cx: &mut Context<H>) {
     let grid = host.card_grid();
     let entries = host.all_cards();
     let requests: Vec<PictureRequest> = positions
@@ -264,10 +258,7 @@ fn request_pictures<H: CardGridHost>(
         .filter_map(|entry| {
             Some(PictureRequest {
                 key: entry.picture_key.clone()?,
-                target: PictureTarget {
-                    kind,
-                    slug: entry.slug.clone(),
-                },
+                target: entry.id.clone().into(),
             })
         })
         .filter(|request| !grid.pictures.contains_key(&request.target))
@@ -352,7 +343,6 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                 let count = host.card_grid().filtered.len();
                 request_pictures(
                     host,
-                    cards,
                     visible.start * columns..(visible.end * columns).min(count),
                     cx,
                 );
@@ -399,14 +389,14 @@ fn card<H: CardGridHost>(
     let grid = host.card_grid();
     let entry = grid.entry(host.all_cards(), position)?;
     let at_cursor = grid.cursor == Some(position);
-    let mark = host.card_mark(&entry.slug);
+    let mark = host.card_mark(&entry.id);
     let state = match mark {
         Some(true) => CardState::Picked,
         _ if at_cursor => CardState::Selected,
         _ => CardState::Rest,
     };
-    let selector = host.card_element_selector(cards, &entry.slug);
-    let picture = grid.picture(cards, &entry.slug).cloned();
+    let selector = host.card_element_selector(cards, &entry.id);
+    let picture = grid.picture(&entry.id.clone().into()).cloned();
     Some(
         portrait_card(&entry.name, picture, host.card_width(state), state, cx)
             .id(SharedString::from(selector.clone()))

@@ -17,8 +17,9 @@ use adamantine_app::chat::{
     StopHandle, TokenizerState, UnsavedReply,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
-use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
+use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
+use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -249,8 +250,8 @@ pub struct ChatMessage {
     /// The stored message, or `None` for one that is still being stored.
     pub node_id: Option<NodeId>,
     pub role: Role,
-    /// The character the message records as having written it, by slug.
-    speaker: Option<String>,
+    /// The character the message records as having written it.
+    speaker: Option<CharacterId>,
     /// When it was sent, as the header shows it.
     sent_at: String,
     /// The text as shown and copied: the stored text with the display rules applied and the
@@ -1170,7 +1171,7 @@ impl ChatView {
         let (role, speaker, sent_at) = match self.messages().get(index) {
             Some(message) => (
                 message.role,
-                message.speaker.as_deref(),
+                message.speaker.as_ref(),
                 Some(message.sent_at.clone()),
             ),
             None if self.draft.is_some() && index == self.messages().len() => {
@@ -1181,13 +1182,9 @@ impl ChatView {
         let nobody = MessageAuthors::default();
         let authors = self.shown.as_ref().map_or(&nobody, |shown| &shown.authors);
         let author = authors.author(role, speaker);
-        let picture = author.portrait.and_then(|portrait| {
-            let (kind, slug) = match portrait {
-                PortraitOf::Character(slug) => (ChipKind::Character, slug),
-                PortraitOf::Persona(slug) => (ChipKind::Persona, slug),
-            };
-            self.chips.read(cx).picture(kind, slug).cloned()
-        });
+        let picture = author
+            .portrait
+            .and_then(|portrait| self.chips.read(cx).picture(&portrait.into()).cloned());
         Some(MessageHeader {
             name: author.name.to_owned(),
             sent_at,

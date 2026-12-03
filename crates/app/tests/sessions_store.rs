@@ -13,9 +13,11 @@ use adamantine_app::sessions_store::{
 use adamantine_app::{sampling_presets, session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
+use adamantine_core::character::CharacterId;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::persona::PersonaId;
 #[cfg(unix)]
 use adamantine_core::preset::RAW_INSTRUCT_PRESET_ID;
 use adamantine_core::preset::{
@@ -45,7 +47,7 @@ fn database() -> (TempDir, Database) {
 
 fn session_with(character: Option<&str>, messages: &[&str]) -> Session {
     let mut session = Session {
-        character: character.map(str::to_owned),
+        character: character.map(CharacterId::from_slug),
         ..Session::default()
     };
     let mut parent = None;
@@ -107,7 +109,7 @@ fn the_list_is_newest_first() {
 #[test]
 fn the_list_names_the_character_by_its_card_name() {
     let (_dir, mut db) = database();
-    db.insert_character("alice", &card("Alice the Brave"))
+    db.insert_character(&CharacterId::from_slug("alice"), &card("Alice the Brave"))
         .unwrap();
     db.insert_session("with-card", &session_with(Some("alice"), &["hi"]))
         .unwrap();
@@ -219,7 +221,10 @@ fn opening_returns_the_stored_session() {
     let session = open_session(&db, "chat").unwrap();
 
     assert_eq!(session.tree.node_count(), 2);
-    assert_eq!(session.character.as_deref(), Some("alice"));
+    assert_eq!(
+        session.character.as_ref().map(CharacterId::as_slug),
+        Some("alice")
+    );
 }
 
 #[test]
@@ -260,7 +265,9 @@ fn said(role: Role, content: &str, second: u32) -> Message {
         content: content.to_owned(),
         timestamp: format!("2020-03-04T12:00:{second:02}Z"),
         thought_seconds: (role == Role::Assistant).then_some(second),
-        speaker: (role == Role::Assistant).then(|| "alice".to_owned()),
+        speaker: (role == Role::Assistant)
+            .then(|| "alice".to_owned())
+            .map(CharacterId::from_slug),
         pre_turn_action_points: (role == Role::Assistant)
             .then(|| format!("{{\"alice\":{second}}}")),
     }
@@ -322,16 +329,16 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     let mut session = Session {
         model: Some("test-model".to_owned()),
         template: Some("chatml".to_owned()),
-        persona: Some("charles".to_owned()),
+        persona: Some(PersonaId::from_slug("charles")),
         worldbooks: worldbooks.to_vec(),
         scenario: Some("A cave.".to_owned()),
         characters: vec![
             CharacterAttachment {
                 talkativeness: 0.25,
                 action_points: 3.0,
-                ..CharacterAttachment::new("alice")
+                ..CharacterAttachment::new(CharacterId::from_slug("alice"))
             },
-            CharacterAttachment::new("bob"),
+            CharacterAttachment::new(CharacterId::from_slug("bob")),
         ],
         chat_mode: ChatMode::Directed,
         author_note: Some(AuthorNote {
@@ -407,7 +414,8 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
 #[test]
 fn a_fork_of_a_solo_chat_keeps_its_character() {
     let (_dir, mut db) = database();
-    db.insert_character("alice", &card("Alice")).unwrap();
+    db.insert_character(&CharacterId::from_slug("alice"), &card("Alice"))
+        .unwrap();
     db.insert_session("solo", &session_with(Some("alice"), &["hi"]))
         .unwrap();
 
@@ -417,7 +425,11 @@ fn a_fork_of_a_solo_chat_keeps_its_character() {
     assert_eq!(listed[0].id, fork, "the fork is the most recently active");
     assert_eq!(listed[0].character.as_deref(), Some("Alice"));
     assert_eq!(
-        open_session(&db, &fork).unwrap().character.as_deref(),
+        open_session(&db, &fork)
+            .unwrap()
+            .character
+            .as_ref()
+            .map(CharacterId::as_slug),
         Some("alice")
     );
 }

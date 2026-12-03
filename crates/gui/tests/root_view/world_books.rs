@@ -10,6 +10,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
@@ -92,7 +93,7 @@ fn store_chat(
     messages: &[(Role, &str)],
 ) -> String {
     let mut session = Session {
-        character: Some(ADA_SLUG.to_owned()),
+        character: Some(CharacterId::from_slug(ADA_SLUG.to_owned())),
         worldbooks,
         ..Session::default()
     };

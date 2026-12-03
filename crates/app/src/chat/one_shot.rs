@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
-use adamantine_core::character::{self, CharacterCard};
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
@@ -417,8 +417,8 @@ fn apply_characters(
         .characters
         .iter()
         .zip(&cards)
-        .map(|(name, (slug, _))| {
-            let mut attachment = CharacterAttachment::new(slug.clone());
+        .map(|(name, (id, _))| {
+            let mut attachment = CharacterAttachment::new(id.clone());
             if let Some(value) = overrides.talkativeness.get(name) {
                 attachment.talkativeness = *value;
             }
@@ -427,14 +427,14 @@ fn apply_characters(
         .collect();
     session.chat_mode = overrides.chat_mode.unwrap_or_default();
     let single = cards.len() == 1;
-    if let [(slug, _)] = cards.as_slice() {
-        session.character = Some(slug.clone());
+    if let [(id, _)] = cards.as_slice() {
+        session.character = Some(id.clone());
     }
     if session.tree.head().is_none() {
-        for (slug, card) in &cards {
+        for (id, card) in &cards {
             if !card.first_mes.is_empty() {
                 let mut greeting = Message::new(Role::Assistant, card.first_mes.clone());
-                greeting.speaker = (!single).then(|| slug.clone());
+                greeting.speaker = (!single).then(|| id.clone());
                 session.tree.push(session.tree.head(), greeting);
             }
         }
@@ -446,7 +446,7 @@ fn apply_characters(
 fn resolve_character(
     name: &str,
     db: Option<&Database>,
-) -> Result<(String, CharacterCard), OneShotError> {
+) -> Result<(CharacterId, CharacterCard), OneShotError> {
     let path = Path::new(name);
     if path
         .try_exists()
@@ -459,15 +459,17 @@ fn resolve_character(
             Some(db) => Ok(import_character(db, path)?),
             None => {
                 let (card, _) = read_character_card(path).map_err(CharacterImportError::from)?;
-                Ok((card.name.clone(), card))
+                // Without a database the card is stored nowhere and has no slug, so the session
+                // refers to it by its name, which is also what the chat calls it.
+                Ok((CharacterId::from_slug(card.name.clone()), card))
             }
         };
     }
-    let slug = character::slugify(name);
+    let id = CharacterId::from_name(name);
     if let Some(db) = db
-        && let Some(card) = optional(db.load_character(&slug))?
+        && let Some(card) = optional(db.load_character(&id))?
     {
-        return Ok((slug, card));
+        return Ok((id, card));
     }
     Err(OneShotError::CharacterNotFound {
         name: name.to_owned(),

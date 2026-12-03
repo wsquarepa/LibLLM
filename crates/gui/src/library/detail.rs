@@ -17,6 +17,7 @@ use super::{
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::markdown::prepare;
+use crate::portrait::PortraitId;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -36,7 +37,10 @@ pub(crate) struct DetailText {
 }
 
 impl DetailText {
-    pub(crate) fn of<V: 'static>(entry: Option<&LibraryEntry>, cx: &mut Context<V>) -> Self {
+    pub(crate) fn of<V: 'static, Id>(
+        entry: Option<&LibraryEntry<Id>>,
+        cx: &mut Context<V>,
+    ) -> Self {
         let Some(entry) = entry else {
             return Self::default();
         };
@@ -129,12 +133,16 @@ impl Library {
             );
         }
         // Without its own id every object would share one scroll position.
-        let id = format!("library-detail-scroll-{}-{}", self.kind.key(), entry.slug);
+        let id = format!(
+            "library-detail-scroll-{}-{}",
+            self.kind.key(),
+            entry.id.as_slug()
+        );
         Some(detail_panel::scrolled(SharedString::from(id), contents))
     }
 
-    fn card_identity(&self, entry: &LibraryEntry, cx: &Context<Self>) -> Div {
-        let picture = self.picture(self.kind, &entry.slug).cloned();
+    fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {
+        let picture = self.picture(&entry.id).cloned();
         let chats = div()
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)

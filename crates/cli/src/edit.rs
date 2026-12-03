@@ -1,6 +1,6 @@
 //! External editor integration for character cards and worldbooks.
 
-use adamantine_core::character;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
 use anyhow::Result;
@@ -24,30 +24,30 @@ pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<
 /// Errors when no card has the slug, the editor fails, the JSON does not parse, or storage
 /// refuses the save.
 fn edit_character(name: &str, db: &mut Database) -> Result<()> {
-    let slug = character::slugify(name);
+    let id = CharacterId::from_name(name);
     tracing::debug!(
         phase = "start",
         kind = "character",
-        slug = slug.as_str(),
+        slug = id.as_slug(),
         "edit.run"
     );
-    let card = db.load_character(&slug)?;
+    let card = db.load_character(&id)?;
     let edited = edit_in_editor(name, &serde_json::to_string_pretty(&card)?)?;
-    let card: character::CharacterCard = serde_json::from_str(&edited)
+    let card: CharacterCard = serde_json::from_str(&edited)
         .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
-    let new_slug = character::slugify(&card.name);
-    let operation = if new_slug == slug {
-        db.update_character(&slug, &card)?;
+    let new_id = CharacterId::from_name(&card.name);
+    let operation = if new_id == id {
+        db.update_character(&id, &card)?;
         "update"
     } else {
-        db.rename_character(&slug, &new_slug, &card)?;
+        db.rename_character(&id, &new_id, &card)?;
         "rename"
     };
     tracing::info!(
         kind = "character",
-        slug = slug.as_str(),
-        new_slug = new_slug.as_str(),
-        renamed = new_slug != slug,
+        slug = id.as_slug(),
+        new_slug = new_id.as_slug(),
+        renamed = new_id != id,
         operation = operation,
         bytes = edited.len(),
         result = "ok",

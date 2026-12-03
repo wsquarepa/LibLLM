@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::time::now_iso8601;
+use crate::character::CharacterId;
 
 /// The speaker role for a chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +56,7 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speaker: Option<String>,
+    pub speaker: Option<CharacterId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_turn_action_points: Option<String>,
 }
@@ -81,15 +82,16 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::character::CharacterId;
 
     #[test]
     fn message_serde_round_trip_with_speaker() {
         let mut m = Message::new(Role::Assistant, "hi".to_owned());
-        m.speaker = Some("alice".to_owned());
+        m.speaker = Some(CharacterId::from_slug("alice"));
         m.pre_turn_action_points = Some(r#"{"alice":0.2,"bob":0.5}"#.to_owned());
         let json = serde_json::to_string(&m).unwrap();
         let back: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.speaker.as_deref(), Some("alice"));
+        assert_eq!(back.speaker, Some(CharacterId::from_slug("alice")));
         assert_eq!(
             back.pre_turn_action_points.as_deref(),
             Some(r#"{"alice":0.2,"bob":0.5}"#)

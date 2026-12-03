@@ -8,6 +8,8 @@ use uuid::Uuid;
 use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
 use adamantine_core::text::error_chain;
@@ -29,10 +31,10 @@ pub struct SessionListEntry {
     pub id: String,
     /// The name the user chose, else the one derived from the session's characters.
     pub name: String,
-    /// Slug of the solo character; `None` for a session with no character or a group.
-    pub character: Option<String>,
-    /// Slug of the session's persona, if it has one.
-    pub persona: Option<String>,
+    /// The solo character; `None` for a session with no character or a group.
+    pub character: Option<CharacterId>,
+    /// The session's persona, if it has one.
+    pub persona: Option<PersonaId>,
     pub message_count: usize,
     pub updated_at: String,
     /// The message at the session's head, which ends the branch a chat shows. `None` for a
@@ -52,9 +54,10 @@ const BLANK_SESSION_NAME: &str = "Assistant";
 
 fn derived_name(session: &Session) -> String {
     if session.characters.len() <= 1 {
-        return compute_legacy_mirror(session).unwrap_or_else(|| BLANK_SESSION_NAME.to_owned());
+        return compute_legacy_mirror(session)
+            .map_or_else(|| BLANK_SESSION_NAME.to_owned(), CharacterId::into_slug);
     }
-    let names: Vec<&str> = session.characters.iter().map(|c| c.slug.as_str()).collect();
+    let names: Vec<&str> = session.characters.iter().map(|c| c.id.as_slug()).collect();
     join_truncated_names(&names)
 }
 
@@ -72,19 +75,19 @@ fn join_truncated_names(names: &[&str]) -> String {
     }
 }
 
-/// Slug to write into `sessions.character` for back-compat: solo sessions
-/// (`characters.len() <= 1`) mirror their attachment slug; group sessions return None.
+/// The character to write into `sessions.character` for back-compat: solo sessions
+/// (`characters.len() <= 1`) mirror their attachment; group sessions return None.
 ///
 /// The `or_else(session.character.clone())` branch is a back-compat bridge for
 /// sessions whose `characters` Vec was never populated (e.g. legacy in-memory state
 /// before group-chat code wires `characters`). `load_session` synthesizes a single
 /// attachment from `sessions.character` on the next read, so the round-trip is preserved.
-fn compute_legacy_mirror(session: &Session) -> Option<String> {
+fn compute_legacy_mirror(session: &Session) -> Option<CharacterId> {
     if session.characters.len() <= 1 {
         session
             .characters
             .first()
-            .map(|a| a.slug.clone())
+            .map(|a| a.id.clone())
             .or_else(|| session.character.clone())
     } else {
         None
@@ -117,8 +120,8 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
             session.model,
             session.template,
             default_system_prompt(session).to_string(),
-            legacy_mirror,
-            session.persona,
+            legacy_mirror.as_ref().map(CharacterId::as_slug),
+            session.persona.as_ref().map(PersonaId::as_slug),
             head_id,
             session.chat_mode.as_db_str(),
             session.scenario,
@@ -180,8 +183,8 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             session.model,
             session.template,
             default_system_prompt(session).to_string(),
-            legacy_mirror,
-            session.persona,
+            legacy_mirror.as_ref().map(CharacterId::as_slug),
+            session.persona.as_ref().map(PersonaId::as_slug),
             head_id,
             session.chat_mode.as_db_str(),
             session.scenario,
@@ -217,7 +220,7 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
                 node.message.content,
                 node.message.timestamp,
                 node.message.thought_seconds.map(i64::from),
-                node.message.speaker,
+                node.message.speaker.as_ref().map(CharacterId::as_slug),
                 node.message.pre_turn_action_points,
             ],
         )
@@ -266,7 +269,7 @@ fn write_session_characters(conn: &Connection, id: &str, session: &Session) -> R
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 id,
-                attachment.slug,
+                attachment.id.as_slug(),
                 idx as i64,
                 attachment.talkativeness as f64,
                 attachment.action_points as f64,
@@ -644,7 +647,7 @@ fn load_message_tree(
                 content,
                 timestamp,
                 thought_seconds,
-                speaker,
+                speaker: speaker.map(CharacterId::from_slug),
                 pre_turn_action_points,
             },
         };
@@ -738,7 +741,7 @@ pub fn set_session_worldbook(
 fn load_session_characters(
     conn: &Connection,
     session_id: &str,
-    legacy_character: Option<&str>,
+    legacy_character: Option<&CharacterId>,
 ) -> Result<Vec<adamantine_core::group_chat::CharacterAttachment>> {
     let mut ch_stmt = conn
         .prepare(
@@ -756,7 +759,7 @@ fn load_session_characters(
             let talkativeness: f64 = row.get(1)?;
             let action_points: f64 = row.get(2)?;
             Ok(adamantine_core::group_chat::CharacterAttachment {
-                slug,
+                id: CharacterId::from_slug(slug),
                 talkativeness: talkativeness as f32,
                 action_points: action_points as f32,
                 spoke_this_round: false,
@@ -774,10 +777,10 @@ fn load_session_characters(
         })?;
 
     if characters.is_empty()
-        && let Some(slug) = legacy_character
+        && let Some(id) = legacy_character
     {
         characters.push(adamantine_core::group_chat::CharacterAttachment {
-            slug: slug.to_owned(),
+            id: id.clone(),
             talkativeness: 1.0,
             action_points: 0.0,
             spoke_this_round: false,
@@ -791,19 +794,20 @@ fn load_session_characters(
 /// default: what deciding its type and card needs, without its message tree. Errors with
 /// [`DbError::SessionNotFound`] when no such session exists.
 pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
-    let character: Option<String> = conn
+    let character = conn
         .query_row(
             "SELECT character FROM sessions WHERE id = ?1",
             params![id],
-            |row| row.get(0),
+            |row| row.get::<_, Option<String>>(0),
         )
         .optional()
         .map_err(|source| DbError::Query {
             context: format!("failed to load the character of session {id}"),
             source,
         })?
-        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
-    let characters = load_session_characters(conn, id, character.as_deref())?;
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?
+        .map(CharacterId::from_slug);
+    let characters = load_session_characters(conn, id, character.as_ref())?;
     Ok(Session {
         character,
         characters,
@@ -858,7 +862,8 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
 
             let tree = load_message_tree(conn, id, head_id)?;
             let worldbooks = load_session_worldbooks(conn, id)?;
-            let characters = load_session_characters(conn, id, character.as_deref())?;
+            let character = character.map(CharacterId::from_slug);
+            let characters = load_session_characters(conn, id, character.as_ref())?;
 
             let author_note = AuthorNote::from_row_parts(
                 author_note_text,
@@ -872,7 +877,7 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                 template,
                 character,
                 worldbooks,
-                persona,
+                persona: persona.map(PersonaId::from_slug),
                 scenario,
                 characters,
                 chat_mode,
@@ -907,8 +912,8 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
                 let updated_at: String = row.get(2)?;
                 let message_count: i64 = row.get(3)?;
-                let character: Option<String> = row.get(4)?;
-                let persona: Option<String> = row.get(5)?;
+                let character = row.get::<_, Option<String>>(4)?.map(CharacterId::from_slug);
+                let persona = row.get::<_, Option<String>>(5)?.map(PersonaId::from_slug);
                 let last_message = read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?);
                 Ok(SessionListEntry {
                     id,
@@ -1055,7 +1060,7 @@ pub fn set_session_author_note(conn: &Connection, id: &str, note: &AuthorNote) -
 
 /// The columns of a stored session that follow from its solo character.
 pub struct CharacterBinding {
-    pub slug: String,
+    pub id: CharacterId,
     /// Shown in session listings until the user names the session.
     pub name: String,
 }
@@ -1072,7 +1077,7 @@ pub fn set_session_character(
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
         let tx = begin_write(conn)?;
         let (slug, name) = match binding {
-            Some(binding) => (Some(binding.slug.as_str()), binding.name.as_str()),
+            Some(binding) => (Some(binding.id.as_slug()), binding.name.as_str()),
             None => (None, BLANK_SESSION_NAME),
         };
         let affected = tx
@@ -1131,14 +1136,14 @@ pub fn set_session_character(
     })
 }
 
-/// Sets the persona slug the session uses, or clears it with `None`. Errors with
+/// Sets the persona the session uses, or clears it with `None`. Errors with
 /// [`DbError::SessionNotFound`] when no such session exists.
-pub fn set_session_persona(conn: &Connection, id: &str, persona: Option<&str>) -> Result<()> {
+pub fn set_session_persona(conn: &Connection, id: &str, persona: Option<&PersonaId>) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_persona", session_id = id ; {
         let affected = conn
             .execute(
                 "UPDATE sessions SET persona = ?1 WHERE id = ?2",
-                params![persona, id],
+                params![persona.map(PersonaId::as_slug), id],
             )
             .map_err(|source| DbError::Query {
                 context: "failed to set the session persona".to_owned(),
@@ -1165,7 +1170,7 @@ fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<(
                 node.message.content,
                 node.message.timestamp,
                 node.message.thought_seconds.map(i64::from),
-                node.message.speaker,
+                node.message.speaker.as_ref().map(CharacterId::as_slug),
                 node.message.pre_turn_action_points,
             ],
         )
@@ -1195,7 +1200,7 @@ fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()
             node.message.content,
             node.message.timestamp,
             node.message.thought_seconds.map(i64::from),
-            node.message.speaker,
+            node.message.speaker.as_ref().map(CharacterId::as_slug),
             node.message.pre_turn_action_points,
         ],
     )
@@ -1300,7 +1305,7 @@ pub fn splice_message(
                 message.content,
                 message.timestamp,
                 message.thought_seconds.map(i64::from),
-                message.speaker,
+                message.speaker.as_ref().map(CharacterId::as_slug),
                 message.pre_turn_action_points,
             ],
         )
@@ -1422,6 +1427,8 @@ mod tests {
 
     use crate::db::FileSummaryStatus;
     use crate::db::migrations::run_migrations;
+    use adamantine_core::character::CharacterId;
+    use adamantine_core::persona::PersonaId;
     use adamantine_core::session::{Message, MessageTree, Node, Role, Session};
 
     use super::*;
@@ -1479,9 +1486,9 @@ mod tests {
             tree,
             model: Some("test-model".to_owned()),
             template: Some("chatml".to_owned()),
-            character: Some("TestChar".to_owned()),
+            character: Some(CharacterId::from_slug("TestChar")),
             worldbooks: vec![BOOK_TWO, BOOK_ONE],
-            persona: Some("TestUser".to_owned()),
+            persona: Some(PersonaId::from_slug("TestUser")),
             scenario: None,
             characters: Vec::new(),
             chat_mode: adamantine_core::group_chat::ChatMode::default(),
@@ -2117,7 +2124,10 @@ mod tests {
                 .character
                 .clone()
         };
-        assert_eq!(character_of("solo").as_deref(), Some("TestChar"));
+        assert_eq!(
+            character_of("solo").as_ref().map(CharacterId::as_slug),
+            Some("TestChar")
+        );
         assert_eq!(character_of("blank"), None);
     }
 
@@ -2125,7 +2135,7 @@ mod tests {
     fn list_sessions_reports_the_last_message_of_the_visible_branch_and_the_persona() {
         let mut conn = setup_db();
         let mut session = make_session_with_messages();
-        session.persona = Some("charles".to_owned());
+        session.persona = Some(PersonaId::from_slug("charles"));
         insert_session(&mut conn, "talked", &session).unwrap();
         insert_session(&mut conn, "blank", &blank_session()).unwrap();
         // The newest message is not the last one once the session moves back off it.
@@ -2142,7 +2152,10 @@ mod tests {
                 timestamp: "2026-01-01T00:00:00Z".to_owned(),
             })
         );
-        assert_eq!(entry("talked").persona.as_deref(), Some("charles"));
+        assert_eq!(
+            entry("talked").persona.as_ref().map(PersonaId::as_slug),
+            Some("charles")
+        );
         assert_eq!(entry("talked").message_count, 2);
         assert_eq!(entry("blank").last_message, None);
         assert_eq!(entry("blank").persona, None);
@@ -2176,12 +2189,15 @@ mod tests {
         insert_session(&mut conn, "sess", &session).unwrap();
         rename_session(&conn, "sess", "Planning").unwrap();
 
-        session.character = Some("OtherChar".to_owned());
+        session.character = Some(CharacterId::from_slug("OtherChar"));
         save_session(&mut conn, "sess", &session).unwrap();
 
         let entry = list_sessions(&conn).unwrap().remove(0);
         assert_eq!(entry.name, "Planning");
-        assert_eq!(entry.character.as_deref(), Some("OtherChar"));
+        assert_eq!(
+            entry.character.as_ref().map(CharacterId::as_slug),
+            Some("OtherChar")
+        );
     }
 
     #[test]
@@ -2190,7 +2206,7 @@ mod tests {
         let mut session = make_session_with_messages();
         insert_session(&mut conn, "sess", &session).unwrap();
 
-        session.character = Some("OtherChar".to_owned());
+        session.character = Some(CharacterId::from_slug("OtherChar"));
         save_session(&mut conn, "sess", &session).unwrap();
 
         assert_eq!(list_sessions(&conn).unwrap()[0].name, "OtherChar");
@@ -2235,7 +2251,7 @@ mod tests {
 
     fn binding(slug: &str, name: &str) -> CharacterBinding {
         CharacterBinding {
-            slug: slug.to_owned(),
+            id: CharacterId::from_slug(slug),
             name: name.to_owned(),
         }
     }
@@ -2257,9 +2273,12 @@ mod tests {
         set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
 
         let loaded = load_session(&conn, "sess").unwrap();
-        assert_eq!(loaded.character.as_deref(), Some("ada"));
+        assert_eq!(
+            loaded.character.as_ref().map(CharacterId::as_slug),
+            Some("ada")
+        );
         assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].slug, "ada");
+        assert_eq!(loaded.characters[0].id.as_slug(), "ada");
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
         assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada");
@@ -2274,9 +2293,12 @@ mod tests {
         set_session_character(&mut conn, "sess", Some(&binding("bob", "Bob"))).unwrap();
 
         let loaded = load_session(&conn, "sess").unwrap();
-        let slugs: Vec<&str> = loaded.characters.iter().map(|c| c.slug.as_str()).collect();
+        let slugs: Vec<&str> = loaded.characters.iter().map(|c| c.id.as_slug()).collect();
         assert_eq!(slugs, ["bob"]);
-        assert_eq!(loaded.character.as_deref(), Some("bob"));
+        assert_eq!(
+            loaded.character.as_ref().map(CharacterId::as_slug),
+            Some("bob")
+        );
     }
 
     #[test]
@@ -2319,9 +2341,13 @@ mod tests {
         let mut conn = setup_db();
         insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
 
-        set_session_persona(&conn, "sess", Some("me")).unwrap();
+        set_session_persona(&conn, "sess", Some(&PersonaId::from_slug("me"))).unwrap();
         assert_eq!(
-            load_session(&conn, "sess").unwrap().persona.as_deref(),
+            load_session(&conn, "sess")
+                .unwrap()
+                .persona
+                .as_ref()
+                .map(PersonaId::as_slug),
             Some("me")
         );
 
@@ -2329,14 +2355,18 @@ mod tests {
         let loaded = load_session(&conn, "sess").unwrap();
         assert_eq!(loaded.persona, None);
         assert_eq!(loaded.tree.node_count(), 2);
-        assert_eq!(loaded.character.as_deref(), Some("TestChar"));
+        assert_eq!(
+            loaded.character.as_ref().map(CharacterId::as_slug),
+            Some("TestChar")
+        );
     }
 
     #[test]
     fn setting_a_persona_reports_a_missing_session() {
         let conn = setup_db();
 
-        let error = set_session_persona(&conn, "nope", Some("me")).unwrap_err();
+        let error =
+            set_session_persona(&conn, "nope", Some(&PersonaId::from_slug("me"))).unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }
@@ -2412,19 +2442,19 @@ mod tests {
             character: None,
             characters: vec![
                 CharacterAttachment {
-                    slug: "alice".to_owned(),
+                    id: CharacterId::from_slug("alice"),
                     talkativeness: 0.7,
                     action_points: 0.3,
                     spoke_this_round: false,
                 },
                 CharacterAttachment {
-                    slug: "bob".to_owned(),
+                    id: CharacterId::from_slug("bob"),
                     talkativeness: 0.4,
                     action_points: 0.0,
                     spoke_this_round: false,
                 },
                 CharacterAttachment {
-                    slug: "charlie".to_owned(),
+                    id: CharacterId::from_slug("charlie"),
                     talkativeness: 0.6,
                     action_points: 0.9,
                     spoke_this_round: false,
@@ -2441,10 +2471,10 @@ mod tests {
         let loaded = load_session(&conn, "g1").unwrap();
 
         assert_eq!(loaded.characters.len(), 3);
-        assert_eq!(loaded.characters[0].slug, "alice");
+        assert_eq!(loaded.characters[0].id.as_slug(), "alice");
         assert!((loaded.characters[0].talkativeness - 0.7).abs() < 1e-6);
         assert!((loaded.characters[0].action_points - 0.3).abs() < 1e-6);
-        assert_eq!(loaded.characters[2].slug, "charlie");
+        assert_eq!(loaded.characters[2].id.as_slug(), "charlie");
         assert!((loaded.characters[2].action_points - 0.9).abs() < 1e-6);
         assert!(matches!(loaded.chat_mode, ChatMode::WeightedRandom));
     }
@@ -2459,7 +2489,7 @@ mod tests {
 
         let session = Session {
             tree: MessageTree::new(),
-            characters: vec![CharacterAttachment::new("alice")],
+            characters: vec![CharacterAttachment::new(CharacterId::from_slug("alice"))],
             ..Default::default()
         };
         insert_session(&mut conn, "s1", &session).unwrap();
@@ -2475,7 +2505,7 @@ mod tests {
 
         let loaded = load_session(&conn, "s1").unwrap();
         assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].slug, "alice");
+        assert_eq!(loaded.characters[0].id.as_slug(), "alice");
     }
 
     #[test]
@@ -2489,8 +2519,8 @@ mod tests {
         let session = Session {
             tree: MessageTree::new(),
             characters: vec![
-                CharacterAttachment::new("alice"),
-                CharacterAttachment::new("bob"),
+                CharacterAttachment::new(CharacterId::from_slug("alice")),
+                CharacterAttachment::new(CharacterId::from_slug("bob")),
             ],
             ..Default::default()
         };
@@ -2520,14 +2550,14 @@ mod tests {
         let mut session = Session {
             tree: MessageTree::new(),
             characters: vec![
-                CharacterAttachment::new("alice"),
-                CharacterAttachment::new("bob"),
+                CharacterAttachment::new(CharacterId::from_slug("alice")),
+                CharacterAttachment::new(CharacterId::from_slug("bob")),
             ],
             ..Default::default()
         };
         insert_session(&mut conn, "g3", &session).unwrap();
 
-        session.characters = vec![CharacterAttachment::new("alice")];
+        session.characters = vec![CharacterAttachment::new(CharacterId::from_slug("alice"))];
         save_session(&mut conn, "g3", &session).unwrap();
 
         let count: i64 = conn
@@ -2541,7 +2571,7 @@ mod tests {
 
         let loaded = load_session(&conn, "g3").unwrap();
         assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].slug, "alice");
+        assert_eq!(loaded.characters[0].id.as_slug(), "alice");
     }
 
     #[test]
@@ -2562,7 +2592,7 @@ mod tests {
 
         let loaded = load_session(&conn, "legacy").unwrap();
         assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].slug, "alice");
+        assert_eq!(loaded.characters[0].id.as_slug(), "alice");
         assert!((loaded.characters[0].talkativeness - 1.0).abs() < 1e-6);
     }
 
@@ -2576,7 +2606,7 @@ mod tests {
         let user_id = tree.push(None, user_msg);
 
         let mut alice_msg = Message::new(Role::Assistant, "Alice: hi".to_owned());
-        alice_msg.speaker = Some("alice".to_owned());
+        alice_msg.speaker = Some(CharacterId::from_slug("alice"));
         alice_msg.pre_turn_action_points = Some(r#"{"alice":0.2,"bob":0.5}"#.to_owned());
         tree.push(Some(user_id), alice_msg);
 
@@ -2592,7 +2622,10 @@ mod tests {
             .iter()
             .find(|n| matches!(n.message.role, Role::Assistant))
             .unwrap();
-        assert_eq!(assistant.message.speaker.as_deref(), Some("alice"));
+        assert_eq!(
+            assistant.message.speaker.as_ref().map(CharacterId::as_slug),
+            Some("alice")
+        );
         assert_eq!(
             assistant.message.pre_turn_action_points.as_deref(),
             Some(r#"{"alice":0.2,"bob":0.5}"#)
@@ -2900,8 +2933,8 @@ mod tests {
         let characters = load_session(&conn, "gc").unwrap().characters;
 
         assert_eq!(characters.len(), 2);
-        assert!(!characters.iter().any(|c| c.slug == "legacy"));
-        assert_eq!(characters[0].slug, "bob");
-        assert_eq!(characters[1].slug, "alice");
+        assert!(!characters.iter().any(|c| c.id.as_slug() == "legacy"));
+        assert_eq!(characters[0].id.as_slug(), "bob");
+        assert_eq!(characters[1].id.as_slug(), "alice");
     }
 }

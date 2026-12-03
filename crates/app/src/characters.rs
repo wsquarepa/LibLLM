@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use adamantine_core::character::{CharacterCard, slugify};
-use adamantine_core::persona::PersonaFile;
+use adamantine_core::character::{CharacterCard, CharacterId};
+use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Role};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -46,34 +46,40 @@ pub(crate) fn read_character_card(
     Ok((*card, picture))
 }
 
-/// Imports a JSON or PNG character card, returning its slug and parsed card. A PNG
+/// Imports a JSON or PNG character card, returning its id and parsed card. A PNG
 /// card's original picture is stored uncropped with the card in one database write.
 ///
 /// Returns an error if the file or picture is invalid, or the card cannot be stored.
 pub fn import_character(
     db: &Database,
     path: &Path,
-) -> Result<(String, CharacterCard), CharacterImportError> {
+) -> Result<(CharacterId, CharacterCard), CharacterImportError> {
     let (card, picture) = read_character_card(path)?;
-    let slug = slugify(&card.name);
-    db.insert_character_with_picture(&slug, &card, picture.as_deref())
+    let id = CharacterId::from_name(&card.name);
+    db.insert_character_with_picture(&id, &card, picture.as_deref())
         .map_err(|source| CharacterImportError::Storage {
             path: path.to_owned(),
             source: Box::new(source),
         })?;
-    Ok((slug, card))
+    Ok((id, card))
 }
 
-/// Returns the card's About text if present. Errors for an unknown slug or storage failure.
-pub fn character_about(db: &Database, slug: &str) -> Result<Option<String>, SessionStoreError> {
-    Ok(db.load_character(slug)?.about().map(str::to_owned))
+/// Returns the card's About text if present. Errors for an unknown id or storage failure.
+pub fn character_about(
+    db: &Database,
+    id: &CharacterId,
+) -> Result<Option<String>, SessionStoreError> {
+    Ok(db.load_character(id)?.about().map(str::to_owned))
 }
 
 /// Returns the character's optional, uncropped PNG bytes.
 ///
-/// Errors for an unknown slug or storage failure.
-pub fn character_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
-    Ok(db.load_character_picture(slug)?)
+/// Errors for an unknown id or storage failure.
+pub fn character_picture(
+    db: &Database,
+    id: &CharacterId,
+) -> Result<Option<Vec<u8>>, SessionStoreError> {
+    Ok(db.load_character_picture(id)?)
 }
 
 /// Returns the character picture's content key without loading its PNG bytes.
@@ -81,71 +87,85 @@ pub fn character_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, S
 /// A missing character or picture returns `None`. A database read failure returns an error.
 pub fn character_picture_key(
     db: &Database,
-    slug: &str,
+    id: &CharacterId,
 ) -> Result<Option<String>, SessionStoreError> {
-    Ok(db.load_character_picture_key(slug)?)
+    Ok(db.load_character_picture_key(id)?)
 }
 
-/// Returns uncropped PNG bytes for the given slug and content key, if they still match.
+/// Returns uncropped PNG bytes for the given id and content key, if they still match.
 ///
 /// A database read failure returns an error.
 pub fn character_picture_for_key(
     db: &Database,
-    slug: &str,
+    id: &CharacterId,
     key: &str,
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
-    Ok(db.load_character_picture_for_key(slug, key)?)
+    Ok(db.load_character_picture_for_key(id, key)?)
 }
 
 /// Returns the persona's optional, uncropped PNG bytes.
 ///
-/// Errors for an unknown slug or storage failure.
-pub fn persona_picture(db: &Database, slug: &str) -> Result<Option<Vec<u8>>, SessionStoreError> {
-    Ok(db.load_persona_picture(slug)?)
+/// Errors for an unknown id or storage failure.
+pub fn persona_picture(
+    db: &Database,
+    id: &PersonaId,
+) -> Result<Option<Vec<u8>>, SessionStoreError> {
+    Ok(db.load_persona_picture(id)?)
 }
 
 /// Returns the persona picture's content key without loading its PNG bytes.
 ///
 /// A missing persona or picture returns `None`. A database read failure returns an error.
-pub fn persona_picture_key(db: &Database, slug: &str) -> Result<Option<String>, SessionStoreError> {
-    Ok(db.load_persona_picture_key(slug)?)
+pub fn persona_picture_key(
+    db: &Database,
+    id: &PersonaId,
+) -> Result<Option<String>, SessionStoreError> {
+    Ok(db.load_persona_picture_key(id)?)
 }
 
-/// Returns uncropped PNG bytes for the given slug and content key, if they still match.
+/// Returns uncropped PNG bytes for the given id and content key, if they still match.
 ///
 /// A database read failure returns an error.
 pub fn persona_picture_for_key(
     db: &Database,
-    slug: &str,
+    id: &PersonaId,
     key: &str,
 ) -> Result<Option<Vec<u8>>, SessionStoreError> {
-    Ok(db.load_persona_picture_for_key(slug, key)?)
+    Ok(db.load_persona_picture_for_key(id, key)?)
 }
 
-/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the character with this slug.
+/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the character `id`.
 ///
 /// Returns an error if the image cannot be converted or the character cannot be updated.
-pub fn set_character_picture(db: &Database, slug: &str, bytes: &[u8]) -> Result<(), PictureError> {
+pub fn set_character_picture(
+    db: &Database,
+    id: &CharacterId,
+    bytes: &[u8],
+) -> Result<(), PictureError> {
     let png = encode_png(bytes)?;
-    db.set_character_picture(slug, &png)
+    db.set_character_picture(id, &png)
         .map_err(SessionStoreError::from)?;
     Ok(())
 }
 
-/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the persona with this slug.
+/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the persona `id`.
 ///
 /// Returns an error if the image cannot be converted or the persona cannot be updated.
-pub fn set_persona_picture(db: &Database, slug: &str, bytes: &[u8]) -> Result<(), PictureError> {
+pub fn set_persona_picture(
+    db: &Database,
+    id: &PersonaId,
+    bytes: &[u8],
+) -> Result<(), PictureError> {
     let png = encode_png(bytes)?;
-    db.set_persona_picture(slug, &png)
+    db.set_persona_picture(id, &png)
         .map_err(SessionStoreError::from)?;
     Ok(())
 }
 
 /// The authored objects the Library can browse.
 pub struct LibraryEntries {
-    pub characters: Vec<LibraryEntry>,
-    pub personas: Vec<LibraryEntry>,
+    pub characters: Vec<LibraryEntry<CharacterId>>,
+    pub personas: Vec<LibraryEntry<PersonaId>>,
 }
 
 /// Returns the Library's objects and their session counts in name order.
@@ -160,8 +180,8 @@ pub fn list_library(db: &Database) -> Result<LibraryEntries, SessionStoreError> 
 /// An imported character card as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharacterEntry {
-    /// The key a session stores and the CLI accepts for `--character`.
-    pub slug: String,
+    /// The id a session stores.
+    pub id: CharacterId,
     /// The name on the card.
     pub name: String,
     /// Why the card cannot be read, when it cannot. Such a card is listed but cannot be chosen.
@@ -171,8 +191,8 @@ pub struct CharacterEntry {
 /// A stored persona as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonaEntry {
-    /// The key a session stores and the CLI accepts for `--persona`.
-    pub slug: String,
+    /// The id a session stores.
+    pub id: PersonaId,
     /// The name the persona gives the user.
     pub name: String,
     /// Why the persona cannot be read, when it cannot. Such a persona is listed but cannot be
@@ -187,17 +207,17 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
     Ok(db
         .list_characters()?
         .into_iter()
-        .map(|(slug, name)| match db.load_character(&slug) {
+        .map(|(id, name)| match db.load_character(&id) {
             Ok(_) => CharacterEntry {
-                slug,
+                id,
                 name,
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = %slug, error = %error_chain(&error), "characters.unreadable_card");
+                tracing::warn!(slug = id.as_slug(), error = %error_chain(&error), "characters.unreadable_card");
                 CharacterEntry {
                     name,
-                    slug,
+                    id,
                     problem: Some(error_chain(&error)),
                 }
             }
@@ -211,17 +231,17 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
     Ok(db
         .list_personas()?
         .into_iter()
-        .map(|(slug, name)| match db.load_persona(&slug) {
+        .map(|(id, name)| match db.load_persona(&id) {
             Ok(_) => PersonaEntry {
-                slug,
+                id,
                 name,
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = %slug, error = %error_chain(&error), "characters.unreadable_persona");
+                tracing::warn!(slug = id.as_slug(), error = %error_chain(&error), "characters.unreadable_persona");
                 PersonaEntry {
                     name,
-                    slug,
+                    id,
                     problem: Some(error_chain(&error)),
                 }
             }
@@ -229,7 +249,7 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
         .collect())
 }
 
-/// Binds the stored session to the character with `slug`, or to none with `None`. The
+/// Binds the stored session to the character `id`, or to none with `None`. The
 /// session's listed name follows the card; its messages are left as they are.
 ///
 /// Errors with [`SessionStoreError::NotFound`] for an unknown session,
@@ -238,67 +258,66 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
 pub fn set_session_character(
     db: &mut Database,
     session_id: &str,
-    slug: Option<&str>,
+    id: Option<&CharacterId>,
 ) -> Result<(), SessionStoreError> {
     if open_session(db, session_id)?.is_group() {
         return Err(SessionStoreError::GroupSession {
             id: session_id.to_owned(),
         });
     }
-    let binding = match slug {
-        Some(slug) => Some(binding_for(slug, &require_character(db, slug)?)),
+    let binding = match id {
+        Some(id) => Some(binding_for(id, &require_character(db, id)?)),
         None => None,
     };
     db.set_session_character(session_id, binding.as_ref())?;
     Ok(())
 }
 
-/// Gives the stored session the persona with `slug`, or none with `None`.
+/// Gives the stored session the persona `id`, or none with `None`.
 ///
 /// Errors with [`SessionStoreError::NotFound`] for an unknown session and
 /// [`SessionStoreError::PersonaNotFound`] for an unknown persona.
 pub fn set_session_persona(
     db: &Database,
     session_id: &str,
-    slug: Option<&str>,
+    id: Option<&PersonaId>,
 ) -> Result<(), SessionStoreError> {
-    if let Some(slug) = slug {
-        require_persona(db, slug)?;
+    if let Some(id) = id {
+        require_persona(db, id)?;
     }
-    db.set_session_persona(session_id, slug)?;
+    db.set_session_persona(session_id, id)?;
     Ok(())
 }
 
-/// Loads the card with `slug`, or errors with [`SessionStoreError::CharacterNotFound`].
+/// Loads the card `id`, or errors with [`SessionStoreError::CharacterNotFound`].
 pub(crate) fn require_character(
     db: &Database,
-    slug: &str,
+    id: &CharacterId,
 ) -> Result<CharacterCard, SessionStoreError> {
-    if !db
-        .list_characters()?
-        .iter()
-        .any(|(stored, _)| stored == slug)
-    {
+    if !db.list_characters()?.iter().any(|(stored, _)| stored == id) {
         return Err(SessionStoreError::CharacterNotFound {
-            slug: slug.to_owned(),
+            slug: id.as_slug().to_owned(),
         });
     }
-    Ok(db.load_character(slug)?)
+    Ok(db.load_character(id)?)
 }
 
-/// Loads the persona with `slug`, or errors with [`SessionStoreError::PersonaNotFound`].
-pub(crate) fn require_persona(db: &Database, slug: &str) -> Result<PersonaFile, SessionStoreError> {
-    if !db.list_personas()?.iter().any(|(stored, _)| stored == slug) {
+/// Loads the persona `id`, or errors with [`SessionStoreError::PersonaNotFound`].
+pub(crate) fn require_persona(
+    db: &Database,
+    id: &PersonaId,
+) -> Result<PersonaFile, SessionStoreError> {
+    if !db.list_personas()?.iter().any(|(stored, _)| stored == id) {
         return Err(SessionStoreError::PersonaNotFound {
-            slug: slug.to_owned(),
+            slug: id.as_slug().to_owned(),
         });
     }
-    Ok(db.load_persona(slug)?)
+    Ok(db.load_persona(id)?)
 }
 
-pub(crate) fn binding_for(slug: &str, card: &CharacterCard) -> CharacterBinding {
+pub(crate) fn binding_for(id: &CharacterId, card: &CharacterCard) -> CharacterBinding {
     CharacterBinding {
-        slug: slug.to_owned(),
+        id: id.clone(),
         name: card.name.clone(),
     }
 }
@@ -317,7 +336,6 @@ pub(crate) fn greeting(card: &CharacterCard) -> Option<Message> {
 pub(crate) mod tests {
     use std::io::Cursor;
 
-    use adamantine_core::character::slugify;
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::session::Session;
@@ -340,29 +358,29 @@ pub(crate) mod tests {
         name: &str,
         description: &str,
         greeting: &str,
-    ) -> String {
+    ) -> CharacterId {
         let card = CharacterCard {
             name: name.to_owned(),
             description: description.to_owned(),
             first_mes: greeting.to_owned(),
             ..CharacterCard::default()
         };
-        let slug = slugify(name);
-        db.insert_character(&slug, &card).expect("card is stored");
-        slug
+        let id = CharacterId::from_name(name);
+        db.insert_character(&id, &card).expect("card is stored");
+        id
     }
 
-    pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> String {
-        let slug = slugify(name);
+    pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> PersonaId {
+        let id = PersonaId::from_name(name);
         db.insert_persona(
-            &slug,
+            &id,
             &PersonaFile {
                 name: name.to_owned(),
                 persona: text.to_owned(),
             },
         )
         .expect("persona is stored");
-        slug
+        id
     }
 
     #[test]
@@ -434,7 +452,7 @@ pub(crate) mod tests {
         let raw = rusqlite::Connection::open(dir.path().join("data.db")).expect("opens");
         raw.execute(
             "UPDATE sessions SET character = ?1 WHERE id = ?2",
-            [&zed, &legacy],
+            [zed.as_slug(), &legacy],
         )
         .expect("a session without attachment rows is stored");
         raw.execute(
@@ -446,12 +464,12 @@ pub(crate) mod tests {
 
         let library = list_library(&db).expect("the Library lists");
 
-        let counts = |entries: &[LibraryEntry]| -> Vec<(String, u32)> {
+        fn counts<Id>(entries: &[LibraryEntry<Id>]) -> Vec<(String, u32)> {
             entries
                 .iter()
                 .map(|entry| (entry.name.clone(), entry.chat_count))
                 .collect()
-        };
+        }
         assert_eq!(
             counts(&library.characters),
             [
@@ -487,12 +505,12 @@ pub(crate) mod tests {
             entries,
             [
                 CharacterEntry {
-                    slug: "ada-lovelace".to_owned(),
+                    id: CharacterId::from_slug("ada-lovelace"),
                     name: "Ada Lovelace".to_owned(),
                     problem: None,
                 },
                 CharacterEntry {
-                    slug: "zed".to_owned(),
+                    id: CharacterId::from_slug("zed"),
                     name: "Zed".to_owned(),
                     problem: None,
                 },
@@ -510,7 +528,7 @@ pub(crate) mod tests {
 
         let shown: Vec<(&str, &str)> = entries
             .iter()
-            .map(|e| (e.slug.as_str(), e.name.as_str()))
+            .map(|e| (e.id.as_slug(), e.name.as_str()))
             .collect();
         assert_eq!(shown, [("alt", "Alt"), ("me", "Me")]);
     }
@@ -531,9 +549,9 @@ pub(crate) mod tests {
         let entries = list_characters(&db).expect("listing works");
 
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].slug, "ada");
+        assert_eq!(entries[0].id.as_slug(), "ada");
         assert_eq!(entries[0].problem, None);
-        assert_eq!(entries[1].slug, "broken");
+        assert_eq!(entries[1].id.as_slug(), "broken");
         assert_eq!(entries[1].name, "Broken");
         let problem = entries[1]
             .problem
@@ -558,9 +576,9 @@ pub(crate) mod tests {
         let entries = list_personas(&db).expect("listing works");
 
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].slug, "me");
+        assert_eq!(entries[0].id.as_slug(), "me");
         assert_eq!(entries[0].problem, None);
-        assert_eq!(entries[1].slug, "torn");
+        assert_eq!(entries[1].id.as_slug(), "torn");
         assert!(entries[1].problem.is_some());
     }
 
@@ -613,7 +631,10 @@ pub(crate) mod tests {
         set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character.as_deref(), Some("ada-lovelace"));
+        assert_eq!(
+            stored.character.as_ref().map(CharacterId::as_slug),
+            Some("ada-lovelace")
+        );
         assert_eq!(stored.characters.len(), 1);
         assert_eq!(stored.tree.node_count(), 1);
         let listed = sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
@@ -643,12 +664,15 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
         set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
 
-        let error = set_session_character(&mut db, &id, Some("ghost"))
+        let error = set_session_character(&mut db, &id, Some(&CharacterId::from_slug("ghost")))
             .expect_err("an unknown card is refused");
 
         assert!(matches!(error, SessionStoreError::CharacterNotFound { slug } if slug == "ghost"));
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character.as_deref(), Some("ada"));
+        assert_eq!(
+            stored.character.as_ref().map(CharacterId::as_slug),
+            Some("ada")
+        );
     }
 
     #[test]
@@ -672,8 +696,8 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
         let group = Session {
             characters: vec![
-                CharacterAttachment::new("a".to_owned()),
-                CharacterAttachment::new("b".to_owned()),
+                CharacterAttachment::new(CharacterId::from_slug("a")),
+                CharacterAttachment::new(CharacterId::from_slug("b")),
             ],
             ..Session::default()
         };
@@ -694,7 +718,11 @@ pub(crate) mod tests {
 
         set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
         assert_eq!(
-            open_session(&db, &id).expect("opens").persona.as_deref(),
+            open_session(&db, &id)
+                .expect("opens")
+                .persona
+                .as_ref()
+                .map(PersonaId::as_slug),
             Some("me")
         );
 
@@ -709,11 +737,16 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
         set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
 
-        let error = set_session_persona(&db, &id, Some("ghost")).expect_err("refused");
+        let error = set_session_persona(&db, &id, Some(&PersonaId::from_slug("ghost")))
+            .expect_err("refused");
 
         assert!(matches!(error, SessionStoreError::PersonaNotFound { slug } if slug == "ghost"));
         assert_eq!(
-            open_session(&db, &id).expect("opens").persona.as_deref(),
+            open_session(&db, &id)
+                .expect("opens")
+                .persona
+                .as_ref()
+                .map(PersonaId::as_slug),
             Some("me")
         );
     }

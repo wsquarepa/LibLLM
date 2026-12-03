@@ -229,6 +229,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::character::CharacterId;
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::session::{Message, Role, Session};
     use adamantine_core::system_prompt::{
@@ -247,13 +248,13 @@ mod tests {
         db.insert_system_prompt(id, "Mystery", "").unwrap();
         let plain = Session::default();
         let solo = Session {
-            character: Some("ada".to_owned()),
+            character: Some(CharacterId::from_slug("ada")),
             ..Session::default()
         };
         let cast = Session {
             characters: vec![
-                CharacterAttachment::new("ada".to_owned()),
-                CharacterAttachment::new("bob".to_owned()),
+                CharacterAttachment::new(CharacterId::from_slug("ada")),
+                CharacterAttachment::new(CharacterId::from_slug("bob")),
             ],
             ..Session::default()
         };
@@ -344,7 +345,7 @@ mod tests {
         let muse = Uuid::new_v4();
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
         let ada = CharacterBinding {
-            slug: "ada".to_owned(),
+            id: CharacterId::from_slug("ada"),
             name: "Ada".to_owned(),
         };
         for key in ["built-in", "custom"] {
@@ -527,13 +528,13 @@ mod tests {
             .tree
             .push(None, Message::new(Role::User, "hi".to_owned()));
         let solo = Session {
-            character: Some("ada".to_owned()),
+            character: Some(CharacterId::from_slug("ada")),
             ..Session::default()
         };
         let cast = Session {
             characters: vec![
-                CharacterAttachment::new("ada".to_owned()),
-                CharacterAttachment::new("bob".to_owned()),
+                CharacterAttachment::new(CharacterId::from_slug("ada")),
+                CharacterAttachment::new(CharacterId::from_slug("bob")),
             ],
             ..Session::default()
         };

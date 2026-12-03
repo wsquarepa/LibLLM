@@ -1,4 +1,6 @@
 use crate::common;
+use adamantine_core::character::CharacterId;
+use adamantine_core::persona::PersonaId;
 
 use std::sync::Arc;
 
@@ -18,13 +20,13 @@ fn rollback_provisional_group_clears_session_state() {
     let mut session = Session {
         characters: vec![
             CharacterAttachment {
-                slug: "alice".into(),
+                id: CharacterId::from_slug("alice"),
                 talkativeness: 0.5,
                 action_points: 0.0,
                 spoke_this_round: false,
             },
             CharacterAttachment {
-                slug: "bob".into(),
+                id: CharacterId::from_slug("bob"),
                 talkativeness: 0.5,
                 action_points: 0.0,
                 spoke_this_round: false,
@@ -68,9 +70,10 @@ fn session_metadata_loads_without_interface_state() {
         depth: 4,
         at_top: false,
     });
-    db.insert_character("alice", &card).unwrap();
+    db.insert_character(&CharacterId::from_slug("alice"), &card)
+        .unwrap();
     db.insert_persona(
-        "me",
+        &PersonaId::from_slug("me"),
         &adamantine_core::persona::PersonaFile {
             name: "Player".to_owned(),
             persona: "A traveller.".to_owned(),
@@ -78,12 +81,12 @@ fn session_metadata_loads_without_interface_state() {
     )
     .unwrap();
     let session = Session {
-        character: Some("Alice".to_owned()),
+        character: Some(CharacterId::from_slug("Alice")),
         characters: vec![
-            CharacterAttachment::new("alice".to_owned()),
-            CharacterAttachment::new("missing".to_owned()),
+            CharacterAttachment::new(CharacterId::from_slug("alice")),
+            CharacterAttachment::new(CharacterId::from_slug("missing")),
         ],
-        persona: Some("me".to_owned()),
+        persona: Some(PersonaId::from_slug("me")),
         ..common::linear_session(vec![common::user_msg("hello")])
     };
     db.insert_session("metadata", &session).unwrap();

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use adamantine_core::persona::PersonaFile;
+use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
@@ -23,23 +23,34 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
 }
 
 pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
-    slug_key::validate_name(path, KIND, name)
+    slug_key::validate_key(path, KIND, name, &name_key(name))
 }
 
+/// The key a name is stored and compared under: the slug of the persona it names, so names
+/// differing only in case, punctuation or spacing share one.
 pub(super) fn name_key(name: &str) -> String {
-    slug_key::key(name)
+    PersonaId::from_name(name).into_slug()
 }
 
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(slug_key::find(KIND, db.list_personas()?, name))
+/// The persona stored under `stored`'s key.
+fn persona_id(stored: &StoredItem) -> PersonaId {
+    PersonaId::from_slug(stored.key())
 }
 
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+fn stored_keys(db: &Database) -> Result<Vec<(String, String)>, DbError> {
     Ok(db
         .list_personas()?
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(id, name)| (id.into_slug(), name))
         .collect())
+}
+
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, stored_keys(db)?, &name_key(name)))
+}
+
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(stored_keys(db)?.into_iter().map(|(key, _)| key).collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
@@ -51,11 +62,17 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
 }
 
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    db.count_sessions_with_persona(stored.key())
+    db.count_sessions_with_persona(&persona_id(stored))
 }
 
 pub(super) fn insert(db: &Database, persona: &PersonaFile) -> Result<StoredItem, DbError> {
-    slug_key::insert(KIND, &persona.name, |key| db.insert_persona(key, persona))
+    let id = PersonaId::from_name(&persona.name);
+    db.insert_persona(&id, persona)?;
+    Ok(StoredItem {
+        kind: KIND,
+        key: id.into_slug(),
+        name: persona.name.clone(),
+    })
 }
 
 /// Overwrites every field. A persona file carries no picture, so a stored one is cleared.
@@ -64,5 +81,5 @@ pub(super) fn replace(
     stored: &StoredItem,
     persona: &PersonaFile,
 ) -> Result<(), DbError> {
-    db.replace_persona(stored.key(), persona)
+    db.replace_persona(&persona_id(stored), persona)
 }

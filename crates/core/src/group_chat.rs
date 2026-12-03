@@ -39,7 +39,7 @@ pub fn talkativeness_notches(character_count: usize) -> u8 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CharacterAttachment {
-    pub slug: String,
+    pub id: CharacterId,
     pub talkativeness: f32,
     /// Action value (HSR-style): time until this character's next turn. Lower = sooner.
     /// Stored under the legacy column name `action_points` for back-compat; semantics
@@ -54,9 +54,9 @@ pub struct CharacterAttachment {
 }
 
 impl CharacterAttachment {
-    pub fn new(slug: impl Into<String>) -> Self {
+    pub fn new(id: CharacterId) -> Self {
         Self {
-            slug: slug.into(),
+            id,
             talkativeness: DEFAULT_TALKATIVENESS,
             action_points: 0.0,
             spoke_this_round: false,
@@ -233,7 +233,7 @@ pub fn validate_group_chat_args(
     Ok(())
 }
 
-use crate::character::CharacterCard;
+use crate::character::{CharacterCard, CharacterId};
 use crate::persona::PersonaFile;
 use crate::preset::ContextPreset;
 use crate::session::Session;
@@ -254,10 +254,10 @@ pub struct TurnPrompt {
 /// long positional argument list, and so future additions don't churn every call site.
 pub struct TurnPromptInputs<'a> {
     pub session: &'a Session,
-    pub cards: &'a HashMap<String, CharacterCard>,
+    pub cards: &'a HashMap<CharacterId, CharacterCard>,
     pub persona: Option<&'a PersonaFile>,
     pub template: Option<&'a ContextPreset>,
-    pub speaker_slug: &'a str,
+    pub speaker: &'a CharacterId,
     /// User-configured roleplay prompt, used as the `{{system}}` slot in the context
     /// preset template (the same role `power_user.sysprompt.content` plays in
     /// SillyTavern). `None` or empty leaves the system slot empty.
@@ -283,22 +283,22 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
         .session
         .characters
         .iter()
-        .any(|a| a.slug == inputs.speaker_slug)
+        .any(|a| a.id == *inputs.speaker)
     {
         return Err(BuildTurnPromptError::SpeakerNotAttached(
-            inputs.speaker_slug.to_owned(),
+            inputs.speaker.as_slug().to_owned(),
         ));
     }
     let active_card = inputs
         .cards
-        .get(inputs.speaker_slug)
-        .ok_or_else(|| BuildTurnPromptError::MissingCard(inputs.speaker_slug.to_owned()))?;
+        .get(inputs.speaker)
+        .ok_or_else(|| BuildTurnPromptError::MissingCard(inputs.speaker.as_slug().to_owned()))?;
 
-    let live: Vec<(&str, &CharacterCard)> = inputs
+    let live: Vec<(&CharacterId, &CharacterCard)> = inputs
         .session
         .characters
         .iter()
-        .filter_map(|a| inputs.cards.get(&a.slug).map(|c| (a.slug.as_str(), c)))
+        .filter_map(|a| inputs.cards.get(&a.id).map(|c| (&a.id, c)))
         .collect();
 
     let user_name = inputs.persona.map(|p| p.name.as_str()).unwrap_or("User");
@@ -324,7 +324,7 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
     let body = if let Some(tpl) = inputs.template {
         let other_names: Vec<&str> = live
             .iter()
-            .filter(|(s, _)| *s != inputs.speaker_slug)
+            .filter(|(id, _)| *id != inputs.speaker)
             .map(|(_, c)| c.name.as_str())
             .collect();
         let vars = crate::preset::ContextVars {
@@ -372,8 +372,8 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
     let prefill = format!("{active_name}: ");
 
     let mut stop_sequences: Vec<String> = Vec::new();
-    for (slug, card) in &live {
-        if *slug == inputs.speaker_slug {
+    for (id, card) in &live {
+        if *id == inputs.speaker {
             continue;
         }
         stop_sequences.push(format!("\n{}:", card.name));
@@ -395,7 +395,7 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
     })
 }
 
-fn join_field_raw<F>(live: &[(&str, &CharacterCard)], get: F) -> String
+fn join_field_raw<F>(live: &[(&CharacterId, &CharacterCard)], get: F) -> String
 where
     F: Fn(&CharacterCard) -> &str,
 {
@@ -406,7 +406,7 @@ where
         .join("\n")
 }
 
-fn join_field_labeled<F>(live: &[(&str, &CharacterCard)], label: &str, get: F) -> String
+fn join_field_labeled<F>(live: &[(&CharacterId, &CharacterCard)], label: &str, get: F) -> String
 where
     F: Fn(&CharacterCard) -> &str,
 {
@@ -430,14 +430,14 @@ pub const DEFAULT_TURN_TIME_BUDGET: f32 = 1.0;
 
 #[derive(Debug)]
 pub struct TurnDecision {
-    pub speaker_slug: String,
+    pub speaker: CharacterId,
     /// New action-value for every attached character after this turn fires. The chosen
     /// speaker is reset to their base AV; everyone else has the minimum AV subtracted
     /// from theirs (HSR-style time advance).
-    pub updated_action_points: Vec<(String, f32)>,
+    pub updated_action_points: Vec<(CharacterId, f32)>,
     /// Pre-turn snapshot of every character's action_value, recorded for the per-message
     /// diff dialog. Mirrors the field name on the stored snapshot (`pre_turn_action_points`).
-    pub snapshot_before: HashMap<String, f32>,
+    pub snapshot_before: HashMap<CharacterId, f32>,
     /// How much "conversation time" elapsed for this turn (i.e. the AV of the chosen
     /// speaker before they acted). Callers subtract this from the per-cascade
     /// remaining-time budget; when the next speaker's AV exceeds what's left, the
@@ -483,9 +483,9 @@ pub fn decide_next_speaker(
         return None;
     }
 
-    let snapshot_before: HashMap<String, f32> = characters
+    let snapshot_before: HashMap<CharacterId, f32> = characters
         .iter()
-        .map(|c| (c.slug.clone(), c.action_points))
+        .map(|c| (c.id.clone(), c.action_points))
         .collect();
 
     let (chosen_idx, min_av_for_update): (usize, f32) = match mode {
@@ -518,7 +518,7 @@ pub fn decide_next_speaker(
         }
     };
 
-    let updated: Vec<(String, f32)> = characters
+    let updated: Vec<(CharacterId, f32)> = characters
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -527,12 +527,12 @@ pub fn decide_next_speaker(
             } else {
                 c.action_points - min_av_for_update
             };
-            (c.slug.clone(), new_av)
+            (c.id.clone(), new_av)
         })
         .collect();
 
     Some(TurnDecision {
-        speaker_slug: characters[chosen_idx].slug.clone(),
+        speaker: characters[chosen_idx].id.clone(),
         updated_action_points: updated,
         snapshot_before,
         time_advanced: min_av_for_update,
@@ -605,8 +605,13 @@ pub fn renormalize_action_values(characters: &[CharacterAttachment]) -> Vec<Char
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persona::PersonaId;
 
     use crate::session::Session;
+
+    fn id(slug: &str) -> CharacterId {
+        CharacterId::from_slug(slug)
+    }
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
@@ -632,31 +637,31 @@ mod tests {
         }
     }
 
-    fn cards_map(items: &[(&str, CharacterCard)]) -> HashMap<String, CharacterCard> {
-        items
-            .iter()
-            .map(|(s, c)| ((*s).to_owned(), c.clone()))
-            .collect()
+    fn cards_map(items: &[(&str, CharacterCard)]) -> HashMap<CharacterId, CharacterCard> {
+        items.iter().map(|(s, c)| (id(s), c.clone())).collect()
     }
 
     fn fixture_session(slugs: &[&str]) -> crate::session::Session {
         crate::session::Session {
-            characters: slugs.iter().map(|s| CharacterAttachment::new(*s)).collect(),
+            characters: slugs
+                .iter()
+                .map(|s| CharacterAttachment::new(id(s)))
+                .collect(),
             ..Default::default()
         }
     }
 
     fn inputs<'a>(
         session: &'a Session,
-        cards: &'a HashMap<String, CharacterCard>,
-        speaker: &'a str,
+        cards: &'a HashMap<CharacterId, CharacterCard>,
+        speaker: &'a CharacterId,
     ) -> TurnPromptInputs<'a> {
         TurnPromptInputs {
             session,
             cards,
             persona: None,
             template: None,
-            speaker_slug: speaker,
+            speaker,
             base_system_prompt: None,
             nudge_template: None,
         }
@@ -678,7 +683,7 @@ mod tests {
             ("bob", card("Bob", "A grumpy dwarf.", "Stoic.", "", "")),
         ]);
         let session = fixture_session(&["alice", "bob"]);
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         let expected = include_str!("group_chat_fixtures/join_two.txt");
         assert_eq!(p.system.trim(), expected.trim(), "system prompt mismatch");
         assert_eq!(p.prefill, "Alice: ");
@@ -703,14 +708,14 @@ mod tests {
             ),
         ]);
         let mut session = fixture_session(&["alice", "bob", "charlie"]);
-        session.persona = Some("me".to_owned());
+        session.persona = Some(PersonaId::from_slug("me"));
         let persona = crate::persona::PersonaFile {
             name: "Trav".to_owned(),
             persona: "A traveler from the north.".to_owned(),
         };
         let p = build_turn_prompt(TurnPromptInputs {
             persona: Some(&persona),
-            ..inputs(&session, &cards, "bob")
+            ..inputs(&session, &cards, &id("bob"))
         })
         .unwrap();
         let expected = include_str!("group_chat_fixtures/join_three.txt");
@@ -729,7 +734,7 @@ mod tests {
     fn build_turn_prompt_speaker_not_attached_errors() {
         let cards = cards_map(&[("alice", card("Alice", "", "", "", ""))]);
         let session = fixture_session(&["alice"]);
-        let err = build_turn_prompt(inputs(&session, &cards, "ghost")).unwrap_err();
+        let err = build_turn_prompt(inputs(&session, &cards, &id("ghost"))).unwrap_err();
         assert!(err.to_string().contains("ghost"));
     }
 
@@ -737,7 +742,7 @@ mod tests {
     fn build_turn_prompt_missing_card_errors() {
         let cards = cards_map(&[]);
         let session = fixture_session(&["alice"]);
-        let err = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap_err();
+        let err = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap_err();
         assert!(err.to_string().contains("missing card"));
     }
 
@@ -750,7 +755,7 @@ mod tests {
         let session = fixture_session(&["alice", "bob"]);
         let p = build_turn_prompt(TurnPromptInputs {
             nudge_template: Some("[Write the next reply only as {{char}}.]"),
-            ..inputs(&session, &cards, "alice")
+            ..inputs(&session, &cards, &id("alice"))
         })
         .unwrap();
         assert_eq!(
@@ -768,7 +773,7 @@ mod tests {
         let session = fixture_session(&["alice", "bob"]);
         let p = build_turn_prompt(TurnPromptInputs {
             nudge_template: Some(""),
-            ..inputs(&session, &cards, "alice")
+            ..inputs(&session, &cards, &id("alice"))
         })
         .unwrap();
         assert!(
@@ -791,7 +796,7 @@ mod tests {
         let p = build_turn_prompt(TurnPromptInputs {
             persona: Some(&persona),
             base_system_prompt: Some("You are {{char}} in a roleplay with {{user}}."),
-            ..inputs(&session, &cards, "alice")
+            ..inputs(&session, &cards, &id("alice"))
         })
         .unwrap();
         assert_eq!(p.system.trim(), "You are Alice in a roleplay with Trav.");
@@ -799,7 +804,7 @@ mod tests {
 
     fn att(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            slug: slug.to_owned(),
+            id: id(slug),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: false,
@@ -808,7 +813,7 @@ mod tests {
 
     fn att_spoken(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            slug: slug.to_owned(),
+            id: id(slug),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: true,
@@ -879,18 +884,18 @@ mod tests {
         // a: AV=2 (waiting), b: AV=0.5 (sooner). b wins under ActionValue.
         let cs = vec![att("a", 0.5, 2.0), att("b", 0.5, 0.5)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker_slug, "b");
+        assert_eq!(d.speaker.as_slug(), "b");
         // Time advance = 0.5. a: 2 - 0.5 = 1.5. b: reset to base = 1/0.5 = 2.
         let new_a = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| s == "a")
+            .find(|(s, _)| s.as_slug() == "a")
             .unwrap()
             .1;
         let new_b = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| s == "b")
+            .find(|(s, _)| s.as_slug() == "b")
             .unwrap()
             .1;
         assert!((new_a - 1.5).abs() < 1e-4, "new_a={new_a}");
@@ -914,7 +919,7 @@ mod tests {
         for _ in 0..3000 {
             let cs = vec![att("a", 0.25, 0.0), att("b", 0.75, 0.0)];
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            if d.speaker_slug == "a" {
+            if d.speaker.as_slug() == "a" {
                 counts.0 += 1;
             } else {
                 counts.1 += 1;
@@ -934,7 +939,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.0, f32::INFINITY), att("b", 0.5, 1.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker_slug, "b");
+        assert_eq!(d.speaker.as_slug(), "b");
     }
 
     #[test]
@@ -942,8 +947,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.5, 0.5), att("b", 0.5, 0.7)];
         let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert!((d.snapshot_before["a"] - 0.5).abs() < 1e-5);
-        assert!((d.snapshot_before["b"] - 0.7).abs() < 1e-5);
+        assert!((d.snapshot_before[&id("a")] - 0.5).abs() < 1e-5);
+        assert!((d.snapshot_before[&id("b")] - 0.7).abs() < 1e-5);
     }
 
     #[test]
@@ -987,14 +992,14 @@ mod tests {
     #[test]
     fn character_attachment_serde_round_trip() {
         let a = CharacterAttachment {
-            slug: "alice".to_owned(),
+            id: id("alice"),
             talkativeness: 0.7,
             action_points: 0.3,
             spoke_this_round: true,
         };
         let s = serde_json::to_string(&a).unwrap();
         let back: CharacterAttachment = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.slug, "alice");
+        assert_eq!(back.id, id("alice"));
         assert!((back.talkativeness - 0.7).abs() < f32::EPSILON);
         assert!((back.action_points - 0.3).abs() < f32::EPSILON);
         assert!(
@@ -1039,16 +1044,16 @@ mod tests {
                 let Some(d) = decide_next_speaker(&state, mode, &mut rng, None) else {
                     break;
                 };
-                order.push(d.speaker_slug.clone());
+                order.push(d.speaker.as_slug().to_owned());
                 state = state
                     .into_iter()
                     .map(|mut c| {
                         if let Some((_, av)) =
-                            d.updated_action_points.iter().find(|(s, _)| s == &c.slug)
+                            d.updated_action_points.iter().find(|(s, _)| s == &c.id)
                         {
                             c.action_points = *av;
                         }
-                        if c.slug == d.speaker_slug {
+                        if c.id == d.speaker {
                             c.spoke_this_round = true;
                         }
                         c
@@ -1122,17 +1127,16 @@ mod tests {
             let Some(d) = decide_next_speaker(&local, mode, rng, tb) else {
                 break;
             };
-            order.push(d.speaker_slug.clone());
+            order.push(d.speaker.as_slug().to_owned());
             budget -= d.time_advanced.max(0.0);
             local = local
                 .into_iter()
                 .map(|mut c| {
-                    if let Some((_, av)) =
-                        d.updated_action_points.iter().find(|(s, _)| s == &c.slug)
+                    if let Some((_, av)) = d.updated_action_points.iter().find(|(s, _)| s == &c.id)
                     {
                         c.action_points = *av;
                     }
-                    if c.slug == d.speaker_slug {
+                    if c.id == d.speaker {
                         c.spoke_this_round = true;
                     }
                     c
@@ -1232,7 +1236,11 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.5, 99.0), att("b", 0.5, 100.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker_slug, "a", "no budget → always picks lowest AV");
+        assert_eq!(
+            d.speaker.as_slug(),
+            "a",
+            "no budget → always picks lowest AV"
+        );
         assert!((d.time_advanced - 99.0).abs() < 1e-3);
     }
 
@@ -1246,8 +1254,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         for _ in 0..10 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            assert!(d.speaker_slug == "alice" || d.speaker_slug == "bob");
-            assert_ne!(d.speaker_slug, "carol");
+            assert!(d.speaker.as_slug() == "alice" || d.speaker.as_slug() == "bob");
+            assert_ne!(d.speaker.as_slug(), "carol");
         }
     }
 
@@ -1259,10 +1267,10 @@ mod tests {
         let mut saw_bob = false;
         for _ in 0..100 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            if d.speaker_slug == "alice" {
+            if d.speaker.as_slug() == "alice" {
                 saw_alice = true;
             }
-            if d.speaker_slug == "bob" {
+            if d.speaker.as_slug() == "bob" {
                 saw_bob = true;
             }
             if saw_alice && saw_bob {
@@ -1287,7 +1295,7 @@ mod tests {
     fn round_robin_picks_lowest_attach_index_not_spoken() {
         let cs = vec![
             CharacterAttachment {
-                slug: "alice".into(),
+                id: id("alice"),
                 talkativeness: 0.0,
                 action_points: 99.0,
                 spoke_this_round: true,
@@ -1297,7 +1305,7 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(0);
         let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert_eq!(d.speaker_slug, "bob");
+        assert_eq!(d.speaker.as_slug(), "bob");
     }
 
     #[test]
@@ -1309,7 +1317,7 @@ mod tests {
             d.is_some(),
             "RoundRobin ignores time_budget; should still pick alice"
         );
-        assert_eq!(d.unwrap().speaker_slug, "alice");
+        assert_eq!(d.unwrap().speaker.as_slug(), "alice");
     }
 
     #[test]
@@ -1318,7 +1326,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(7);
         for _ in 0..50 {
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            assert_eq!(d.speaker_slug, "talker");
+            assert_eq!(d.speaker.as_slug(), "talker");
         }
     }
 
@@ -1332,7 +1340,7 @@ mod tests {
             ("bob", card("Bob", "Dwarf.", "Stoic.", "", "")),
         ]);
         let session = fixture_session(&["alice", "bob", "ghost"]);
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         assert!(!p.system.contains("ghost"));
         assert!(!p.stop_sequences.iter().any(|s| s.contains("ghost")));
         assert!(!p.stop_sequences.iter().any(|s| s.contains("Ghost")));
@@ -1367,7 +1375,7 @@ mod tests {
             persona: Some(&persona),
             template: Some(&template),
             base_system_prompt: Some("You are {{char}} chatting with {{user}}."),
-            ..inputs(&session, &cards, "alice")
+            ..inputs(&session, &cards, &id("alice"))
         })
         .unwrap();
         assert!(
@@ -1404,7 +1412,7 @@ mod tests {
         };
         let p = build_turn_prompt(TurnPromptInputs {
             persona: Some(&persona),
-            ..inputs(&session, &cards, "alice")
+            ..inputs(&session, &cards, &id("alice"))
         })
         .unwrap();
         assert!(
@@ -1423,7 +1431,7 @@ mod tests {
         ]);
         let mut session = fixture_session(&["alice", "bob"]);
         session.scenario = Some("A medieval tavern at dusk.".to_owned());
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         assert!(
             p.system.contains("[Scenario]"),
             "missing [Scenario] block: {}",
@@ -1444,7 +1452,7 @@ mod tests {
         ]);
         let mut session = fixture_session(&["alice", "bob"]);
         session.scenario = Some("   ".to_owned());
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         assert!(
             !p.system.contains("[Scenario]"),
             "unexpected [Scenario] block: {}",
@@ -1463,7 +1471,7 @@ mod tests {
         ]);
         let mut session = fixture_session(&["alice", "bob"]);
         session.scenario = Some("session-level scenario text".to_owned());
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         assert!(
             p.system.contains("session-level scenario text"),
             "session scenario missing: {}",
@@ -1504,7 +1512,7 @@ mod tests {
         ]);
         let mut session = fixture_session(&["alice", "bob"]);
         session.scenario = Some("tavern".to_owned());
-        let p = build_turn_prompt(inputs(&session, &cards, "alice")).unwrap();
+        let p = build_turn_prompt(inputs(&session, &cards, &id("alice"))).unwrap();
         assert!(
             !p.system.contains("ALICE_GREETING_INJECTOR"),
             "first_mes leaked into system prompt: {}",
@@ -1529,13 +1537,13 @@ mod tests {
     fn decide_next_all_muted_returns_none() {
         let characters = vec![
             CharacterAttachment {
-                slug: "alice".to_owned(),
+                id: id("alice"),
                 talkativeness: 0.0,
                 action_points: base_action_value(0.0), // f32::INFINITY
                 spoke_this_round: false,
             },
             CharacterAttachment {
-                slug: "bob".to_owned(),
+                id: id("bob"),
                 talkativeness: 0.0,
                 action_points: base_action_value(0.0), // f32::INFINITY
                 spoke_this_round: false,
@@ -1552,13 +1560,13 @@ mod tests {
     fn decide_next_all_muted_round_robin_still_picks() {
         let characters = vec![
             CharacterAttachment {
-                slug: "alice".to_owned(),
+                id: id("alice"),
                 talkativeness: 0.0,
                 action_points: base_action_value(0.0),
                 spoke_this_round: false,
             },
             CharacterAttachment {
-                slug: "bob".to_owned(),
+                id: id("bob"),
                 talkativeness: 0.0,
                 action_points: base_action_value(0.0),
                 spoke_this_round: false,
@@ -1579,13 +1587,13 @@ mod tests {
         let mut tree = MessageTree::new();
         let user_id = tree.push(None, Message::new(Role::User, "Hi group".to_owned()));
         let mut assistant_msg = Message::new(Role::Assistant, "Alice: Hello there.".to_owned());
-        assistant_msg.speaker = Some("alice".to_owned());
+        assistant_msg.speaker = Some(id("alice"));
         tree.push(Some(user_id), assistant_msg);
 
         let session = Session {
             characters: vec![
-                CharacterAttachment::new("alice".to_owned()),
-                CharacterAttachment::new("bob".to_owned()),
+                CharacterAttachment::new(id("alice")),
+                CharacterAttachment::new(id("bob")),
             ],
             tree,
             ..Session::default()

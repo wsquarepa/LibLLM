@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::Path;
 
-use adamantine_core::character::{CharacterCard, extract_png_card, parse_card_json};
+use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card_json};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use image::{ImageFormat, ImageReader};
@@ -90,23 +90,34 @@ pub(super) fn preview(card: &CharacterCard) -> String {
 }
 
 pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
-    slug_key::validate_name(path, KIND, name)
+    slug_key::validate_key(path, KIND, name, &name_key(name))
 }
 
+/// The key a name is stored and compared under: the slug of the card it names, so names
+/// differing only in case, punctuation or spacing share one.
 pub(super) fn name_key(name: &str) -> String {
-    slug_key::key(name)
+    CharacterId::from_name(name).into_slug()
 }
 
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(slug_key::find(KIND, db.list_characters()?, name))
+/// The card stored under `stored`'s key.
+fn character_id(stored: &StoredItem) -> CharacterId {
+    CharacterId::from_slug(stored.key())
 }
 
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+fn stored_keys(db: &Database) -> Result<Vec<(String, String)>, DbError> {
     Ok(db
         .list_characters()?
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(id, name)| (id.into_slug(), name))
         .collect())
+}
+
+pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
+    Ok(slug_key::find(KIND, stored_keys(db)?, &name_key(name)))
+}
+
+pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
+    Ok(stored_keys(db)?.into_iter().map(|(key, _)| key).collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
@@ -119,7 +130,7 @@ pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
 
 /// The sessions the character leads or is in the cast of.
 pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    db.count_sessions_with_character(stored.key())
+    db.count_sessions_with_character(&character_id(stored))
 }
 
 pub(super) fn insert(
@@ -127,8 +138,12 @@ pub(super) fn insert(
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<StoredItem, DbError> {
-    slug_key::insert(KIND, &card.name, |key| {
-        db.insert_character_with_picture(key, card, picture)
+    let id = CharacterId::from_name(&card.name);
+    db.insert_character_with_picture(&id, card, picture)?;
+    Ok(StoredItem {
+        kind: KIND,
+        key: id.into_slug(),
+        name: card.name.clone(),
     })
 }
 
@@ -139,5 +154,5 @@ pub(super) fn replace(
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<(), DbError> {
-    db.replace_character(stored.key(), card, picture)
+    db.replace_character(&character_id(stored), card, picture)
 }

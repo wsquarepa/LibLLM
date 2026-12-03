@@ -770,6 +770,7 @@ pub fn write_settings(
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config};
+    use adamantine_core::persona::PersonaId;
     use uuid::Uuid;
 
     use super::*;
@@ -905,7 +906,7 @@ mod tests {
         let _dir = isolated_data_dir();
         let mut cfg = bearer_config();
         cfg.window.sidebar_collapsed = true;
-        cfg.default_persona = Some("me".to_owned());
+        cfg.default_persona = Some(PersonaId::from_slug("me"));
         adamantine_config::save(&cfg).unwrap();
 
         write_settings(
@@ -929,7 +930,10 @@ mod tests {
             }
         );
         assert!(saved.window.sidebar_collapsed);
-        assert_eq!(saved.default_persona.as_deref(), Some("me"));
+        assert_eq!(
+            saved.default_persona.as_ref().map(PersonaId::as_slug),
+            Some("me")
+        );
     }
 
     #[test]

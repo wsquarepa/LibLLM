@@ -261,6 +261,15 @@ pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
     create(db, &copy)
 }
 
+/// What deleting a preset did to the Settings default of its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsDefault {
+    /// `config.toml` named the deleted preset and now names the kind's default.
+    Replaced,
+    /// `config.toml` named another preset, or there is no `config.toml`.
+    Unchanged,
+}
+
 /// Deletes preset `id`. When `config.toml` at `config_path` names it as the Settings default, the
 /// file is pointed at the kind's default in the same operation: the preset is kept when the file
 /// cannot be rewritten. A missing file is left missing. Errors with [`DbError::KeptPreset`] for
@@ -270,16 +279,23 @@ pub fn delete<T: GlobalPreset>(
     db: &mut Database,
     config_path: &Path,
     id: Uuid,
-) -> std::result::Result<(), PresetDeleteError> {
+) -> std::result::Result<SettingsDefault, PresetDeleteError> {
     let fallback = T::DEFAULT_ID.to_string();
+    let mut settings_default = SettingsDefault::Unchanged;
     db.delete_preset::<T, PresetDeleteError>(id, || {
         adamantine_config::rewrite_config(config_path, |document| {
-            adamantine_config::replace_string(document, T::PRESET_KIND.setting(), |choice| {
-                (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
-            })
+            let replaced =
+                adamantine_config::replace_string(document, T::PRESET_KIND.setting(), |choice| {
+                    (Uuid::parse_str(choice).ok() == Some(id)).then(|| fallback.clone())
+                });
+            if replaced {
+                settings_default = SettingsDefault::Replaced;
+            }
+            replaced
         })
         .map_err(PresetDeleteError::Config)
-    })
+    })?;
+    Ok(settings_default)
 }
 
 /// The result of a write of a built-in's bundled copy: a name another row holds is a refusal to

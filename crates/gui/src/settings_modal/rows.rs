@@ -59,7 +59,7 @@ fn line(
     cx: &App,
 ) -> gpui::Div {
     let title = title.into();
-    let title_selector = format!("settings-title-{title}");
+    let selected = title.clone();
     h_flex()
         .w_full()
         .gap(ROW_GAP)
@@ -73,7 +73,7 @@ fn line(
                 .gap(ROW_TEXT_GAP)
                 .child(
                     div()
-                        .debug_selector(move || title_selector)
+                        .debug_selector(move || format!("settings-title-{selected}"))
                         .text_base()
                         .line_height(BASE_LINE_HEIGHT)
                         .font_medium()

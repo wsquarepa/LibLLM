@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use adamantine_app::preset_store::{self, PresetDeleteError, PresetEntry, PresetRestoreError};
+use adamantine_app::preset_store::{
+    self, PresetDeleteError, PresetEntry, PresetRestoreError, SettingsDefault,
+};
 use adamantine_app::presets::{PresetKind, PresetLibrary};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
@@ -456,13 +458,15 @@ impl AppView {
             // The listing marks the kind's default as the one in use in place of the deleted
             // preset whether or not the config named it, as the rewrite does.
             move |db| -> Result<_, PresetDeleteError> {
-                preset_store::delete::<T>(db, &config_path, id)?;
-                Ok(changed::<_, T>(db, &config, ()))
+                let settings_default = preset_store::delete::<T>(db, &config_path, id)?;
+                Ok(changed::<_, T>(db, &config, settings_default))
             },
             move |view, deleted, window, cx| match deleted {
-                Ok(((), listed, presets)) => {
+                Ok((settings_default, listed, presets)) => {
                     tracing::info!(kind = T::KIND, preset = %id, "app_view.preset_delete");
-                    view.refresh_effective_settings(window, cx);
+                    if settings_default == SettingsDefault::Replaced {
+                        view.refresh_effective_settings(window, cx);
+                    }
                     view.global_presets_changed(&library, listed, presets, window, cx);
                 }
                 Err(error) => {

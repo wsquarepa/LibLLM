@@ -245,6 +245,11 @@ pub async fn run() -> anyhow::Result<()> {
         return edit::handle_edit_command(kind, name, &mut db);
     }
 
+    if let Some(cli::Command::Preset { command }) = &args.command {
+        let db = resolve_edit_db(&args, passkey, sources)?;
+        return cli::preset::dispatch(command, &db);
+    }
+
     let Some(message) = args.message.as_ref() else {
         return Ok(());
     };
@@ -430,7 +435,13 @@ fn validate_directory_encryption(
 fn writes_data(args: &Args, debug_action: bool, interactive: bool) -> bool {
     debug_action
         || match &args.command {
-            Some(cli::Command::Import { .. } | cli::Command::Edit { .. }) => true,
+            Some(
+                cli::Command::Import { .. }
+                | cli::Command::Edit { .. }
+                | cli::Command::Preset {
+                    command: cli::PresetCommand::ForgetDismissals,
+                },
+            ) => true,
             Some(cli::Command::Recover { command }) => match command {
                 Some(cli::RecoverCommand::Restore { .. } | cli::RecoverCommand::RebuildIndex) => {
                     true
@@ -463,6 +474,7 @@ fn infer_run_mode(args: &Args) -> &'static str {
             cli::Command::Update { .. } => "update_subcommand",
             cli::Command::Db { .. } => "db_subcommand",
             cli::Command::Search { .. } => "search_subcommand",
+            cli::Command::Preset { .. } => "preset_subcommand",
         }
     } else if args.message.is_some() {
         "single_message"
@@ -753,6 +765,7 @@ mod tests {
             &["db", "import", "plain.db"],
             &["db", "sql", "--write", "SELECT 1;"],
             &["db", "shell", "--write"],
+            &["preset", "forget-dismissals"],
         ];
         for command in commands {
             let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))

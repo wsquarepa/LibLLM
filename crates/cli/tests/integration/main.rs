@@ -15,6 +15,7 @@ mod file_summary;
 mod group_chats;
 mod import_subcommand;
 mod persistence;
+mod preset_subcommand;
 mod recover_subcommand;
 mod tokenization;
 mod world_books;

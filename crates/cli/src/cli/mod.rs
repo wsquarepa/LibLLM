@@ -1,6 +1,7 @@
 //! Command-line argument parsing and CLI override definitions.
 
 pub mod db;
+pub mod preset;
 pub mod search;
 
 use std::collections::HashMap;
@@ -137,6 +138,12 @@ pub enum DbSubcommand {
 }
 
 #[derive(Subcommand)]
+pub enum PresetCommand {
+    /// Forget every dismissed server template suggestion, so the desktop app offers them again
+    ForgetDismissals,
+}
+
+#[derive(Subcommand)]
 pub enum Command {
     /// Edit a character card or worldbook in $EDITOR
     Edit {
@@ -182,6 +189,11 @@ pub enum Command {
         /// Print full message content (with match highlighting) instead of snippet
         #[arg(long)]
         full: bool,
+    },
+    /// Manage presets.
+    Preset {
+        #[command(subcommand)]
+        command: PresetCommand,
     },
     /// Direct database inspection and editing.
     #[command(alias = "database")]

@@ -1108,9 +1108,9 @@ pub(crate) mod tests {
     #[test]
     fn choosing_no_character_clears_it() {
         let (_dir, mut db) = database();
-        let slug = import_card(&db, "Ada", "A mathematician.", "");
+        let ada = import_card(&db, "Ada", "A mathematician.", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
+        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
 
         set_session_character(&mut db, &id, None).expect("character is cleared");
 
@@ -1138,9 +1138,9 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_session_is_refused() {
         let (_dir, mut db) = database();
-        let slug = import_card(&db, "Ada", "", "");
+        let ada = import_card(&db, "Ada", "", "");
 
-        let error = set_session_character(&mut db, "nope", Some(&slug))
+        let error = set_session_character(&mut db, "nope", Some(&ada))
             .expect_err("an unknown session is refused");
         let persona_error =
             set_session_persona(&db, "nope", None).expect_err("an unknown session is refused");
@@ -1152,7 +1152,7 @@ pub(crate) mod tests {
     #[test]
     fn a_group_session_is_not_replaced_by_one_character() {
         let (_dir, mut db) = database();
-        let slug = import_card(&db, "Ada", "", "");
+        let ada = import_card(&db, "Ada", "", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
         let group = Session {
             characters: vec![
@@ -1164,7 +1164,7 @@ pub(crate) mod tests {
         db.save_session(&id, &group).expect("group is stored");
 
         let error =
-            set_session_character(&mut db, &id, Some(&slug)).expect_err("a group is refused");
+            set_session_character(&mut db, &id, Some(&ada)).expect_err("a group is refused");
 
         assert!(matches!(error, SessionStoreError::GroupSession { .. }));
         assert_eq!(open_session(&db, &id).expect("opens").characters.len(), 2);
@@ -1173,11 +1173,11 @@ pub(crate) mod tests {
     #[test]
     fn choosing_a_persona_is_stored_and_can_be_cleared() {
         let (_dir, mut db) = database();
-        let slug = import_persona(&db, "Me", "A curious person.");
+        let me = import_persona(&db, "Me", "A curious person.");
         let id = sessions_store::create_session(&mut db).expect("session is created");
 
-        set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
-        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(slug));
+        set_session_persona(&db, &id, Some(&me)).expect("persona is set");
+        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(me));
 
         set_session_persona(&db, &id, None).expect("persona is cleared");
         assert_eq!(open_session(&db, &id).expect("opens").persona, None);

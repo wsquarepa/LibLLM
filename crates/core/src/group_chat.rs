@@ -645,9 +645,9 @@ mod tests {
         items.iter().map(|(s, c)| (id(s), c.clone())).collect()
     }
 
-    fn fixture_session(slugs: &[&str]) -> crate::session::Session {
+    fn fixture_session(labels: &[&str]) -> crate::session::Session {
         crate::session::Session {
-            characters: slugs
+            characters: labels
                 .iter()
                 .map(|s| CharacterAttachment::new(id(s)))
                 .collect(),
@@ -807,18 +807,18 @@ mod tests {
         assert_eq!(p.system.trim(), "You are Alice in a roleplay with Trav.");
     }
 
-    fn att(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
+    fn att(label: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            id: id(slug),
+            id: id(label),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: false,
         }
     }
 
-    fn att_spoken(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
+    fn att_spoken(label: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            id: id(slug),
+            id: id(label),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: true,

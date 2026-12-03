@@ -19,7 +19,7 @@ fn workspace_with(chars: &[(&str, &str)], persona: Option<&str>) -> tempfile::Te
 }
 
 #[test]
-fn talkativeness_with_unknown_slug_fails() {
+fn talkativeness_for_an_unknown_character_fails() {
     let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
     let out = Command::new(client_bin())
         .args(["-d", ws.path().to_str().unwrap(), "--no-encrypt"])
@@ -47,8 +47,8 @@ fn over_cap_characters_fail() {
     let mut cmd = Command::new(client_bin());
     cmd.args(["-d", ws.path().to_str().unwrap(), "--no-encrypt"])
         .args(["-p", "me", "-m", "hello"]);
-    for (slug, _) in &chars {
-        cmd.args(["-c", slug.as_str()]);
+    for (name, _) in &chars {
+        cmd.args(["-c", name.as_str()]);
     }
     let out = cmd.output().unwrap();
     assert!(!out.status.success());

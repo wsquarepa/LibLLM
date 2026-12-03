@@ -2228,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn list_sessions_reports_the_solo_character_slug() {
+    fn list_sessions_reports_the_solo_character() {
         let mut conn = setup_db();
         insert_session(&mut conn, "solo", &make_session_with_messages()).unwrap();
         insert_session(&mut conn, "blank", &blank_session()).unwrap();

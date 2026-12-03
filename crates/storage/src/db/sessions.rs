@@ -177,13 +177,13 @@ fn join_truncated_names(names: &[&str]) -> String {
     }
 }
 
-/// The character to write into `sessions.character` for back-compat: solo sessions
+/// The character to write into `sessions.character_id` for back-compat: solo sessions
 /// (`characters.len() <= 1`) mirror their attachment; group sessions return None.
 ///
 /// The `or_else(session.character.clone())` branch is a back-compat bridge for
 /// sessions whose `characters` Vec was never populated (e.g. legacy in-memory state
 /// before group-chat code wires `characters`). `load_session` synthesizes a single
-/// attachment from `sessions.character` on the next read, so the round-trip is preserved.
+/// attachment from `sessions.character_id` on the next read, so the round-trip is preserved.
 fn compute_legacy_mirror(session: &Session) -> Option<CharacterId> {
     if session.characters.len() <= 1 {
         session
@@ -840,7 +840,7 @@ pub fn set_session_worldbook(
 
 /// Group-chat character attachments ordered by `attach_index`. When the
 /// session predates group chat (no attachment rows), falls back to a single
-/// attachment built from the legacy `character` column.
+/// attachment built from the legacy `character_id` column.
 fn load_session_characters(
     conn: &Connection,
     session_id: &str,

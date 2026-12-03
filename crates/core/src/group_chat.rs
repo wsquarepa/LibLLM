@@ -173,62 +173,64 @@ pub enum BuildTurnPromptError {
 pub enum GroupChatValidationError {
     #[error("group chats are limited to {MAX_GROUP_SIZE} characters")]
     TooManyCharacters,
-    #[error("--talkativeness references slug '{0}' not in -c")]
+    #[error("--talkativeness names '{0}', which is not a character given with -c")]
     UnknownTalkativeness(String),
     #[error("character card not found: {0}")]
     CardNotFound(String),
     #[error(
-        "two characters in this group share display name '{name}'; pick distinct cards or rename one (slugs: {slug1}, {slug2})"
+        "two characters in this group share display name '{name}'; pick distinct cards or rename one (characters: {first}, {second})"
     )]
     DuplicateName {
         name: String,
-        slug1: String,
-        slug2: String,
+        first: String,
+        second: String,
     },
 }
 
 /// Validates that the group-chat arguments are self-consistent.
 ///
-/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness slug refers to a
-/// character in the `-c` list, every character slug has a matching card in `card_names_by_slug`,
-/// and no two characters share a display name (case-insensitive).
+/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness key names a
+/// character in the `-c` list, every character has a matching card in `card_names` (keyed by the
+/// character as given with `-c`), and no two characters share a display name (case-insensitive).
 pub fn validate_group_chat_args(
     characters: &[String],
     talkativeness: &HashMap<String, f32>,
-    card_names_by_slug: &HashMap<String, String>,
+    card_names: &HashMap<String, String>,
 ) -> Result<(), GroupChatValidationError> {
     if characters.len() > MAX_GROUP_SIZE {
         return Err(GroupChatValidationError::TooManyCharacters);
     }
 
-    for slug in talkativeness.keys() {
-        if !characters.iter().any(|c| c == slug) {
-            return Err(GroupChatValidationError::UnknownTalkativeness(slug.clone()));
+    for named in talkativeness.keys() {
+        if !characters.iter().any(|c| c == named) {
+            return Err(GroupChatValidationError::UnknownTalkativeness(
+                named.clone(),
+            ));
         }
     }
 
-    for slug in characters {
-        if !card_names_by_slug.contains_key(slug) {
-            return Err(GroupChatValidationError::CardNotFound(slug.clone()));
+    for character in characters {
+        if !card_names.contains_key(character) {
+            return Err(GroupChatValidationError::CardNotFound(character.clone()));
         }
     }
 
     let mut seen: HashMap<String, String> = HashMap::new();
-    for slug in characters {
+    for character in characters {
         #[expect(
             clippy::expect_used,
-            reason = "every slug was checked against card_names_by_slug in the loop above"
+            reason = "every character was checked against card_names in the loop above"
         )]
-        let name = card_names_by_slug.get(slug).expect("checked above");
+        let name = card_names.get(character).expect("checked above");
         let key = name.to_lowercase();
-        if let Some(other_slug) = seen.get(&key) {
+        if let Some(first) = seen.get(&key) {
             return Err(GroupChatValidationError::DuplicateName {
                 name: name.clone(),
-                slug1: other_slug.clone(),
-                slug2: slug.clone(),
+                first: first.clone(),
+                second: character.clone(),
             });
         }
-        seen.insert(key, slug.clone());
+        seen.insert(key, character.clone());
     }
     Ok(())
 }

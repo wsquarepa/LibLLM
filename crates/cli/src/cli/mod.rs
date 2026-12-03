@@ -191,10 +191,11 @@ pub enum Command {
     },
 }
 
-/// Parses a `"slug=value,slug=value"` talkativeness override string into a map.
+/// Parses a `"name=value,name=value"` talkativeness override string into a map keyed by
+/// character as given with `-c`.
 ///
-/// Each entry must be `slug=f32`. The value is clamped to `[0.0, 1.0]`. An empty string
-/// returns an empty map. Malformed entries (missing `=`, empty slug, empty value, or
+/// Each entry must be `name=f32`. The value is clamped to `[0.0, 1.0]`. An empty string
+/// returns an empty map. Malformed entries (missing `=`, empty name, empty value, or
 /// non-numeric value) return an error.
 pub fn parse_talkativeness(raw: &str) -> anyhow::Result<HashMap<String, f32>> {
     let mut out = HashMap::new();
@@ -206,13 +207,15 @@ pub fn parse_talkativeness(raw: &str) -> anyhow::Result<HashMap<String, f32>> {
         if piece.is_empty() {
             continue;
         }
-        let (slug, value) = piece
+        let (name, value) = piece
             .split_once('=')
             .ok_or_else(|| anyhow!("invalid --talkativeness entry: {piece}"))?;
-        let slug = slug.trim();
+        let name = name.trim();
         let value = value.trim();
-        if slug.is_empty() {
-            return Err(anyhow!("--talkativeness entry has empty slug: {piece}"));
+        if name.is_empty() {
+            return Err(anyhow!(
+                "--talkativeness entry has no character name: {piece}"
+            ));
         }
         if value.is_empty() {
             return Err(anyhow!("--talkativeness entry has empty value: {piece}"));
@@ -225,27 +228,23 @@ pub fn parse_talkativeness(raw: &str) -> anyhow::Result<HashMap<String, f32>> {
                 "talkativeness must be a finite number in [0, 1], got: {value}"
             ));
         }
-        out.insert(slug.to_owned(), parsed.clamp(0.0, 1.0));
+        out.insert(name.to_owned(), parsed.clamp(0.0, 1.0));
     }
     Ok(out)
 }
 
 /// Validates that the group-chat arguments are self-consistent.
 ///
-/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness slug refers to a
-/// character in the `-c` list, every character slug has a matching card in `card_names_by_slug`,
-/// and no two characters share a display name (case-insensitive).
+/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness key names a
+/// character in the `-c` list, every character has a matching card in `card_names` (keyed by the
+/// character as given with `-c`), and no two characters share a display name (case-insensitive).
 pub fn validate_group_chat_args(
     characters: &[String],
     talkativeness: &HashMap<String, f32>,
-    card_names_by_slug: &HashMap<String, String>,
+    card_names: &HashMap<String, String>,
 ) -> anyhow::Result<()> {
-    adamantine_core::group_chat::validate_group_chat_args(
-        characters,
-        talkativeness,
-        card_names_by_slug,
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    adamantine_core::group_chat::validate_group_chat_args(characters, talkativeness, card_names)
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[derive(Parser)]
@@ -498,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_unknown_talkativeness_slug() {
+    fn validate_rejects_unknown_talkativeness_name() {
         let chars = vec!["alice".to_owned()];
         let card_names = names(&[("alice", "Alice")]);
         let mut talk = HashMap::new();

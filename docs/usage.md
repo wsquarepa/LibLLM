@@ -188,7 +188,7 @@ attaches the files instead. **Import…** on the Library's Characters, Personas 
 lists opens the file dialog, and the files it picks are read as that kind.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
-greeting count, a World book's entry count, or "Theme · Light" or "Theme · Dark". A theme file
+greeting count, a World book's entry count, "Instruct · 2 stop sequences" for a preset, or "Theme · Light" or "Theme · Dark". A preset file is recognised by its keys, and a SillyTavern master export of presets shows one row per preset it holds, its system prompt included. A theme file
 holding several themes shows one row per theme, and each is stored as a theme file of its own in
 the `themes/` folder. A theme that does not pass the checks of that folder, or an entry of the
 file that is not a theme at all, shows why on its row and is left out, while the other themes of

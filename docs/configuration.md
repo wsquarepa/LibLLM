@@ -145,6 +145,8 @@ name, including case. A name that matches none fails and lists the valid names.
 ```sh
 admc preset list --kind instruct              # names, marked default, built-in, edited built-in, locked
 admc preset show --kind context "Default"     # the preset as JSON
+admc preset export --kind instruct ChatML chatml.json  # SillyTavern-compatible JSON in a file
+admc preset import --kind instruct chatml.json         # a new preset, named by the file
 admc preset rename --kind reasoning DeepSeek "DeepSeek R1"
 admc preset duplicate --kind sampling Default # stores "Default copy"
 admc preset delete --kind instruct ChatML
@@ -169,10 +171,23 @@ admc preset restore --kind instruct --deleted # every deleted built-in at its or
   whose name another preset now holds, in any case, naming it on stderr, and `--deleted` then
   exits non-zero after restoring the others. Restore covers only instruct, context and reasoning
   presets, so `--kind sampling` is refused.
-- `list` and `show` only read, so they work while the desktop app is open, but they do not upgrade
-  a data directory: on one that has not been upgraded they fail with exit code 5, and any other
-  `admc` command that writes upgrades it. Every other `admc preset` command takes the writer lock
-  and fails with exit code 4 while the desktop app or another writer holds the data directory.
+- `export` writes the preset to `<path>`, replacing a file already there, as the same JSON `show`
+  prints: the SillyTavern preset shape of its kind with `name` set to the preset's name. A sampling
+  preset is one flat object of `name`, `temperature`, `top_k`, `top_p`, `min_p`, `repeat_last_n`,
+  `repeat_penalty` and `max_tokens`.
+- `import` reads `<path>` as a preset of the given kind, whatever keys it has, and stores it under
+  a new identity. It never replaces: a preset of the kind that already has the file's name, in
+  any case, fails the command and changes nothing. A missing `name` takes the file name without its
+  extension, and a key the file lacks is empty (a sampling parameter takes its Default value). The
+  file is `.json`, at most 1 MiB, and keys the kind does not use are ignored. Unlike a preset
+  created in the editor, an imported story string may have errors, which the desktop app then
+  shows in the editor. A SillyTavern master export is imported with `admc import` below, which
+  recognises it.
+- `list`, `show` and `export` only read the database, so they work while the desktop app is open,
+  but they do not upgrade a data directory: on one that has not been upgraded they fail with exit
+  code 5, and any other `admc` command that writes upgrades it. Every other `admc preset` command,
+  `import` included, takes the writer lock and fails with exit code 4 while the desktop app or
+  another writer holds the data directory.
 
 `server_template_match` decides what the desktop app does when the chat template the server
 reports for its loaded model matches an instruct preset other than `instruct_preset`:
@@ -186,6 +201,33 @@ The template is compared at startup, after a Connection setting is saved, and wh
 reports a different model. A dismissed suggestion is not offered again; `admc preset
 forget-dismissals` or Settings › Generation forgets every dismissal. `admc` itself never compares
 templates.
+
+### Importing preset files with `admc import`
+
+`admc import <file>.json` recognises a preset file by the keys it holds, never by whether it parses,
+so a preset is never taken for a character card. The first match of these decides:
+
+1. A SillyTavern master export: an `instruct`, `context`, `sysprompt` or `reasoning` key holding
+   an object. Each object becomes an item of its own, an instruct, context or reasoning preset or a
+   system prompt, and each is reported, stored or refused on its own. The `sysprompt` object's
+   `name` and `content` become a system prompt, named by the file name when `name` is missing; its
+   other keys are ignored.
+2. An instruct preset: an `input_sequence` or an `output_sequence`.
+3. A context preset: a `story_string`.
+4. A reasoning preset: both a `prefix` and a `suffix`.
+5. A sampling preset: a `temperature` and at least one of `top_k`, `top_p`, `min_p`,
+   `repeat_last_n`, `repeat_penalty` and `max_tokens`.
+
+`--type instruct|context|reasoning|sampling` skips the recognition and reads the file as that kind.
+A master export has no type and is only recognised. As for `admc preset import`, a name already
+taken in the kind fails that item and nothing is overwritten.
+
+In the desktop app, drop a preset file on the window, and the Import view shows one row per item
+with a line such as "Instruct · 2 stop sequences", "Context · story string, 3 variables",
+"Reasoning · <think>…</think>", "Sampling · temperature 1.2, top-p 0.9" or "System prompt · 28
+characters". A name that is already taken is renamed, replaced or skipped as for every other import;
+Replace keeps the stored preset's identity. **Export…** in the details of an instruct, context or
+reasoning preset in the Library writes it with the file dialog.
 
 ### Upgrading from preset files
 

@@ -151,9 +151,9 @@ admc import --type prompt system.txt
 admc import card.json lore.json card2.png
 ```
 
-Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `persona`, `prompt`, and `system-prompt`.
+Supported forced types are `character`, `char`, `worldbook`, `wb`, `book`, `persona`, `prompt`, `system-prompt`, `instruct`, `context`, `reasoning`, and `sampling`.
 
-Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a World book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`. A JSON file that matches neither, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
+Without `--type`, a `.png` is a character card and a `.json` file is recognised by what it holds: a World book by its `entries`, a character card by a `spec` field, a `data` object or a field such as `description` or `first_mes`, and a preset by its own keys, including a SillyTavern master export that holds several (see [presets](configuration.md#importing-preset-files-with-admc-import)). A JSON file that matches neither, such as one with only a `name`, fails with `could not detect the content type` and the `--type` values to choose from. A `.txt` file always needs `--type`. A persona or system prompt is named by its file name without the extension and surrounding spaces, as written. Each item of a file is reported on its own line, and an item whose name is already stored is reported as an error and never overwritten.
 
 ### `search`
 
@@ -174,9 +174,13 @@ Options:
 
 ```sh
 admc preset forget-dismissals
+admc preset export --kind instruct ChatML chatml.json
+admc preset import --kind instruct chatml.json
 ```
 
-`forget-dismissals` forgets every server template suggestion dismissed in the desktop app, so each
+`export` and `import` write a preset to a JSON file and store one from it, and `list`, `show`,
+`rename`, `duplicate`, `delete`, `edit`, `default` and `restore` manage the rest; see
+[configuration](configuration.md#managing-presets-with-admc-preset). `forget-dismissals` forgets every server template suggestion dismissed in the desktop app, so each
 is offered again, and prints how many there were. See `server_template_match` in
 [configuration](configuration.md#presets).
 
@@ -201,6 +205,6 @@ Read-only database commands and `search` exit with code `1` on a missing databas
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 
-Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `preset forget-dismissals`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.
+Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `preset forget-dismissals` and the other `preset` commands but `list`, `show` and `export`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.
 
 A second writer exits immediately with code `4` and prints `another process (pid <pid>) is writing to <data_dir>` on stderr (without the pid when the sidecar is missing or unparsable). Read-only database commands, `search`, `recover list`, `recover verify`, and one-off prompts without `--data` do not take the lock. The OS lock file stays empty; the holder publishes its pid atomically in `<data_dir>/.lock.pid`. Both files remain after release; the OS releases the lock when the holder exits.

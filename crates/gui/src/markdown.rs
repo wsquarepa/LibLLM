@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, DispatchPhase, Empty, Entity, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString, StyleRefinement,
-    Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString,
+    StyleRefinement, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{

@@ -3,7 +3,7 @@
 
 use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::{CharacterCard, CharacterId};
-use gpui::{AppContext as _, Context, Pixels, Point, Window};
+use gpui::{AppContext as _, Context, EntityId, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
@@ -64,14 +64,19 @@ impl Library {
         );
     }
 
-    /// Shows the picture chosen for the open character draft: `Ok(None)` when the user chose no
-    /// file, or why the file could not be used.
+    /// Shows the picture chosen for the character draft of the editor form `requester`: `Ok(None)`
+    /// when the user chose no file, or why the file could not be used. Dropped once that form is
+    /// no longer the open editor, so that it never reaches another character's draft.
     pub(crate) fn draft_picture_chosen(
         &mut self,
+        requester: EntityId,
         chosen: Result<Option<Vec<u8>>, String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.character_editor() {
+        let open = self
+            .character_editor()
+            .filter(|form| form.entity_id() == requester);
+        if let Some(form) = open {
             form.update(cx, |form, cx| form.picture_chosen(chosen, cx));
         }
     }

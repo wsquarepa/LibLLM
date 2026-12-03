@@ -4,7 +4,7 @@
 use adamantine_app::characters::{self, CharacterSaveError};
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, EntityId, Window};
 
 use super::library::{prompt_for_picture, read_picture_file};
 use super::worker::{WorkSlot, run_blocking};
@@ -52,7 +52,9 @@ impl AppView {
     ) {
         match request {
             CharacterRequest::Edit(id) => self.edit_character(library, id.clone(), window, cx),
-            CharacterRequest::ChoosePicture => self.choose_draft_picture(library, window, cx),
+            CharacterRequest::ChoosePicture(requester) => {
+                self.choose_draft_picture(library, *requester, window, cx)
+            }
             CharacterRequest::Save(draft) => {
                 self.save_character(library, (**draft).clone(), window, cx)
             }
@@ -92,11 +94,12 @@ impl AppView {
         );
     }
 
-    /// Asks for a picture file and hands it to the open character draft as PNG bytes, or says
-    /// in the editor why it cannot be used.
+    /// Asks for a picture file and hands it to the draft of the editor form `requester` as PNG
+    /// bytes, or says in that editor why it cannot be used.
     fn choose_draft_picture(
         &mut self,
         library: &Entity<Library>,
+        requester: EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -120,7 +123,9 @@ impl AppView {
                 format!("{error:#}")
             });
             library
-                .update(cx, |library, cx| library.draft_picture_chosen(chosen, cx))
+                .update(cx, |library, cx| {
+                    library.draft_picture_chosen(requester, chosen, cx);
+                })
                 .ok();
         })
         .detach();

@@ -485,7 +485,7 @@ impl Library {
         cx.subscribe_in(
             form,
             window,
-            |library, _, event: &EditorEvent, window, cx| {
+            |library, form, event: &EditorEvent, window, cx| {
                 let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) else {
                     return;
                 };
@@ -497,7 +497,9 @@ impl Library {
                     )),
                     EditorEvent::Reload => library.reload_theme_draft(window, cx),
                     EditorEvent::ChoosePicture => {
-                        cx.emit(LibraryEvent::Character(CharacterRequest::ChoosePicture));
+                        cx.emit(LibraryEvent::Character(CharacterRequest::ChoosePicture(
+                            form.entity_id(),
+                        )));
                     }
                 }
             },

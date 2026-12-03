@@ -45,9 +45,9 @@ use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
 use adamantine_core::character::CharacterId;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
-    Window, actions, div, prelude::*, px, size,
+    AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
+    Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
@@ -378,9 +378,10 @@ pub(crate) enum CharacterRequest {
     /// Read the stored card and open the editor on it. Answered by
     /// [`Library::open_character_editor`], or by a toast when the card cannot be read.
     Edit(CharacterId),
-    /// Ask for a picture for the editor's draft with the platform's dialog. Answered by
-    /// [`Library::draft_picture_chosen`].
-    ChoosePicture,
+    /// Ask for a picture for the draft of the editor form that is this entity with the platform's
+    /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
+    /// may have left that draft for another before the picture is read.
+    ChoosePicture(EntityId),
     /// Store the editor's draft. Answered by [`Library::character_saved`], or, when it is not
     /// stored, by [`Library::character_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<CharacterSave>),

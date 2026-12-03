@@ -394,6 +394,51 @@ async fn a_picture_changed_in_the_editor_is_stored_only_by_a_save(cx: &mut TestA
     assert_eq!(grid_picture(&view, &visual), Some(stored));
 }
 
+/// How many polls of [`WAIT_STEP`] a picture chosen for a closed draft is given to show up.
+const STALE_PICTURE_POLLS: u32 = 200;
+
+#[gpui::test]
+async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let picture = data_dir.path().join("ada.png");
+    std::fs::write(
+        &picture,
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+    )
+    .expect("the picture file is written");
+
+    edit_ada(&mut visual);
+    click(&mut visual, CHARACTER_EDITOR_PICTURE_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    assert!(!editor_open(&view, &visual), "a clean draft closes at once");
+    click(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
+    click(&mut visual, CHARACTER_EDIT_SELECTOR);
+    assert!(editor_open(&view, &visual));
+
+    visual.simulate_path_prompt_response(move |_| Some(vec![picture]));
+    // A dropped picture leaves nothing to wait for, so this gives the read of the small fixture
+    // far longer than it takes, as the other picture tests measure it.
+    visual.executor().allow_parking();
+    for _ in 0..STALE_PICTURE_POLLS {
+        visual.run_until_parked();
+        assert_eq!(
+            in_editor(&view, &visual, |editor, cx| (
+                editor.name(cx),
+                editor.picture().is_some(),
+                editor.picture_error().is_some(),
+            )),
+            (BOB_NAME.to_owned(), false, false),
+            "Ada's picture stays out of Bob's draft"
+        );
+        std::thread::sleep(WAIT_STEP);
+    }
+    press(&mut visual, "escape");
+    assert!(!editor_open(&view, &visual), "Bob's draft is unchanged");
+}
+
 #[gpui::test]
 async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
     cx: &mut TestAppContext,

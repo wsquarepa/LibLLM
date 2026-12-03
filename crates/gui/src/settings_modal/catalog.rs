@@ -206,9 +206,7 @@ impl Row {
             Row::AuthField(field) => field.description(),
             Row::TlsSkipVerify => "Accept certificates that cannot be verified",
             Row::TestConnection => "Check that the server answers",
-            Row::DefaultPreset(PresetKind::Instruct) => {
-                "The chat template that prompts are written in"
-            }
+            Row::DefaultPreset(PresetKind::Instruct) => "The chat template of every prompt",
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
             Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",

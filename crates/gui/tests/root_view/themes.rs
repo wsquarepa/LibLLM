@@ -1322,7 +1322,7 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
     allow_library_reads(&visual);
     submit(&mut visual, "/library");
 
-    keys(&mut visual, "shift-tab down down down down down down");
+    keys(&mut visual, "shift-tab down down down down down down down");
 
     let modal = bounds_of(&mut visual, "library");
     let themes = bounds_of(&mut visual, THEMES_RAIL);

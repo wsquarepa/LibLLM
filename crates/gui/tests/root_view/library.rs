@@ -236,6 +236,7 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
             "World books, 0",
             "System prompts, 2",
             "Sampling presets, 1",
+            "Instruct presets, 6",
             "Regex rules, 0",
             "Themes, 2"
         ]

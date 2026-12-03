@@ -198,7 +198,7 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
 fn free_name(kind: ImportKind, name: &str, taken: impl Fn(&str) -> bool) -> String {
     first_free_name(
         name.to_owned(),
-        |number| format!("{name} ({number})"),
+        |number| kind.numbered_name(name, number),
         |candidate| taken(&kind.name_key(candidate)),
     )
 }

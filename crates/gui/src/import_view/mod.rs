@@ -50,6 +50,7 @@ fn kind_key(kind: ImportKind) -> &'static str {
         ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system-prompt",
         ImportKind::Theme => "theme",
+        ImportKind::Macro => "macro",
     }
 }
 

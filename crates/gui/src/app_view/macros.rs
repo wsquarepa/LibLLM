@@ -1,12 +1,14 @@
 //! Macro storage for the Library and expansion for the composer.
 
-use adamantine_app::macros;
+use adamantine_app::macros::{self, MacroExport};
 use adamantine_core::macros::expand;
+use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 
+use super::export_file::ExportFile;
 use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
-use super::{AppView, Screen};
+use super::{AppView, Screen, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Library, MacroDraft, MacroRequest};
 
@@ -14,6 +16,16 @@ static MACRO_WORK: WorkSlot<MacroRequest> = WorkSlot {
     running: |view| &mut view.macro_work,
     busy: "Another change to Macros is under way. Try again once it ends.",
 };
+
+fn report_export_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
+    tracing::error!(error = %error_chain(error.as_ref()), "app_view.macro_export");
+    feedback::failure(
+        "Could not export the macro",
+        format!("{error:#}"),
+        window,
+        cx,
+    );
+}
 
 impl AppView {
     pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -58,8 +70,37 @@ impl AppView {
     ) {
         match request {
             MacroRequest::Save(draft) => self.save_macro(library, draft.clone(), window, cx),
+            MacroRequest::Export(name) => self.export_macro(name, window, cx),
             MacroRequest::Delete(name) => self.confirm_macro_deletion(library, name, window, cx),
         }
+    }
+
+    /// Reads the Macro, asks where to save it with the platform's dialog, writes its file there
+    /// and toasts the path. A cancelled dialog does nothing.
+    fn export_macro(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        self.request_work(
+            &MACRO_WORK,
+            MacroRequest::Export(name.clone()),
+            move |db| macros::export(db, &name),
+            move |view, exported, window, cx| match exported {
+                Ok(MacroExport {
+                    name,
+                    file_name,
+                    json,
+                }) => {
+                    let export = ExportFile {
+                        name,
+                        file_name,
+                        json,
+                    };
+                    view.save_export_file(export, report_export_failure, window, cx);
+                }
+                Err(error) => report_export_failure(&error, window, cx),
+            },
+            window,
+            cx,
+        );
     }
 
     fn save_macro(

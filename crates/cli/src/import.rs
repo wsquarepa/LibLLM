@@ -14,9 +14,10 @@ pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
         "worldbook" | "wb" | "book" => Ok(ImportKind::WorldBook),
         "persona" => Ok(ImportKind::Persona),
         "prompt" | "system-prompt" => Ok(ImportKind::SystemPrompt),
+        "macro" => Ok(ImportKind::Macro),
         _ => anyhow::bail!(
             "Unknown import type: {kind}. \
-             Use: character, char, worldbook, wb, book, persona, prompt, system-prompt"
+             Use: character, char, worldbook, wb, book, persona, prompt, system-prompt, macro"
         ),
     }
 }
@@ -28,6 +29,7 @@ fn type_name(kind: ImportKind) -> Option<&'static str> {
         ImportKind::WorldBook => Some("worldbook"),
         ImportKind::Persona => Some("persona"),
         ImportKind::SystemPrompt => Some("prompt"),
+        ImportKind::Macro => Some("macro"),
         ImportKind::Theme => None,
     }
 }
@@ -38,6 +40,7 @@ fn success_label(kind: ImportKind) -> &'static str {
         ImportKind::WorldBook => "worldbook",
         ImportKind::Persona => "persona",
         ImportKind::SystemPrompt => "system prompt",
+        ImportKind::Macro => "macro",
         ImportKind::Theme => "theme",
     }
 }
@@ -137,6 +140,7 @@ mod tests {
             ("persona", ImportKind::Persona),
             ("prompt", ImportKind::SystemPrompt),
             ("system-prompt", ImportKind::SystemPrompt),
+            ("macro", ImportKind::Macro),
         ];
         for (alias, kind) in aliases {
             assert_eq!(parse_import_kind(alias).unwrap(), kind, "{alias}");

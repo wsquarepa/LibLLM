@@ -15,6 +15,7 @@ use crate::tooltip::tooltipped;
 
 const EDIT: &str = "library-macro-edit";
 const DUPLICATE: &str = "library-macro-duplicate";
+const EXPORT: &str = "library-macro-export";
 const DELETE: &str = "library-macro-delete";
 
 impl Library {
@@ -64,6 +65,12 @@ impl Library {
         .on_click(cx.listener(move |library, _, window, cx| {
             library.duplicate_macro(duplicate_key.clone(), window, cx);
         }));
+        let export_key = key.clone();
+        let export = labelled_button(EXPORT, Some(IconName::Upload), "Export\u{2026}", None)
+            .secondary()
+            .on_click(cx.listener(move |library, _, window, cx| {
+                library.export_macro(export_key.clone(), window, cx);
+            }));
         let delete_key = key.clone();
         let delete = icon_button(
             DELETE,
@@ -77,6 +84,7 @@ impl Library {
         let actions = detail_panel::footer()
             .child(marked(EDIT, edit))
             .child(tooltipped(DUPLICATE, Some("Duplicate".into()), duplicate))
+            .child(marked(EXPORT, export))
             .child(gpui::div().flex_1())
             .child(tooltipped(DELETE, Some("Delete".into()), delete));
         let scroll = SharedString::from(format!("library-macro-scroll-{key}"));

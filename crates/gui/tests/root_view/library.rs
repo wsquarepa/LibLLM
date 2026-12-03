@@ -1,6 +1,7 @@
 //! The Library: browsing, details, layout and pictures.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,10 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Session;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
+    observe_path_reveals,
+};
 use adamantine_gui::composer_chips::ChipKind;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
@@ -1712,4 +1716,96 @@ async fn macro_detail_and_preview_only_open_allowed_links(cx: &mut TestAppContex
         visual.opened_url().as_deref(),
         Some("https://example.com/preview")
     );
+}
+
+#[expect(clippy::unwrap_used, reason = "test fixture must seed the Macro")]
+fn store_greet_macro() {
+    let db = stored_database();
+    adamantine_app::macros::create(
+        &db,
+        &adamantine_app::macros::Macro {
+            name: "Greet".to_owned(),
+            template: "Hi {{1}}\nsecond line".to_owned(),
+        },
+    )
+    .unwrap();
+}
+
+/// Answers the save dialog Export… opened with `path`, or cancels it.
+fn answer_macro_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
+    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
+    visual.simulate_new_path_selection(|_| path);
+    settle_stored_work(visual);
+}
+
+fn assert_exported_greet(file: &std::path::Path) {
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).expect("the file is written"))
+            .expect("the file is JSON");
+    assert_eq!(
+        written,
+        serde_json::json!({"kind": "macro", "name": "Greet", "template": "Hi {{1}}\nsecond line"})
+    );
+}
+
+#[gpui::test]
+async fn macro_export_in_the_detail_panel_writes_the_macro_file_and_toasts_the_path(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let revealed = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    let captured = revealed.clone();
+    cx.update(|cx| {
+        observe_path_reveals(cx, move |path| captured.borrow_mut().push(path.to_owned()))
+    });
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    store_greet_macro();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, "library-macro-row-Greet");
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("Greet.json");
+
+    click(&mut visual, "library-macro-export");
+    answer_macro_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_exported_greet(&file);
+    assert_toast_mentions(&shown, &["Greet", &file.display().to_string()]);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    assert_eq!(*revealed.borrow(), [file]);
+}
+
+#[gpui::test]
+async fn macro_export_in_the_row_menu_saves_the_macro_and_a_cancelled_dialog_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    store_greet_macro();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, "library-rail-macro");
+    assert!(rendered(&mut visual, "library-macro-row-Greet").is_some());
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("Greet.json");
+
+    right_click(&mut visual, "library-macro-row-Greet");
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    answer_macro_save_dialog(&mut visual, None);
+    visual.run_until_parked();
+    assert_eq!(toast_count(&mut visual), 0);
+    assert!(!file.exists());
+
+    right_click(&mut visual, "library-macro-row-Greet");
+    press(&mut visual, "down down down");
+    activate_focused(&mut visual);
+    answer_macro_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_exported_greet(&file);
+    assert_toast_mentions(&shown, &["Greet", &file.display().to_string()]);
 }

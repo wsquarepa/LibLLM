@@ -542,3 +542,104 @@ fn import_fails_only_the_item_whose_name_is_taken() {
     assert_eq!(db.load_character("ada").expect("ada").description, "first");
     assert_eq!(db.load_character("bob").expect("bob").name, "Bob");
 }
+
+const MACRO_FILE: &str = r#"{"kind": "macro", "name": "greet", "template": "Hello {{1}}"}"#;
+
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helper: a failed setup step should panic at once"
+)]
+fn import_macro_file(
+    contents: &str,
+    type_args: &[&str],
+) -> (tempfile::TempDir, std::process::Output, Database) {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let path = dir.path().join("greet.json");
+    std::fs::write(&path, contents).expect("write json");
+    let output = Command::new(client_bin())
+        .args(["-d", data_dir.to_str().unwrap(), "--no-encrypt", "import"])
+        .args(type_args)
+        .arg(&path)
+        .output()
+        .expect("spawn client");
+    let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
+    (dir, output, db)
+}
+
+#[test]
+fn import_takes_a_macro_file_for_a_macro_not_a_card_without_type() {
+    let (_dir, output, db) = import_macro_file(MACRO_FILE, &[]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Imported macro: \"greet\""),
+        "stderr: {stderr}"
+    );
+    let stored = db.list_macros().expect("list macros");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "greet");
+    assert_eq!(stored[0].template, "Hello {{1}}");
+    assert!(db.list_characters().expect("list").is_empty());
+}
+
+#[test]
+fn import_takes_a_macro_file_with_type_macro() {
+    let (_dir, output, db) = import_macro_file(MACRO_FILE, &["--type", "macro"]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(db.list_macros().expect("list macros").len(), 1);
+}
+
+#[test]
+fn import_refuses_a_macro_with_a_bad_name_or_template_with_the_reason() {
+    let cases = [
+        (
+            r#"{"kind": "macro", "name": "two words", "template": "t"}"#,
+            "whitespace",
+        ),
+        (
+            r#"{"kind": "macro", "name": "ok", "template": "{{0}}"}"#,
+            "start at 1",
+        ),
+        (r#"{"kind": "macro", "name": "ok"}"#, "template"),
+    ];
+
+    for (contents, reason) in cases {
+        let (_dir, output, db) = import_macro_file(contents, &[]);
+
+        assert!(!output.status.success(), "{contents}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{contents}: stderr: {stderr}");
+        assert!(db.list_macros().expect("list macros").is_empty());
+        assert!(db.list_characters().expect("list").is_empty());
+    }
+}
+
+#[test]
+fn import_refuses_a_macro_file_over_a_mebibyte_with_and_without_type() {
+    let template = "x".repeat(1024 * 1024);
+    let contents = format!(r#"{{"kind": "macro", "name": "big", "template": "{template}"}}"#);
+
+    for type_args in [&[][..], &["--type", "macro"]] {
+        let (_dir, output, db) = import_macro_file(&contents, type_args);
+
+        assert!(!output.status.success(), "{type_args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("too large") && stderr.contains("1048576"),
+            "{type_args:?}: stderr: {stderr}"
+        );
+        assert!(db.list_macros().expect("list macros").is_empty());
+    }
+}

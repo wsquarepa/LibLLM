@@ -22,6 +22,7 @@ const ROW_HEIGHT: Pixels = px(52.);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MacroRequest {
     Save(MacroDraft),
+    Export(String),
     Delete(String),
 }
 
@@ -252,6 +253,14 @@ impl Library {
         );
     }
 
+    pub(super) fn export_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.macros.rows.get(key) {
+            cx.emit(LibraryEvent::Macro(MacroRequest::Export(
+                row.stored.name.clone(),
+            )));
+        }
+    }
+
     pub(super) fn delete_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.macros.rows.get(key) {
             cx.emit(LibraryEvent::Macro(MacroRequest::Delete(
@@ -287,6 +296,7 @@ impl Library {
         let items = vec![
             item("Edit…", Self::edit_macro),
             item("Duplicate", Self::duplicate_macro),
+            item("Export\u{2026}", Self::export_macro),
             item("Delete", Self::delete_macro),
         ];
         self.macros.rows.open_menu(key, position, items, window, cx);

@@ -101,12 +101,14 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
             vec![
                 ImportKind::CharacterCard,
                 ImportKind::WorldBook,
-                ImportKind::Theme
+                ImportKind::Theme,
+                ImportKind::Macro
             ],
             vec![
                 ImportKind::CharacterCard,
                 ImportKind::WorldBook,
-                ImportKind::Theme
+                ImportKind::Theme,
+                ImportKind::Macro
             ],
             vec![ImportKind::Persona, ImportKind::SystemPrompt],
         ],

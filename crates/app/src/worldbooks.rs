@@ -217,7 +217,7 @@ pub fn write_export(path: &Path, json: &str) -> Result<(), ExportFileError> {
 }
 
 const EXPORT_EXTENSION: &str = ".json";
-const FALLBACK_EXPORT_STEM: &str = "world-book";
+const FALLBACK_BOOK_EXPORT_STEM: &str = "world-book";
 
 /// The device names Windows reserves in any capitalisation, with or without an extension.
 const WINDOWS_RESERVED_NAMES: [&str; 22] = [
@@ -225,11 +225,12 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// The file name for exporting a book named `name`: the name with every character that a major
+/// The file name for exporting an item named `name`: the name with every character that a major
 /// file system refuses in a file name replaced by `_` (the path separators, the Windows reserved
 /// characters and control characters), then `.json`. A name left blank or made of dots only
-/// becomes "world-book", and a `_` follows a Windows reserved device name before its first dot.
-fn export_file_name(name: &str) -> String {
+/// becomes `fallback_stem`, and a `_` follows a Windows reserved device name before its first
+/// dot.
+pub(crate) fn export_file_name(name: &str, fallback_stem: &str) -> String {
     let stem: String = name
         .trim()
         .chars()
@@ -243,7 +244,7 @@ fn export_file_name(name: &str) -> String {
         .collect();
     let stem = stem.trim_end_matches(['.', ' ']);
     if stem.is_empty() {
-        return format!("{FALLBACK_EXPORT_STEM}{EXPORT_EXTENSION}");
+        return format!("{fallback_stem}{EXPORT_EXTENSION}");
     }
     let (device, rest) = stem.split_at(stem.find('.').unwrap_or(stem.len()));
     let device = device.trim_end();
@@ -262,7 +263,7 @@ fn export_file_name(name: &str) -> String {
 pub fn export(db: &Database, id: Uuid) -> Result<WorldBookExport, ExportError> {
     let book = db.get_worldbook(id)?;
     Ok(WorldBookExport {
-        file_name: export_file_name(&book.name),
+        file_name: export_file_name(&book.name, FALLBACK_BOOK_EXPORT_STEM),
         json: serialize_worldbook_json(&book)?,
         name: book.name,
     })
@@ -414,26 +415,62 @@ mod tests {
 
     #[test]
     fn an_export_file_name_is_the_book_name_made_safe_with_a_json_extension() {
-        assert_eq!(export_file_name("Atlas"), "Atlas.json");
-        assert_eq!(export_file_name("  My Lore  "), "My Lore.json");
         assert_eq!(
-            export_file_name("a/b\\c:d*e?f\"g<h>i|j"),
+            export_file_name("Atlas", FALLBACK_BOOK_EXPORT_STEM),
+            "Atlas.json"
+        );
+        assert_eq!(
+            export_file_name("  My Lore  ", FALLBACK_BOOK_EXPORT_STEM),
+            "My Lore.json"
+        );
+        assert_eq!(
+            export_file_name("a/b\\c:d*e?f\"g<h>i|j", FALLBACK_BOOK_EXPORT_STEM),
             "a_b_c_d_e_f_g_h_i_j.json"
         );
-        assert_eq!(export_file_name("Etc..."), "Etc.json");
-        assert_eq!(export_file_name(".."), "world-book.json");
-        assert_eq!(export_file_name(""), "world-book.json");
+        assert_eq!(
+            export_file_name("Etc...", FALLBACK_BOOK_EXPORT_STEM),
+            "Etc.json"
+        );
+        assert_eq!(
+            export_file_name("..", FALLBACK_BOOK_EXPORT_STEM),
+            "world-book.json"
+        );
+        assert_eq!(
+            export_file_name("", FALLBACK_BOOK_EXPORT_STEM),
+            "world-book.json"
+        );
     }
 
     #[test]
     fn an_export_file_name_suffixes_a_windows_reserved_device_name() {
-        assert_eq!(export_file_name("con"), "con_.json");
-        assert_eq!(export_file_name("LPT1"), "LPT1_.json");
-        assert_eq!(export_file_name("Nul.old"), "Nul_.old.json");
-        assert_eq!(export_file_name("aux ."), "aux_.json");
-        assert_eq!(export_file_name("Aux .notes"), "Aux_.notes.json");
-        assert_eq!(export_file_name("console"), "console.json");
-        assert_eq!(export_file_name("COM10"), "COM10.json");
+        assert_eq!(
+            export_file_name("con", FALLBACK_BOOK_EXPORT_STEM),
+            "con_.json"
+        );
+        assert_eq!(
+            export_file_name("LPT1", FALLBACK_BOOK_EXPORT_STEM),
+            "LPT1_.json"
+        );
+        assert_eq!(
+            export_file_name("Nul.old", FALLBACK_BOOK_EXPORT_STEM),
+            "Nul_.old.json"
+        );
+        assert_eq!(
+            export_file_name("aux .", FALLBACK_BOOK_EXPORT_STEM),
+            "aux_.json"
+        );
+        assert_eq!(
+            export_file_name("Aux .notes", FALLBACK_BOOK_EXPORT_STEM),
+            "Aux_.notes.json"
+        );
+        assert_eq!(
+            export_file_name("console", FALLBACK_BOOK_EXPORT_STEM),
+            "console.json"
+        );
+        assert_eq!(
+            export_file_name("COM10", FALLBACK_BOOK_EXPORT_STEM),
+            "COM10.json"
+        );
     }
 
     #[test]

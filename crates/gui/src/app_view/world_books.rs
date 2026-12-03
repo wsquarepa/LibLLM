@@ -9,7 +9,8 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database, run_blocking};
+use super::export_file::ExportFile;
+use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
@@ -252,61 +253,23 @@ impl AppView {
             WorldBookWork::Export(id),
             move |db, _| Ok(worldbooks::export(db, id)?),
             move |view, exported, window, cx| match exported {
-                Ok(export) => view.choose_world_book_file(export, window, cx),
+                Ok(WorldBookExport {
+                    name,
+                    file_name,
+                    json,
+                }) => {
+                    let export = ExportFile {
+                        name,
+                        file_name,
+                        json,
+                    };
+                    view.save_export_file(export, report_export_failure, window, cx);
+                }
                 Err(error) => report_export_failure(&error, window, cx),
             },
             window,
             cx,
         );
-    }
-
-    fn choose_world_book_file(
-        &mut self,
-        export: WorldBookExport,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The platform picks where the dialog opens when there is no home directory.
-        let directory = dirs::home_dir().unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&directory, Some(&export.file_name));
-        cx.spawn_in(window, async move |this, cx| {
-            let path = match chosen.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    let error = anyhow::Error::new(error);
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(&error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let WorldBookExport { name, json, .. } = export;
-            let target = path.clone();
-            let Ok(writing) = this.update(cx, |_, cx| {
-                run_blocking(cx, move || worldbooks::write_export(&target, &json))
-            }) else {
-                return;
-            };
-            let written = writing.await;
-            this.update_in(cx, |_, window, cx| match written {
-                Ok(()) => {
-                    let message = format!("Exported \"{name}\" to {}", path.display());
-                    feedback::file_written(message, path, window, cx);
-                }
-                Err(error) => report_export_failure(&error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Stores the draft, in place when it is a stored book. A refused name is shown in the

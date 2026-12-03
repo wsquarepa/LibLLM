@@ -12,6 +12,7 @@
 mod batch;
 mod character_card;
 mod commit;
+mod macro_file;
 mod persona;
 mod slug_key;
 mod system_prompt;
@@ -24,11 +25,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterError};
+use adamantine_core::macros::MacroError;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, Macro, MacroNameError};
 use serde_json::{Map, Value};
 
 use crate::theme_store::{ThemeStoreError, ThemeWriteError};
@@ -45,32 +47,36 @@ pub enum ImportKind {
     SystemPrompt,
     /// A theme of a toolkit theme set, which only the desktop app imports.
     Theme,
+    Macro,
 }
 
 /// The kinds that detection tries, in the fixed order of ADR-0023: macro, each preset kind,
 /// World book, theme set, then Character card. A new signature-keyed kind registers by taking
 /// its place here. Persona and System prompt have no signature, so a file of theirs is never
 /// detected and needs its kind chosen.
-const DETECTION_ORDER: [ImportKind; 3] = [
+const DETECTION_ORDER: [ImportKind; 4] = [
+    ImportKind::Macro,
     ImportKind::WorldBook,
     ImportKind::Theme,
     ImportKind::CharacterCard,
 ];
 
-const ALL_KINDS: [ImportKind; 5] = [
+const ALL_KINDS: [ImportKind; 6] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
     ImportKind::SystemPrompt,
     ImportKind::Theme,
+    ImportKind::Macro,
 ];
 
 /// The kinds stored in the database.
-const DATABASE_KINDS: [ImportKind; 4] = [
+const DATABASE_KINDS: [ImportKind; 5] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
     ImportKind::SystemPrompt,
+    ImportKind::Macro,
 ];
 
 /// Where an import runs, which decides the kinds it offers: those it lists, detects and names
@@ -101,6 +107,7 @@ impl ImportKind {
             Self::Persona => persona::EXTENSIONS,
             Self::SystemPrompt => system_prompt::EXTENSIONS,
             Self::Theme => theme::EXTENSIONS,
+            Self::Macro => macro_file::EXTENSIONS,
         }
     }
 
@@ -112,6 +119,7 @@ impl ImportKind {
             Self::Persona => persona::SIZE_CAP,
             Self::SystemPrompt => system_prompt::SIZE_CAP,
             Self::Theme => theme::SIZE_CAP,
+            Self::Macro => macro_file::SIZE_CAP,
         }
     }
 
@@ -124,6 +132,7 @@ impl ImportKind {
             Self::CharacterCard => character_card::signature_matches(file),
             Self::WorldBook => world_book::signature_matches(file),
             Self::Theme => theme::signature_matches(file),
+            Self::Macro => macro_file::signature_matches(file),
             Self::Persona | Self::SystemPrompt => false,
         }
     }
@@ -132,7 +141,7 @@ impl ImportKind {
     fn validate_name(self, path: &Path, name: &str) -> Result<(), ImportError> {
         match self {
             Self::CharacterCard => character_card::validate_name(path, name),
-            Self::WorldBook | Self::Theme => Ok(()),
+            Self::WorldBook | Self::Theme | Self::Macro => Ok(()),
             Self::Persona => persona::validate_name(path, name),
             Self::SystemPrompt => system_prompt::validate_name(path, name),
         }
@@ -147,6 +156,15 @@ impl ImportKind {
             Self::Persona => persona::name_key(name),
             Self::SystemPrompt => system_prompt::name_key(name),
             Self::Theme => theme::name_key(name),
+            Self::Macro => macro_file::name_key(name),
+        }
+    }
+
+    /// `name` made unique by `number`, as Rename numbers it.
+    fn numbered_name(self, name: &str, number: u64) -> String {
+        match self {
+            Self::Macro => macro_file::numbered_name(name, number),
+            _ => format!("{name} ({number})"),
         }
     }
 
@@ -157,6 +175,7 @@ impl ImportKind {
             Self::Persona => persona::parse(file).map(|persona| vec![persona]),
             Self::SystemPrompt => system_prompt::parse(file).map(|prompt| vec![prompt]),
             Self::Theme => theme::parse(file),
+            Self::Macro => macro_file::parse(file).map(|stored| vec![stored]),
         }
     }
 }
@@ -169,6 +188,7 @@ impl fmt::Display for ImportKind {
             Self::Persona => "Persona",
             Self::SystemPrompt => "System prompt",
             Self::Theme => "Theme",
+            Self::Macro => "Macro",
         })
     }
 }
@@ -187,6 +207,7 @@ pub enum ImportItem {
     /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
     /// else, which the theme's own check refuses.
     Theme(Value),
+    Macro(Macro),
 }
 
 impl ImportItem {
@@ -197,6 +218,7 @@ impl ImportItem {
             Self::Persona(_) => ImportKind::Persona,
             Self::SystemPrompt(_) => ImportKind::SystemPrompt,
             Self::Theme(_) => ImportKind::Theme,
+            Self::Macro(_) => ImportKind::Macro,
         }
     }
 
@@ -208,6 +230,7 @@ impl ImportItem {
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) => &prompt.name,
             Self::Theme(theme) => theme::name(theme),
+            Self::Macro(stored) => &stored.name,
         }
     }
 
@@ -219,6 +242,7 @@ impl ImportItem {
             Self::Persona(persona) => persona.name = name,
             Self::SystemPrompt(prompt) => prompt.name = name,
             Self::Theme(theme) => theme::set_name(theme, name),
+            Self::Macro(stored) => stored.name = name,
         }
     }
 
@@ -230,6 +254,7 @@ impl ImportItem {
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
             Self::Theme(theme) => theme::preview(theme),
+            Self::Macro(stored) => first_line(&stored.template),
         }
     }
 }
@@ -379,6 +404,32 @@ pub enum ImportError {
         path: PathBuf,
         #[source]
         source: ParseWorldBookError,
+    },
+
+    #[error("{path}: not a Macro file: {source}")]
+    MacroFileShape {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("{path}: not a Macro file: its kind is \"{kind}\", not \"macro\"")]
+    NotMacroFile { path: PathBuf, kind: String },
+
+    #[error("{path}: the macro name \"{name}\" is not valid: {source}")]
+    InvalidMacroName {
+        path: PathBuf,
+        name: String,
+        #[source]
+        source: MacroNameError,
+    },
+
+    #[error("{path}: the template of the macro \"{name}\" is not valid: {source}")]
+    InvalidMacroTemplate {
+        path: PathBuf,
+        name: String,
+        #[source]
+        source: MacroError,
     },
 
     #[error("{path}: not a theme set: it has no `themes` list")]
@@ -573,7 +624,7 @@ fn candidate_kinds(
 }
 
 /// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
-/// card, World book, Persona, System prompt, Theme. Empty when no such kind reads it.
+/// card, World book, Persona, System prompt, Theme, Macro. Empty when no such kind reads it.
 pub fn kinds_reading_file(path: &Path, surface: ImportSurface) -> Vec<ImportKind> {
     kinds_reading(&lowercase_extension(path), surface)
 }
@@ -723,6 +774,7 @@ pub fn find_by_name(
         ImportKind::WorldBook => world_book::find(db, name),
         ImportKind::Persona => persona::find(db, name),
         ImportKind::SystemPrompt => system_prompt::find(db, name),
+        ImportKind::Macro => macro_file::find(db, name),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -738,6 +790,7 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::WorldBook => world_book::names(db),
         ImportKind::Persona => persona::names(db),
         ImportKind::SystemPrompt => system_prompt::names(db),
+        ImportKind::Macro => macro_file::names(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -754,6 +807,7 @@ fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, Impor
         ImportKind::WorldBook => world_book::keys(db),
         ImportKind::Persona => persona::keys(db),
         ImportKind::SystemPrompt => system_prompt::keys(db),
+        ImportKind::Macro => macro_file::keys(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -769,6 +823,8 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
         ImportKind::WorldBook => world_book::session_count(db, stored),
         ImportKind::Persona => persona::session_count(db, stored),
         ImportKind::SystemPrompt => system_prompt::session_count(db, stored),
+        // Nothing stores a reference to a Macro, so no session reads a replaced one differently.
+        ImportKind::Macro => Ok(0),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind: stored.kind }),
     }
     .map_err(|source| ImportError::SessionCount {
@@ -790,6 +846,7 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
         ImportItem::WorldBook(book) => world_book::insert(db, book),
         ImportItem::Persona(persona) => persona::insert(db, persona),
         ImportItem::SystemPrompt(prompt) => system_prompt::insert(db, prompt),
+        ImportItem::Macro(stored) => macro_file::insert(db, stored),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))
@@ -818,6 +875,7 @@ pub fn replace(
         ImportItem::WorldBook(book) => world_book::replace(db, stored, book),
         ImportItem::Persona(persona) => persona::replace(db, stored, persona),
         ImportItem::SystemPrompt(prompt) => system_prompt::replace(db, stored, prompt),
+        ImportItem::Macro(item) => macro_file::replace(db, stored, item),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))

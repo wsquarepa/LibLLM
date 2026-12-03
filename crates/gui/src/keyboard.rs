@@ -44,7 +44,8 @@ pub(crate) const ROLE_MENU_CONTEXT: &str = "RoleMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
 
-/// Makes a new object in the focused list: a Library object, a sampling preset or a chat.
+/// Makes a new object in the focused list: a Library object, a chat, or, from a chip's menu, a
+/// sampling preset, a character or a persona.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {

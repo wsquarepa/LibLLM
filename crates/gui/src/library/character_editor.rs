@@ -20,7 +20,9 @@ use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
-use super::draft_identity::{DraftErrors, DraftPicture, IdentitySelectors, alert, identity_header};
+use super::draft_identity::{
+    DraftErrors, DraftPicture, IdentitySelectors, StartingPicture, alert, identity_header,
+};
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use crate::dialog_controls::icon_button;
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
@@ -210,7 +212,7 @@ impl CharacterField {
 pub(crate) struct CharacterDraft {
     pub(crate) id: Option<CharacterId>,
     pub(crate) card: CharacterCard,
-    pub(crate) picture: Option<Arc<Image>>,
+    pub(crate) picture: Option<StartingPicture>,
 }
 
 /// What a save stores: the card, and a picture chosen in the editor as PNG bytes, which
@@ -510,7 +512,7 @@ impl CharacterEditor {
         Ok(CharacterSave {
             id: self.id.clone(),
             card,
-            picture_png: self.picture.png_to_store(self.id.is_none()),
+            picture_png: self.picture.png_to_store(),
         })
     }
 

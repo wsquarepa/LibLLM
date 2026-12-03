@@ -704,9 +704,7 @@ impl Library {
                     )),
                     EditorEvent::Reload => library.reload_theme_draft(window, cx),
                     EditorEvent::ChoosePicture => {
-                        cx.emit(LibraryEvent::Character(CharacterRequest::ChoosePicture(
-                            form.entity_id(),
-                        )));
+                        cx.emit(LibraryEvent::ChooseDraftPicture(form.entity_id()));
                     }
                     EditorEvent::TurnPrompt(wanted) => {
                         cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));

@@ -211,14 +211,7 @@ impl AppView {
         let Some(location) = self.database_location() else {
             return;
         };
-        let reading = read_database(cx, location, |db| {
-            characters::list_personas(db).map(|personas| {
-                personas
-                    .into_iter()
-                    .map(|persona| (persona.id, persona.name))
-                    .collect()
-            })
-        });
+        let reading = read_database(cx, location, characters::persona_names);
         let modal = modal.downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let listed = reading.await;

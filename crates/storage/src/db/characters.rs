@@ -166,17 +166,7 @@ pub fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<Resolved
 }
 
 pub fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
-    conn.query_row(
-        "SELECT name FROM characters WHERE id = ?1",
-        [id.to_string()],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to read the name of character {id}"),
-        source,
-    })?
-    .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
+    resolve_character(conn, id).map(|resolved| resolved.name)
 }
 
 pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCard> {
@@ -347,8 +337,8 @@ pub fn set_picture(conn: &Connection, id: &CharacterId, png: &[u8]) -> Result<()
     require_live(changed, id)
 }
 
-/// Overwrites every field of the live card `id` but its picture, and gives the sessions listed
-/// under its name the name it now has. It writes more than once, so a caller that must change
+/// Overwrites every field of the live card `id` but its picture, and, when the name changes,
+/// gives the sessions listed under its old name the name it now has. It writes more than once, so a caller that must change
 /// nothing on failure runs it inside a transaction, as [`replace_character`] does.
 pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
@@ -361,6 +351,7 @@ pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCar
             let name = stored_name(&card.name)?;
             let alternate_greetings = alternate_greetings_json(card)?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
+            let renamed = load_character_name(conn, id)? != name;
             let changed = conn
                 .execute(
                     "UPDATE characters SET name = ?1, name_key = ?2, description = ?3, personality = ?4, scenario = ?5, first_mes = ?6, mes_example = ?7, system_prompt = ?8, post_history_instructions = ?9, alternate_greetings = ?10, updated_at = ?11, author_note = ?12, author_note_depth = ?13, author_note_at_top = ?14, creator_notes = ?15
@@ -385,9 +376,12 @@ pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCar
                     ],
                 )
                 .map_err(|source| named_write_error(conn, source, id, name, "update"))?;
-            tracing::debug!(id = %id, changed, "db.character.update");
+            tracing::debug!(id = %id, changed, renamed, "db.character.update");
             require_live(changed, id)?;
-            super::sessions::rename_sessions_of_character(conn, id)
+            if renamed {
+                super::sessions::rename_sessions_of_character(conn, id)?;
+            }
+            Ok(())
         }
     )
 }

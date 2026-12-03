@@ -12,7 +12,9 @@ use gpui::{
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::v_flex;
 
-use super::draft_identity::{DraftErrors, DraftPicture, IdentitySelectors, identity_header};
+use super::draft_identity::{
+    DraftErrors, DraftPicture, IdentitySelectors, StartingPicture, identity_header,
+};
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -49,7 +51,7 @@ const NEW_PERSONA_TITLE: &str = "New persona";
 pub(crate) struct PersonaDraft {
     pub(crate) id: Option<PersonaId>,
     pub(crate) persona: PersonaFile,
-    pub(crate) picture: Option<Arc<Image>>,
+    pub(crate) picture: Option<StartingPicture>,
 }
 
 /// What a save stores: the persona, and a picture chosen in the editor as PNG bytes, which
@@ -191,7 +193,7 @@ impl PersonaEditor {
                 name: self.name(cx),
                 persona: self.description(cx),
             },
-            picture_png: self.picture.png_to_store(self.id.is_none()),
+            picture_png: self.picture.png_to_store(),
         }
     }
 

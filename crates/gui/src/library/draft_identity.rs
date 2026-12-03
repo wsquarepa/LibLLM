@@ -3,28 +3,37 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    App, Context, Div, Entity, Image, ImageFormat, Pixels, Role, SharedString, div, prelude::*, px,
-};
+use gpui::{App, Context, Div, Entity, Image, Pixels, Role, SharedString, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use crate::dialog_controls::labelled_button;
-use crate::portrait::{MonogramText, rounded_portrait};
+use crate::portrait::{MonogramText, rounded_portrait, shown_picture};
 
 const PICTURE_WIDTH: Pixels = px(80.);
 
-/// PNG bytes as the image the editors show.
-pub(super) fn shown_picture(png: Vec<u8>) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Png, png))
+/// The picture a draft opens with.
+pub(crate) enum StartingPicture {
+    /// The stored character's or persona's own, which a save keeps without storing it again.
+    Stored(Arc<Image>),
+    /// A copy's, which nothing stores until the copy is saved.
+    Unstored(Arc<Image>),
 }
 
-/// The picture of a draft: the stored one, the one chosen in the editor, which a save stores,
-/// and what the choosing is doing.
+impl StartingPicture {
+    fn image(&self) -> &Arc<Image> {
+        match self {
+            Self::Stored(image) | Self::Unstored(image) => image,
+        }
+    }
+}
+
+/// The picture of a draft: the one it started with, the one chosen in the editor, which a save
+/// stores, and what the choosing is doing.
 pub(super) struct DraftPicture {
-    stored: Option<Arc<Image>>,
+    starting: Option<StartingPicture>,
     chosen: Option<Arc<Image>>,
     /// Whether a picture is being chosen, which the file dialog and its conversion take.
     choosing: bool,
@@ -32,18 +41,20 @@ pub(super) struct DraftPicture {
 }
 
 impl DraftPicture {
-    pub(super) fn new(stored: Option<Arc<Image>>) -> Self {
+    pub(super) fn new(starting: Option<StartingPicture>) -> Self {
         Self {
-            stored,
+            starting,
             chosen: None,
             choosing: false,
             error: None,
         }
     }
 
-    /// The picture the draft shows: the one chosen in the editor, else the stored one.
+    /// The picture the draft shows: the one chosen in the editor, else the one it started with.
     pub(super) fn shown(&self) -> Option<&Arc<Image>> {
-        self.chosen.as_ref().or(self.stored.as_ref())
+        self.chosen
+            .as_ref()
+            .or(self.starting.as_ref().map(StartingPicture::image))
     }
 
     /// Why the last picture chosen in the editor could not be used.
@@ -73,14 +84,16 @@ impl DraftPicture {
         }
     }
 
-    /// The PNG a save stores: the one chosen in the editor, or, for a draft that is new, the one
-    /// it started with, since a new draft has no stored picture to keep. `None` keeps the stored
-    /// picture.
-    pub(super) fn png_to_store(&self, is_new: bool) -> Option<Vec<u8>> {
-        let started_with = is_new.then_some(self.stored.as_ref()).flatten();
+    /// The PNG a save stores: the one chosen in the editor, else an unstored one the draft
+    /// started with. `None` keeps the stored picture.
+    pub(super) fn png_to_store(&self) -> Option<Vec<u8>> {
+        let unstored = match &self.starting {
+            Some(StartingPicture::Unstored(image)) => Some(image),
+            Some(StartingPicture::Stored(_)) | None => None,
+        };
         self.chosen
             .as_ref()
-            .or(started_with)
+            .or(unstored)
             .map(|picture| picture.bytes.clone())
     }
 }

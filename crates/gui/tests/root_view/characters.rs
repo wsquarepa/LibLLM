@@ -315,6 +315,25 @@ async fn the_editor_opens_from_the_details_and_from_the_cards_menu(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_cards_menu_opened_by_key_opens_at_the_cards_corner(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let bob_card = leak(library_card(Kind::Character, BOB_NAME));
+    click(&mut visual, bob_card);
+    let card = rendered(&mut visual, bob_card).expect("Bob's card is drawn");
+
+    press(&mut visual, "shift-f10");
+
+    let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the menu opens");
+    assert_eq!(
+        (menu.origin.x, menu.origin.y),
+        (card.origin.x, card.origin.y),
+        "card {card:?}, menu {menu:?}"
+    );
+}
+
+#[gpui::test]
 async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

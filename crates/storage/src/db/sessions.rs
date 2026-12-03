@@ -2228,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn list_sessions_reports_the_solo_character_slug() {
+    fn list_sessions_reports_the_solo_character() {
         let mut conn = setup_db();
         insert_session(&mut conn, "solo", &make_session_with_messages()).unwrap();
         insert_session(&mut conn, "blank", &blank_session()).unwrap();
@@ -3025,6 +3025,28 @@ mod tests {
         assert!(!characters.iter().any(|c| c.id == character("legacy")));
         assert_eq!(characters[0].id, character("bob"));
         assert_eq!(characters[1].id, character("alice"));
+    }
+
+    #[test]
+    fn a_character_saved_under_its_own_name_leaves_its_sessions_names_alone() {
+        use adamantine_core::group_chat::CharacterAttachment;
+
+        let mut conn = setup_db();
+        let solo = Session {
+            characters: vec![CharacterAttachment::new(character("alice"))],
+            ..Session::default()
+        };
+        insert_session(&mut conn, "solo", &solo).unwrap();
+        conn.execute("UPDATE sessions SET display_name = 'Listed before'", [])
+            .unwrap();
+        let mut card =
+            super::super::characters::load_character(&conn, &character("alice")).unwrap();
+        card.description = "Changed.".to_owned();
+
+        super::super::characters::update_character(&conn, &character("alice"), &card).unwrap();
+
+        let listed = list_sessions(&conn).unwrap();
+        assert_eq!(listed[0].name, "Listed before");
     }
 
     #[test]

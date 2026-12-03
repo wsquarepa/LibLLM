@@ -568,7 +568,7 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     );
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
-        chosen_roles(&view, &visual).and_then(|chosen| chosen.character),
+        chosen_roles(&view, &visual).and_then(|chosen| chosen.character.id),
         Some(character_id(BOB_NAME))
     );
     assert_eq!(

@@ -1,16 +1,14 @@
 //! Opening the persona editor, on a stored persona from the details, the card's menu or F2, from
-//! outside the Library, or on a new or duplicated one that only a save stores, and what its Save
-//! leads to.
+//! outside the Library, or on a new or duplicated one that only a save stores.
 
-use adamantine_app::characters::LibraryEntries;
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{AppContext as _, Context, Window};
 
-use super::draft_identity::shown_picture;
+use super::draft_identity::StartingPicture;
 use super::editing::EditorForm;
 use super::persona_editor::{PersonaDraft, PersonaEditor};
 use super::{Arrival, Kind, Library, LibraryEvent, PersonaRequest};
-use crate::portrait::PortraitId;
+use crate::portrait::shown_picture;
 
 impl Library {
     /// Asks for the stored persona `id` to be read and opened in the editor.
@@ -67,7 +65,7 @@ impl Library {
         let draft = PersonaDraft {
             id: Some(id),
             persona,
-            picture: picture_png.map(shown_picture),
+            picture: picture_png.map(|png| StartingPicture::Stored(shown_picture(png))),
         };
         self.open_persona_draft(draft, arrival, window, cx);
     }
@@ -84,7 +82,7 @@ impl Library {
         let draft = PersonaDraft {
             id: None,
             persona,
-            picture: picture_png.map(shown_picture),
+            picture: picture_png.map(|png| StartingPicture::Unstored(shown_picture(png))),
         };
         self.open_persona_draft(draft, Arrival::List, window, cx);
     }
@@ -108,43 +106,6 @@ impl Library {
             arrival,
             None,
             subscription,
-            window,
-            cx,
-        );
-    }
-
-    /// Records that the draft was stored as the persona `id`, leaves for where the save was
-    /// headed, and lists `entries` as the save left them with the cursor on the persona.
-    pub(crate) fn persona_saved(
-        &mut self,
-        id: PersonaId,
-        entries: LibraryEntries,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(then) = self.finish_save() else {
-            return;
-        };
-        self.leave(then, window, cx);
-        self.load(Ok(entries), cx);
-        self.select_card(&PortraitId::Persona(id), cx);
-    }
-
-    /// Keeps the editor open and says at its Name field why the name was refused, or at the foot
-    /// of an editor that is not a persona's.
-    pub(crate) fn persona_name_refused(
-        &mut self,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.refuse_save(
-            |form, window, cx| match form {
-                EditorForm::Persona(form) => {
-                    form.update(cx, |form, cx| form.fail_name(message, window, cx));
-                }
-                other => other.fail(message, cx),
-            },
             window,
             cx,
         );

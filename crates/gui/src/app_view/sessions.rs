@@ -22,7 +22,7 @@ use super::AppView;
 use super::roles::StoredPicture;
 use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
 use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
-use crate::composer_chips::Chosen;
+use crate::composer_chips::{Chosen, ChosenRole};
 use crate::new_chat::missing_default_persona;
 use crate::portrait::PortraitId;
 
@@ -67,12 +67,16 @@ fn load_open_session(
     Ok(OpenSession {
         id,
         chosen: Chosen {
-            character: session.character.clone(),
-            persona: session.persona.clone(),
+            character: ChosenRole {
+                id: session.character.clone(),
+                name: authors.character_name().map(str::to_owned),
+            },
+            persona: ChosenRole {
+                id: session.persona.clone(),
+                name: authors.persona_name().map(str::to_owned),
+            },
             group: session.is_group(),
-            character_name: authors.character_name().map(str::to_owned),
             deleted,
-            persona_name: authors.persona_name().map(str::to_owned),
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),

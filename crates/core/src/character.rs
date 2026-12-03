@@ -22,8 +22,12 @@ pub enum CharacterError {
     #[error("not a valid PNG file")]
     InvalidPng,
 
-    #[error("chara tEXt value is not valid UTF-8: {0}")]
-    CharaUtf8(std::str::Utf8Error),
+    #[error("the {chunk} tEXt chunk's value is not valid UTF-8: {error}")]
+    CharaUtf8 {
+        /// The keyword of the chunk the card was read from: `ccv3` or `chara`.
+        chunk: &'static str,
+        error: std::str::Utf8Error,
+    },
 
     #[error("failed to base64-decode character card from PNG: {0}")]
     CharaBase64(base64::DecodeError),
@@ -224,16 +228,17 @@ pub struct ParsedCard {
 
 /// The unkept fields `raw` holds, from its `data` object and its top level alike.
 fn dropped_fields(raw: &RawCard) -> Vec<String> {
-    let levels: Vec<&RawUnkept> = raw
+    let held: Vec<[bool; UNKEPT_FIELDS.len()]> = raw
         .data
         .iter()
         .map(|data| &data.unkept)
         .chain([&raw.unkept])
+        .map(RawUnkept::held)
         .collect();
     let mut dropped: Vec<String> = UNKEPT_FIELDS
         .into_iter()
         .enumerate()
-        .filter(|(position, _)| levels.iter().any(|level| level.held()[*position]))
+        .filter(|(position, _)| held.iter().any(|level| level[*position]))
         .map(|(_, field)| field.to_owned())
         .collect();
     let extension_keys: BTreeSet<&String> = raw
@@ -241,7 +246,7 @@ fn dropped_fields(raw: &RawCard) -> Vec<String> {
         .iter()
         .filter_map(|data| data.extensions.as_ref())
         .flat_map(|extensions| &extensions.unkept)
-        .filter(|(_, value)| holds(value))
+        .filter(|(key, value)| holds(value) && !dropped.contains(key))
         .map(|(key, _)| key)
         .collect();
     dropped.extend(extension_keys.into_iter().cloned());
@@ -328,8 +333,8 @@ pub fn parse_card(json_str: &str) -> Result<ParsedCard, CharacterError> {
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
-const V3_KEYWORD: &[u8] = b"ccv3";
-const V2_KEYWORD: &[u8] = b"chara";
+const V3_KEYWORD: &str = "ccv3";
+const V2_KEYWORD: &str = "chara";
 
 /// Extracts a base64-encoded character card JSON from a PNG `tEXt` chunk with keyword "ccv3" (a V3 card),
 /// else "chara" (a V1 or V2 card).
@@ -362,9 +367,9 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
             let data = &png_bytes[data_start..data_end];
             if let Some(null_pos) = data.iter().position(|&b| b == 0) {
                 let (keyword, text) = (&data[..null_pos], &data[null_pos + 1..]);
-                if keyword == V3_KEYWORD {
+                if keyword == V3_KEYWORD.as_bytes() {
                     v3.get_or_insert(text);
-                } else if keyword == V2_KEYWORD {
+                } else if keyword == V2_KEYWORD.as_bytes() {
                     v2.get_or_insert(text);
                 }
             }
@@ -373,8 +378,12 @@ pub fn extract_png_card(png_bytes: &[u8]) -> Result<String, CharacterError> {
         offset = data_end + 4;
     }
 
-    let b64_bytes = v3.or(v2).ok_or(CharacterError::NoCharaChunk)?;
-    let b64_str = std::str::from_utf8(b64_bytes).map_err(CharacterError::CharaUtf8)?;
+    let (chunk, b64_bytes) = v3
+        .map(|text| (V3_KEYWORD, text))
+        .or(v2.map(|text| (V2_KEYWORD, text)))
+        .ok_or(CharacterError::NoCharaChunk)?;
+    let b64_str = std::str::from_utf8(b64_bytes)
+        .map_err(|error| CharacterError::CharaUtf8 { chunk, error })?;
     let decoded = STANDARD
         .decode(b64_str)
         .map_err(CharacterError::CharaBase64)?;
@@ -584,12 +593,12 @@ mod tests {
     }
 
     /// A PNG of tEXt chunks, each holding `(keyword, text)` verbatim.
-    fn png_with_text_chunks(chunks: &[(&str, &str)]) -> Vec<u8> {
+    fn png_with_text_chunks(chunks: &[(&str, impl AsRef<[u8]>)]) -> Vec<u8> {
         let mut png = PNG_SIGNATURE.to_vec();
         for (keyword, text) in chunks {
             let mut data = keyword.as_bytes().to_vec();
             data.push(0);
-            data.extend(text.as_bytes());
+            data.extend(text.as_ref());
             png.extend((data.len() as u32).to_be_bytes());
             png.extend(b"tEXt");
             png.extend(&data);
@@ -628,10 +637,25 @@ mod tests {
     #[test]
     fn a_broken_ccv3_chunk_is_refused_rather_than_falling_back_to_chara() {
         let chara = STANDARD.encode(r#"{"name":"Ada"}"#);
-        let png = png_with_text_chunks(&[("chara", &chara), ("ccv3", "not base64!")]);
+        let png = png_with_text_chunks(&[("chara", chara.as_str()), ("ccv3", "not base64!")]);
 
         let error = extract_png_card(&png).unwrap_err();
         assert!(matches!(error, CharacterError::CharaBase64(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_non_utf8_chunk_is_named_in_the_refusal() {
+        let not_utf8: &[u8] = &[0xff, 0xfe];
+        for keyword in ["ccv3", "chara"] {
+            let error =
+                extract_png_card(&png_with_text_chunks(&[(keyword, not_utf8)])).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("the {keyword} tEXt chunk")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -701,6 +725,12 @@ mod tests {
     #[test]
     fn a_field_held_at_both_levels_is_named_once() {
         let json = r#"{"name":"Ada","tags":["a"],"data":{"name":"Ada","tags":["a"]}}"#;
+        assert_eq!(dropped(json), ["tags"]);
+    }
+
+    #[test]
+    fn an_extension_key_named_like_an_unkept_field_is_named_once() {
+        let json = r#"{"data":{"name":"Ada","tags":["a"],"extensions":{"tags":["b"]}}}"#;
         assert_eq!(dropped(json), ["tags"]);
     }
 }

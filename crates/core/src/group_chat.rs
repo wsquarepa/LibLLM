@@ -21,7 +21,15 @@
 //! renormalizes AVs so the minimum is zero, which prevents long-term drift in
 //! magnitude).
 
+use std::collections::HashMap;
+
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
+
+use crate::character::{CharacterCard, CharacterId};
+use crate::persona::PersonaFile;
+use crate::preset::ContextPreset;
+use crate::session::Session;
 
 pub const MAX_GROUP_SIZE: usize = 8;
 pub const DEFAULT_TALKATIVENESS: f32 = 0.5;
@@ -154,10 +162,6 @@ impl ChatMode {
     }
 }
 
-use std::collections::HashMap;
-
-use rand::{Rng, RngExt};
-
 /// Error returned when building a group-chat turn prompt fails.
 #[derive(Debug, thiserror::Error)]
 pub enum BuildTurnPromptError {
@@ -234,11 +238,6 @@ pub fn validate_group_chat_args(
     }
     Ok(())
 }
-
-use crate::character::{CharacterCard, CharacterId};
-use crate::persona::PersonaFile;
-use crate::preset::ContextPreset;
-use crate::session::Session;
 
 #[derive(Debug)]
 pub struct TurnPrompt {
@@ -609,7 +608,8 @@ mod tests {
 
     use super::*;
     use crate::persona::PersonaId;
-    use crate::session::Session;
+    use crate::preset::InstructPreset;
+    use crate::session::{Message, MessageTree, Role, Session};
 
     /// The id of the test character labelled `label`, the same for the same label.
     fn id(label: &str) -> CharacterId {
@@ -645,9 +645,9 @@ mod tests {
         items.iter().map(|(s, c)| (id(s), c.clone())).collect()
     }
 
-    fn fixture_session(slugs: &[&str]) -> crate::session::Session {
+    fn fixture_session(labels: &[&str]) -> crate::session::Session {
         crate::session::Session {
-            characters: slugs
+            characters: labels
                 .iter()
                 .map(|s| CharacterAttachment::new(id(s)))
                 .collect(),
@@ -807,18 +807,18 @@ mod tests {
         assert_eq!(p.system.trim(), "You are Alice in a roleplay with Trav.");
     }
 
-    fn att(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
+    fn att(label: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            id: id(slug),
+            id: id(label),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: false,
         }
     }
 
-    fn att_spoken(slug: &str, talk: f32, ap: f32) -> CharacterAttachment {
+    fn att_spoken(label: &str, talk: f32, ap: f32) -> CharacterAttachment {
         CharacterAttachment {
-            id: id(slug),
+            id: id(label),
             talkativeness: talk,
             action_points: ap,
             spoke_this_round: true,
@@ -1583,9 +1583,6 @@ mod tests {
 
     #[test]
     fn build_turn_prompt_historical_messages_retain_speaker_prefix() {
-        use crate::preset::InstructPreset;
-        use crate::session::{Message, MessageTree, Role, Session};
-
         let mut tree = MessageTree::new();
         let user_id = tree.push(None, Message::new(Role::User, "Hi group".to_owned()));
         let mut assistant_msg = Message::new(Role::Assistant, "Alice: Hello there.".to_owned());

@@ -12,13 +12,12 @@
 //! A character reference names a card as 4.0 looked it up: the card stored under it as a slug,
 //! else the first card by rowid whose stored name equals it exactly, else, as sessions `admc -c`
 //! created hold, the card stored under its [`slugify`]d form. One that names no card becomes a
-//! deleted character
-//! named after it, so the messages it spoke still read; a blank one names nothing and is dropped.
-//! A group's own character column is a stale mirror and is not resolved.
-//! Such a member leaves its group's cast unless no live member would be left: a group left with
-//! one live member becomes a one-character session, and one left with none keeps its deleted
-//! members. A persona reference that names no persona is set to null. Each kind of loss is
-//! counted in one warning.
+//! deleted character named after it, so the messages it spoke still read; a blank one names
+//! nothing and is dropped. A deleted character leaves its group's cast unless no live member
+//! would be left: a group left with one live member becomes a one-character session, and one
+//! left with none keeps its deleted members. A group's own character column is a stale mirror and
+//! is not resolved. A persona reference that names no persona is set to null. Each kind of loss
+//! is counted in one warning.
 
 use std::collections::{HashMap, HashSet};
 
@@ -275,9 +274,17 @@ struct CastRow {
     action_points: f64,
 }
 
+/// One cast member after its reference is resolved.
+#[derive(Clone, Copy)]
+struct Member {
+    id: Uuid,
+    talkativeness: f64,
+    action_points: f64,
+}
+
 /// A session's cast after its references are resolved, in attaching order.
 struct Cast {
-    members: Vec<(Uuid, f64, f64)>,
+    members: Vec<Member>,
 }
 
 impl Cast {
@@ -288,7 +295,7 @@ impl Cast {
             .members
             .iter()
             .copied()
-            .filter(|(id, _, _)| references.is_live(*id))
+            .filter(|member| references.is_live(member.id))
             .collect();
         if self.members.len() < 2 || live.is_empty() {
             return (self, 0);
@@ -335,11 +342,14 @@ fn resolved_casts(
             ));
         }
         if let Some((_, cast)) = casts.last_mut() {
-            if cast.members.iter().any(|(member, _, _)| *member == id) {
+            if cast.members.iter().any(|member| member.id == id) {
                 dropped += 1;
             } else {
-                cast.members
-                    .push((id, row.talkativeness, row.action_points));
+                cast.members.push(Member {
+                    id,
+                    talkativeness: row.talkativeness,
+                    action_points: row.action_points,
+                });
             }
         }
     }
@@ -377,12 +387,20 @@ fn store_casts(
         let was_group = cast.members.len() > 1;
         let (cast, dropped) = cast.without_deleted_members(references);
         left += dropped;
-        if let [(only, _, _)] = cast.members.as_slice()
+        if let [only] = cast.members.as_slice()
             && was_group
         {
-            solo.push((session_id.clone(), *only));
+            solo.push((session_id.clone(), only.id));
         }
-        for (index, (id, talkativeness, action_points)) in cast.members.into_iter().enumerate() {
+        for (
+            index,
+            Member {
+                id,
+                talkativeness,
+                action_points,
+            },
+        ) in cast.members.into_iter().enumerate()
+        {
             conn.execute(
                 "INSERT INTO session_characters
                      (session_id, character_id, attach_index, talkativeness, action_points)

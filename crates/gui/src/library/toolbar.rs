@@ -38,48 +38,30 @@ fn toolbar_button(
 }
 
 impl Library {
-    /// New, for a kind the Library can create.
+    /// New, which every kind the Library shows can create.
     fn new_button(
         &self,
         selector: &'static str,
         icon_only: bool,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        match self.kind {
-            Kind::Character
-            | Kind::Persona
-            | Kind::WorldBook
-            | Kind::SamplingPreset
-            | Kind::InstructPreset
-            | Kind::ContextPreset
-            | Kind::ReasoningPreset
-            | Kind::SystemPrompt
-            | Kind::RegexRule
-            | Kind::Macro
-            | Kind::Theme => Some(toolbar_button(
-                selector,
-                IconName::Plus,
-                "New",
-                icon_only,
-                |button| {
-                    button
-                        .primary()
-                        .on_click(cx.listener(|library, _, window, cx| match library.kind {
-                            Kind::SystemPrompt => library.new_system_prompt(window, cx),
-                            Kind::RegexRule => library.new_regex_rule(window, cx),
-                            Kind::Macro => library.new_macro(Arrival::List, window, cx),
-                            Kind::SamplingPreset => library.new_preset(window, cx),
-                            Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset => {
-                                library.new_browsed_global_preset(window, cx);
-                            }
-                            Kind::WorldBook => library.new_world_book(window, cx),
-                            Kind::Theme => library.new_theme(window, cx),
-                            Kind::Character => library.new_character(window, cx),
-                            Kind::Persona => library.new_persona(window, cx),
-                        }))
-                },
-            )),
-        }
+    ) -> Stateful<Div> {
+        toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
+            button
+                .primary()
+                .on_click(cx.listener(|library, _, window, cx| match library.kind {
+                    Kind::SystemPrompt => library.new_system_prompt(window, cx),
+                    Kind::RegexRule => library.new_regex_rule(window, cx),
+                    Kind::Macro => library.new_macro(Arrival::List, window, cx),
+                    Kind::SamplingPreset => library.new_preset(window, cx),
+                    Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset => {
+                        library.new_browsed_global_preset(window, cx);
+                    }
+                    Kind::WorldBook => library.new_world_book(window, cx),
+                    Kind::Theme => library.new_theme(window, cx),
+                    Kind::Character => library.new_character(window, cx),
+                    Kind::Persona => library.new_persona(window, cx),
+                }))
+        })
     }
 
     /// Import…, for a kind that has it, which asks for files and imports them as that kind, or
@@ -137,7 +119,7 @@ impl Library {
             )
             .children(self.restore_deleted_button(icon_only, cx))
             .children(self.import_button(icon_only, cx))
-            .children(self.new_button(NEW_SELECTOR, icon_only, cx))
+            .child(self.new_button(NEW_SELECTOR, icon_only, cx))
     }
 
     /// What stands where the cards or rows would, for a kind with nothing stored.
@@ -155,6 +137,6 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.kind.empty_label()),
             )
-            .children(self.new_button(EMPTY_NEW_SELECTOR, false, cx))
+            .child(self.new_button(EMPTY_NEW_SELECTOR, false, cx))
     }
 }

@@ -146,21 +146,6 @@ impl CardGrid {
             .position(|&at| entries.get(at).is_some_and(|entry| entry.id == *id))
     }
 
-    /// Where a menu opened by key goes for the card at `position` in rows of `columns`: the top
-    /// left corner of the card, kept below the top of the grid when the card is scrolled above
-    /// it.
-    fn menu_origin(&self, position: usize, columns: usize, card_width: Pixels) -> Point<Pixels> {
-        let scroll = self.scroll.base_handle();
-        let grid = scroll.bounds();
-        let row = (position / columns) as f32;
-        let column = (position % columns) as f32;
-        let top = grid.top() + scroll.offset().y + (portrait_card::MAX_HEIGHT + GAP) * row;
-        point(
-            grid.left() + (card_width + GAP) * column,
-            top.max(grid.top()),
-        )
-    }
-
     /// The entry of the card at `position` among the listed ones.
     pub(crate) fn entry<'a, Id>(
         &self,
@@ -355,10 +340,8 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         }))
         .on_action(
             cx.listener(move |host: &mut H, _: &ShowItemMenu, window, cx| {
-                let grid = host.card_grid();
-                if let Some(position) = grid.cursor {
-                    let at =
-                        grid.menu_origin(position, columns, host.card_width(CardState::Selected));
+                if let Some(position) = host.card_grid().cursor {
+                    let at = menu_origin(host, position, columns);
                     host.show_card_menu(position, at, window, cx);
                 }
             }),
@@ -426,6 +409,34 @@ fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
     }
 }
 
+/// How the card at `position`, whose object is `id`, is drawn.
+fn card_state<H: CardGridHost>(host: &H, position: usize, id: &H::Id) -> CardState {
+    match host.card_mark(id) {
+        Some(true) => CardState::Picked,
+        _ if host.card_grid().cursor == Some(position) => CardState::Selected,
+        _ => CardState::Rest,
+    }
+}
+
+/// Where a menu opened by key goes for the card at `position` in rows of `columns`: the top left
+/// corner of the card, kept below the top of the grid when the card is scrolled above it. Each
+/// row is as tall as the virtual list draws it, and the card sits after the cards before it in
+/// its row at the widths their states draw them.
+fn menu_origin<H: CardGridHost>(host: &H, position: usize, columns: usize) -> Point<Pixels> {
+    let grid = host.card_grid();
+    let scroll = grid.scroll.base_handle();
+    let bounds = scroll.bounds();
+    let row = position / columns;
+    let left = (row * columns..position)
+        .filter_map(|before| {
+            let entry = grid.entry(host.all_cards(), before)?;
+            Some(host.card_width(card_state(host, before, &entry.id)) + GAP)
+        })
+        .fold(bounds.left(), |left, width| left + width);
+    let top = bounds.top() + scroll.offset().y + (portrait_card::MAX_HEIGHT + GAP) * row as f32;
+    point(left, top.max(bounds.top()))
+}
+
 fn card<H: CardGridHost>(
     host: &H,
     cards: CardKind,
@@ -435,13 +446,9 @@ fn card<H: CardGridHost>(
 ) -> Option<impl IntoElement + use<H>> {
     let grid = host.card_grid();
     let entry = grid.entry(host.all_cards(), position)?;
-    let at_cursor = grid.cursor == Some(position);
     let mark = host.card_mark(&entry.id);
-    let state = match mark {
-        Some(true) => CardState::Picked,
-        _ if at_cursor => CardState::Selected,
-        _ => CardState::Rest,
-    };
+    let at_cursor = grid.cursor == Some(position);
+    let state = card_state(host, position, &entry.id);
     let selector = host.card_element_selector(cards, &entry.id);
     let picture = grid.picture(&entry.id.clone().into()).cloned();
     Some(

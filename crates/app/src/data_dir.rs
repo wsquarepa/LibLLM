@@ -553,22 +553,22 @@ fn rewrite_config_identities(config: &Path, database: &Database) {
                 .map(str::to_owned);
             let migrated = stored_value
                 .as_deref()
-                .and_then(|value| migrated_default_persona(value, personas));
+                .map(|value| migrated_default_persona(value, personas));
             match migrated {
-                Some(Some(id)) => {
+                Some(DefaultPersonaMigration::Replaced(id)) => {
                     changed |=
                         adamantine_config::replace_string(document, DEFAULT_PERSONA_KEY, |_| {
                             Some(id)
                         });
                 }
-                Some(None) => {
+                Some(DefaultPersonaMigration::Dropped) => {
                     tracing::warn!(
                         slug = stored_value.as_deref(),
                         "persona_migration.default_persona_dropped"
                     );
                     changed |= document.remove(DEFAULT_PERSONA_KEY).is_some();
                 }
-                None => {}
+                Some(DefaultPersonaMigration::Kept) | None => {}
             }
         }
         changed
@@ -674,16 +674,29 @@ fn regex_entries_to_remove(
     )
 }
 
-/// What `config.toml`'s 4.0 `default_persona` `value`, a persona's slug, becomes: `Some(id)` with
-/// the UUID the persona's migration gave it (ADR-0018) when `stored` holds that persona, and
-/// `None`, which drops the key, when it does not. `None` for a value that is already a UUID, so a
-/// rewritten file is never changed again.
-fn migrated_default_persona(value: &str, stored: &HashSet<PersonaId>) -> Option<Option<String>> {
+/// What becomes of `config.toml`'s 4.0 `default_persona` value.
+#[derive(Debug, PartialEq, Eq)]
+enum DefaultPersonaMigration {
+    /// The value is already a UUID, so a rewritten file is never changed again.
+    Kept,
+    /// The value becomes this UUID, which the persona's migration gave it (ADR-0018).
+    Replaced(String),
+    /// The value names no stored persona, so the key is dropped.
+    Dropped,
+}
+
+/// What `config.toml`'s 4.0 `default_persona` `value`, a persona's slug, becomes when `stored`
+/// holds the personas the migration kept.
+fn migrated_default_persona(value: &str, stored: &HashSet<PersonaId>) -> DefaultPersonaMigration {
     if Uuid::parse_str(value).is_ok() {
-        return None;
+        return DefaultPersonaMigration::Kept;
     }
     let id = PersonaId::from_uuid(migrated_id(PERSONA_KIND, value));
-    Some(stored.contains(&id).then(|| id.to_string()))
+    if stored.contains(&id) {
+        DefaultPersonaMigration::Replaced(id.to_string())
+    } else {
+        DefaultPersonaMigration::Dropped
+    }
 }
 
 /// The `config.toml` `worldbooks` entries with each 3.x name replaced by the UUID of the book in
@@ -780,9 +793,9 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        DataDirError, DataDirState, UnlockError, classify, dev_build_refuses_default_data_dir,
-        discard_partial_setup, migrated_default_persona, migration_command, open_data_dir,
-        open_plaintext, set_up_passkey, set_up_plaintext, unlock,
+        DataDirError, DataDirState, DefaultPersonaMigration, UnlockError, classify,
+        dev_build_refuses_default_data_dir, discard_partial_setup, migrated_default_persona,
+        migration_command, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext, unlock,
     };
     use crate::regex_rules;
     use crate::unimported_regex::UnimportedRegexRules;
@@ -801,12 +814,15 @@ mod tests {
 
         assert_eq!(
             migrated_default_persona("charles", &stored),
-            Some(Some(charles.to_string()))
+            DefaultPersonaMigration::Replaced(charles.to_string())
         );
-        assert_eq!(migrated_default_persona("ghost", &stored), Some(None));
+        assert_eq!(
+            migrated_default_persona("ghost", &stored),
+            DefaultPersonaMigration::Dropped
+        );
         assert_eq!(
             migrated_default_persona(&charles.to_string(), &stored),
-            None
+            DefaultPersonaMigration::Kept
         );
     }
 

@@ -150,6 +150,8 @@ admc preset duplicate --kind sampling Default # stores "Default copy"
 admc preset delete --kind instruct ChatML
 admc preset edit --kind instruct ChatML       # opens the JSON in $EDITOR
 admc preset default --kind instruct ChatML    # the Settings default; not for sampling
+admc preset restore --kind instruct ChatML    # an edited built-in back to its bundled copy
+admc preset restore --kind instruct --deleted # every deleted built-in at its original identity
 ```
 
 - `edit` saves what the editor leaves, name and content together, or nothing. The editor is
@@ -161,6 +163,12 @@ admc preset default --kind instruct ChatML    # the Settings default; not for sa
 - Raw (instruct) and Off (reasoning) cannot be edited, renamed or deleted. The default of each
   kind cannot be deleted. Deleting a sampling preset moves the sessions that use it to Default and
   says how many.
+- `restore` resets an edited built-in preset of instruct, context or reasoning to its bundled
+  name and content; a built-in that was never edited is refused with "nothing to restore".
+  `restore --deleted` brings back every deleted built-in of the kind. Either refuses a built-in
+  whose name another preset now holds, in any case, naming it on stderr, and `--deleted` then
+  exits non-zero after restoring the others. Restore covers only instruct, context and reasoning
+  presets, so `--kind sampling` is refused.
 - `list` and `show` only read, so they work while the desktop app is open, but they do not upgrade
   a data directory: on one that has not been upgraded they fail with exit code 5, and any other
   `admc` command that writes upgrades it. Every other `admc preset` command takes the writer lock

@@ -212,8 +212,13 @@ fn restore_deleted(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
         eprintln!("{message}");
     }
     if !refused.is_empty() {
+        let presets = if refused.len() == 1 {
+            "preset was"
+        } else {
+            "presets were"
+        };
         bail!(
-            "{} built-in {} presets were not restored",
+            "{} built-in {} {presets} not restored",
             refused.len(),
             library.kind()
         );

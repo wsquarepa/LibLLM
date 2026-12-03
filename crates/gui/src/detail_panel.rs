@@ -198,7 +198,7 @@ pub(crate) fn markdown_text(
         // Lines the text up with the labels, outside the space its focus ring reserves.
         div().m(-theme::FOCUS_RING_WIDTH).child(read_only_markdown(
             text,
-            Some(code_copy.header(text)),
+            code_copy.header(text),
             window,
             cx,
         )),

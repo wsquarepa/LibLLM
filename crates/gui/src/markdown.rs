@@ -228,28 +228,25 @@ fn below_the_header() -> StyleRefinement {
 }
 
 /// Draws `state`, whose text [`prepare`] made, as read-only Markdown, with `header` over each
-/// code block. Without one, a block shows only its language, in the toolkit's own corner label.
+/// code block.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
-    header: Option<CodeBlockHeader>,
+    header: CodeBlockHeader,
     window: &Window,
     cx: &App,
 ) -> TextView {
-    let view = TextView::new(state).markdown_extensions(EXTENSIONS.clone());
-    let view = match header {
-        Some(header) => view
-            .style(TextViewStyle::default().code_block(below_the_header()))
-            .code_block_actions(move |block, window, cx| {
-                header.render(
-                    block.span.map(|span| span.start),
-                    block.lang(),
-                    block.code(),
-                    window,
-                    cx,
-                )
-            }),
-        None => view,
-    };
+    let view = TextView::new(state)
+        .markdown_extensions(EXTENSIONS.clone())
+        .style(TextViewStyle::default().code_block(below_the_header()))
+        .code_block_actions(move |block, window, cx| {
+            header.render(
+                block.span.map(|span| span.start),
+                block.lang(),
+                block.code(),
+                window,
+                cx,
+            )
+        });
     theme::focus_ring(view, state.read(cx).focus_handle().is_focused(window), cx)
         .on_link_click(open_link)
 }

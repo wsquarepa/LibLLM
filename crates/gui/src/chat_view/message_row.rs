@@ -424,7 +424,7 @@ impl ChatView {
                         body_selector(index),
                         read_only_markdown(
                             &body.state,
-                            Some(self.code_block_header(index, window, cx)),
+                            self.code_block_header(index, window, cx),
                             window,
                             cx,
                         ),
@@ -574,7 +574,7 @@ impl ChatView {
                 DRAFT_BODY_SELECTOR.to_owned(),
                 read_only_markdown(
                     &self.draft_body.state,
-                    Some(self.code_block_header(index, window, cx)),
+                    self.code_block_header(index, window, cx),
                     window,
                     cx,
                 ),

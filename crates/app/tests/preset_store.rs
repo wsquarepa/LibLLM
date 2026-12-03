@@ -658,6 +658,15 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
         }
         other => panic!("expected the save to be blocked, got {other:?}"),
     }
+    let refusal = preset_store::save(&data.db, id, &story("Mine", "{{/if}}{{#if persona}}"))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refusal,
+        "the context preset cannot be saved until its errors are fixed: {{/if}} has no {{#if}} \
+         before it, so it renders as nothing. {{#if}} has no {{/if}} after it, so the story \
+         string is not rendered as written."
+    );
     assert_eq!(
         preset_store::get::<ContextPreset>(&data.db, id)
             .unwrap()
@@ -942,4 +951,23 @@ fn a_failed_restore_of_deleted_built_ins_restores_none_of_them() {
             "neither built-in is restored"
         );
     }
+}
+
+#[test]
+fn restoring_raw_or_off_is_refused_as_nothing_to_restore() {
+    let data = DataDir::new();
+
+    let raw =
+        preset_store::restore::<InstructPreset>(&data.db, RAW_INSTRUCT_PRESET_ID).unwrap_err();
+    let off =
+        preset_store::restore::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap_err();
+
+    assert_eq!(
+        raw.to_string(),
+        "the instruct preset Raw is not an edited built-in, so there is nothing to restore"
+    );
+    assert_eq!(
+        off.to_string(),
+        "the reasoning preset Off is not an edited built-in, so there is nothing to restore"
+    );
 }

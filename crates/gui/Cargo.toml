@@ -58,6 +58,7 @@ adamantine-storage = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
 gpui-pre = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+tracing-subscriber.workspace = true
 wiremock.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

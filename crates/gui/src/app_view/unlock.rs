@@ -242,8 +242,10 @@ impl AppView {
         self.session.library = Some(library);
         self.settings.allow_writes();
         self.settings.flush();
-        self.load_display(cx);
+        // Opening the database may have rewritten the preset names `config.toml` held into
+        // identities, so the file is read again before anything resolves them.
         self.refresh_effective_settings(window, cx);
+        self.load_display(cx);
         self._screen_subscription = None;
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);

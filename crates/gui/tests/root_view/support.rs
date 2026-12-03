@@ -3410,3 +3410,39 @@ pub(crate) fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
     });
     revealed
 }
+
+/// Collects the message of each event logged on the thread it is the default subscriber of.
+struct LoggedMessages(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LoggedMessages {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Message(Option<String>);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut message = Message(None);
+        event.record(&mut message);
+        if let Some(message) = message.0 {
+            self.0
+                .lock()
+                .expect("the log is not poisoned")
+                .push(message);
+        }
+    }
+}
+
+/// The messages of the events logged on the test's thread, the foreground, while the guard
+/// lives. Events logged on the tokio runtime's threads are not seen.
+pub(crate) fn capture_log_messages() -> (
+    Arc<std::sync::Mutex<Vec<String>>>,
+    tracing::subscriber::DefaultGuard,
+) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(LoggedMessages(Arc::clone(&messages)));
+    (messages, tracing::subscriber::set_default(subscriber))
+}

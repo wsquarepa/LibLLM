@@ -1951,3 +1951,36 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
         source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nzebra")
     });
 }
+
+#[gpui::test]
+async fn the_first_unlock_after_the_config_names_a_preset_resolves_it_without_a_warning(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    std::fs::write(
+        adamantine_config::config_path(),
+        "instruct_preset = \"ChatML\"\n",
+    )
+    .expect("the config is written");
+    let (logged, _guard) = capture_log_messages();
+    let (view, mut visual) = open_visual_app_with_config(
+        cx,
+        adamantine_config::load().expect("the config loads"),
+        startup,
+    );
+
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    assert_eq!(
+        saved_config().instruct_preset,
+        Some(chatml_id().to_string())
+    );
+    let logged = logged.lock().expect("the log is not poisoned");
+    assert!(
+        !logged
+            .iter()
+            .any(|message| message == "app_view.preset_choice_unresolved"),
+        "{logged:?}"
+    );
+}

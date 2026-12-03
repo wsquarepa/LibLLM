@@ -8,7 +8,9 @@ use adamantine_app::preset_store;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_core::preset::{
-    DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID, builtin_instruct_presets,
+    ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
+    DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID,
+    ReasoningPreset, Severity, builtin_instruct_presets,
 };
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_gui::app_view::{
@@ -26,13 +28,15 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
     GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR,
     INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR, INSTRUCT_STOP_ADD_SELECTOR,
     INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR,
-    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, global_preset_row_selector,
+    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, REASONING_EDITOR_SAVE_SELECTOR,
+    REASONING_EDITOR_SUFFIX_SELECTOR, editor_diagnostic_selector, global_preset_row_selector,
     instruct_field_selector, rail_selector, slider_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -1142,7 +1146,9 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
 }
 
 fn instruct_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| library.instruct_preset_rows())
+    library(view, visual).read_with(visual, |library, _| {
+        library.global_preset_rows(Kind::InstructPreset)
+    })
 }
 
 fn instruct_row(id: Uuid) -> &'static str {
@@ -1234,7 +1240,8 @@ async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAp
 
     click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
     assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, _| library.selected_instruct_preset()),
+        library(&view, &visual).read_with(&visual, |library, _| library
+            .selected_global_preset(Kind::InstructPreset)),
         Some(RAW_INSTRUCT_PRESET_ID)
     );
     assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
@@ -1250,7 +1257,7 @@ async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAp
     assert_eq!(
         library(&view, &visual)
             .read_with(&visual, |library, _| library
-                .instruct_preset_note()
+                .global_preset_note(Kind::InstructPreset)
                 .map(str::to_owned))
             .as_deref(),
         Some("The built-in instruct default cannot be deleted")
@@ -1309,4 +1316,216 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
         "{:?}",
         instruct_rows(&view, &visual)
     );
+}
+
+/// The Library on `kind`, over the built-ins alone.
+fn open_library_on(cx: &mut TestAppContext, kind: Kind) -> (Entity<AppView>, VisualTestContext) {
+    let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(kind)));
+    (view, visual)
+}
+
+fn global_rows(view: &Entity<AppView>, visual: &VisualTestContext, kind: Kind) -> Vec<String> {
+    library(view, visual).read_with(visual, |library, _| library.global_preset_rows(kind))
+}
+
+fn wait_for_global_presets(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| !view.global_presets_busy())
+    });
+}
+
+fn context_diagnostics(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<(Severity, String)> {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library
+            .context_editor()
+            .expect("the context editor is open");
+        editor
+            .read(cx)
+            .diagnostics(cx)
+            .into_iter()
+            .map(|diagnostic| (diagnostic.severity, diagnostic.message))
+            .collect()
+    })
+}
+
+fn reasoning_diagnostics(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<(Severity, String)> {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library
+            .reasoning_editor()
+            .expect("the reasoning editor is open");
+        editor
+            .read(cx)
+            .diagnostics(cx)
+            .into_iter()
+            .map(|diagnostic| (diagnostic.severity, diagnostic.message))
+            .collect()
+    })
+}
+
+fn stored_context(id: Uuid) -> ContextPreset {
+    preset_store::get::<ContextPreset>(&stored_database(), id)
+        .expect("the preset is stored")
+        .preset
+}
+
+fn stored_reasoning(id: Uuid) -> ReasoningPreset {
+    preset_store::get::<ReasoningPreset>(&stored_database(), id)
+        .expect("the preset is stored")
+        .preset
+}
+
+#[gpui::test]
+async fn the_context_and_reasoning_lists_badge_the_default_the_built_ins_and_the_locked_off(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ContextPreset);
+
+    assert_eq!(
+        global_rows(&view, &visual, Kind::ContextPreset),
+        ["Default, Default, Built-in"]
+    );
+    click(&mut visual, leak(rail_selector(Kind::ReasoningPreset)));
+    assert_eq!(
+        global_rows(&view, &visual, Kind::ReasoningPreset),
+        ["DeepSeek, Built-in", "Off, Default, Built-in, Locked"]
+    );
+}
+
+#[gpui::test]
+async fn off_has_no_edit_or_delete_and_the_context_default_has_no_delete(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
+
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(
+            Kind::ReasoningPreset,
+            OFF_REASONING_PRESET_ID,
+        )),
+    );
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+    assert!(rendered(&mut visual, GLOBAL_PRESET_DUPLICATE_SELECTOR).is_some());
+    press(&mut visual, "enter");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    click(&mut visual, leak(rail_selector(Kind::ContextPreset)));
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(
+            Kind::ContextPreset,
+            DEFAULT_CONTEXT_PRESET_ID,
+        )),
+    );
+    assert!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown_variable_only_warns(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ContextPreset);
+    let before = stored_context(DEFAULT_CONTEXT_PRESET_ID);
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(
+            Kind::ContextPreset,
+            DEFAULT_CONTEXT_PRESET_ID,
+        )),
+    );
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Context presets / Default")
+    );
+    assert_eq!(context_diagnostics(&view, &visual), []);
+
+    click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "{{#if persona}}{{persona}}");
+    let diagnostics = context_diagnostics(&view, &visual);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].0, Severity::Error);
+    assert!(rendered(&mut visual, leak(editor_diagnostic_selector(0))).is_some());
+    click(&mut visual, CONTEXT_EDITOR_SAVE_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert!(
+        editor_breadcrumb(&view, &visual).is_some(),
+        "Save is blocked"
+    );
+    assert_eq!(stored_context(DEFAULT_CONTEXT_PRESET_ID), before);
+
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "{{persona}}{{mood}}");
+    assert_eq!(
+        context_diagnostics(&view, &visual),
+        [(
+            Severity::Warning,
+            "Unknown variable {{mood}} renders as nothing.".to_owned()
+        )]
+    );
+    click(&mut visual, CONTEXT_EDITOR_SAVE_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_context(DEFAULT_CONTEXT_PRESET_ID).story_string,
+        "{{persona}}{{mood}}"
+    );
+    assert_eq!(
+        global_rows(&view, &visual, Kind::ContextPreset),
+        ["Default, Default, Built-in \u{b7} edited"]
+    );
+}
+
+#[gpui::test]
+async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_recognised(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(
+            Kind::ReasoningPreset,
+            DEEPSEEK_REASONING_PRESET_ID,
+        )),
+    );
+    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Reasoning presets / DeepSeek")
+    );
+    assert_eq!(reasoning_diagnostics(&view, &visual), []);
+
+    click(&mut visual, REASONING_EDITOR_SUFFIX_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+
+    assert_eq!(
+        reasoning_diagnostics(&view, &visual),
+        [(
+            Severity::Warning,
+            "No thinking block will be recognised.".to_owned()
+        )]
+    );
+    assert!(rendered(&mut visual, leak(editor_diagnostic_selector(0))).is_some());
+    click(&mut visual, REASONING_EDITOR_SAVE_SELECTOR);
+    wait_for_global_presets(&view, &mut visual);
+
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    let stored = stored_reasoning(DEEPSEEK_REASONING_PRESET_ID);
+    assert_eq!(stored.suffix, "");
+    assert!(!stored.prefix.is_empty());
 }

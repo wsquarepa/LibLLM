@@ -17,7 +17,10 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::ATTACH_SELECTOR;
-use adamantine_gui::library::INSTRUCT_EDITOR_CANCEL_SELECTOR;
+use adamantine_gui::library::{
+    CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, Kind,
+    REASONING_EDITOR_CANCEL_SELECTOR,
+};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
     BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
@@ -1938,4 +1941,73 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
         ),
         None
     );
+}
+
+#[gpui::test]
+async fn edit_beside_the_context_default_opens_its_editor_and_closing_it_returns_to_settings(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::Generation);
+
+    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Context));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            view.library()
+                .is_some_and(|library| library.read(cx).context_editor().is_some())
+        })
+    });
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Context presets / Default")
+    );
+    click(&mut visual, CONTEXT_EDITOR_CANCEL_SELECTOR);
+    assert!(library_closed(&view, &visual));
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+}
+
+#[gpui::test]
+async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_listed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::Generation);
+    pick(
+        &mut visual,
+        preset_select_selector(PresetKind::Reasoning),
+        preset_option_selector(DEEPSEEK_REASONING_PRESET_ID),
+    );
+
+    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Reasoning));
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, cx| {
+            view.library()
+                .is_some_and(|library| library.read(cx).reasoning_editor().is_some())
+        })
+    });
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Reasoning presets / DeepSeek")
+    );
+    let library = view.read_with(&visual, |view, _| view.library().cloned().unwrap());
+    for kind in [
+        Kind::InstructPreset,
+        Kind::ContextPreset,
+        Kind::ReasoningPreset,
+    ] {
+        wait_until(&mut visual, |visual| {
+            !library
+                .read_with(visual, |library, _| library.global_preset_rows(kind))
+                .is_empty()
+        });
+    }
+    click(&mut visual, REASONING_EDITOR_CANCEL_SELECTOR);
+    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
 }

@@ -80,36 +80,20 @@ pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) 
         let context = format!("failed to {context} of the sessions of character {id}");
         move |source| DbError::Query { context, source }
     };
-    let sessions: Vec<(String, Option<String>)> = conn
+    let sessions: Vec<String> = conn
         .prepare(
-            "SELECT s.id, c.name FROM sessions s
-             LEFT JOIN characters c ON c.id = s.character_id
-             WHERE s.character_id = ?1
-                OR s.id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
+            "SELECT id FROM sessions
+             WHERE character_id = ?1
+                OR id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
         )
         .and_then(|mut statement| {
             statement
-                .query_map([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([id.to_string()], |row| row.get(0))?
                 .collect()
         })
         .map_err(query_error("list the names"))?;
-    let mut cast_names = conn
-        .prepare(
-            "SELECT c.name FROM session_characters sc
-             JOIN characters c ON c.id = sc.character_id
-             WHERE sc.session_id = ?1 ORDER BY sc.attach_index",
-        )
-        .map_err(query_error("read the casts"))?;
-    for (session_id, mirrored) in sessions {
-        let cast: Vec<String> = cast_names
-            .query_map([&session_id], |row| row.get(0))
-            .and_then(Iterator::collect)
-            .map_err(query_error("read the casts"))?;
-        let name = match cast.as_slice() {
-            [] => mirrored.unwrap_or_else(|| BLANK_SESSION_NAME.to_owned()),
-            [one] => one.clone(),
-            many => join_truncated_names(&many.iter().map(String::as_str).collect::<Vec<_>>()),
-        };
+    for session_id in sessions {
+        let name = derived_name(conn, &load_session_cast(conn, &session_id)?)?;
         conn.execute(
             "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
             params![name, session_id],

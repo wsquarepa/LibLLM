@@ -274,8 +274,8 @@ impl CardKind {
 }
 
 /// Names an object's grid card so headless tests can find it.
-pub fn card_selector(kind: Kind, slug: &str) -> String {
-    format!("library-{}-{slug}", kind.key())
+pub fn card_selector(kind: Kind, id: Uuid) -> String {
+    format!("library-{}-{id}", kind.key())
 }
 
 /// The width and height a modal's surface takes: the preferred ones, less a margin around it in
@@ -953,7 +953,7 @@ impl CardGridHost for Library {
     }
 
     fn card_element_selector(&self, kind: CardKind, id: &PortraitId) -> String {
-        card_selector(kind.kind(), id.as_slug())
+        card_selector(kind.kind(), id.uuid())
     }
 
     fn card_width(&self, state: CardState) -> Pixels {

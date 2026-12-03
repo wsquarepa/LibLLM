@@ -224,7 +224,7 @@ impl NewChatWizard {
         }
         // Without its own id every character would share one scroll position.
         side_panel(
-            format!("new-chat-detail-scroll-{}", entry.id.as_slug()).into(),
+            format!("new-chat-detail-scroll-{}", entry.id).into(),
             contents,
             cx,
         )
@@ -252,7 +252,7 @@ impl CardGridHost for NewChatWizard {
     }
 
     fn card_element_selector(&self, _: CardKind, id: &CharacterId) -> String {
-        new_chat_card_selector(id.as_slug())
+        new_chat_card_selector(id)
     }
 
     fn card_mark(&self, id: &CharacterId) -> Option<bool> {

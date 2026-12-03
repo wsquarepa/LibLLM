@@ -1,63 +1,114 @@
-//! Persona profile CRUD operations against the SQLite personas table.
+//! Persona rows keyed by UUID (ADR-0018).
+//!
+//! A name is stored trimmed and must not be empty. Names are unique case-insensitively: the
+//! folded name is stored beside the name under a unique index. Deleting a persona removes its row,
+//! and the database sets every session's link to it to null.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, ffi, params};
 
-use super::picture_key;
+use super::{is_constraint, picture_key, read_uuid};
 use crate::error::{DbError, Result};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::now_iso8601;
+use adamantine_core::text::folded_name;
 
-pub fn insert_persona(conn: &Connection, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.insert", slug = slug ; {
-        let now = now_iso8601();
+/// The trimmed `name`. Errors with [`DbError::BlankPersonaName`] when nothing is left.
+fn stored_name(name: &str) -> Result<&str> {
+    match name.trim() {
+        "" => Err(DbError::BlankPersonaName),
+        trimmed => Ok(trimmed),
+    }
+}
+
+/// The error for a write of a persona named `name` that `source` refused: the persona already
+/// holding the name when the refusal is the name index's, else a query error saying `operation`.
+fn named_write_error(
+    conn: &Connection,
+    source: rusqlite::Error,
+    id: &PersonaId,
+    name: &str,
+    operation: &str,
+) -> DbError {
+    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
+        match find_persona(conn, name) {
+            Ok(Some((_, holder))) => return DbError::PersonaNameInUse { name: holder },
+            Ok(None) => {}
+            Err(error) => return error,
+        }
+    }
+    DbError::Query {
+        context: format!("failed to {operation} persona {id} named {name:?}"),
+        source,
+    }
+}
+
+fn require_persona(changed: usize, id: &PersonaId) -> Result<()> {
+    if changed == 0 {
+        return Err(DbError::PersonaNotFound { id: id.clone() });
+    }
+    Ok(())
+}
+
+pub fn insert_persona(conn: &Connection, persona: &PersonaFile) -> Result<PersonaId> {
+    let id = PersonaId::generate();
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.insert", id = tracing::field::display(&id) ; {
+        let name = stored_name(&persona.name)?;
         conn.execute(
-            "INSERT INTO personas (slug, name, persona, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![slug, persona.name, persona.persona, now, now],
+            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id.to_string(), name, folded_name(name), persona.persona, now_iso8601()],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert persona".to_owned(),
-            source,
-        })?;
-        Ok(())
+        .map_err(|source| named_write_error(conn, source, &id, name, "insert"))?;
+        Ok(id.clone())
     })
 }
 
+/// The persona `id`. Errors with [`DbError::PersonaNotFound`] when there is none.
 pub fn load_persona(conn: &Connection, id: &PersonaId) -> Result<PersonaFile> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.load", id = tracing::field::display(id) ; {
         conn.query_row(
-            "SELECT name, persona FROM personas WHERE slug = ?1",
-            params![slug],
+            "SELECT name, persona FROM personas WHERE id = ?1",
+            params![id.to_string()],
             |row| {
-                let name: String = row.get(0)?;
-                let persona: String = row.get(1)?;
-                Ok(PersonaFile { name, persona })
+                Ok(PersonaFile {
+                    name: row.get(0)?,
+                    persona: row.get(1)?,
+                })
             },
         )
         .map_err(|source| match source {
-            rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound {
-                slug: slug.to_owned(),
-            },
+            rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound { id: id.clone() },
             source => DbError::Query {
-                context: format!("failed to load persona: {slug}"),
+                context: format!("failed to load persona {id}"),
                 source,
             },
         })
     })
 }
 
-pub fn load_picture_key(conn: &Connection, id: &PersonaId) -> Result<Option<String>> {
-    let slug = id.as_slug();
+pub fn find_persona(conn: &Connection, name: &str) -> Result<Option<(PersonaId, String)>> {
     conn.query_row(
-        "SELECT picture_key FROM personas WHERE slug = ?1",
-        [slug],
+        "SELECT id, name FROM personas WHERE name_key = ?1",
+        [folded_name(name)],
+        |row| Ok((PersonaId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to look up the persona named {name:?}"),
+        source,
+    })
+}
+
+pub fn load_picture_key(conn: &Connection, id: &PersonaId) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT picture_key FROM personas WHERE id = ?1",
+        [id.to_string()],
         |row| row.get(0),
     )
     .optional()
     .map(Option::flatten)
     .map_err(|source| DbError::Query {
-        context: format!("failed to load persona picture key: {slug}"),
+        context: format!("failed to load the picture key of persona {id}"),
         source,
     })
 }
@@ -67,97 +118,79 @@ pub fn load_picture(
     id: &PersonaId,
     key: Option<&str>,
 ) -> Result<Option<Vec<u8>>> {
-    let slug = id.as_slug();
     match conn.query_row(
-        "SELECT picture_png FROM personas WHERE slug = ?1 AND (?2 IS NULL OR picture_key = ?2)",
-        params![slug, key],
+        "SELECT picture_png FROM personas WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
+        params![id.to_string(), key],
         |row| row.get(0),
     ) {
         Ok(png) => Ok(png),
         Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Err(DbError::PersonaNotFound {
-            slug: slug.to_owned(),
-        }),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            Err(DbError::PersonaNotFound { id: id.clone() })
+        }
         Err(source) => Err(DbError::Query {
-            context: format!("failed to load persona picture: {slug}"),
+            context: format!("failed to load the picture of persona {id}"),
             source,
         }),
     }
 }
 
 pub fn set_picture(conn: &Connection, id: &PersonaId, png: &[u8]) -> Result<()> {
-    let slug = id.as_slug();
-    let affected = conn
+    let changed = conn
         .execute(
-            "UPDATE personas SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE slug = ?4",
-            params![png, now_iso8601(), picture_key(png), slug],
+            "UPDATE personas SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE id = ?4",
+            params![png, now_iso8601(), picture_key(png), id.to_string()],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to set persona picture: {slug}"),
+            context: format!("failed to set the picture of persona {id}"),
             source,
         })?;
-    if affected == 0 {
-        return Err(DbError::PersonaNotFound {
-            slug: slug.to_owned(),
-        });
-    }
-    Ok(())
+    require_persona(changed, id)
 }
 
 pub fn list_personas(conn: &Connection) -> Result<Vec<(PersonaId, String)>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.list", ; {
-        let entries = super::query_slug_name_pairs(
-            conn,
-            "SELECT slug, name FROM personas ORDER BY name",
-            "failed to list personas",
-        )?
-        .into_iter()
-        .map(|(slug, name)| (PersonaId::from_slug(slug), name))
-        .collect::<Vec<_>>();
+        let query = || {
+            conn.prepare("SELECT id, name FROM personas ORDER BY name_key, name")?
+                .query_map([], |row| {
+                    Ok((PersonaId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let entries = query().map_err(|source| DbError::Query {
+            context: "failed to list personas".to_owned(),
+            source,
+        })?;
         tracing::debug!(count = entries.len(), "db.persona.list");
         Ok(entries)
     })
 }
 
-/// Overwrites every field of the persona at `slug`, keeping its slug. A persona file carries no
-/// picture, so the stored picture is cleared.
-///
-/// Returns an error for an unknown slug or a database failure, and then changes nothing.
 pub fn replace_persona(conn: &Connection, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.replace", slug = slug ; {
-        let affected = conn
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.replace", id = tracing::field::display(id) ; {
+        let name = stored_name(&persona.name)?;
+        let changed = conn
             .execute(
-                "UPDATE personas SET name = ?1, persona = ?2, picture_png = NULL,
-                     picture_key = NULL, updated_at = ?3
-                 WHERE slug = ?4",
-                params![persona.name, persona.persona, now_iso8601(), slug],
+                "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, picture_png = NULL,
+                     picture_key = NULL, updated_at = ?4
+                 WHERE id = ?5",
+                params![name, folded_name(name), persona.persona, now_iso8601(), id.to_string()],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to replace persona".to_owned(),
-                source,
-            })?;
-        if affected == 0 {
-            return Err(DbError::PersonaNotFound { slug: slug.to_owned() });
-        }
-        Ok(())
+            .map_err(|source| named_write_error(conn, source, id, name, "replace"))?;
+        require_persona(changed, id)
     })
 }
 
 pub fn delete_persona(conn: &Connection, id: &PersonaId) -> Result<()> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", slug = slug ; {
-        let affected = conn
-            .execute("DELETE FROM personas WHERE slug = ?1", params![slug])
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
+        let changed = conn
+            .execute("DELETE FROM personas WHERE id = ?1", params![id.to_string()])
             .map_err(|source| DbError::Query {
-                context: "failed to delete persona".to_owned(),
+                context: format!("failed to delete persona {id}"),
                 source,
             })?;
-        tracing::debug!(slug = slug, affected = affected, "db.persona.delete");
-        if affected == 0 {
-            return Err(DbError::PersonaNotFound { slug: slug.to_owned() });
-        }
-        Ok(())
+        tracing::debug!(id = %id, changed, "db.persona.delete");
+        require_persona(changed, id)
     })
 }
 
@@ -177,14 +210,22 @@ mod tests {
         conn
     }
 
+    fn persona(name: &str, text: &str) -> PersonaFile {
+        PersonaFile {
+            name: name.to_owned(),
+            persona: text.to_owned(),
+        }
+    }
+
     #[test]
     fn loading_an_unknown_persona_is_a_typed_not_found() {
         let conn = setup_db();
+        let ghost = PersonaId::generate();
 
-        let error = load_persona(&conn, &PersonaId::from_slug("ghost")).unwrap_err();
+        let error = load_persona(&conn, &ghost).unwrap_err();
 
         assert!(
-            matches!(&error, DbError::PersonaNotFound { slug } if slug == "ghost"),
+            matches!(&error, DbError::PersonaNotFound { id } if *id == ghost),
             "{error:?}"
         );
     }
@@ -192,107 +233,90 @@ mod tests {
     #[test]
     fn persona_round_trip() {
         let conn = setup_db();
-        let persona = PersonaFile {
-            name: "Alice".to_owned(),
-            persona: "A curious explorer.".to_owned(),
-        };
 
-        insert_persona(&conn, &PersonaId::from_slug("alice"), &persona).unwrap();
-        let loaded = load_persona(&conn, &PersonaId::from_slug("alice")).unwrap();
+        let id = insert_persona(&conn, &persona(" Alice ", "A curious explorer.")).unwrap();
+        let loaded = load_persona(&conn, &id).unwrap();
 
-        assert_eq!(loaded.name, persona.name);
-        assert_eq!(loaded.persona, persona.persona);
+        assert_eq!(loaded.name, "Alice");
+        assert_eq!(loaded.persona, "A curious explorer.");
     }
 
     #[test]
-    fn list_personas_ordering() {
+    fn personas_are_listed_by_name_and_found_in_any_case_and_names_are_unique() {
         let conn = setup_db();
+        let zara = insert_persona(&conn, &persona("Zara", "A wise sage.")).unwrap();
+        let alice = insert_persona(&conn, &persona("alice", "A curious explorer.")).unwrap();
 
-        let persona_z = PersonaFile {
-            name: "Zara".to_owned(),
-            persona: "A wise sage.".to_owned(),
-        };
-        let persona_a = PersonaFile {
-            name: "Alice".to_owned(),
-            persona: "A curious explorer.".to_owned(),
-        };
-
-        insert_persona(&conn, &PersonaId::from_slug("zara"), &persona_z).unwrap();
-        insert_persona(&conn, &PersonaId::from_slug("alice"), &persona_a).unwrap();
-
-        let list = list_personas(&conn).unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0], (PersonaId::from_slug("alice"), "Alice".to_owned()));
-        assert_eq!(list[1], (PersonaId::from_slug("zara"), "Zara".to_owned()));
+        assert_eq!(
+            list_personas(&conn).unwrap(),
+            [
+                (alice.clone(), "alice".to_owned()),
+                (zara.clone(), "Zara".to_owned())
+            ]
+        );
+        assert_eq!(
+            find_persona(&conn, " ALICE").unwrap(),
+            Some((alice, "alice".to_owned()))
+        );
+        let error = insert_persona(&conn, &persona("ZARA", "")).unwrap_err();
+        assert!(
+            matches!(&error, DbError::PersonaNameInUse { name } if name == "Zara"),
+            "{error:?}"
+        );
+        assert!(matches!(
+            insert_persona(&conn, &persona(" ", "")),
+            Err(DbError::BlankPersonaName)
+        ));
     }
 
     #[test]
     fn a_picture_is_loaded_by_the_content_key_stored_with_it() {
         let conn = setup_db();
-        let persona = PersonaFile {
-            name: "Alice".to_owned(),
-            persona: "A curious explorer.".to_owned(),
-        };
-        insert_persona(&conn, &PersonaId::from_slug("alice"), &persona).unwrap();
-        assert_eq!(
-            load_picture_key(&conn, &PersonaId::from_slug("alice")).unwrap(),
-            None
-        );
+        let alice = insert_persona(&conn, &persona("Alice", "A curious explorer.")).unwrap();
+        assert_eq!(load_picture_key(&conn, &alice).unwrap(), None);
 
-        set_picture(&conn, &PersonaId::from_slug("alice"), b"first").unwrap();
-        let first = load_picture_key(&conn, &PersonaId::from_slug("alice"))
-            .unwrap()
-            .unwrap();
+        set_picture(&conn, &alice, b"first").unwrap();
+        let first = load_picture_key(&conn, &alice).unwrap().unwrap();
         assert_eq!(first, blake3::hash(b"first").to_hex().to_string());
         assert_eq!(
-            load_picture(&conn, &PersonaId::from_slug("alice"), Some(&first)).unwrap(),
+            load_picture(&conn, &alice, Some(&first)).unwrap(),
             Some(b"first".to_vec())
         );
 
-        set_picture(&conn, &PersonaId::from_slug("alice"), b"second").unwrap();
-        let second = load_picture_key(&conn, &PersonaId::from_slug("alice"))
-            .unwrap()
-            .unwrap();
+        set_picture(&conn, &alice, b"second").unwrap();
+        let second = load_picture_key(&conn, &alice).unwrap().unwrap();
         assert_ne!(second, first);
+        assert_eq!(load_picture(&conn, &alice, Some(&first)).unwrap(), None);
         assert_eq!(
-            load_picture(&conn, &PersonaId::from_slug("alice"), Some(&first)).unwrap(),
-            None
-        );
-        assert_eq!(
-            load_picture(&conn, &PersonaId::from_slug("alice"), None).unwrap(),
+            load_picture(&conn, &alice, None).unwrap(),
             Some(b"second".to_vec())
         );
 
-        assert_eq!(
-            load_picture_key(&conn, &PersonaId::from_slug("ghost")).unwrap(),
-            None
-        );
+        let ghost = PersonaId::generate();
+        assert_eq!(load_picture_key(&conn, &ghost).unwrap(), None);
         assert!(matches!(
-            load_picture(&conn, &PersonaId::from_slug("ghost"), None),
-            Err(DbError::PersonaNotFound { slug }) if slug == "ghost"
+            load_picture(&conn, &ghost, None),
+            Err(DbError::PersonaNotFound { id }) if id == ghost
         ));
     }
 
     #[test]
     fn replace_and_delete_persona() {
         let conn = setup_db();
-        let persona = PersonaFile {
-            name: "Alice".to_owned(),
-            persona: "A curious explorer.".to_owned(),
-        };
-        insert_persona(&conn, &PersonaId::from_slug("alice"), &persona).unwrap();
+        let alice = insert_persona(&conn, &persona("Alice", "A curious explorer.")).unwrap();
 
-        let updated = PersonaFile {
-            name: "Alice Updated".to_owned(),
-            persona: "A seasoned adventurer.".to_owned(),
-        };
-        replace_persona(&conn, &PersonaId::from_slug("alice"), &updated).unwrap();
+        replace_persona(
+            &conn,
+            &alice,
+            &persona("Alice Updated", "A seasoned adventurer."),
+        )
+        .unwrap();
 
-        let loaded = load_persona(&conn, &PersonaId::from_slug("alice")).unwrap();
+        let loaded = load_persona(&conn, &alice).unwrap();
         assert_eq!(loaded.name, "Alice Updated");
         assert_eq!(loaded.persona, "A seasoned adventurer.");
 
-        delete_persona(&conn, &PersonaId::from_slug("alice")).unwrap();
-        assert!(load_persona(&conn, &PersonaId::from_slug("alice")).is_err());
+        delete_persona(&conn, &alice).unwrap();
+        assert!(load_persona(&conn, &alice).is_err());
     }
 }

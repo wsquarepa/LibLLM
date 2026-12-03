@@ -162,10 +162,10 @@ use rand::{Rng, RngExt};
 #[derive(Debug, thiserror::Error)]
 pub enum BuildTurnPromptError {
     #[error("speaker {0} is not attached to this session")]
-    SpeakerNotAttached(String),
+    SpeakerNotAttached(CharacterId),
 
     #[error("missing card for speaker {0}")]
-    MissingCard(String),
+    MissingCard(CharacterId),
 }
 
 /// Error returned by `validate_group_chat_args`.
@@ -286,13 +286,13 @@ pub fn build_turn_prompt(inputs: TurnPromptInputs<'_>) -> Result<TurnPrompt, Bui
         .any(|a| a.id == *inputs.speaker)
     {
         return Err(BuildTurnPromptError::SpeakerNotAttached(
-            inputs.speaker.as_slug().to_owned(),
+            inputs.speaker.clone(),
         ));
     }
     let active_card = inputs
         .cards
         .get(inputs.speaker)
-        .ok_or_else(|| BuildTurnPromptError::MissingCard(inputs.speaker.as_slug().to_owned()))?;
+        .ok_or_else(|| BuildTurnPromptError::MissingCard(inputs.speaker.clone()))?;
 
     let live: Vec<(&CharacterId, &CharacterCard)> = inputs
         .session
@@ -609,8 +609,23 @@ mod tests {
 
     use crate::session::Session;
 
-    fn id(slug: &str) -> CharacterId {
-        CharacterId::from_slug(slug)
+    thread_local! {
+        static LABELS: std::cell::RefCell<std::collections::HashMap<CharacterId, String>> =
+            std::cell::RefCell::default();
+    }
+
+    /// The id of the test character labelled `label`, which [`label`] reads back.
+    fn id(label: &str) -> CharacterId {
+        let id = CharacterId::from_uuid(uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            label.as_bytes(),
+        ));
+        LABELS.with(|labels| labels.borrow_mut().insert(id.clone(), label.to_owned()));
+        id
+    }
+
+    fn label(id: &CharacterId) -> String {
+        LABELS.with(|labels| labels.borrow()[id].clone())
     }
     use rand::SeedableRng;
     use rand::rngs::StdRng;
@@ -708,7 +723,7 @@ mod tests {
             ),
         ]);
         let mut session = fixture_session(&["alice", "bob", "charlie"]);
-        session.persona = Some(PersonaId::from_slug("me"));
+        session.persona = Some(PersonaId::generate());
         let persona = crate::persona::PersonaFile {
             name: "Trav".to_owned(),
             persona: "A traveler from the north.".to_owned(),
@@ -734,8 +749,9 @@ mod tests {
     fn build_turn_prompt_speaker_not_attached_errors() {
         let cards = cards_map(&[("alice", card("Alice", "", "", "", ""))]);
         let session = fixture_session(&["alice"]);
-        let err = build_turn_prompt(inputs(&session, &cards, &id("ghost"))).unwrap_err();
-        assert!(err.to_string().contains("ghost"));
+        let ghost = id("ghost");
+        let err = build_turn_prompt(inputs(&session, &cards, &ghost)).unwrap_err();
+        assert!(err.to_string().contains(&ghost.to_string()));
     }
 
     #[test]
@@ -884,18 +900,18 @@ mod tests {
         // a: AV=2 (waiting), b: AV=0.5 (sooner). b wins under ActionValue.
         let cs = vec![att("a", 0.5, 2.0), att("b", 0.5, 0.5)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker.as_slug(), "b");
+        assert_eq!(label(&d.speaker), "b");
         // Time advance = 0.5. a: 2 - 0.5 = 1.5. b: reset to base = 1/0.5 = 2.
         let new_a = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| s.as_slug() == "a")
+            .find(|(s, _)| label(s) == "a")
             .unwrap()
             .1;
         let new_b = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| s.as_slug() == "b")
+            .find(|(s, _)| label(s) == "b")
             .unwrap()
             .1;
         assert!((new_a - 1.5).abs() < 1e-4, "new_a={new_a}");
@@ -919,7 +935,7 @@ mod tests {
         for _ in 0..3000 {
             let cs = vec![att("a", 0.25, 0.0), att("b", 0.75, 0.0)];
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            if d.speaker.as_slug() == "a" {
+            if label(&d.speaker) == "a" {
                 counts.0 += 1;
             } else {
                 counts.1 += 1;
@@ -939,7 +955,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.0, f32::INFINITY), att("b", 0.5, 1.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker.as_slug(), "b");
+        assert_eq!(label(&d.speaker), "b");
     }
 
     #[test]
@@ -1044,7 +1060,7 @@ mod tests {
                 let Some(d) = decide_next_speaker(&state, mode, &mut rng, None) else {
                     break;
                 };
-                order.push(d.speaker.as_slug().to_owned());
+                order.push(label(&d.speaker));
                 state = state
                     .into_iter()
                     .map(|mut c| {
@@ -1127,7 +1143,7 @@ mod tests {
             let Some(d) = decide_next_speaker(&local, mode, rng, tb) else {
                 break;
             };
-            order.push(d.speaker.as_slug().to_owned());
+            order.push(label(&d.speaker));
             budget -= d.time_advanced.max(0.0);
             local = local
                 .into_iter()
@@ -1236,11 +1252,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.5, 99.0), att("b", 0.5, 100.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(
-            d.speaker.as_slug(),
-            "a",
-            "no budget → always picks lowest AV"
-        );
+        assert_eq!(label(&d.speaker), "a", "no budget → always picks lowest AV");
         assert!((d.time_advanced - 99.0).abs() < 1e-3);
     }
 
@@ -1254,8 +1266,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         for _ in 0..10 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            assert!(d.speaker.as_slug() == "alice" || d.speaker.as_slug() == "bob");
-            assert_ne!(d.speaker.as_slug(), "carol");
+            assert!(label(&d.speaker) == "alice" || label(&d.speaker) == "bob");
+            assert_ne!(label(&d.speaker), "carol");
         }
     }
 
@@ -1267,10 +1279,10 @@ mod tests {
         let mut saw_bob = false;
         for _ in 0..100 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            if d.speaker.as_slug() == "alice" {
+            if label(&d.speaker) == "alice" {
                 saw_alice = true;
             }
-            if d.speaker.as_slug() == "bob" {
+            if label(&d.speaker) == "bob" {
                 saw_bob = true;
             }
             if saw_alice && saw_bob {
@@ -1305,7 +1317,7 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(0);
         let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert_eq!(d.speaker.as_slug(), "bob");
+        assert_eq!(label(&d.speaker), "bob");
     }
 
     #[test]
@@ -1317,7 +1329,7 @@ mod tests {
             d.is_some(),
             "RoundRobin ignores time_budget; should still pick alice"
         );
-        assert_eq!(d.unwrap().speaker.as_slug(), "alice");
+        assert_eq!(label(&d.unwrap().speaker), "alice");
     }
 
     #[test]
@@ -1326,7 +1338,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(7);
         for _ in 0..50 {
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            assert_eq!(d.speaker.as_slug(), "talker");
+            assert_eq!(label(&d.speaker), "talker");
         }
     }
 

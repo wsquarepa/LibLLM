@@ -35,9 +35,9 @@ pub fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     count(
         conn,
         "SELECT COUNT(*) FROM sessions
-         WHERE character = ?1
-            OR id IN (SELECT session_id FROM session_characters WHERE slug = ?1)",
-        &[&id.as_slug()],
+         WHERE character_id = ?1
+            OR id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
+        &[&id.to_string()],
         "failed to count the sessions with a character",
     )
 }
@@ -45,8 +45,8 @@ pub fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
 pub fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
     count(
         conn,
-        "SELECT COUNT(*) FROM sessions WHERE persona = ?1",
-        &[&id.as_slug()],
+        "SELECT COUNT(*) FROM sessions WHERE persona_id = ?1",
+        &[&id.to_string()],
         "failed to count the sessions with a persona",
     )
 }

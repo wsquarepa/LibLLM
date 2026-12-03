@@ -35,7 +35,7 @@ fn load_open_session(
     display: &DisplaySettings,
 ) -> Result<OpenSession, SessionStoreError> {
     let session = sessions_store::open_session(db, &id)?;
-    let (authors, role_problem) = match MessageAuthors::of(&session, Some(db)) {
+    let (authors, role_problem) = match MessageAuthors::of(&session, db) {
         Ok(authors) => (authors, None),
         Err(error) => {
             tracing::error!(session_id = %id, error = %error_chain(&error), "app_view.session_names");
@@ -56,6 +56,8 @@ fn load_open_session(
             character: session.character.clone(),
             persona: session.persona.clone(),
             group: session.is_group(),
+            character_name: authors.character_name().map(str::to_owned),
+            persona_name: authors.persona_name().map(str::to_owned),
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
@@ -182,9 +184,7 @@ fn create_session_from_config(
     let default = saved.default_persona;
     sessions_store::create_session_with(db, default.as_ref()).map_err(|error| {
         match (error, default) {
-            (SessionStoreError::PersonaNotFound { slug }, Some(persona))
-                if persona.as_slug() == slug =>
-            {
+            (SessionStoreError::PersonaNotFound { id }, Some(persona)) if persona == id => {
                 CreateError::DefaultPersonaMissing { persona }
             }
             (other, _) => CreateError::Store(other),

@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use adamantine_core::config::CliOverrides;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::SamplingOverrides;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
@@ -421,7 +420,7 @@ impl Args {
             tls_skip_verify: self.tls_skip_verify,
             sampling: self.sampling_overrides(),
             system_prompt: self.system_prompt.clone(),
-            persona: self.persona.as_deref().map(PersonaId::from_name),
+            persona: self.persona.clone(),
             characters: self.character.clone(),
             chat_mode: if !self.character.is_empty() {
                 Some(self.chat_mode.into())

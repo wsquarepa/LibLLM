@@ -8,8 +8,6 @@
 )]
 
 use crate::common;
-use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -32,15 +30,13 @@ const MIDDLE_EARTH_ID: &str = "317b8b02-4bc4-5788-86d5-a0acff4a2bc3";
 /// Stores, in the current schema, a session `SESSION` led by a character and attaching the World
 /// books `attached`.
 fn seed_session(db: &mut Database, attached: Vec<Uuid>) {
-    db.insert_character(
-        &CharacterId::from_slug("guide"),
-        &common::simple_character("Guide", ""),
-    )
-    .unwrap();
+    let guide_id = db
+        .insert_character(&common::simple_character("Guide", ""))
+        .unwrap();
     store_session(
         db,
         Session {
-            character: Some(CharacterId::from_slug("guide")),
+            character: Some(guide_id.clone()),
             worldbooks: attached,
             ..Session::default()
         },
@@ -512,24 +508,20 @@ async fn a_session_with_a_card_fills_its_entries_with_the_names_of_the_rest_of_t
     let dir = common::temp_dir();
     let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
     let book = db.insert_worldbook(&named_lore_book()).unwrap();
-    db.insert_character(
-        &CharacterId::from_slug("guide"),
-        &common::simple_character("Gandalf", ""),
-    )
-    .unwrap();
-    db.insert_persona(
-        &PersonaId::from_slug("frodo"),
-        &PersonaFile {
+    let guide_id = db
+        .insert_character(&common::simple_character("Gandalf", ""))
+        .unwrap();
+    let frodo_persona_id = db
+        .insert_persona(&PersonaFile {
             name: "Frodo".to_owned(),
             persona: String::new(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     store_session(
         &mut db,
         Session {
-            character: Some(CharacterId::from_slug("guide")),
-            persona: Some(PersonaId::from_slug("frodo")),
+            character: Some(guide_id.clone()),
+            persona: Some(frodo_persona_id.clone()),
             worldbooks: vec![book],
             ..Session::default()
         },

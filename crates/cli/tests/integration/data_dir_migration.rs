@@ -9,7 +9,6 @@
 )]
 
 use crate::common;
-use adamantine_core::persona::PersonaId;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -98,13 +97,10 @@ fn an_encrypted_database_opens_with_its_passkey_after_the_move() {
     let key = common::test_key(&old);
     Database::open(&old.join("data.db"), Some(&key))
         .unwrap()
-        .insert_persona(
-            &PersonaId::from_slug("alice"),
-            &PersonaFile {
-                name: "Alice".to_owned(),
-                persona: "curious".to_owned(),
-            },
-        )
+        .insert_persona(&PersonaFile {
+            name: "Alice".to_owned(),
+            persona: "curious".to_owned(),
+        })
         .unwrap();
     // The default directory ignores ADAMANTINE_PASSKEY, so the passkey comes from askpass.
     let scripts = common::temp_dir();

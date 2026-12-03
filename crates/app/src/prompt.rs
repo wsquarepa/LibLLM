@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
-use adamantine_core::character::{CharacterCard, CharacterId};
+use adamantine_core::character::CharacterCard;
 use adamantine_core::config::FilesConfig;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
 use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
@@ -28,10 +28,9 @@ use uuid::Uuid;
 use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
 
-/// The session's character card: its character column looked up as a card's slug and, when no
-/// card has that slug, as a card's name. `None` for a session without a single character,
-/// without a database, or whose column matches no card. A card that exists but cannot be read is
-/// the error.
+/// The card of the session's single character, live or deleted: a deleted character's card
+/// carries its name and no content. `None` for a session without a single character or without a
+/// database. Errors when the card cannot be read.
 pub fn session_card(
     session: &Session,
     db: Option<&Database>,
@@ -39,31 +38,7 @@ pub fn session_card(
     let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
         return Ok(None);
     };
-    if let Some(card) = optional(db.load_character(character))? {
-        return Ok(Some(card));
-    }
-    match db
-        .list_characters()?
-        .into_iter()
-        .find(|(_, name)| name == character.as_slug())
-    {
-        Some((id, _)) => db.load_character(&id).map(Some),
-        None => Ok(None),
-    }
-}
-
-/// The name on the card stored under `character`. A stored session keeps the card's slug there,
-/// while a session just built from a card keeps its name, so a value that is no card's slug is
-/// already the name. A card that exists but cannot be read is the error.
-pub(crate) fn character_display_name(
-    character: &CharacterId,
-    db: Option<&Database>,
-) -> Result<String, DbError> {
-    let card = match db {
-        Some(db) => optional(db.load_character(character))?,
-        None => None,
-    };
-    Ok(card.map_or_else(|| character.as_slug().to_owned(), |card| card.name))
+    db.load_character(character).map(Some)
 }
 
 /// The character and persona names that fill `{{char}}` and `{{user}}` in a session's
@@ -84,29 +59,37 @@ impl RoleNames {
     }
 
     /// The names of `session`'s current character and persona, or `None` for a session with no
-    /// character, whose messages have no names to fill. A card or persona that no longer exists
-    /// is named by its slug or as the unnamed user; one that cannot be read is the error.
-    pub fn of(session: &Session, db: Option<&Database>) -> Result<Option<Self>, DbError> {
-        match session.character {
-            Some(_) => Self::with_user(session, db, persona_name(session, db)?),
-            None => Ok(None),
-        }
-    }
-
-    /// As [`Self::of`], with `user` already known as the name that fills `{{user}}`.
-    fn with_user(
-        session: &Session,
-        db: Option<&Database>,
-        user: String,
-    ) -> Result<Option<Self>, DbError> {
-        let Some(stored) = session.character.as_ref() else {
+    /// character, whose messages have no names to fill. The character is named by the name stored
+    /// for it, live or deleted, and a persona that no longer exists as the unnamed user. Errors
+    /// when either cannot be read.
+    pub fn of(session: &Session, db: &Database) -> Result<Option<Self>, DbError> {
+        let Some(character) = session.character.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(Self::new(character_display_name(stored, db)?, user)))
+        Ok(Some(Self::new(
+            db.load_character_name(character)?,
+            persona_name(session, Some(db))?,
+        )))
     }
 
     pub fn fill(&self, text: &str) -> String {
         apply_template_vars(text, &self.character, &self.user)
+    }
+}
+
+/// The name that fills `{{char}}` for the session's single character: the name on `card`, the
+/// card the turn renders, else the name stored for the character. `None` for a session without a
+/// single character, or one whose card is neither given nor stored. Errors when the stored name
+/// cannot be read.
+fn solo_character_name(
+    session: &Session,
+    db: Option<&Database>,
+    card: Option<&CharacterCard>,
+) -> Result<Option<String>, DbError> {
+    match (session.character.as_ref(), card, db) {
+        (None, _, _) | (Some(_), None, None) => Ok(None),
+        (Some(_), Some(card), _) => Ok(Some(card.name.clone())),
+        (Some(character), None, Some(db)) => db.load_character_name(character).map(Some),
     }
 }
 
@@ -129,10 +112,7 @@ fn user_name(persona: Option<&PersonaFile>) -> String {
 /// prompt; what the chat shows is built by [`crate::display::shown_branch`]. Errors as
 /// [`RoleNames::of`] does.
 #[cfg(test)]
-pub(crate) fn rendered_branch(
-    session: &Session,
-    db: Option<&Database>,
-) -> Result<Vec<Message>, DbError> {
+pub(crate) fn rendered_branch(session: &Session, db: &Database) -> Result<Vec<Message>, DbError> {
     let branch = session.tree.branch_path().into_iter().cloned();
     let Some(names) = RoleNames::of(session, db)? else {
         return Ok(branch.collect());
@@ -370,7 +350,8 @@ impl TurnPrompt {
     ) -> Result<Self, DbError> {
         let branch = session.tree.branch_path();
         let persona = load_active_persona(session, db)?;
-        let names = RoleNames::with_user(session, db, user_name(persona.as_ref()))?;
+        let names = solo_character_name(session, db, system.card)?
+            .map(|character| RoleNames::new(character, user_name(persona.as_ref())));
         let block_text = render_system_block(
             presets.context,
             &SystemBlockInputs {
@@ -630,44 +611,6 @@ where
     Ok(hi)
 }
 
-pub fn replace_template_vars<F>(
-    session: &Session,
-    messages: Vec<Message>,
-    user_name: &str,
-    resolve_speaker_name: F,
-) -> Vec<Message>
-where
-    F: Fn(&CharacterId) -> Option<String>,
-{
-    if session.character.is_none() && session.characters.is_empty() {
-        return messages;
-    }
-
-    let default_char_name: String = session
-        .character
-        .clone()
-        .map(CharacterId::into_slug)
-        .or_else(|| {
-            session
-                .characters
-                .first()
-                .map(|c| resolve_speaker_name(&c.id).unwrap_or_else(|| c.id.as_slug().to_owned()))
-        })
-        .unwrap_or_default();
-
-    messages
-        .into_iter()
-        .map(|mut msg| {
-            let char_name = match msg.speaker.as_ref() {
-                Some(id) => resolve_speaker_name(id).unwrap_or_else(|| id.as_slug().to_owned()),
-                None => default_char_name.clone(),
-            };
-            msg.content = apply_template_vars(&msg.content, &char_name, user_name);
-            msg
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,95 +789,88 @@ mod tests {
         (dir, db)
     }
 
-    fn character_session(character: &str, persona: Option<&str>) -> Session {
+    fn character_session(character: &CharacterId, persona: Option<&PersonaId>) -> Session {
         Session {
-            character: Some(CharacterId::from_slug(character)),
-            persona: persona.map(PersonaId::from_slug),
+            character: Some(character.clone()),
+            persona: persona.cloned(),
             ..Session::default()
         }
     }
 
-    #[test]
-    fn a_missing_card_and_persona_fall_back_to_the_slug_and_the_unnamed_user() {
-        let (_dir, db) = database();
-        let session = character_session("ghost", Some("nobody"));
+    fn store_card(db: &Database, card: &CharacterCard) -> CharacterId {
+        db.insert_character(card).expect("card is stored")
+    }
 
-        let names = RoleNames::of(&session, Some(&db))
-            .expect("a missing card or persona is not an error")
+    fn named_card(name: &str) -> CharacterCard {
+        CharacterCard {
+            name: name.to_owned(),
+            ..CharacterCard::default()
+        }
+    }
+
+    #[test]
+    fn a_persona_that_is_not_stored_falls_back_to_the_unnamed_user() {
+        let (_dir, db) = database();
+        let ada = store_card(&db, &named_card("Ada"));
+        let session = character_session(&ada, Some(&PersonaId::generate()));
+
+        let names = RoleNames::of(&session, &db)
+            .expect("a missing persona is not an error")
             .expect("a character session has names");
 
-        assert_eq!(names.fill("{{char}} and {{user}}"), "ghost and User");
+        assert_eq!(names.fill("{{char}} and {{user}}"), "Ada and User");
     }
 
     #[test]
     fn the_message_authors_name_the_roles_as_role_names_does() {
         let (_dir, db) = database();
-        db.insert_character(
-            &CharacterId::from_slug("ada"),
-            &CharacterCard {
-                name: "Ada Lovelace".to_owned(),
-                ..CharacterCard::default()
-            },
-        )
-        .expect("card is stored");
-        let named = adamantine_core::persona::PersonaFile {
-            name: "Charles".to_owned(),
-            persona: String::new(),
-        };
-        db.insert_persona(&PersonaId::from_slug("charles"), &named)
-            .expect("persona is stored");
-        let unnamed = adamantine_core::persona::PersonaFile {
-            name: String::new(),
-            persona: String::new(),
-        };
-        db.insert_persona(&PersonaId::from_slug("blank"), &unnamed)
+        let ada = store_card(&db, &named_card("Ada Lovelace"));
+        let charles = db
+            .insert_persona(&adamantine_core::persona::PersonaFile {
+                name: "Charles".to_owned(),
+                persona: String::new(),
+            })
             .expect("persona is stored");
 
         for session in [
             Session::default(),
-            character_session("ada", None),
-            character_session("ada", Some("charles")),
-            character_session("ada", Some("blank")),
-            character_session("ghost", Some("nobody")),
+            character_session(&ada, None),
+            character_session(&ada, Some(&charles)),
+            character_session(&ada, Some(&PersonaId::generate())),
         ] {
-            let authors = crate::message_header::MessageAuthors::of(&session, Some(&db))
+            let authors = crate::message_header::MessageAuthors::of(&session, &db)
                 .expect("the authors are read");
 
             assert_eq!(
                 authors.role_names(),
-                RoleNames::of(&session, Some(&db)).expect("the names are read"),
+                RoleNames::of(&session, &db).expect("the names are read"),
                 "{session:?}"
             );
         }
     }
 
     #[test]
-    fn a_card_that_cannot_be_read_is_reported_instead_of_its_slug() {
+    fn a_card_whose_content_cannot_be_read_is_still_named_by_its_stored_name() {
         let (_dir, db) = database();
-        db.insert_character(
-            &CharacterId::from_slug("ada"),
-            &CharacterCard {
-                name: "Ada".to_owned(),
-                ..CharacterCard::default()
-            },
-        )
-        .expect("card is stored");
+        let ada = store_card(&db, &named_card("Ada"));
         db.execute_batch("UPDATE characters SET alternate_greetings = 'not json'")
             .expect("card is corrupted");
-        let session = character_session("ada", None);
+        let session = character_session(&ada, None);
 
-        let error =
-            RoleNames::of(&session, Some(&db)).expect_err("the unreadable card is reported");
+        let names = RoleNames::of(&session, &db)
+            .expect("the name is read")
+            .expect("a character session has names");
 
-        assert!(matches!(error, DbError::Json { .. }), "{error:?}");
+        assert_eq!(names.fill("{{char}}"), "Ada");
     }
 
     #[test]
     fn a_persona_that_cannot_be_read_is_reported_instead_of_left_out() {
         let (_dir, db) = database();
+        let ada = store_card(&db, &named_card("Ada"));
         db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE personas;")
             .expect("personas table is dropped");
-        let session = character_session("ada", Some("charles"));
+        let session = character_session(&ada, Some(&PersonaId::generate()));
 
         let error = TurnPrompt::load(
             &session,
@@ -963,8 +899,7 @@ mod tests {
             personality: "Curious".to_owned(),
             ..CharacterCard::default()
         };
-        db.insert_character(&CharacterId::from_slug("ada"), &card)
-            .expect("card is stored");
+        let ada = store_card(&db, &card);
         let context = ContextPreset {
             story_string: "{{char}}'s personality: {{personality}}. Talk to {{user}}.".to_owned(),
             ..ContextPreset::default()
@@ -991,7 +926,7 @@ mod tests {
             .text
         };
 
-        let named = prompt(&character_session("ada", None), Some(&card));
+        let named = prompt(&character_session(&ada, None), Some(&card));
         let plain = prompt(&Session::default(), None);
 
         assert!(

@@ -2,14 +2,15 @@
 
 use std::collections::HashSet;
 use std::io::Cursor;
-use std::path::Path;
 
 use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card_json};
+use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use image::{ImageFormat, ImageReader};
+use uuid::Uuid;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem, slug_key};
+use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 
 const KIND: ImportKind = ImportKind::CharacterCard;
 
@@ -89,35 +90,41 @@ pub(super) fn preview(card: &CharacterCard) -> String {
     }
 }
 
-pub(super) fn validate_name(path: &Path, name: &str) -> Result<(), ImportError> {
-    slug_key::validate_key(path, KIND, name, &name_key(name))
-}
-
-/// The key a name is stored and compared under: the slug of the card it names, so names
-/// differing only in case, punctuation or spacing share one.
+/// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
 pub(super) fn name_key(name: &str) -> String {
-    CharacterId::from_name(name).into_slug()
+    folded_name(name)
 }
 
-/// The card stored under `stored`'s key.
+/// The card this adapter stored `stored` under.
+#[expect(
+    clippy::expect_used,
+    reason = "this adapter makes every card's key from its UUID"
+)]
 fn character_id(stored: &StoredItem) -> CharacterId {
-    CharacterId::from_slug(stored.key())
+    CharacterId::from_uuid(Uuid::parse_str(stored.key()).expect("a card is keyed by its UUID"))
 }
 
-fn stored_keys(db: &Database) -> Result<Vec<(String, String)>, DbError> {
-    Ok(db
-        .list_characters()?
-        .into_iter()
-        .map(|(id, name)| (id.into_slug(), name))
-        .collect())
+fn stored_item(id: &CharacterId, name: String) -> StoredItem {
+    StoredItem {
+        kind: KIND,
+        key: id.to_string(),
+        name,
+    }
 }
 
+/// The live card whose name equals `name` case-insensitively.
 pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(slug_key::find(KIND, stored_keys(db)?, &name_key(name)))
+    Ok(db
+        .find_character(name)?
+        .map(|(id, name)| stored_item(&id, name)))
 }
 
 pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    Ok(stored_keys(db)?.into_iter().map(|(key, _)| key).collect())
+    Ok(db
+        .list_characters()?
+        .into_iter()
+        .map(|(_, name)| folded_name(&name))
+        .collect())
 }
 
 pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
@@ -133,21 +140,17 @@ pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize,
     db.count_sessions_with_character(&character_id(stored))
 }
 
+/// Stores the card under a new UUIDv4.
 pub(super) fn insert(
     db: &Database,
     card: &CharacterCard,
     picture: Option<&[u8]>,
 ) -> Result<StoredItem, DbError> {
-    let id = CharacterId::from_name(&card.name);
-    db.insert_character_with_picture(&id, card, picture)?;
-    Ok(StoredItem {
-        kind: KIND,
-        key: id.into_slug(),
-        name: card.name.clone(),
-    })
+    let id = db.insert_character_with_picture(card, picture)?;
+    Ok(stored_item(&id, card.name.trim().to_owned()))
 }
 
-/// Overwrites every field, so a JSON card replacing a card with a picture clears the picture.
+/// Overwrites every field in place, keeping the UUID, so a JSON card replacing a card with a picture clears the picture.
 pub(super) fn replace(
     db: &mut Database,
     stored: &StoredItem,

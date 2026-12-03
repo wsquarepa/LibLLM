@@ -5,6 +5,7 @@ mod common;
 
 mod attachments;
 mod business_logic;
+mod characters;
 mod cli;
 mod configuration;
 mod content;

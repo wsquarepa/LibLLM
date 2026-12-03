@@ -7,10 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterCard;
-use adamantine_core::character::CharacterId;
 use adamantine_core::config::{AuthKind, Config, SummarizationConfig};
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
@@ -1289,27 +1287,22 @@ async fn each_turn_renders_the_linked_prompt_and_the_card_as_they_are_now(cx: &m
         system_prompt: system_prompt.to_owned(),
         ..CharacterCard::default()
     };
-    db.insert_character(
-        &CharacterId::from_slug("ada"),
-        &ada("Counts numbers.", "{{original}} Stay {{char}}."),
-    )
-    .expect("the card is stored");
-    db.insert_persona(
-        &PersonaId::from_slug("charles"),
-        &PersonaFile {
+    let ada_id = db
+        .insert_character(&ada("Counts numbers.", "{{original}} Stay {{char}}."))
+        .expect("the card is stored");
+    let charles = db
+        .insert_persona(&PersonaFile {
             name: "Charles".to_owned(),
             persona: "Charles builds engines.".to_owned(),
-        },
-    )
-    .expect("the persona is stored");
+        })
+        .expect("the persona is stored");
     let plain = sessions_store::create_session(&mut db).expect("a session is created");
     let with_persona =
-        sessions_store::create_session_with(&mut db, Some(&PersonaId::from_slug("charles")))
-            .expect("a session is created");
+        sessions_store::create_session_with(&mut db, Some(&charles)).expect("a session is created");
     let character = sessions_store::create_chat(
         &mut db,
         &sessions_store::NewChat {
-            character: &CharacterId::from_slug("ada"),
+            character: &ada_id,
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -1324,10 +1317,7 @@ async fn each_turn_renders_the_linked_prompt_and_the_card_as_they_are_now(cx: &m
     send_in(&view, &mut visual, &character, "three");
     Database::open(&dir.join("data.db"), None)
         .expect("the database opens")
-        .update_character(
-            &CharacterId::from_slug("ada"),
-            &ada("Writes programs.", "Only {{char}}."),
-        )
+        .update_character(&ada_id, &ada("Writes programs.", "Only {{char}}."))
         .expect("the card is edited");
     send_in(&view, &mut visual, &character, "four");
 

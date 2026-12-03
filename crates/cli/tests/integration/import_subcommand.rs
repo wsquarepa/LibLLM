@@ -1,6 +1,4 @@
 use crate::common;
-use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 
 use std::process::Command;
 
@@ -35,7 +33,7 @@ fn import_persona_from_txt() {
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let persona = db
-        .load_persona(&PersonaId::from_slug("alice"))
+        .load_persona(&common::persona_named(&db, "alice"))
         .expect("load alice");
     assert_eq!(persona.name, "alice");
     assert_eq!(persona.persona, "A curious explorer.");
@@ -77,15 +75,15 @@ fn import_character_from_json() {
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let card = db
-        .load_character(&CharacterId::from_slug("testchar"))
+        .load_character(&common::character_named(&db, "testchar"))
         .expect("load testchar");
     assert_eq!(card.name, "TestChar");
     assert_eq!(
-        character_picture(&db, &CharacterId::from_slug("testchar")).unwrap(),
+        character_picture(&db, &common::character_named(&db, "testchar")).unwrap(),
         None
     );
     assert_eq!(
-        character_about(&db, &CharacterId::from_slug("testchar")).unwrap(),
+        character_about(&db, &common::character_named(&db, "testchar")).unwrap(),
         None
     );
 }
@@ -111,19 +109,19 @@ fn import_character_from_png_keeps_the_original_picture_and_about_text() {
 
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();
     assert_eq!(
-        character_picture(&db, &CharacterId::from_slug("ada"))
+        character_picture(&db, &common::character_named(&db, "ada"))
             .unwrap()
             .as_deref(),
         Some(original.as_slice())
     );
     assert_eq!(
-        character_about(&db, &CharacterId::from_slug("ada"))
+        character_about(&db, &common::character_named(&db, "ada"))
             .unwrap()
             .as_deref(),
         Some("About Ada")
     );
     assert_eq!(
-        db.load_character(&CharacterId::from_slug("ada"))
+        db.load_character(&common::character_named(&db, "ada"))
             .unwrap()
             .description,
         "Definition for the model"
@@ -347,7 +345,7 @@ fn import_batch_two_json_files() {
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let card = db
-        .load_character(&CharacterId::from_slug("batchchar"))
+        .load_character(&common::character_named(&db, "batchchar"))
         .expect("load batchchar");
     assert_eq!(card.name, "BatchChar");
 
@@ -478,7 +476,7 @@ fn import_names_a_txt_item_by_its_trimmed_stem_verbatim() {
 
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     let persona = db
-        .load_persona(&PersonaId::from_slug("dr-who-v2"))
+        .load_persona(&common::persona_named(&db, "Dr. Who? (v2)"))
         .expect("load dr-who-v2");
     assert_eq!(persona.name, "Dr. Who? (v2)");
 }
@@ -559,16 +557,19 @@ fn import_fails_only_the_item_whose_name_is_taken() {
 
     assert!(!output.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("taken.json") && stderr.contains("already exists"),
+        "stderr: {stderr}"
+    );
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     assert_eq!(
-        db.load_character(&CharacterId::from_slug("ada"))
+        db.load_character(&common::character_named(&db, "ada"))
             .expect("ada")
             .description,
         "first"
     );
     assert_eq!(
-        db.load_character(&CharacterId::from_slug("bob"))
+        db.load_character(&common::character_named(&db, "bob"))
             .expect("bob")
             .name,
         "Bob"

@@ -9,7 +9,6 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store;
-use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
@@ -26,8 +25,7 @@ use adamantine_gui::composer_chips::{
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
     PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
-    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
-    character_option_selector, persona_option_selector, prompt_option_selector,
+    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector,
     sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
@@ -96,8 +94,8 @@ async fn the_chips_sit_under_the_composer_and_list_the_stored_characters(cx: &mu
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
     assert!(chevron_rendered(&mut visual, ChipKind::Character, true));
     assert!(!chevron_rendered(&mut visual, ChipKind::Character, false));
-    for option in [None, Some("ada-lovelace"), Some("bob-builder")] {
-        let selector = leak(character_option_selector(option));
+    for option in [None, Some("Ada Lovelace"), Some("Bob Builder")] {
+        let selector = leak(character_option(option));
         assert!(rendered(&mut visual, selector).is_some(), "{selector}");
     }
 }
@@ -122,7 +120,7 @@ async fn a_chip_menu_closes_by_the_chip_by_escape_or_by_a_click_outside(cx: &mut
     click(&mut visual, SIDEBAR_SELECTOR);
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
-    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_none());
+    assert!(rendered(&mut visual, leak(character_option(None))).is_none());
 }
 
 #[gpui::test]
@@ -131,22 +129,19 @@ async fn only_the_active_row_of_a_chip_menu_is_checked(cx: &mut TestAppContext) 
     let (startup, _) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    for chosen in [None, Some("bob-builder")] {
+    for chosen in [None, Some("Bob Builder")] {
         click(&mut visual, CHARACTER_CHIP_SELECTOR);
         let checked = rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("a row is checked");
-        for option in [None, Some("ada-lovelace"), Some("bob-builder")] {
-            let row = rendered(&mut visual, leak(character_option_selector(option)))
-                .expect("the row renders");
+        for option in [None, Some("Ada Lovelace"), Some("Bob Builder")] {
+            let row =
+                rendered(&mut visual, leak(character_option(option))).expect("the row renders");
             assert_eq!(
                 row.contains(&checked.center()),
                 option == chosen,
                 "{option:?} while {chosen:?} is chosen"
             );
         }
-        click(
-            &mut visual,
-            leak(character_option_selector(Some("bob-builder"))),
-        );
+        click(&mut visual, leak(character_option(Some("Bob Builder"))));
     }
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Character),
@@ -164,20 +159,16 @@ async fn the_character_and_persona_menus_have_a_heading_and_check_on_the_left(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     for (chip, heading, active) in [
         (
             CHARACTER_CHIP_SELECTOR,
             "CHARACTER",
-            character_option_selector(Some("ada-lovelace")),
+            character_option(Some("Ada Lovelace")),
         ),
-        (
-            PERSONA_CHIP_SELECTOR,
-            "PERSONA",
-            persona_option_selector(None),
-        ),
+        (PERSONA_CHIP_SELECTOR, "PERSONA", persona_option(None)),
     ] {
         click(&mut visual, chip);
 
@@ -203,31 +194,27 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
         let db = view.database().expect("the database is open");
         adamantine_app::characters::set_character_picture(
             db,
-            &CharacterId::from_slug("ada-lovelace"),
+            &character_id("Ada Lovelace"),
             picture,
         )
         .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(
-            db,
-            &PersonaId::from_slug("charles"),
-            picture,
-        )
-        .expect("the persona picture is stored");
+        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+            .expect("the persona picture is stored");
     });
 
     new_blank_chat(&mut visual);
 
-    for (kind, slug, expected) in [
-        (ChipKind::Character, "ada-lovelace", true),
-        (ChipKind::Character, "bob-builder", false),
-        (ChipKind::Persona, "charles", true),
+    for (kind, name, expected) in [
+        (ChipKind::Character, "Ada Lovelace", true),
+        (ChipKind::Character, "Bob Builder", false),
+        (ChipKind::Persona, "Charles", true),
     ] {
         assert_eq!(
             chips_value(&view, &visual, |chips| chips
-                .picture(&chip_portrait(kind, slug))
+                .picture(&chip_portrait(kind, name))
                 .is_some()),
             expected,
-            "{slug}"
+            "{name}"
         );
     }
 }
@@ -240,17 +227,13 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(
-            db,
-            &PersonaId::from_slug("charles"),
-            picture,
-        )
-        .expect("the persona picture is stored");
+        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+            .expect("the persona picture is stored");
     });
     let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
         chips_value(view, visual, |chips| {
             chips
-                .picture(&chip_portrait(ChipKind::Persona, "charles"))
+                .picture(&chip_portrait(ChipKind::Persona, "Charles"))
                 .cloned()
         })
         .expect("the chips have the persona picture")
@@ -291,16 +274,12 @@ async fn the_chips_follow_the_attach_button_in_tab_order_and_choose_by_keyboard(
 
     type_into_focus(&mut visual, "ada");
     assert!(
-        rendered(
-            &mut visual,
-            leak(character_option_selector(Some("bob-builder")))
-        )
-        .is_none(),
+        rendered(&mut visual, leak(character_option(Some("Bob Builder")))).is_none(),
         "the menu is filtered by what is typed"
     );
     activate_focused(&mut visual);
 
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("Ada Lovelace"));
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
@@ -312,7 +291,7 @@ async fn the_chips_follow_the_attach_button_in_tab_order_and_choose_by_keyboard(
     press(&mut visual, "down down");
     activate_focused(&mut visual);
 
-    assert_eq!(stored_roles(&id).1.as_deref(), Some("charles"));
+    assert_eq!(stored_roles(&id).1.as_deref(), Some("Charles"));
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
 
@@ -334,7 +313,7 @@ async fn without_a_character_the_persona_chip_is_disabled_and_says_why(cx: &mut 
     );
     click(&mut visual, PERSONA_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), None);
-    assert!(rendered(&mut visual, leak(persona_option_selector(None))).is_none());
+    assert!(rendered(&mut visual, leak(persona_option(None))).is_none());
     submit(&mut visual, "/persona");
     assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(
@@ -345,28 +324,24 @@ async fn without_a_character_the_persona_chip_is_disabled_and_says_why(cx: &mut 
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     assert_eq!(chip_label(&view, &visual, ChipKind::Persona), "No persona");
     pick(
         &mut visual,
         PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        persona_option(Some("Charles")),
     );
     assert_eq!(chip_label(&view, &visual, ChipKind::Persona), "Charles");
 
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option_selector(None),
-    );
+    pick(&mut visual, CHARACTER_CHIP_SELECTOR, character_option(None));
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Persona),
         "Choose a character first"
     );
     click(&mut visual, PERSONA_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(stored_roles(&id), (None, Some("charles".to_owned())));
+    assert_eq!(stored_roles(&id), (None, Some("Charles".to_owned())));
 }
 
 #[gpui::test]
@@ -380,12 +355,8 @@ async fn a_group_chat_has_characters_so_its_persona_chip_is_enabled(cx: &mut Tes
     import_card(&db, BOB_CARD);
     import_persona(&db, "Charles", "An inventor of engines.");
     let group = adamantine_core::session::Session {
-        characters: ["ada-lovelace", "bob-builder"]
-            .map(|slug| {
-                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
-                    slug.to_owned(),
-                ))
-            })
+        characters: ["Ada Lovelace", "Bob Builder"]
+            .map(|name| adamantine_core::group_chat::CharacterAttachment::new(character_id(name)))
             .into(),
         ..adamantine_core::session::Session::default()
     };
@@ -413,16 +384,18 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
-    assert_eq!(stored_roles(&id), (Some("ada-lovelace".to_owned()), None));
+    assert_eq!(stored_roles(&id), (Some("Ada Lovelace".to_owned()), None));
     assert_eq!(
         chosen_roles(&view, &visual),
         Some(Chosen {
-            character: Some(CharacterId::from_slug("ada-lovelace")),
+            character: Some(character_id("Ada Lovelace")),
             persona: None,
-            group: false
+            group: false,
+            character_name: Some("Ada Lovelace".to_owned()),
+            persona_name: None,
         })
     );
     assert_eq!(
@@ -454,22 +427,22 @@ async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     pick(
         &mut visual,
         PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        persona_option(Some("Charles")),
     );
 
     assert_eq!(
         stored_roles(&id),
-        (Some("ada-lovelace".to_owned()), Some("charles".to_owned()))
+        (Some("Ada Lovelace".to_owned()), Some("Charles".to_owned()))
     );
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.persona),
-        Some(Some(PersonaId::from_slug("charles")))
+        Some(Some(persona_id("Charles")))
     );
     send_message(&view, &mut visual, "Hello there");
     let prompts = completion_prompts(&runtime, &server);
@@ -494,28 +467,20 @@ async fn choosing_none_clears_the_character_and_the_persona(cx: &mut TestAppCont
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("bob-builder")),
+        character_option(Some("Bob Builder")),
     );
     pick(
         &mut visual,
         PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        persona_option(Some("Charles")),
     );
     assert_eq!(
         stored_roles(&id),
-        (Some("bob-builder".to_owned()), Some("charles".to_owned()))
+        (Some("Bob Builder".to_owned()), Some("Charles".to_owned()))
     );
 
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option_selector(None),
-    );
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option_selector(None),
-    );
+    pick(&mut visual, PERSONA_CHIP_SELECTOR, persona_option(None));
+    pick(&mut visual, CHARACTER_CHIP_SELECTOR, character_option(None));
 
     assert_eq!(stored_roles(&id), (None, None));
     assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
@@ -536,10 +501,10 @@ async fn changing_the_character_of_a_session_with_messages_leaves_them_as_they_a
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("Ada Lovelace"));
     assert_eq!(shown_messages(&view, &visual), before);
     assert_eq!(
         stored_messages(&id),
@@ -558,7 +523,7 @@ async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     new_blank_chat(&mut visual);
@@ -568,7 +533,7 @@ async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
     click_row(&mut visual, &first);
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some(CharacterId::from_slug("ada-lovelace")))
+        Some(Some(character_id("Ada Lovelace")))
     );
 }
 
@@ -580,7 +545,7 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
     let (startup, first) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_chat_with(&view, &mut visual, ADA_SLUG);
+    new_chat_with(&view, &mut visual, ADA_NAME);
 
     let created = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(created, first);
@@ -602,10 +567,10 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
         .find(|summary| summary.id == created)
         .expect("the session is stored");
     assert_eq!(summary.character.as_deref(), Some("Ada Lovelace"));
-    assert_eq!(stored_roles(&created).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(stored_roles(&created).0.as_deref(), Some("Ada Lovelace"));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some(CharacterId::from_slug("ada-lovelace")))
+        Some(Some(character_id("Ada Lovelace")))
     );
 }
 
@@ -636,26 +601,26 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
-    save_chat_config(&server, Some("charles"));
+    save_chat_config(&server, Some(&persona_id(CHARLES_NAME)));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     new_blank_chat(&mut visual);
 
     let blank = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(blank, first);
-    assert_eq!(stored_roles(&blank), (None, Some("charles".to_owned())));
+    assert_eq!(stored_roles(&blank), (None, Some("Charles".to_owned())));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.persona),
-        Some(Some(PersonaId::from_slug("charles")))
+        Some(Some(persona_id("Charles")))
     );
 
-    new_chat_with(&view, &mut visual, ADA_SLUG);
+    new_chat_with(&view, &mut visual, ADA_NAME);
 
     let with_character = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(with_character, blank);
     assert_eq!(
         stored_roles(&with_character),
-        (Some("ada-lovelace".to_owned()), Some("charles".to_owned()))
+        (Some("Ada Lovelace".to_owned()), Some("Charles".to_owned()))
     );
     assert_eq!(
         shown_messages(&view, &visual),
@@ -684,13 +649,13 @@ async fn a_default_persona_chosen_for_a_blank_chat_reaches_the_prompt_once_a_cha
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
-    save_chat_config(&server, Some("charles"));
+    save_chat_config(&server, Some(&persona_id(CHARLES_NAME)));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     new_blank_chat(&mut visual);
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("bob-builder")),
+        character_option(Some("Bob Builder")),
     );
 
     send_message(&view, &mut visual, "Hello");
@@ -712,13 +677,14 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     let server = chat_server(&runtime);
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
-    save_chat_config(&server, Some("ghost"));
+    let ghost = PersonaId::generate();
+    save_chat_config(&server, Some(&ghost));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     new_blank_chat(&mut visual);
     let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
 
-    assert!(plain.contains("ghost"), "{plain}");
+    assert!(plain.contains(&ghost.to_string()), "{plain}");
     assert!(plain.contains("default_persona"), "{plain}");
     assert_eq!(stored_sessions().len(), 1);
     assert_eq!(open_id(&view, &visual), Some(first));
@@ -733,7 +699,7 @@ async fn a_greeting_follows_the_persona_chosen_after_the_chat_was_created(cx: &m
     let (startup, _) = startup_with_roles(&[]);
     save_chat_config(&server, None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_chat_with(&view, &mut visual, ADA_SLUG);
+    new_chat_with(&view, &mut visual, ADA_NAME);
     let created = open_id(&view, &visual).expect("the new chat is open");
     assert_eq!(
         shown_messages(&view, &visual),
@@ -746,7 +712,7 @@ async fn a_greeting_follows_the_persona_chosen_after_the_chat_was_created(cx: &m
     pick(
         &mut visual,
         PERSONA_CHIP_SELECTOR,
-        persona_option_selector(Some("charles")),
+        persona_option(Some("Charles")),
     );
 
     assert_eq!(
@@ -779,36 +745,30 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, id) = startup_with_roles(&[]);
-    corrupt_stored_card("bob-builder");
+    corrupt_stored_card("Bob Builder");
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     let listed = chips_value(&view, &visual, |chips| {
         chips
             .characters()
             .iter()
-            .map(|entry| (entry.id.as_slug().to_owned(), entry.problem.is_some()))
+            .map(|entry| (entry.name.clone(), entry.problem.is_some()))
             .collect::<Vec<_>>()
     });
     assert_eq!(
         listed,
         [
-            ("ada-lovelace".to_owned(), false),
-            ("bob-builder".to_owned(), true)
+            ("Ada Lovelace".to_owned(), false),
+            ("Bob Builder".to_owned(), true)
         ]
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    click(
-        &mut visual,
-        leak(character_option_selector(Some("bob-builder"))),
-    );
+    click(&mut visual, leak(character_option(Some("Bob Builder"))));
     assert_eq!(stored_roles(&id), (None, None));
 
-    click(
-        &mut visual,
-        leak(character_option_selector(Some("ada-lovelace"))),
-    );
+    click(&mut visual, leak(character_option(Some("Ada Lovelace"))));
 
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("ada-lovelace"));
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("Ada Lovelace"));
 }
 
 #[gpui::test]
@@ -821,10 +781,11 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     new_blank_chat(&mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
+    let ada = character_id(ADA_NAME);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute_batch("ALTER TABLE characters RENAME TO characters_gone")
@@ -835,7 +796,7 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
         chosen_roles(&view, &visual).map(|chosen| chosen.character),
-        Some(Some(CharacterId::from_slug("ada-lovelace")))
+        Some(Some(ada.clone()))
     );
     assert!(roles_error(&view, &visual).is_some());
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR).unwrap();
@@ -856,7 +817,7 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert!(
-        rendered(&mut visual, leak(character_option_selector(None))).is_none(),
+        rendered(&mut visual, leak(character_option(None))).is_none(),
         "the disabled chip does not open"
     );
 
@@ -879,16 +840,21 @@ async fn review_roles_opens_the_character_chips_menu(cx: &mut TestAppContext) {
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some(ADA_NAME)),
+    );
+    pick(
+        &mut visual,
+        PERSONA_CHIP_SELECTOR,
+        persona_option(Some(CHARLES_NAME)),
     );
     new_blank_chat(&mut visual);
-    corrupt_stored_card("ada-lovelace");
+    corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
 
     click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
 
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
-    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_some());
+    assert!(rendered(&mut visual, leak(character_option(None))).is_some());
     press(&mut visual, "escape");
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
@@ -1038,7 +1004,7 @@ async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     focus_composer(&mut visual);
 
@@ -1147,7 +1113,7 @@ async fn the_composer_controls_stay_inside_the_chat_at_the_minimum_window_width(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
@@ -1328,7 +1294,7 @@ async fn choosing_a_prompt_relinks_the_session_and_a_character_session_keeps_its
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
 
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
@@ -1352,8 +1318,8 @@ async fn a_built_in_link_follows_a_character_change_and_a_custom_link_stays(
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    let ada = character_option_selector(Some("ada-lovelace"));
-    let none = character_option_selector(None);
+    let ada = character_option(Some("Ada Lovelace"));
+    let none = character_option(None);
 
     pick(&mut visual, CHARACTER_CHIP_SELECTOR, ada.clone());
     assert_eq!(linked_prompt(&id).id, ROLEPLAY_SYSTEM_PROMPT_ID);
@@ -1480,29 +1446,29 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
 
-    for (slug, line) in [
-        ("ada-lovelace", None),
-        ("grace-hopper", Some("Overridden by Grace Hopper's card")),
+    for (name, line) in [
+        ("Ada Lovelace", None),
+        ("Grace Hopper", Some("Overridden by Grace Hopper's card")),
         (
-            "margaret-hamilton",
+            "Margaret Hamilton",
             Some("Extended by Margaret Hamilton's card"),
         ),
     ] {
         pick(
             &mut visual,
             CHARACTER_CHIP_SELECTOR,
-            character_option_selector(Some(slug)),
+            character_option(Some(name)),
         );
         click(&mut visual, PROMPT_CHIP_SELECTOR);
         assert_eq!(
             rendered(&mut visual, PROMPT_CARD_LINE_SELECTOR).is_some(),
             line.is_some(),
-            "{slug}"
+            "{name}"
         );
         assert_eq!(
             rendered(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR).is_some(),
             line.is_some(),
-            "{slug}"
+            "{name}"
         );
         if let Some(line) = line {
             assert!(
@@ -1513,7 +1479,7 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
             let edit = rendered(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR).expect("it renders");
             assert!(
                 menu.contains(&edit.bottom_right()),
-                "{slug}: {edit:?} in {menu:?}"
+                "{name}: {edit:?} in {menu:?}"
             );
         }
         press(&mut visual, "escape");
@@ -1522,7 +1488,7 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("grace-hopper")),
+        character_option(Some("Grace Hopper")),
     );
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
@@ -1540,12 +1506,8 @@ async fn a_group_chat_says_each_speakers_card_may_override_the_prompt(cx: &mut T
         import_card(&db, card);
     }
     let group = adamantine_core::session::Session {
-        characters: ["ada-lovelace", "grace-hopper"]
-            .map(|slug| {
-                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
-                    slug.to_owned(),
-                ))
-            })
+        characters: ["Ada Lovelace", "Grace Hopper"]
+            .map(|name| adamantine_core::group_chat::CharacterAttachment::new(character_id(name)))
             .into(),
         ..adamantine_core::session::Session::default()
     };
@@ -1589,7 +1551,7 @@ async fn the_prompt_chip_follows_the_world_books_chip_in_tab_order(cx: &mut Test
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     focus_composer(&mut visual);
 
@@ -1677,7 +1639,7 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     assert!(prompt_icon_only(&view, &visual));
 
@@ -1877,7 +1839,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("ada-lovelace")),
+        character_option(Some("Ada Lovelace")),
     );
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_CARD_NOTE_SELECTOR).is_none());
@@ -1886,7 +1848,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option_selector(Some("cora-card")),
+        character_option(Some("Cora Card")),
     );
     click(&mut visual, PROMPT_CHIP_SELECTOR);
 
@@ -1916,12 +1878,8 @@ async fn a_group_chat_says_each_speakers_card_note_is_added_on_their_turn(cx: &m
         import_card(&db, card);
     }
     let group = adamantine_core::session::Session {
-        characters: ["ada-lovelace", "cora-card"]
-            .map(|slug| {
-                adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
-                    slug.to_owned(),
-                ))
-            })
+        characters: ["Ada Lovelace", "Cora Card"]
+            .map(|name| adamantine_core::group_chat::CharacterAttachment::new(character_id(name)))
             .into(),
         ..adamantine_core::session::Session::default()
     };

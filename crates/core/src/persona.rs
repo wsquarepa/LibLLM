@@ -2,34 +2,37 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::character::slugify;
+use uuid::Uuid;
 
-/// The identity of a stored Persona: what sessions and the configured default persona refer to
-/// it by. It holds the persona's slug, and serializes as that bare string. It is never a display
-/// name; a name typed by the user becomes an id only through [`PersonaId::from_name`].
+/// The kind name [`crate::identity::migrated_id`] derives a Persona's UUID from when the
+/// migration keys a slug-keyed persona by UUID.
+pub const PERSONA_KIND: &str = "persona";
+
+/// The identity of a stored Persona: the UUID sessions and the configured default persona refer
+/// to it by. It serializes as the hyphenated UUID string. It is never a display name; a name
+/// given at an input boundary is resolved to an id by looking it up in storage.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PersonaId(String);
+pub struct PersonaId(Uuid);
 
 impl PersonaId {
-    /// The id of the persona stored under `slug`, as storage or a stored reference holds it.
-    pub fn from_slug(slug: impl Into<String>) -> Self {
-        Self(slug.into())
+    /// A new, random id (UUIDv4) for a persona that is not stored yet.
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
     }
 
-    /// Resolves a persona name given at an input boundary (`admc` arguments, import) to the id
-    /// of the persona it names: the name's [`slugify`]d form.
-    pub fn from_name(name: &str) -> Self {
-        Self(slugify(name))
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
     }
 
-    /// The slug the persona is stored under.
-    pub fn as_slug(&self) -> &str {
-        &self.0
-    }
-
-    pub fn into_slug(self) -> String {
+    pub const fn uuid(&self) -> Uuid {
         self.0
+    }
+}
+
+impl std::fmt::Display for PersonaId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -38,17 +41,4 @@ impl PersonaId {
 pub struct PersonaFile {
     pub name: String,
     pub persona: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_persona_name_resolves_to_its_slug_and_a_slug_to_itself() {
-        let id = PersonaId::from_name("Charles Babbage");
-        assert_eq!(id, PersonaId::from_slug("charles-babbage"));
-        assert_eq!(PersonaId::from_name(id.as_slug()), id);
-        assert_eq!(serde_json::to_string(&id).unwrap(), r#""charles-babbage""#);
-    }
 }

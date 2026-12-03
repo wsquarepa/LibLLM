@@ -46,7 +46,8 @@ use adamantine_gui::chat_view::{
     timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
-    ChipKind, Chosen, ComposerChips, chip_chevron_selector, sampling_option_selector,
+    ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
+    persona_option_selector, sampling_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR};
 use adamantine_gui::import_view::{
@@ -56,9 +57,9 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    Kind, Library, parameter_selector, preset_row_selector, rail_selector,
+    Kind, Library, card_selector, parameter_selector, preset_row_selector, rail_selector,
 };
-use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector};
+use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -1901,27 +1902,67 @@ pub(crate) const BOB_CARD: &str = r#"{
     "mes_example": ""
 }"#;
 
-/// Imports a card the way `admc import` does: parsed from card JSON and stored under the slug of
-/// its name. Returns the slug.
-pub(crate) fn import_card(db: &Database, json: &str) -> String {
+/// Imports a card the way `admc import` does: parsed from card JSON and stored under a new
+/// UUID. Returns the id.
+pub(crate) fn import_card(db: &Database, json: &str) -> CharacterId {
     let card = adamantine_core::character::parse_card_json(json).expect("the card parses");
-    let slug = adamantine_core::character::slugify(&card.name);
-    db.insert_character(&CharacterId::from_slug(&slug), &card)
-        .expect("the card is stored");
-    slug
+    db.insert_character(&card).expect("the card is stored")
 }
 
-pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> String {
-    let slug = adamantine_core::character::slugify(name);
-    db.insert_persona(
-        &PersonaId::from_slug(&slug),
-        &adamantine_core::persona::PersonaFile {
-            name: name.to_owned(),
-            persona: text.to_owned(),
-        },
-    )
-    .expect("the persona is stored");
-    slug
+pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> PersonaId {
+    db.insert_persona(&adamantine_core::persona::PersonaFile {
+        name: name.to_owned(),
+        persona: text.to_owned(),
+    })
+    .expect("the persona is stored")
+}
+
+/// The id of the live card named `name`, in any case, in the test's data directory.
+pub(crate) fn character_id(name: &str) -> CharacterId {
+    stored_database()
+        .find_character(name)
+        .expect("the cards are read")
+        .unwrap_or_else(|| panic!("no card is named {name:?}"))
+        .0
+}
+
+/// The id of the persona named `name`, in any case, in the test's data directory.
+pub(crate) fn persona_id(name: &str) -> PersonaId {
+    stored_database()
+        .find_persona(name)
+        .expect("the personas are read")
+        .unwrap_or_else(|| panic!("no persona is named {name:?}"))
+        .0
+}
+
+/// The character chip's menu entry for the card named `name`, or for no character.
+pub(crate) fn character_option(name: Option<&str>) -> String {
+    character_option_selector(name.map(|name| character_id(name).uuid()))
+}
+
+/// The persona chip's menu entry for the persona named `name`, or for no persona.
+pub(crate) fn persona_option(name: Option<&str>) -> String {
+    persona_option_selector(name.map(|name| persona_id(name).uuid()))
+}
+
+/// The wizard's card for the character named `name`.
+pub(crate) fn new_chat_card(name: &str) -> String {
+    new_chat_card_selector(&character_id(name))
+}
+
+/// The wizard's card for the persona named `name`, or for no persona.
+pub(crate) fn new_chat_persona(name: Option<&str>) -> String {
+    new_chat_persona_selector(name.map(persona_id).as_ref())
+}
+
+/// The Library's card of `kind` for the object named `name`.
+pub(crate) fn library_card(kind: Kind, name: &str) -> String {
+    let id = match kind {
+        Kind::Character => character_id(name).uuid(),
+        Kind::Persona => persona_id(name).uuid(),
+        other => panic!("the {other:?} Library holds no portrait cards"),
+    };
+    card_selector(kind, id)
 }
 
 /// A plaintext start-up whose database holds the Ada and Bob cards, the persona Charles, and one
@@ -1962,11 +2003,12 @@ pub(crate) fn chips_value<T>(
     composer_chips(view, visual).read_with(visual, |chips, _| read(chips))
 }
 
-/// The chips' picture key for a character or persona chip; other chips have no pictures.
-pub(crate) fn chip_portrait(kind: ChipKind, slug: &str) -> PortraitId {
+/// The chips' picture key for the character or persona named `name`; other chips have no
+/// pictures.
+pub(crate) fn chip_portrait(kind: ChipKind, name: &str) -> PortraitId {
     match kind {
-        ChipKind::Character => PortraitId::Character(CharacterId::from_slug(slug)),
-        ChipKind::Persona => PortraitId::Persona(PersonaId::from_slug(slug)),
+        ChipKind::Character => PortraitId::Character(character_id(name)),
+        ChipKind::Persona => PortraitId::Persona(persona_id(name)),
         other => panic!("the {other:?} chip has no pictures"),
     }
 }
@@ -2041,13 +2083,17 @@ pub(crate) fn chevron_rendered(visual: &mut VisualTestContext, kind: ChipKind, o
     rendered(visual, leak(chip_chevron_selector(kind, open))).is_some()
 }
 
+/// The names of the character and persona the stored session `id` is linked to.
 pub(crate) fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
-    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
-        .expect("the database opens");
+    let db = stored_database();
     let session = sessions_store::open_session(&db, id).expect("session opens");
     (
-        session.character.map(CharacterId::into_slug),
-        session.persona.map(PersonaId::into_slug),
+        session
+            .character
+            .map(|id| db.load_character_name(&id).expect("the name is read")),
+        session
+            .persona
+            .map(|id| db.load_persona(&id).expect("the persona is read").name),
     )
 }
 
@@ -2091,10 +2137,10 @@ pub(crate) fn send_message(view: &Entity<AppView>, visual: &mut VisualTestContex
 }
 
 /// Saves a config that points at `server` and names `default_persona`.
-pub(crate) fn save_chat_config(server: &MockServer, default_persona: Option<&str>) {
+pub(crate) fn save_chat_config(server: &MockServer, default_persona: Option<&PersonaId>) {
     adamantine_config::save(&Config {
         api_url: Some(mock_backend_url(server)),
-        default_persona: default_persona.map(PersonaId::from_slug),
+        default_persona: default_persona.cloned(),
         ..Config::default()
     })
     .expect("config is saved");
@@ -2106,12 +2152,26 @@ pub(crate) fn sidebar_error(view: &Entity<AppView>, visual: &VisualTestContext) 
     })
 }
 
-pub(crate) fn corrupt_stored_card(slug: &str) {
+/// Stores text for the persona named `name` that cannot be read as UTF-8, so the persona cannot
+/// be loaded while its name can still be listed.
+pub(crate) fn corrupt_stored_persona(name: &str) {
+    let id = persona_id(name);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute(
-            "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = ?1",
-            [slug],
+            "UPDATE personas SET persona = CAST(x'ff' AS TEXT) WHERE id = ?1",
+            [id.to_string()],
+        )
+        .expect("the persona is corrupted");
+}
+
+pub(crate) fn corrupt_stored_card(name: &str) {
+    let id = character_id(name);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET alternate_greetings = 'not json' WHERE id = ?1",
+            [id.to_string()],
         )
         .expect("the card is corrupted");
 }
@@ -2415,9 +2475,9 @@ pub(crate) fn activate_window(visual: &mut VisualTestContext) {
 
 pub(crate) const WIDE_WINDOW: f32 = 1200.;
 pub(crate) const NARROW_WINDOW: f32 = 780.;
-pub(crate) const ADA_SLUG: &str = "ada-lovelace";
-pub(crate) const BOB_SLUG: &str = "bob-builder";
-pub(crate) const CHARLES_SLUG: &str = "charles";
+pub(crate) const ADA_NAME: &str = "Ada Lovelace";
+pub(crate) const BOB_NAME: &str = "Bob Builder";
+pub(crate) const CHARLES_NAME: &str = "Charles";
 
 pub(crate) const ANNOTATED_ADA_CARD: &str = r#"{
     "name": "Ada Lovelace",
@@ -2436,13 +2496,13 @@ pub(crate) fn library_startup() -> (Startup, String) {
     let mut db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
         .database;
-    import_card(&db, ANNOTATED_ADA_CARD);
+    let ada = import_card(&db, ANNOTATED_ADA_CARD);
     import_card(&db, BOB_CARD);
-    import_persona(&db, "Charles", "An inventor of engines.");
+    let charles = import_persona(&db, "Charles", "An inventor of engines.");
     let id = sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug(ADA_SLUG),
+            character: &ada,
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -2451,8 +2511,8 @@ pub(crate) fn library_startup() -> (Startup, String) {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug(ADA_SLUG),
-            persona: Some(&PersonaId::from_slug(CHARLES_SLUG)),
+            character: &ada,
+            persona: Some(&charles),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )
@@ -2716,10 +2776,11 @@ pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext
     });
 }
 
-/// Starts a chat with the character through the wizard, keeping what it preselects.
-pub(crate) fn new_chat_with(view: &Entity<AppView>, visual: &mut VisualTestContext, slug: &str) {
+/// Starts a chat with the character named `name` through the wizard, keeping what it
+/// preselects.
+pub(crate) fn new_chat_with(view: &Entity<AppView>, visual: &mut VisualTestContext, name: &str) {
     open_wizard(view, visual);
-    click(visual, leak(new_chat_card_selector(slug)));
+    click(visual, leak(new_chat_card(name)));
     for _ in 0..3 {
         keys(visual, primary_enter());
     }

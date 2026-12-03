@@ -906,7 +906,8 @@ mod tests {
         let _dir = isolated_data_dir();
         let mut cfg = bearer_config();
         cfg.window.sidebar_collapsed = true;
-        cfg.default_persona = Some(PersonaId::from_slug("me"));
+        let me = PersonaId::generate();
+        cfg.default_persona = Some(me.clone());
         adamantine_config::save(&cfg).unwrap();
 
         write_settings(
@@ -930,10 +931,7 @@ mod tests {
             }
         );
         assert!(saved.window.sidebar_collapsed);
-        assert_eq!(
-            saved.default_persona.as_ref().map(PersonaId::as_slug),
-            Some("me")
-        );
+        assert_eq!(saved.default_persona, Some(me));
     }
 
     #[test]

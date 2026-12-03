@@ -7,9 +7,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_app::theme_store::Mode;
-use adamantine_core::character::CharacterId;
 use adamantine_core::config::{Config, ThemeMode};
-use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
@@ -563,7 +561,7 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
         ("grace.json", DROPPED_CARD),
         (
             "dashed.json",
-            r#"{"name": "Ada-Lovelace", "description": "d"}"#,
+            r#"{"name": "ADA LOVELACE", "description": "d"}"#,
         ),
     ]);
     let position = somewhere_in_the_window(&mut visual);
@@ -571,7 +569,7 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
     let rows = import_rows(&view, &mut visual);
     assert_eq!(
         (rows[1].name.as_str(), rows[1].collision),
-        ("Ada-Lovelace (2)", Some(CollisionChoice::Rename)),
+        ("ADA LOVELACE (2)", Some(CollisionChoice::Rename)),
         "a name sharing the stored Ada's key is taken"
     );
     store_grace_behind_the_import_view();
@@ -587,8 +585,8 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
     assert_eq!(
         stored_character_names(),
         [
+            "ADA LOVELACE (2)",
             "Ada Lovelace",
-            "Ada-Lovelace (2)",
             "Bob Builder",
             "Grace Hopper"
         ]
@@ -612,7 +610,7 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
         ("grace.json", DROPPED_CARD),
         (
             "dashed.json",
-            r#"{"name": "Ada-Lovelace", "description": "d"}"#,
+            r#"{"name": "ADA LOVELACE", "description": "d"}"#,
         ),
     ]);
     let position = somewhere_in_the_window(&mut visual);
@@ -642,8 +640,8 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert_eq!(
         stored_character_names(),
         [
+            "ADA LOVELACE (2)",
             "Ada Lovelace",
-            "Ada-Lovelace (2)",
             "Bob Builder",
             "Grace Hopper"
         ]
@@ -814,7 +812,7 @@ fn library_startup_with_ada_in_three_chats() -> Startup {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug(ADA_SLUG),
+            character: &character_id(ADA_NAME),
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -970,10 +968,10 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
     assert_eq!(backup_point_count(), points_before + 1);
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     let ada = stored_database()
-        .load_character(&CharacterId::from_slug(ADA_SLUG))
+        .load_character(&character_id(ADA_NAME))
         .expect("Ada keeps her key");
     assert_eq!(ada.description, "Another Ada.");
-    assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_SLUG));
+    assert_eq!(stored_roles(&ada_session).0.as_deref(), Some(ADA_NAME));
 }
 
 /// A plaintext start-up whose one session is Ada's with the persona Charles.
@@ -987,8 +985,8 @@ fn startup_with_ada_and_charles() -> Startup {
     sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug(ADA_SLUG),
-            persona: Some(&PersonaId::from_slug(CHARLES_SLUG)),
+            character: &character_id(ADA_NAME),
+            persona: Some(&persona_id(CHARLES_NAME)),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )
@@ -1063,7 +1061,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     assert_eq!(
         stored_database()
-            .load_character(&CharacterId::from_slug(ADA_SLUG))
+            .load_character(&character_id(ADA_NAME))
             .expect("Ada is stored")
             .description,
         "The model-facing definition."
@@ -1084,7 +1082,7 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
     );
     assert_eq!(
         stored_database()
-            .load_character(&CharacterId::from_slug(ADA_SLUG))
+            .load_character(&character_id(ADA_NAME))
             .expect("Ada is stored")
             .description,
         "Another Ada."

@@ -1,6 +1,4 @@
 use crate::common;
-use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 
 use std::io::Write as _;
 
@@ -96,25 +94,20 @@ fn parse_edit_subcommand() {
 
 #[cfg(unix)]
 #[test]
-fn editing_a_character_name_preserves_the_picture_under_the_new_slug() {
+fn editing_a_character_name_keeps_its_id_and_its_picture() {
     let dir = common::temp_dir();
     let db_path = dir.path().join("data.db");
     let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
-    db.insert_character(
-        &CharacterId::from_slug("ada"),
-        &common::simple_character("Ada", "A mathematician."),
-    )
-    .unwrap();
+    let ada_id = db
+        .insert_character(&common::simple_character("Ada", "A mathematician."))
+        .unwrap();
     adamantine_app::characters::set_character_picture(
         &db,
-        &CharacterId::from_slug("ada"),
+        &ada_id,
         include_bytes!("../fixtures/ada-card.png"),
     )
     .unwrap();
-    let original = db
-        .load_character_picture(&CharacterId::from_slug("ada"))
-        .unwrap()
-        .unwrap();
+    let original = db.load_character_picture(&ada_id).unwrap().unwrap();
     drop(db);
 
     let editor = common::executable_script(
@@ -138,16 +131,9 @@ fn editing_a_character_name_preserves_the_picture_under_the_new_slug() {
     let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
     assert_eq!(
         db.list_characters().unwrap(),
-        [(
-            CharacterId::from_slug("ada-lovelace"),
-            "Ada Lovelace".to_owned()
-        )]
+        [(ada_id.clone(), "Ada Lovelace".to_owned())]
     );
-    assert_eq!(
-        db.load_character_picture(&CharacterId::from_slug("ada-lovelace"))
-            .unwrap(),
-        Some(original)
-    );
+    assert_eq!(db.load_character_picture(&ada_id).unwrap(), Some(original));
 }
 
 #[test]
@@ -234,14 +220,10 @@ fn parse_update_with_branch() {
 }
 
 #[test]
-fn cli_overrides_persona_is_slugified() {
+fn cli_overrides_persona_keeps_the_name_as_typed() {
     let args = Args::try_parse_from(["admc", "-c", "Example", "-p", "Alice Cooper"]).unwrap();
     let overrides = args.cli_overrides();
-    assert_eq!(
-        overrides.persona.as_ref().map(PersonaId::as_slug),
-        Some("alice-cooper"),
-        "persona override must be slugified so DB lookups key by slug, not display name"
-    );
+    assert_eq!(overrides.persona.as_deref(), Some("Alice Cooper"));
 }
 
 #[test]
@@ -1327,14 +1309,12 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
 async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_authors_note() {
     let data = tempfile::tempdir().unwrap();
     let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
-    db.insert_character(
-        &CharacterId::from_slug("guide"),
-        &adamantine_core::character::CharacterCard {
+    let guide_id = db
+        .insert_character(&adamantine_core::character::CharacterCard {
             name: "Guide".to_owned(),
             ..Default::default()
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let lore = db
         .insert_worldbook(&adamantine_core::worldinfo::WorldBook {
             name: "Lore".to_owned(),
@@ -1353,7 +1333,7 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
         })
         .unwrap();
     let mut session = Session {
-        character: Some(CharacterId::from_slug("guide")),
+        character: Some(guide_id.clone()),
         worldbooks: vec![lore],
         author_note: Some(adamantine_core::author_note::AuthorNote {
             text: "Write one sentence.".to_owned(),
@@ -1503,29 +1483,25 @@ async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() {
 async fn a_continued_character_session_fills_character_and_persona_names_in_the_prompt() {
     let data = tempfile::tempdir().unwrap();
     let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
-    db.insert_character(
-        &CharacterId::from_slug("ada-lovelace"),
-        &adamantine_core::character::CharacterCard {
+    let ada_lovelace_id = db
+        .insert_character(&adamantine_core::character::CharacterCard {
             name: "Ada Lovelace".to_owned(),
             description: "{{char}} writes to {{user}}.".to_owned(),
             first_mes: "Greetings, {{user}}. I am {{char}}.".to_owned(),
             ..Default::default()
-        },
-    )
-    .unwrap();
-    db.insert_persona(
-        &PersonaId::from_slug("charles-babbage"),
-        &adamantine_core::persona::PersonaFile {
+        })
+        .unwrap();
+    let charles_babbage_persona_id = db
+        .insert_persona(&adamantine_core::persona::PersonaFile {
             name: "Charles Babbage".to_owned(),
             persona: String::new(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let session_id = adamantine_app::sessions_store::create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug("ada-lovelace"),
-            persona: Some(&PersonaId::from_slug("charles-babbage")),
+            character: &ada_lovelace_id,
+            persona: Some(&charles_babbage_persona_id),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )
@@ -1594,14 +1570,12 @@ async fn a_persona_given_without_a_character_reaches_the_plain_session_prompt() 
     let db = Database::open(&db_path, None).unwrap();
     db.update_system_prompt(ASSISTANT_SYSTEM_PROMPT_ID, "Assistant", "Be brief.")
         .unwrap();
-    db.insert_persona(
-        &PersonaId::from_slug("charles"),
-        &adamantine_core::persona::PersonaFile {
+    let charles_persona_id = db
+        .insert_persona(&adamantine_core::persona::PersonaFile {
             name: "Charles".to_owned(),
             persona: "Charles builds engines.".to_owned(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     drop(db);
 
     let (prompt, session) = sent_prompt(data.path(), &["-p", "Charles"]).await;
@@ -1612,12 +1586,8 @@ async fn a_persona_given_without_a_character_reaches_the_plain_session_prompt() 
     );
     let db = Database::open_for_reading(&db_path, None).unwrap();
     assert_eq!(
-        db.load_session(&session)
-            .unwrap()
-            .persona
-            .as_ref()
-            .map(PersonaId::as_slug),
-        Some("charles")
+        db.load_session(&session).unwrap().persona,
+        Some(charles_persona_id)
     );
 }
 
@@ -1632,15 +1602,14 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
         depth: 1,
         at_top: false,
     });
-    db.insert_character(&CharacterId::from_slug("ada"), &card)
-        .unwrap();
+    let ada_id = db.insert_character(&card).unwrap();
     let saved_note = AuthorNote {
         text: "Saved note.".to_owned(),
         depth: 2,
         at_top: true,
     };
     let mut session = Session {
-        character: Some(CharacterId::from_slug("ada")),
+        character: Some(ada_id.clone()),
         author_note: Some(saved_note.clone()),
         ..Session::default()
     };
@@ -1692,10 +1661,9 @@ async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
         depth: 1,
         at_top: false,
     });
-    db.insert_character(&CharacterId::from_slug("ada"), &card)
-        .unwrap();
+    let ada_id = db.insert_character(&card).unwrap();
     let mut session = Session {
-        character: Some(CharacterId::from_slug("ada")),
+        character: Some(ada_id.clone()),
         author_note: Some(AuthorNote {
             text: "Saved note.".to_owned(),
             depth: 1,
@@ -1802,10 +1770,9 @@ async fn a_run_system_prompt_wins_over_the_card_and_preserves_the_linked_prompt(
     let mut db = Database::open(&db_path, None).unwrap();
     let mut card = common::simple_character("Ada", "Counts numbers.");
     card.system_prompt = "{{original}} Stay Ada.".to_owned();
-    db.insert_character(&CharacterId::from_slug("ada"), &card)
-        .unwrap();
+    let ada_id = db.insert_character(&card).unwrap();
     let session = Session {
-        character: Some(CharacterId::from_slug("ada")),
+        character: Some(ada_id.clone()),
         ..Session::default()
     };
     db.insert_session("existing", &session).unwrap();
@@ -1838,23 +1805,17 @@ async fn a_character_session_links_roleplay_and_renders_the_card_at_every_turn()
     let db = Database::open(&data.path().join("data.db"), None).unwrap();
     db.update_system_prompt(ROLEPLAY_SYSTEM_PROMPT_ID, "Roleplay", "Be vivid.")
         .unwrap();
-    db.insert_character(
-        &CharacterId::from_slug("ada"),
-        &adamantine_core::character::CharacterCard {
-            name: "Ada".to_owned(),
-            description: "Counts numbers.".to_owned(),
-            system_prompt: "{{original}} Stay {{char}}.".to_owned(),
-            ..Default::default()
-        },
-    )
+    db.insert_character(&adamantine_core::character::CharacterCard {
+        name: "Ada".to_owned(),
+        description: "Counts numbers.".to_owned(),
+        system_prompt: "{{original}} Stay {{char}}.".to_owned(),
+        ..Default::default()
+    })
     .unwrap();
-    db.insert_persona(
-        &PersonaId::from_slug("charles"),
-        &adamantine_core::persona::PersonaFile {
-            name: "Charles".to_owned(),
-            persona: "{{user}} builds engines.".to_owned(),
-        },
-    )
+    db.insert_persona(&adamantine_core::persona::PersonaFile {
+        name: "Charles".to_owned(),
+        persona: "{{user}} builds engines.".to_owned(),
+    })
     .unwrap();
     drop(db);
 

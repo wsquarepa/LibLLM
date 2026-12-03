@@ -75,28 +75,6 @@ fn picture_key(png: &[u8]) -> String {
     blake3::hash(png).to_hex().to_string()
 }
 
-fn query_slug_name_pairs(
-    conn: &Connection,
-    sql: &str,
-    err_context: &str,
-) -> Result<Vec<(String, String)>> {
-    let err_owned = err_context.to_owned();
-    let mut stmt = conn.prepare(sql).map_err(|source| DbError::Query {
-        context: err_owned.clone(),
-        source,
-    })?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|source| DbError::Query {
-            context: err_owned.clone(),
-            source,
-        })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(DbError::Sqlite)
-}
-
 /// Whether `source` is SQLite refusing a write with the constraint `extended_code`, such as
 /// `SQLITE_CONSTRAINT_UNIQUE`.
 fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
@@ -111,6 +89,14 @@ fn read_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
     Uuid::parse_str(&id).map_err(|source| {
         rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(source))
     })
+}
+
+/// Reads the UUID stored as text in column `index` of `row`, if the column is not null.
+fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        _ => read_uuid(row, index).map(Some),
+    }
 }
 
 fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
@@ -566,11 +552,14 @@ impl Database {
         sessions::update_preferred_child(&self.conn, session_id, parent_id, child_id)
     }
 
-    pub fn insert_character(&self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
-        self.insert_character_with_picture(id, card, None)
+    /// Stores `card` as a new card under a new UUIDv4 and returns its id. Errors with
+    /// [`DbError::BlankCharacterName`] or [`DbError::CharacterNameInUse`] for a name a live card
+    /// cannot take.
+    pub fn insert_character(&self, card: &CharacterCard) -> Result<CharacterId> {
+        self.insert_character_with_picture(card, None)
     }
 
-    /// Lists characters by name with their session counts and Library detail fields.
+    /// Lists live characters by name with their session counts and Library detail fields.
     ///
     /// Returns an error if the query fails.
     pub fn library_characters(&self) -> Result<Vec<LibraryEntry<CharacterId>>> {
@@ -584,20 +573,31 @@ impl Database {
         library::personas(&self.conn)
     }
 
-    /// Inserts a character and its optional PNG bytes in the same write.
-    ///
-    /// Returns a database error if the row cannot be inserted.
+    /// As [`Self::insert_character`], with the card's optional PNG bytes in the same write.
     pub fn insert_character_with_picture(
         &self,
-        id: &CharacterId,
         card: &CharacterCard,
         picture_png: Option<&[u8]>,
-    ) -> Result<()> {
-        characters::insert_character(&self.conn, id, card, picture_png)
+    ) -> Result<CharacterId> {
+        characters::insert_character(&self.conn, card, picture_png)
     }
 
+    /// The card `id`, live or deleted; a deleted character reads with its name and empty content.
+    /// Errors with [`DbError::CharacterNotFound`] when there is none.
     pub fn load_character(&self, id: &CharacterId) -> Result<CharacterCard> {
         characters::load_character(&self.conn, id)
+    }
+
+    /// The stored name of the character `id`, live or deleted, without reading its content.
+    /// Errors with [`DbError::CharacterNotFound`] when there is none.
+    pub fn load_character_name(&self, id: &CharacterId) -> Result<String> {
+        characters::load_character_name(&self.conn, id)
+    }
+
+    /// The live card whose name equals `name` case-insensitively, ignoring surrounding whitespace,
+    /// with its stored name.
+    pub fn find_character(&self, name: &str) -> Result<Option<(CharacterId, String)>> {
+        characters::find_character(&self.conn, name)
     }
 
     /// Loads a character's optional PNG bytes. Returns an error for an unknown id or read failure.
@@ -619,23 +619,30 @@ impl Database {
         characters::load_picture(&self.conn, id, Some(key))
     }
 
-    /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
+    /// Stores validated PNG bytes for a live card. Returns an error for an unknown or deleted
+    /// card, or a write failure.
     pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<()> {
         characters::set_picture(&self.conn, id, png)
     }
 
+    /// Every live card's id and name, ordered by name case-insensitively.
     pub fn list_characters(&self) -> Result<Vec<(CharacterId, String)>> {
         characters::list_characters(&self.conn)
     }
 
+    /// Overwrites every field of the live card `id` but its picture, in place, so a changed name
+    /// renames it and every reference to it holds.
+    ///
+    /// Errors when the name is blank, another live card has it case-insensitively, or there is no
+    /// live card `id`; nothing changes then.
     pub fn update_character(&self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
         characters::update_character(&self.conn, id, card)
     }
 
-    /// Overwrites every field of the character at `slug`, its picture included, in one
-    /// transaction. `None` clears the picture.
+    /// Overwrites every field of the live card `id`, its picture included, keeping its UUID.
     ///
-    /// Returns an error for an unknown id or a database failure, and then changes nothing.
+    /// A `picture_png` of `None` clears the picture. Errors as [`Self::update_character`] does,
+    /// and then changes nothing.
     pub fn replace_character(
         &mut self,
         id: &CharacterId,
@@ -645,28 +652,21 @@ impl Database {
         characters::replace_character(&mut self.conn, id, card, picture_png)
     }
 
-    /// Replaces a character with its edited card at a new slug, carrying its picture over.
+    /// Stores `persona` as a new persona under a new UUIDv4 and returns its id.
     ///
-    /// Returns an error for an unknown source, an occupied destination, or a database failure.
-    pub fn rename_character(
-        &mut self,
-        id: &CharacterId,
-        new_id: &CharacterId,
-        card: &CharacterCard,
-    ) -> Result<()> {
-        characters::rename_character(&mut self.conn, id, new_id, card)
-    }
-
-    pub fn delete_character(&self, id: &CharacterId) -> Result<()> {
-        characters::delete_character(&self.conn, id)
-    }
-
-    pub fn insert_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
-        personas::insert_persona(&self.conn, id, persona)
+    /// Errors when the name is blank or another persona has it case-insensitively.
+    pub fn insert_persona(&self, persona: &PersonaFile) -> Result<PersonaId> {
+        personas::insert_persona(&self.conn, persona)
     }
 
     pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
         personas::load_persona(&self.conn, id)
+    }
+
+    /// The persona whose name equals `name` case-insensitively, ignoring surrounding whitespace, with
+    /// its stored name.
+    pub fn find_persona(&self, name: &str) -> Result<Option<(PersonaId, String)>> {
+        personas::find_persona(&self.conn, name)
     }
 
     /// Loads a persona's optional PNG bytes. Returns an error for an unknown id or read failure.
@@ -693,18 +693,21 @@ impl Database {
         personas::set_picture(&self.conn, id, png)
     }
 
+    /// Every persona's id and name, ordered by name case-insensitively.
     pub fn list_personas(&self) -> Result<Vec<(PersonaId, String)>> {
         personas::list_personas(&self.conn)
     }
 
-    /// Overwrites every field of the persona at `slug`, clearing its picture, since a persona
-    /// file carries none.
+    /// Overwrites every field of the persona `id` in place, keeping its UUID. A persona file carries
+    /// no picture, so the stored picture is cleared.
     ///
-    /// Returns an error for an unknown id or a database failure, and then changes nothing.
+    /// Errors when the name is blank, another persona has it case-insensitively, or there is no
+    /// persona `id`; nothing changes then.
     pub fn replace_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
         personas::replace_persona(&self.conn, id, persona)
     }
 
+    /// Removes the persona `id`; every session that used it is left without a persona.
     pub fn delete_persona(&self, id: &PersonaId) -> Result<()> {
         personas::delete_persona(&self.conn, id)
     }
@@ -936,6 +939,58 @@ pub fn save_session_for_mode(
     }
 }
 
+/// Characters and personas stored by name for tests whose sessions refer to them, which the
+/// foreign keys on those references require.
+#[cfg(test)]
+pub(crate) mod test_rows {
+    use adamantine_core::character::CharacterId;
+    use adamantine_core::persona::PersonaId;
+    use rusqlite::{Connection, params};
+    use uuid::Uuid;
+
+    /// The id [`store_characters`] gives the character named `name`.
+    pub fn character(name: &str) -> CharacterId {
+        CharacterId::from_uuid(Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("character:{name}").as_bytes(),
+        ))
+    }
+
+    /// The id [`store_personas`] gives the persona named `name`.
+    pub fn persona(name: &str) -> PersonaId {
+        PersonaId::from_uuid(Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("persona:{name}").as_bytes(),
+        ))
+    }
+
+    /// Stores an empty live character for each of `names`.
+    pub fn store_characters(conn: &Connection, names: &[&str]) {
+        for name in names {
+            conn.execute(
+                "INSERT INTO characters (id, name, name_key, description, personality, scenario,
+                     first_mes, mes_example, system_prompt, post_history_instructions,
+                     alternate_greetings, created_at, updated_at)
+                 VALUES (?1, ?2, lower(?2), '', '', '', '', '', '', '', '[]', 'now', 'now')",
+                params![character(name).to_string(), name],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Stores an empty persona for each of `names`.
+    pub fn store_personas(conn: &Connection, names: &[&str]) {
+        for name in names {
+            conn.execute(
+                "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at)
+                 VALUES (?1, ?2, lower(?2), '', 'now', 'now')",
+                params![persona(name).to_string(), name],
+            )
+            .unwrap();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -1053,16 +1108,16 @@ mod tests {
         let db = Database::open(&db_path, None).unwrap();
 
         db.execute_statement(
-            "INSERT INTO personas (slug, name, persona, created_at, updated_at) \
-             VALUES ('alice', 'Alice', 'curious', '2026-04-17T00:00:00Z', '2026-04-17T00:00:00Z')",
+            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at) \
+             VALUES ('alice', 'Alice', 'alice', 'curious', '2026-04-17T00:00:00Z', '2026-04-17T00:00:00Z')",
         )
         .unwrap();
 
         let rows = db
-            .execute_query("SELECT slug, name FROM personas ORDER BY slug")
+            .execute_query("SELECT id, name FROM personas ORDER BY id")
             .unwrap();
 
-        assert_eq!(rows.headers, vec!["slug".to_owned(), "name".to_owned()]);
+        assert_eq!(rows.headers, vec!["id".to_owned(), "name".to_owned()]);
         assert_eq!(rows.rows.len(), 1);
         let first = &rows.rows[0];
         assert_eq!(first.len(), 2);
@@ -1083,8 +1138,8 @@ mod tests {
 
         let inserted = db
             .execute_statement(
-                "INSERT INTO personas (slug, name, persona, created_at, updated_at) \
-                 VALUES ('bob', 'Bob', 'wise', '2026-04-17T00:00:00Z', '2026-04-17T00:00:00Z')",
+                "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at) \
+                 VALUES ('bob', 'Bob', 'bob', 'wise', '2026-04-17T00:00:00Z', '2026-04-17T00:00:00Z')",
             )
             .unwrap();
         assert_eq!(inserted, 1);
@@ -1214,20 +1269,20 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE blocker (
                     id INTEGER PRIMARY KEY,
-                    persona_slug TEXT NOT NULL
-                        REFERENCES personas(slug)
+                    persona_id TEXT NOT NULL
+                        REFERENCES personas(id)
                         DEFERRABLE INITIALLY DEFERRED
                 );",
             )
             .unwrap();
 
         db.execute_statement(
-            "INSERT INTO personas (slug, name, persona, created_at, updated_at) \
-             VALUES ('alice', 'Alice', 'curious', 'now', 'now')",
+            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at) \
+             VALUES ('alice', 'Alice', 'alice', 'curious', 'now', 'now')",
         )
         .unwrap();
         db.conn()
-            .execute_batch("INSERT INTO blocker (id, persona_slug) VALUES (1, 'alice')")
+            .execute_batch("INSERT INTO blocker (id, persona_id) VALUES (1, 'alice')")
             .unwrap();
 
         // purge_personas issues BEGIN IMMEDIATE + DELETE FROM personas + COMMIT.

@@ -59,6 +59,7 @@ fn config_save_load_roundtrip() {
     let root = dir.path();
     let _key = common::test_key(root);
 
+    let tester = PersonaId::generate();
     let cfg = Config {
         api_url: Some("http://roundtrip.test/v1".to_owned()),
         template_preset: Some("chatml".to_owned()),
@@ -66,7 +67,7 @@ fn config_save_load_roundtrip() {
         reasoning_preset: Some("deepseek".to_owned()),
         worldbooks: vec!["lore.worldbook".to_owned()],
         tls_skip_verify: true,
-        default_persona: Some(PersonaId::from_slug("tester")),
+        default_persona: Some(tester.clone()),
         sampling: adamantine_core::sampling::SamplingOverrides {
             temperature: Some(0.7),
             top_k: Some(40),
@@ -85,10 +86,7 @@ fn config_save_load_roundtrip() {
     assert_eq!(loaded.reasoning_preset.as_deref(), Some("deepseek"));
     assert_eq!(loaded.worldbooks, vec!["lore.worldbook"]);
     assert!(loaded.tls_skip_verify);
-    assert_eq!(
-        loaded.default_persona.as_ref().map(PersonaId::as_slug),
-        Some("tester")
-    );
+    assert_eq!(loaded.default_persona, Some(tester));
     assert_eq!(loaded.sampling.temperature, Some(0.7));
     assert_eq!(loaded.sampling.top_k, Some(40));
 }

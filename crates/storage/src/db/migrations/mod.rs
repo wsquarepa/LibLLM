@@ -23,6 +23,7 @@ mod v19;
 mod v2;
 mod v20;
 mod v21;
+mod v22;
 mod v3;
 mod v4;
 mod v5;
@@ -40,7 +41,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{DbError, Result};
 
-pub const CURRENT_VERSION: i64 = v21::VERSION;
+pub const CURRENT_VERSION: i64 = v22::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -143,6 +144,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v19::VERSION, |conn, _| v19::migrate(conn)),
     (v20::VERSION, v20::migrate),
     (v21::VERSION, |conn, _| v21::migrate(conn)),
+    (v22::VERSION, |conn, _| v22::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
@@ -303,7 +305,8 @@ fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::character::CharacterId;
+    use adamantine_core::character::{CHARACTER_KIND, CharacterId};
+    use adamantine_core::identity::migrated_id;
     use adamantine_core::text::error_chain;
     use rusqlite::Connection;
 
@@ -375,11 +378,7 @@ mod tests {
         run_migrations(&conn).unwrap();
 
         let name: String = conn
-            .query_row(
-                "SELECT name FROM characters WHERE slug='alice'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT name FROM characters", [], |row| row.get(0))
             .unwrap();
         assert_eq!(name, "Alice");
     }
@@ -476,7 +475,8 @@ mod tests {
 
         let character: Option<String> = conn
             .query_row(
-                "SELECT character FROM sessions WHERE id = 's-pre-v6'",
+                "SELECT c.name FROM sessions s JOIN characters c ON c.id = s.character_id
+                 WHERE s.id = 's-pre-v6'",
                 [],
                 |row| row.get(0),
             )
@@ -629,8 +629,9 @@ mod tests {
 
         let (slug, idx, talk, ap): (String, i64, f64, f64) = conn
             .query_row(
-                "SELECT slug, attach_index, talkativeness, action_points
-             FROM session_characters WHERE session_id = 's-solo'",
+                "SELECT c.name, m.attach_index, m.talkativeness, m.action_points
+                 FROM session_characters m JOIN characters c ON c.id = m.character_id
+                 WHERE m.session_id = 's-solo'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -661,10 +662,11 @@ mod tests {
             [],
         )
         .unwrap();
+        crate::db::test_rows::store_characters(&conn, &["alice"]);
         conn.execute(
-            "INSERT INTO session_characters (session_id, slug, attach_index, talkativeness, action_points)
-             VALUES ('s1', 'alice', 0, 1.0, 0.0)",
-            [],
+            "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
+             VALUES ('s1', ?1, 0, 1.0, 0.0)",
+            [crate::db::test_rows::character("alice").to_string()],
         ).unwrap();
 
         conn.execute("DELETE FROM sessions WHERE id='s1'", [])
@@ -859,7 +861,7 @@ mod tests {
         run_migrations_through(&conn, 11);
         conn.execute(
             "INSERT INTO sessions (id, display_name, character, created_at, updated_at)
-             VALUES ('old', 'Aria', 'aria', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+             VALUES ('old', 'aria', 'aria', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -876,10 +878,10 @@ mod tests {
         assert_eq!(custom, None);
         let listed = super::super::sessions::list_sessions(&conn).unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "Aria");
+        assert_eq!(listed[0].name, "aria");
         assert_eq!(
-            listed[0].character.as_ref().map(CharacterId::as_slug),
-            Some("aria")
+            listed[0].character,
+            Some(CharacterId::from_uuid(migrated_id(CHARACTER_KIND, "aria")))
         );
     }
 
@@ -896,18 +898,18 @@ mod tests {
 
         run_migrations(&conn).unwrap();
 
-        let stored = |slug: &str| -> (Option<String>, Option<Vec<u8>>, String) {
+        let stored = |name: &str| -> (Option<String>, Option<Vec<u8>>, String) {
             conn.query_row(
-                "SELECT picture_key, picture_png, persona FROM personas WHERE slug = ?1",
-                [slug],
+                "SELECT picture_key, picture_png, persona FROM personas WHERE name = ?1",
+                [name],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap()
         };
         let png = vec![0x89, 0x50, 0x4e, 0x47];
         let key = blake3::hash(&png).to_hex().to_string();
-        assert_eq!(stored("ada"), (Some(key), Some(png), "curious".to_owned()));
-        assert_eq!(stored("bob"), (None, None, "wise".to_owned()));
+        assert_eq!(stored("Ada"), (Some(key), Some(png), "curious".to_owned()));
+        assert_eq!(stored("Bob"), (None, None, "wise".to_owned()));
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('personas') ORDER BY cid")
             .unwrap()

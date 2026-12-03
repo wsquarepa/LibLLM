@@ -132,11 +132,7 @@ mod tests {
     fn a_session_is_a_group_from_its_second_character() {
         let with = |count: usize| Session {
             characters: (0..count)
-                .map(|index| {
-                    crate::group_chat::CharacterAttachment::new(CharacterId::from_slug(
-                        index.to_string(),
-                    ))
-                })
+                .map(|_| crate::group_chat::CharacterAttachment::new(CharacterId::generate()))
                 .collect(),
             ..Default::default()
         };
@@ -151,13 +147,13 @@ mod tests {
         let s = Session {
             characters: vec![
                 crate::group_chat::CharacterAttachment {
-                    id: CharacterId::from_slug("alice"),
+                    id: CharacterId::generate(),
                     talkativeness: 0.7,
                     action_points: 0.3,
                     spoke_this_round: false,
                 },
                 crate::group_chat::CharacterAttachment {
-                    id: CharacterId::from_slug("bob"),
+                    id: CharacterId::generate(),
                     talkativeness: 0.4,
                     action_points: 0.0,
                     spoke_this_round: false,
@@ -169,7 +165,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.characters.len(), 2);
-        assert_eq!(back.characters[0].id.as_slug(), "alice");
+        assert_eq!(back.characters[0].id, s.characters[0].id);
         assert!((back.characters[0].talkativeness - 0.7).abs() < f32::EPSILON);
         assert!((back.characters[0].action_points - 0.3).abs() < f32::EPSILON);
         assert!(matches!(

@@ -9,7 +9,7 @@ use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
     BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
-    ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit, find_by_name,
+    ImportSurface, ItemResult, Resolution, StoredItem, StoredNames, Taken, commit, find_by_name,
     import_without_overwrite, insert, list_names, read_file, replace, resolve, session_count,
 };
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
@@ -17,7 +17,6 @@ use adamantine_app::theme_store::ThemeStore;
 use adamantine_core::character::CharacterId;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
-use adamantine_core::persona::PersonaFile;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
@@ -354,30 +353,16 @@ fn an_empty_trimmed_stem_is_rejected() {
 }
 
 #[test]
-fn a_name_that_produces_an_empty_slug_is_rejected_for_a_slug_keyed_kind() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write(&dir, "日本.txt", b"text");
-
-    let error = read_file(&path, Some(ImportKind::Persona), ImportSurface::DesktopApp).unwrap_err();
-
-    assert!(
-        matches!(error, ImportError::NameWithoutKey { ref name, .. } if name == "日本"),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn a_system_prompt_is_keyed_by_uuid_so_a_name_without_a_slug_is_stored() {
+fn a_kind_keyed_by_uuid_stores_a_name_without_letters_or_digits_of_ascii() {
     let (dir, db) = database();
     let path = write(&dir, "日本.txt", b"text");
 
-    let stored = insert(&db, &only_item(&path, Some(ImportKind::SystemPrompt))).unwrap();
+    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+        let stored = insert(&db, &only_item(&path, Some(kind))).unwrap();
 
-    assert_eq!(stored.name(), "日本");
-    assert_eq!(
-        find_by_name(&db, ImportKind::SystemPrompt, "日本").unwrap(),
-        Some(stored)
-    );
+        assert_eq!(stored.name(), "日本");
+        assert_eq!(find_by_name(&db, kind, "日本").unwrap(), Some(stored));
+    }
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -522,7 +507,7 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
     let session = create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug(stored.key()),
+            character: &character_of(&stored),
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -534,22 +519,16 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
         .unwrap();
     replace(&mut db, &found, &only_item(&json, None)).unwrap();
 
-    let card = db
-        .load_character(&CharacterId::from_slug(stored.key()))
-        .unwrap();
+    let card = db.load_character(&character_of(&stored)).unwrap();
     assert_eq!(card.name, "ada");
     assert_eq!(card.description, "Replaced definition");
     assert_eq!(
-        character_picture(&db, &CharacterId::from_slug(stored.key())).unwrap(),
+        character_picture(&db, &character_of(&stored)).unwrap(),
         None
     );
     assert_eq!(
-        open_session(&db, &session)
-            .unwrap()
-            .character
-            .as_ref()
-            .map(CharacterId::as_slug),
-        Some(stored.key())
+        open_session(&db, &session).unwrap().character,
+        Some(character_of(&stored))
     );
 }
 
@@ -579,9 +558,7 @@ fn every_other_kind_replaces_a_stored_item_in_place() {
         &only_item(&new_text, Some(ImportKind::Persona)),
     )
     .unwrap();
-    let stored = db
-        .load_persona(&PersonaId::from_slug(persona.key()))
-        .unwrap();
+    let stored = db.load_persona(&persona_of(&persona)).unwrap();
     assert_eq!(
         (stored.name.as_str(), stored.persona.as_str()),
         ("muse", "new")
@@ -621,9 +598,7 @@ fn replace_refuses_an_item_of_another_kind() {
         "{error:?}"
     );
     assert_eq!(
-        db.load_persona(&PersonaId::from_slug(persona.key()))
-            .unwrap()
-            .persona,
+        db.load_persona(&persona_of(&persona)).unwrap().persona,
         "text"
     );
 }
@@ -663,9 +638,13 @@ fn import_without_overwrite_reports_a_result_per_item_and_fails_only_the_collidi
         results[1].outcome
     );
     assert_eq!(
-        db.load_character(&CharacterId::from_slug("ada"))
-            .unwrap()
-            .description,
+        db.load_character(&character_of(
+            &find_by_name(&db, ImportKind::CharacterCard, "ada")
+                .unwrap()
+                .unwrap()
+        ))
+        .unwrap()
+        .description,
         "first"
     );
     assert_eq!(results[2].kind, ImportKind::CharacterCard);
@@ -812,9 +791,19 @@ fn a_renamed_item_is_stored_under_its_new_name() {
     assert_eq!(names, ["Ada", "Ada (2)"]);
 }
 
-fn store_card(dir: &TempDir, db: &Database, file: &str, name: &str) {
+fn store_card(dir: &TempDir, db: &Database, file: &str, name: &str) -> CharacterId {
     let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
-    insert(db, &only_item(&write(dir, file, card.as_bytes()), None)).unwrap();
+    character_of(&insert(db, &only_item(&write(dir, file, card.as_bytes()), None)).unwrap())
+}
+
+/// The card an import stored as `stored`.
+fn character_of(stored: &StoredItem) -> CharacterId {
+    CharacterId::from_uuid(Uuid::parse_str(stored.key()).unwrap())
+}
+
+/// The persona an import stored as `stored`.
+fn persona_of(stored: &StoredItem) -> PersonaId {
+    PersonaId::from_uuid(Uuid::parse_str(stored.key()).unwrap())
 }
 
 #[test]
@@ -826,13 +815,13 @@ fn a_name_that_shares_a_stored_items_key_is_taken() {
     let resolutions = resolve(
         &[entry(
             ImportKind::CharacterCard,
-            "Ada-Lovelace",
+            "ADA LOVELACE",
             CollisionChoice::Rename,
         )],
         &names,
     );
 
-    assert_eq!(resolutions, [renamed("Ada-Lovelace (2)")]);
+    assert_eq!(resolutions, [renamed("ADA LOVELACE (2)")]);
 }
 
 #[test]
@@ -843,8 +832,8 @@ fn a_name_that_shares_an_earlier_rows_key_is_taken() {
     let resolutions = resolve(
         &[
             entry(ImportKind::Persona, "Ada Lovelace", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "ada_lovelace!", CollisionChoice::Skip),
-            entry(ImportKind::Persona, "Ada-Lovelace", CollisionChoice::Rename),
+            entry(ImportKind::Persona, "ada lovelace", CollisionChoice::Skip),
+            entry(ImportKind::Persona, "ADA LOVELACE", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -854,7 +843,7 @@ fn a_name_that_shares_an_earlier_rows_key_is_taken() {
         [
             stored("Ada Lovelace"),
             skipped(Taken::ByEarlierRow),
-            renamed_in_batch("Ada-Lovelace (2)"),
+            renamed_in_batch("ADA LOVELACE (2)"),
         ]
     );
 }
@@ -863,7 +852,7 @@ fn a_name_that_shares_an_earlier_rows_key_is_taken() {
 fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
     let (dir, db) = database();
     store_card(&dir, &db, "a.json", "Ada");
-    store_card(&dir, &db, "b.json", "Ada 2");
+    store_card(&dir, &db, "b.json", "ADA (2)");
     let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
@@ -928,11 +917,11 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
     )
     .unwrap();
     db.set_persona_picture(
-        &PersonaId::from_slug(stored.key()),
+        &persona_of(&stored),
         include_bytes!("../../cli/tests/fixtures/ada-card.png"),
     )
     .unwrap();
-    let session = create_session_with(&mut db, Some(&PersonaId::from_slug(stored.key()))).unwrap();
+    let session = create_session_with(&mut db, Some(&persona_of(&stored))).unwrap();
 
     replace(
         &mut db,
@@ -941,30 +930,19 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
     )
     .unwrap();
 
-    let persona = db
-        .load_persona(&PersonaId::from_slug(stored.key()))
-        .unwrap();
+    let persona = db.load_persona(&persona_of(&stored)).unwrap();
     assert_eq!(
         (persona.name.as_str(), persona.persona.as_str()),
         ("dana", "new")
     );
+    assert_eq!(db.load_persona_picture(&persona_of(&stored)).unwrap(), None);
     assert_eq!(
-        db.load_persona_picture(&PersonaId::from_slug(stored.key()))
-            .unwrap(),
+        db.load_persona_picture_key(&persona_of(&stored)).unwrap(),
         None
     );
     assert_eq!(
-        db.load_persona_picture_key(&PersonaId::from_slug(stored.key()))
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        open_session(&db, &session)
-            .unwrap()
-            .persona
-            .as_ref()
-            .map(PersonaId::as_slug),
-        Some(stored.key())
+        open_session(&db, &session).unwrap().persona,
+        Some(persona_of(&stored))
     );
 }
 
@@ -1040,8 +1018,8 @@ fn replacing_a_custom_system_prompt_overwrites_its_name_and_keeps_its_id_and_ses
 #[test]
 fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     let (dir, mut db) = database();
-    store_card(&dir, &db, "ada.json", "Ada");
-    store_card(&dir, &db, "bob.json", "Bob");
+    let ada = store_card(&dir, &db, "ada.json", "Ada");
+    let bob = store_card(&dir, &db, "bob.json", "Bob");
     let text = write(&dir, "Dana.txt", b"text");
     let dana = insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
     let muse = insert(&db, &only_item(&text, Some(ImportKind::SystemPrompt))).unwrap();
@@ -1053,7 +1031,7 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug("ada"),
+            character: &ada,
             persona: None,
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
@@ -1062,18 +1040,18 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     create_chat(
         &mut db,
         &NewChat {
-            character: &CharacterId::from_slug("ada"),
-            persona: Some(&PersonaId::from_slug(dana.key())),
+            character: &ada,
+            persona: Some(&persona_of(&dana)),
             sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
         },
     )
     .unwrap();
     // A group chat led by Bob with Ada in its cast, and a book attached.
     let group = Session {
-        character: Some(CharacterId::from_slug("bob")),
+        character: Some(bob.clone()),
         characters: vec![
-            CharacterAttachment::new(CharacterId::from_slug("bob")),
-            CharacterAttachment::new(CharacterId::from_slug("ada")),
+            CharacterAttachment::new(bob.clone()),
+            CharacterAttachment::new(ada.clone()),
         ],
         worldbooks: vec![uuid::Uuid::parse_str(lore.key()).unwrap()],
         ..Session::default()
@@ -1082,8 +1060,8 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     // A session links Roleplay when it has a character, a group chat included, and Assistant
     // otherwise.
     let solo = Session {
-        character: Some(CharacterId::from_slug("bob")),
-        characters: vec![CharacterAttachment::new(CharacterId::from_slug("bob"))],
+        character: Some(bob.clone()),
+        characters: vec![CharacterAttachment::new(bob)],
         ..Session::default()
     };
     db.insert_session(&generate_session_id(), &solo).unwrap();
@@ -1156,9 +1134,7 @@ fn a_commit_with_a_replace_row_takes_a_backup_first_then_stores_each_row() {
     committed.unwrap();
     assert_eq!(outcomes, [Ok(()), Ok(())]);
     assert_eq!(list_backup_points(dir.path(), None).unwrap().len(), 1);
-    let card = db
-        .load_character(&CharacterId::from_slug(ada.key()))
-        .unwrap();
+    let card = db.load_character(&character_of(&ada)).unwrap();
     assert_eq!(
         (card.name.as_str(), card.description.as_str()),
         ("ADA", "Replaced")
@@ -1221,9 +1197,7 @@ fn a_failed_backup_aborts_the_commit_before_any_row_is_stored() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        db.load_character(&CharacterId::from_slug(ada.key()))
-            .unwrap()
-            .description,
+        db.load_character(&character_of(&ada)).unwrap().description,
         "d"
     );
 }
@@ -1253,36 +1227,4 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
     };
     assert!(reason.contains("\"Ada\""), "{reason}");
     assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Bob"]);
-}
-
-#[test]
-fn a_name_is_taken_exactly_when_find_by_name_finds_it_even_where_a_key_is_not_its_names_slug() {
-    let (dir, db) = database();
-    let renamed_since = PersonaFile {
-        name: "Dana".to_owned(),
-        persona: String::new(),
-    };
-    db.insert_persona(&PersonaId::from_slug("muse"), &renamed_since)
-        .unwrap();
-    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
-
-    let resolutions = resolve(
-        &[
-            entry(ImportKind::Persona, "Dana", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "Muse", CollisionChoice::Rename),
-        ],
-        &names,
-    );
-
-    assert!(
-        find_by_name(&db, ImportKind::Persona, "Dana")
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        find_by_name(&db, ImportKind::Persona, "Muse")
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(resolutions, [stored("Dana"), renamed("Muse (2)")]);
 }

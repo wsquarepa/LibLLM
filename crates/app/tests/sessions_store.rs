@@ -17,7 +17,7 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::persona::PersonaId;
+use adamantine_core::persona::PersonaFile;
 #[cfg(unix)]
 use adamantine_core::preset::RAW_INSTRUCT_PRESET_ID;
 use adamantine_core::preset::{
@@ -45,9 +45,9 @@ fn database() -> (TempDir, Database) {
     (dir, db)
 }
 
-fn session_with(character: Option<&str>, messages: &[&str]) -> Session {
+fn session_with(character: Option<&CharacterId>, messages: &[&str]) -> Session {
     let mut session = Session {
-        character: character.map(CharacterId::from_slug),
+        character: character.cloned(),
         ..Session::default()
     };
     let mut parent = None;
@@ -109,25 +109,13 @@ fn the_list_is_newest_first() {
 #[test]
 fn the_list_names_the_character_by_its_card_name() {
     let (_dir, mut db) = database();
-    db.insert_character(&CharacterId::from_slug("alice"), &card("Alice the Brave"))
-        .unwrap();
-    db.insert_session("with-card", &session_with(Some("alice"), &["hi"]))
+    let alice = db.insert_character(&card("Alice the Brave")).unwrap();
+    db.insert_session("with-card", &session_with(Some(&alice), &["hi"]))
         .unwrap();
 
     let listed = list_sessions(&db, &plain()).unwrap();
 
     assert_eq!(listed[0].character.as_deref(), Some("Alice the Brave"));
-}
-
-#[test]
-fn the_list_falls_back_to_the_slug_when_the_card_is_gone() {
-    let (_dir, mut db) = database();
-    db.insert_session("orphan", &session_with(Some("deleted-card"), &[]))
-        .unwrap();
-
-    let listed = list_sessions(&db, &plain()).unwrap();
-
-    assert_eq!(listed[0].character.as_deref(), Some("deleted-card"));
 }
 
 #[test]
@@ -215,16 +203,14 @@ fn deleting_a_missing_session_names_the_id() {
 #[test]
 fn opening_returns_the_stored_session() {
     let (_dir, mut db) = database();
-    db.insert_session("chat", &session_with(Some("alice"), &["one", "two"]))
+    let alice = db.insert_character(&card("Alice")).unwrap();
+    db.insert_session("chat", &session_with(Some(&alice), &["one", "two"]))
         .unwrap();
 
     let session = open_session(&db, "chat").unwrap();
 
     assert_eq!(session.tree.node_count(), 2);
-    assert_eq!(
-        session.character.as_ref().map(CharacterId::as_slug),
-        Some("alice")
-    );
+    assert_eq!(session.character, Some(alice));
 }
 
 #[test]
@@ -259,17 +245,16 @@ fn operations_persist_across_reopening_the_database() {
     );
 }
 
-fn said(role: Role, content: &str, second: u32) -> Message {
+/// A message of `role`, whose replies `speaker` writes.
+fn said(role: Role, content: &str, second: u32, speaker: &CharacterId) -> Message {
     Message {
         role,
         content: content.to_owned(),
         timestamp: format!("2020-03-04T12:00:{second:02}Z"),
         thought_seconds: (role == Role::Assistant).then_some(second),
-        speaker: (role == Role::Assistant)
-            .then(|| "alice".to_owned())
-            .map(CharacterId::from_slug),
+        speaker: (role == Role::Assistant).then(|| speaker.clone()),
         pre_turn_action_points: (role == Role::Assistant)
-            .then(|| format!("{{\"alice\":{second}}}")),
+            .then(|| format!("{{\"{speaker}\":{second}}}")),
     }
 }
 
@@ -277,6 +262,8 @@ fn said(role: Role, content: &str, second: u32) -> Message {
 /// the second with its thinking; 3 a follow-up to reply 2; 4 the reply to the follow-up; 5 a
 /// follow-up to reply 1, which is the head.
 fn store_branched_session(db: &mut Database) {
+    let alice = db.insert_character(&card("Alice")).unwrap();
+    let said = |role, content, second| said(role, content, second, &alice);
     let mut session = Session::default();
     let attached = build_snapshot_body("notes.md", "notes");
     let file = session.tree.push(None, said(Role::System, &attached, 0));
@@ -329,16 +316,22 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     let mut session = Session {
         model: Some("test-model".to_owned()),
         template: Some("chatml".to_owned()),
-        persona: Some(PersonaId::from_slug("charles")),
+        persona: Some(
+            db.insert_persona(&PersonaFile {
+                name: "Charles".to_owned(),
+                persona: String::new(),
+            })
+            .unwrap(),
+        ),
         worldbooks: worldbooks.to_vec(),
         scenario: Some("A cave.".to_owned()),
         characters: vec![
             CharacterAttachment {
                 talkativeness: 0.25,
                 action_points: 3.0,
-                ..CharacterAttachment::new(CharacterId::from_slug("alice"))
+                ..CharacterAttachment::new(db.insert_character(&card("Alice")).unwrap())
             },
-            CharacterAttachment::new(CharacterId::from_slug("bob")),
+            CharacterAttachment::new(db.insert_character(&card("Bob")).unwrap()),
         ],
         chat_mode: ChatMode::Directed,
         author_note: Some(AuthorNote {
@@ -414,9 +407,8 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
 #[test]
 fn a_fork_of_a_solo_chat_keeps_its_character() {
     let (_dir, mut db) = database();
-    db.insert_character(&CharacterId::from_slug("alice"), &card("Alice"))
-        .unwrap();
-    db.insert_session("solo", &session_with(Some("alice"), &["hi"]))
+    let alice = db.insert_character(&card("Alice")).unwrap();
+    db.insert_session("solo", &session_with(Some(&alice), &["hi"]))
         .unwrap();
 
     let fork = fork_session(&mut db, "solo", 0).unwrap();
@@ -424,14 +416,7 @@ fn a_fork_of_a_solo_chat_keeps_its_character() {
     let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed[0].id, fork, "the fork is the most recently active");
     assert_eq!(listed[0].character.as_deref(), Some("Alice"));
-    assert_eq!(
-        open_session(&db, &fork)
-            .unwrap()
-            .character
-            .as_ref()
-            .map(CharacterId::as_slug),
-        Some("alice")
-    );
+    assert_eq!(open_session(&db, &fork).unwrap().character, Some(alice));
 }
 
 #[test]
@@ -965,4 +950,52 @@ fn sampling_resolution_uses_the_link_with_run_only_overrides() {
         Err(DbError::SamplingPresetNotFound { id }) if id == absent,
     ));
     assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, preset);
+}
+
+#[test]
+fn a_migrated_group_sessions_action_value_snapshot_is_keyed_by_its_casts_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("data.db");
+    drop(Database::open(&db_path, None).unwrap());
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    rewind_schema(&connection, 21).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO characters (slug, name, description, personality, scenario, first_mes,
+                 mes_example, system_prompt, post_history_instructions, alternate_greetings,
+                 created_at, updated_at)
+             VALUES
+                 ('ada', 'Ada', '', '', '', '', '', '', '', '[]', 'then', 'then'),
+                 ('bob', 'Bob', '', '', '', '', '', '', '', '[]', 'then', 'then');
+             INSERT INTO sessions (id, created_at, updated_at) VALUES ('group', 'then', 'then');
+             INSERT INTO session_characters (session_id, slug, attach_index, action_points)
+             VALUES ('group', 'ada', 0, 0.25), ('group', 'bob', 1, 0.75);
+             INSERT INTO messages (id, session_id, role, content, timestamp) VALUES
+                 (0, 'group', 'user', 'Hello', 'then');
+             INSERT INTO messages (id, session_id, parent_id, role, content, timestamp,
+                 speaker_slug, pre_turn_action_points)
+             VALUES (1, 'group', 0, 'assistant', 'Hi', 'then', 'Ada',
+                 '{\"ada\": 0.5, \"Bob\": 0.75}');",
+        )
+        .unwrap();
+    drop(connection);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+    let session = open_session(&db, "group").unwrap();
+
+    let [ada, bob] = <[_; 2]>::try_from(session.characters.clone()).unwrap();
+    assert_eq!(db.load_character_name(&ada.id).unwrap(), "Ada");
+    assert_eq!(db.load_character_name(&bob.id).unwrap(), "Bob");
+    let reply = session
+        .tree
+        .nodes()
+        .iter()
+        .find(|node| node.message.role == Role::Assistant)
+        .unwrap();
+    assert_eq!(reply.message.speaker.as_ref(), Some(&ada.id));
+    let snapshot: HashMap<CharacterId, f32> =
+        serde_json::from_str(reply.message.pre_turn_action_points.as_deref().unwrap()).unwrap();
+    assert_eq!(snapshot, HashMap::from([(ada.id, 0.5), (bob.id, 0.75)]));
 }

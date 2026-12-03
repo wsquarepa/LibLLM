@@ -12,6 +12,7 @@ use gpui::{
     Div, FontWeight, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled,
     StyledImage, div, img, rgb,
 };
+use uuid::Uuid;
 
 /// A portrait's height over its width: every portrait is 2:3.
 pub(crate) const PORTRAIT_ASPECT: f32 = 1.5;
@@ -31,11 +32,11 @@ pub enum PortraitId {
 }
 
 impl PortraitId {
-    /// The slug the object is stored under, which names its elements for headless tests.
-    pub fn as_slug(&self) -> &str {
+    /// The UUID the object is stored under, which names its elements for headless tests.
+    pub fn uuid(&self) -> Uuid {
         match self {
-            Self::Character(id) => id.as_slug(),
-            Self::Persona(id) => id.as_slug(),
+            Self::Character(id) => id.uuid(),
+            Self::Persona(id) => id.uuid(),
         }
     }
 }

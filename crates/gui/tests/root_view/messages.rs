@@ -2,9 +2,7 @@
 //! message menu.
 
 use adamantine_app::sessions_store::{self};
-use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
@@ -13,9 +11,7 @@ use adamantine_gui::chat_view::{
     copy_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
     raw_toggle_selector, reasoning_body_selector, retry_row_selector, shown_actions_selector,
 };
-use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR, character_option_selector,
-};
+use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::launch::Startup;
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -384,24 +380,22 @@ fn store_cast_session(
         .expect("the database opens");
     let mut session = sessions_store::open_session(&db, &id).expect("session opens");
     match characters {
-        [solo] => session.character = Some(CharacterId::from_slug(*solo)),
+        [solo] => session.character = Some(character_id(solo)),
         group => {
             session.characters = group
                 .iter()
-                .map(|slug| {
-                    adamantine_core::group_chat::CharacterAttachment::new(CharacterId::from_slug(
-                        *slug,
-                    ))
+                .map(|name| {
+                    adamantine_core::group_chat::CharacterAttachment::new(character_id(name))
                 })
                 .collect();
         }
     }
-    session.persona = persona.map(PersonaId::from_slug);
+    session.persona = persona.map(persona_id);
     let mut parent = None;
     for (role, speaker) in messages {
         let mut message = adamantine_core::session::Message::new(*role, "Words".to_owned());
         message.timestamp = SENT_AT.to_owned();
-        message.speaker = speaker.map(CharacterId::from_slug);
+        message.speaker = speaker.map(character_id);
         parent = Some(session.tree.push(parent, message));
     }
     db.save_session(&id, &session).expect("session is stored");
@@ -414,8 +408,8 @@ async fn message_headers_name_the_author_and_say_when_the_message_was_sent(
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = store_cast_session(
-        &["ada-lovelace"],
-        Some("charles"),
+        &["Ada Lovelace"],
+        Some("Charles"),
         &[(Role::Assistant, None), (Role::User, None)],
     );
     let (view, visual) = open_visual_app_with(cx, startup);
@@ -437,7 +431,7 @@ async fn message_headers_name_the_author_and_say_when_the_message_was_sent(
 #[gpui::test]
 async fn the_chat_pane_has_no_title_header_and_messages_start_at_its_top(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = store_cast_session(&["ada-lovelace"], None, &[(Role::Assistant, None)]);
+    let (startup, _) = store_cast_session(&["Ada Lovelace"], None, &[(Role::Assistant, None)]);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
 
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
@@ -697,21 +691,17 @@ async fn a_link_on_a_shorter_line_of_the_users_message_opens_at_the_left_of_its_
 async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id) = store_cast_session(
-        &["ada-lovelace"],
-        Some("charles"),
+        &["Ada Lovelace"],
+        Some("Charles"),
         &[(Role::Assistant, None), (Role::User, None)],
     );
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_character_picture(
-        &db,
-        &CharacterId::from_slug("ada-lovelace"),
-        picture,
-    )
-    .expect("the character picture is stored");
+    adamantine_app::characters::set_character_picture(&db, &character_id("Ada Lovelace"), picture)
+        .expect("the character picture is stored");
     let character =
-        adamantine_app::characters::character_picture(&db, &CharacterId::from_slug("ada-lovelace"))
+        adamantine_app::characters::character_picture(&db, &character_id("Ada Lovelace"))
             .expect("the picture is read");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -729,12 +719,8 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
 
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(
-            db,
-            &PersonaId::from_slug("charles"),
-            picture,
-        )
-        .expect("the persona picture is stored");
+        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+            .expect("the persona picture is stored");
     });
     click_row(&mut visual, &id);
 
@@ -745,33 +731,25 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
 async fn each_speaker_of_a_group_chat_is_named_over_their_messages(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = store_cast_session(
-        &["ada-lovelace", "bob-builder"],
+        &["Ada Lovelace", "Bob Builder"],
         None,
         &[
             (Role::User, None),
-            (Role::Assistant, Some("bob-builder")),
-            (Role::Assistant, Some("ada-lovelace")),
-            (Role::Assistant, Some("gone-away")),
+            (Role::Assistant, Some("Bob Builder")),
+            (Role::Assistant, Some("Ada Lovelace")),
             (Role::Assistant, None),
             (Role::System, None),
         ],
     );
     let (view, visual) = open_visual_app_with(cx, startup);
 
-    let names: Vec<String> = (0..6)
+    let names: Vec<String> = (0..5)
         .map(|index| header_of(&view, &visual, index).name)
         .collect();
 
     assert_eq!(
         names,
-        [
-            "User",
-            "Bob Builder",
-            "Ada Lovelace",
-            "gone-away",
-            "Assistant",
-            "System"
-        ]
+        ["User", "Bob Builder", "Ada Lovelace", "Assistant", "System"]
     );
 }
 
@@ -786,7 +764,7 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
         ..Config::default()
     })
     .expect("config is saved");
-    let (startup, _) = store_cast_session(&["ada-lovelace"], None, &[]);
+    let (startup, _) = store_cast_session(&["Ada Lovelace"], None, &[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     type_message(&mut visual, "Go");
@@ -1251,7 +1229,7 @@ async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppConte
 
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
-    assert!(rendered(&mut visual, leak(character_option_selector(None))).is_none());
+    assert!(rendered(&mut visual, leak(character_option(None))).is_none());
     type_into_focus(&mut visual, "lib");
     assert_eq!(drawer_commands(&view, &visual), ["/library"]);
 }

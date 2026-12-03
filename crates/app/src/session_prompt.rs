@@ -154,7 +154,6 @@ pub fn set_for_session(
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::character::CharacterId;
     use adamantine_core::session::Session;
     use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 
@@ -222,11 +221,10 @@ mod tests {
             depth: 2,
             at_top: false,
         });
-        db.insert_character(&CharacterId::from_slug("ada"), &ada)
-            .unwrap();
+        let ada_id = db.insert_character(&ada).unwrap();
         db.insert_session("plain", &Session::default()).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&CharacterId::from_slug("ada"))).unwrap();
+        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
         let note = AuthorNote {
             text: "Keep it short.".to_owned(),
             depth: 9,
@@ -254,15 +252,14 @@ mod tests {
     #[test]
     fn a_card_that_cannot_be_read_degrades_only_the_card_line_and_note() {
         let (dir, mut db) = database();
-        db.insert_character(&CharacterId::from_slug("ada"), &card("Only Ada."))
-            .unwrap();
+        let ada_id = db.insert_character(&card("Only Ada.")).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&CharacterId::from_slug("ada"))).unwrap();
+        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
         rusqlite::Connection::open(dir.path().join("data.db"))
             .unwrap()
             .execute(
-                "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = 'ada'",
-                [],
+                "UPDATE characters SET alternate_greetings = 'not json' WHERE id = ?1",
+                [ada_id.to_string()],
             )
             .unwrap();
 
@@ -277,13 +274,12 @@ mod tests {
     #[test]
     fn a_session_reports_its_link_its_types_built_in_and_its_cards_effect() {
         let (_dir, mut db) = database();
-        db.insert_character(&CharacterId::from_slug("ada"), &card("Only Ada."))
-            .unwrap();
+        let ada_id = db.insert_character(&card("Only Ada.")).unwrap();
         let muse = Uuid::new_v4();
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
         db.insert_session("plain", &Session::default()).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&CharacterId::from_slug("ada"))).unwrap();
+        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
         set_for_session(&db, "plain", muse).unwrap();
 
         let plain = choices_for_session(&db, "plain").unwrap();

@@ -158,7 +158,6 @@ fn split_reasoning(content: String, preset: Option<&ReasoningPreset>) -> (Option
 mod tests {
     use std::collections::BTreeSet;
 
-    use adamantine_core::character::CharacterId;
     use adamantine_core::files::build_snapshot_body;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
@@ -195,8 +194,7 @@ mod tests {
     }
 
     fn shown(session: &Session, display: &DisplaySettings) -> ShownMessage {
-        let names = RoleNames::of(session, None).expect("without a database nothing is read");
-        shown_branch(session, names.as_ref(), display).remove(0)
+        shown_branch(session, None, display).remove(0)
     }
 
     /// The 3.x test `display_rule_does_not_mutate_stored_content`, run through the branch the chat
@@ -261,16 +259,17 @@ mod tests {
     /// `{{char}}` and not the character's name.
     #[test]
     fn display_rules_run_before_the_names_are_filled_in() {
-        let mut session = session_with(Role::Assistant, "{{char}} waves");
-        session.character = Some(CharacterId::from_slug("Ada"));
+        let session = session_with(Role::Assistant, "{{char}} waves");
+        let names = RoleNames::new("Ada", "User");
+        let shown = |display| shown_branch(&session, Some(&names), display).remove(0);
         let rewriting = DisplaySettings::new(
             &[display_rule(r"\{\{char\}\}", "Someone", Target::Assistant)],
             None,
         );
         let plain = DisplaySettings::new(&[], None);
 
-        assert_eq!(shown(&session, &rewriting).text, "Someone waves");
-        assert_eq!(shown(&session, &plain).text, "Ada waves");
+        assert_eq!(shown(&rewriting).text, "Someone waves");
+        assert_eq!(shown(&plain).text, "Ada waves");
     }
 
     #[test]

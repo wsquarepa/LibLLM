@@ -47,9 +47,8 @@ pub enum PersonaPick {
 
 /// What to say when the config's `default_persona` names no stored persona.
 pub(crate) fn missing_default_persona(default: &PersonaId) -> String {
-    let slug = default.as_slug();
     format!(
-        "default_persona \"{slug}\" in config.toml names no stored persona; \
+        "default_persona \"{default}\" in config.toml names no stored persona; \
          import it or change the setting"
     )
 }
@@ -438,7 +437,7 @@ impl NewChatWizard {
         entry: PersonaCard<'_>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let selector = new_chat_persona_selector(entry.id.map(PersonaId::as_slug));
+        let selector = new_chat_persona_selector(entry.id);
         let label = entry.label();
         let picked = entry.pick == self.persona.pick;
         let state = if picked {
@@ -508,7 +507,7 @@ impl NewChatWizard {
         side_panel(
             format!(
                 "new-chat-persona-detail-scroll-{}",
-                entry.id.map(PersonaId::as_slug).unwrap_or_default()
+                entry.id.map(PersonaId::to_string).unwrap_or_default()
             )
             .into(),
             contents,
@@ -524,37 +523,39 @@ mod tests {
 
     use super::{PersonaPick, persona_cards, preselected};
 
-    fn persona(slug: &str, problem: Option<&str>) -> PersonaEntry {
+    fn persona(name: &str, problem: Option<&str>) -> PersonaEntry {
         PersonaEntry {
-            id: PersonaId::from_slug(slug),
-            name: slug.to_uppercase(),
+            id: PersonaId::generate(),
+            name: name.to_owned(),
             problem: problem.map(str::to_owned),
         }
     }
 
     #[test]
     fn only_a_readable_default_is_preselected_and_any_other_default_says_why() {
-        let personas = [persona("ada", None), persona("bob", Some("bad text"))];
+        let personas = [persona("Ada", None), persona("Bob", Some("bad text"))];
+        let [ada, bob] = [&personas[0].id, &personas[1].id];
 
         assert_eq!(preselected(None, &personas), (PersonaPick::Without, None));
         assert_eq!(
-            preselected(Some(&PersonaId::from_slug("ada")), &personas),
-            (PersonaPick::Persona(PersonaId::from_slug("ada")), None)
+            preselected(Some(ada), &personas),
+            (PersonaPick::Persona(ada.clone()), None)
         );
-        let (pick, problem) = preselected(Some(&PersonaId::from_slug("bob")), &personas);
+        let (pick, problem) = preselected(Some(bob), &personas);
         assert_eq!(pick, PersonaPick::Undecided);
         assert_eq!(
             problem.as_deref(),
-            Some("The default persona \"BOB\" cannot be read: bad text")
+            Some("The default persona \"Bob\" cannot be read: bad text")
         );
-        let (pick, problem) = preselected(Some(&PersonaId::from_slug("ghost")), &personas);
+        let ghost = PersonaId::generate();
+        let (pick, problem) = preselected(Some(&ghost), &personas);
         assert_eq!(pick, PersonaPick::Undecided);
-        assert!(problem.is_some_and(|problem| problem.contains("\"ghost\"")));
+        assert!(problem.is_some_and(|problem| problem.contains(&ghost.to_string())));
     }
 
     #[test]
     fn picking_a_card_that_cannot_be_read_is_refused_with_the_reason() {
-        let personas = [persona("ada", Some("bad text")), persona("bob", None)];
+        let personas = [persona("Ada", Some("bad text")), persona("Bob", None)];
 
         let choices: Vec<_> = persona_cards(None, &personas)
             .iter()
@@ -568,7 +569,7 @@ mod tests {
                 Err(super::UnreadablePersona {
                     problem: "bad text"
                 }),
-                Ok(PersonaPick::Persona(PersonaId::from_slug("bob"))),
+                Ok(PersonaPick::Persona(personas[1].id.clone())),
             ]
         );
     }

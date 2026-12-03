@@ -13,7 +13,6 @@ mod batch;
 mod character_card;
 mod commit;
 mod persona;
-mod slug_key;
 mod system_prompt;
 mod theme;
 mod world_book;
@@ -128,18 +127,7 @@ impl ImportKind {
         }
     }
 
-    /// The adapter's own rule for a name it can store, beyond being non-empty.
-    fn validate_name(self, path: &Path, name: &str) -> Result<(), ImportError> {
-        match self {
-            Self::CharacterCard => character_card::validate_name(path, name),
-            Self::WorldBook | Self::Theme => Ok(()),
-            Self::Persona => persona::validate_name(path, name),
-            Self::SystemPrompt => system_prompt::validate_name(path, name),
-        }
-    }
-
-    /// The key the adapter compares names under: two names with one key collide. A name its
-    /// adapter accepts always has a non-empty key.
+    /// The key the adapter compares names under: two names with one key collide.
     fn name_key(self, name: &str) -> String {
         match self {
             Self::CharacterCard => character_card::name_key(name),
@@ -389,13 +377,6 @@ pub enum ImportError {
 
     #[error("{path}: the {kind} name is empty")]
     EmptyName { path: PathBuf, kind: ImportKind },
-
-    #[error("{path}: the {kind} name \"{name}\" has no letters or digits to key it by")]
-    NameWithoutKey {
-        path: PathBuf,
-        kind: ImportKind,
-        name: String,
-    },
 
     #[error("a {kind} named \"{name}\" already exists")]
     NameTaken { kind: ImportKind, name: String },
@@ -662,7 +643,7 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
     }
 }
 
-/// Rejects an item whose trimmed name is empty, or whose name its adapter cannot store.
+/// Rejects an item whose trimmed name is empty.
 ///
 /// A theme is exempt: its name is checked with the rest of the theme on its own row
 /// ([`crate::theme_store::check_import`]), so a theme whose name is missing, empty or not a
@@ -679,7 +660,7 @@ fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
             kind: item.kind(),
         });
     }
-    item.kind().validate_name(path, name)
+    Ok(())
 }
 
 /// An item in storage, found by name or just inserted. Its key is opaque to the engine.

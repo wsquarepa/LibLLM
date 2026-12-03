@@ -71,6 +71,9 @@ pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 const NO_CHOICE: &str = "None";
+/// The chip label for a chosen character or persona that is not among the choices and whose name
+/// could not be read.
+const UNREADABLE_NAME: &str = "Unreadable name";
 const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
 const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
@@ -101,13 +104,19 @@ const CHIP_LABEL_OPACITY: f32 = 0.85;
 const CHIP_LABEL_MAX_WIDTH: Pixels = px(168.);
 
 /// Names a character menu entry (`None` for "no character") so headless tests can click it.
-pub fn character_option_selector(slug: Option<&str>) -> String {
-    format!("character-option-{}", slug.unwrap_or("none"))
+pub fn character_option_selector(id: Option<Uuid>) -> String {
+    id.map_or_else(
+        || "character-option-none".to_owned(),
+        |id| format!("character-option-{id}"),
+    )
 }
 
 /// Names a persona menu entry (`None` for "no persona") so headless tests can click it.
-pub fn persona_option_selector(slug: Option<&str>) -> String {
-    format!("persona-option-{}", slug.unwrap_or("none"))
+pub fn persona_option_selector(id: Option<Uuid>) -> String {
+    id.map_or_else(
+        || "persona-option-none".to_owned(),
+        |id| format!("persona-option-{id}"),
+    )
 }
 
 /// Names a chip's chevron, which points up while the chip's menu is open.
@@ -215,10 +224,10 @@ impl RoleKind {
         }
     }
 
-    fn option_selector(self, slug: Option<&str>) -> String {
+    fn option_selector(self, id: Option<Uuid>) -> String {
         match self {
-            Self::Character => character_option_selector(slug),
-            Self::Persona => persona_option_selector(slug),
+            Self::Character => character_option_selector(id),
+            Self::Persona => persona_option_selector(id),
         }
     }
 
@@ -274,6 +283,12 @@ pub struct Chosen {
     pub persona: Option<PersonaId>,
     /// Whether the session is a group chat, which has characters but no single `character`.
     pub group: bool,
+    /// The name stored for `character`, live or deleted, when it could be read. It labels the
+    /// chip when the character is not among the choices, as a deleted one is not.
+    pub character_name: Option<String>,
+    /// The name of `persona`, when it could be read. It labels the chip when the persona is not
+    /// among the choices.
+    pub persona_name: Option<String>,
 }
 
 impl Chosen {
@@ -285,6 +300,13 @@ impl Chosen {
         match kind {
             RoleKind::Character => self.character.clone().map(PortraitId::Character),
             RoleKind::Persona => self.persona.clone().map(PortraitId::Persona),
+        }
+    }
+
+    fn name(&self, kind: RoleKind) -> Option<&str> {
+        match kind {
+            RoleKind::Character => self.character_name.as_deref(),
+            RoleKind::Persona => self.persona_name.as_deref(),
         }
     }
 }
@@ -522,17 +544,25 @@ impl ComposerChips {
                     |preset| preset.name.clone().into(),
                 );
         };
-        match self
-            .chosen
-            .as_ref()
-            .and_then(|chosen| chosen.portrait(role))
-        {
+        let Some(chosen) = self.chosen.as_ref() else {
+            return role.nothing_chosen().into();
+        };
+        match chosen.portrait(role) {
             None => role.nothing_chosen().into(),
-            Some(chosen) => self
+            Some(id) => self
                 .choices(role)
                 .into_iter()
-                .find(|choice| choice.id.as_ref() == Some(&chosen))
-                .map_or_else(|| chosen.as_slug().to_owned().into(), |choice| choice.label),
+                .find(|choice| choice.id.as_ref() == Some(&id))
+                .map_or_else(
+                    || {
+                        chosen
+                            .name(role)
+                            .unwrap_or(UNREADABLE_NAME)
+                            .to_owned()
+                            .into()
+                    },
+                    |choice| choice.label,
+                ),
         }
     }
 
@@ -1225,7 +1255,7 @@ fn role_row(kind: RoleKind, choice: &Choice, checked: bool, cx: &App) -> MenuRow
         info: choice.info(),
         check: Check::when(checked),
         boxed: false,
-        selector: kind.option_selector(choice.id.as_ref().map(PortraitId::as_slug)),
+        selector: kind.option_selector(choice.id.as_ref().map(PortraitId::uuid)),
         content: vec![
             picture.into_any_element(),
             row_text(choice.label.clone(), problem, cx).into_any_element(),

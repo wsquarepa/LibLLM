@@ -1,7 +1,6 @@
 //! CLI flag overrides: [`CliOverrides`] bundles per-invocation flag values that shadow config fields.
 
 use super::auth::{AuthKind, AuthOverrides};
-use crate::persona::PersonaId;
 
 /// CLI flag values that override corresponding config fields; overridden fields display in red in `/config`.
 #[derive(Default)]
@@ -11,7 +10,8 @@ pub struct CliOverrides {
     pub tls_skip_verify: bool,
     pub sampling: crate::sampling::SamplingOverrides,
     pub system_prompt: Option<String>,
-    pub persona: Option<PersonaId>,
+    /// The name of the persona to use, matched case-insensitively.
+    pub persona: Option<String>,
     pub characters: Vec<String>,
     pub chat_mode: Option<crate::group_chat::ChatMode>,
     pub scenario: Option<String>,

@@ -1,37 +1,30 @@
 //! Session metadata and group state.
 
-use std::collections::HashMap;
-
-use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{MessageTree, Session};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
 
-/// Predicts which character would speak next given the current session state. Uses the
-/// HSR-style action-value ordering (lower AV = sooner). Among ties, prefers the lowest
-/// attach index.
-pub fn predict_next_speaker(
-    session: &Session,
-    cards: &HashMap<CharacterId, CharacterCard>,
-) -> Option<String> {
+/// The name of the character who would speak next in a group session, or `None` for a session
+/// with fewer than two characters or none left to speak this round. Uses the HSR-style
+/// action-value ordering (lower AV = sooner); among ties, prefers the lowest attach index.
+/// Errors when the character's stored name cannot be read.
+pub fn predict_next_speaker(session: &Session, db: &Database) -> Result<Option<String>, DbError> {
     let chars = &session.characters;
     if chars.len() < 2 {
-        return None;
+        return Ok(None);
     }
-    let (idx, _) = chars
+    let Some((idx, _)) = chars
         .iter()
         .enumerate()
         .filter(|(_, c)| !c.spoke_this_round)
         .map(|(i, c)| (i, c.action_points))
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))?;
-    let id = &chars[idx].id;
-    let name = cards
-        .get(id)
-        .map(|c| c.name.clone())
-        .unwrap_or_else(|| id.as_slug().to_owned());
-    Some(name)
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    else {
+        return Ok(None);
+    };
+    db.load_character_name(&chars[idx].id).map(Some)
 }
 
 /// The session's persona, or `None` when it has none, there is no database, or the persona no
@@ -47,8 +40,8 @@ pub fn load_active_persona(
 }
 
 /// The author's note of the session's character card, or `None` when the session has no
-/// character, there is no database, the card no longer exists or has no note. A card that exists
-/// but cannot be read is the error.
+/// character, there is no database, or the card has no note. Errors when the card cannot be
+/// read.
 pub fn load_active_card_author_note(
     session: &Session,
     db: Option<&Database>,
@@ -56,10 +49,7 @@ pub fn load_active_card_author_note(
     let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
         return Ok(None);
     };
-    // A session stored by 3.x may hold the card's name instead of its slug, so the stored value
-    // is resolved as a name, which leaves a slug as it is.
-    let card = optional(db.load_character(&CharacterId::from_name(character.as_slug())))?;
-    Ok(card.and_then(|card| card.author_note))
+    Ok(db.load_character(character)?.author_note)
 }
 
 /// Cancels provisional group creation by resetting the session's group fields and message tree.

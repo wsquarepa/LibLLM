@@ -86,12 +86,13 @@ mod tests {
 
     #[test]
     fn message_serde_round_trip_with_speaker() {
+        let alice = CharacterId::generate();
         let mut m = Message::new(Role::Assistant, "hi".to_owned());
-        m.speaker = Some(CharacterId::from_slug("alice"));
+        m.speaker = Some(alice.clone());
         m.pre_turn_action_points = Some(r#"{"alice":0.2,"bob":0.5}"#.to_owned());
         let json = serde_json::to_string(&m).unwrap();
         let back: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.speaker, Some(CharacterId::from_slug("alice")));
+        assert_eq!(back.speaker, Some(alice));
         assert_eq!(
             back.pre_turn_action_points.as_deref(),
             Some(r#"{"alice":0.2,"bob":0.5}"#)

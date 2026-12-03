@@ -1,6 +1,5 @@
 use crate::common;
 use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 
 use std::sync::Arc;
 
@@ -20,13 +19,13 @@ fn rollback_provisional_group_clears_session_state() {
     let mut session = Session {
         characters: vec![
             CharacterAttachment {
-                id: CharacterId::from_slug("alice"),
+                id: CharacterId::generate(),
                 talkativeness: 0.5,
                 action_points: 0.0,
                 spoke_this_round: false,
             },
             CharacterAttachment {
-                id: CharacterId::from_slug("bob"),
+                id: CharacterId::generate(),
                 talkativeness: 0.5,
                 action_points: 0.0,
                 spoke_this_round: false,
@@ -70,23 +69,23 @@ fn session_metadata_loads_without_interface_state() {
         depth: 4,
         at_top: false,
     });
-    db.insert_character(&CharacterId::from_slug("alice"), &card)
+    let alice = db.insert_character(&card).unwrap();
+    let bob = db
+        .insert_character(&common::simple_character("Bob", ""))
         .unwrap();
-    db.insert_persona(
-        &PersonaId::from_slug("me"),
-        &adamantine_core::persona::PersonaFile {
+    let me = db
+        .insert_persona(&adamantine_core::persona::PersonaFile {
             name: "Player".to_owned(),
             persona: "A traveller.".to_owned(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let session = Session {
-        character: Some(CharacterId::from_slug("Alice")),
+        character: Some(alice.clone()),
         characters: vec![
-            CharacterAttachment::new(CharacterId::from_slug("alice")),
-            CharacterAttachment::new(CharacterId::from_slug("missing")),
+            CharacterAttachment::new(alice),
+            CharacterAttachment::new(bob),
         ],
-        persona: Some(PersonaId::from_slug("me")),
+        persona: Some(me),
         ..common::linear_session(vec![common::user_msg("hello")])
     };
     db.insert_session("metadata", &session).unwrap();

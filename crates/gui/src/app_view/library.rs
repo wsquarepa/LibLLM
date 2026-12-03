@@ -90,7 +90,7 @@ fn replace_picture(
     .map_err(|error| {
         // The text shown leaves out the detected format and the decoder's own error, so these
         // two keep only the picture error's own message.
-        tracing::warn!(slug = target.as_slug(), error = ?error, "app_view.picture_rejected");
+        tracing::warn!(id = %target.uuid(), error = ?error, "app_view.picture_rejected");
         match error {
             PictureError::UnsupportedFormat { .. } => {
                 anyhow::Error::msg(format!("Could not use {name}: {error}."))
@@ -419,7 +419,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::warn!(
-                    slug = target.as_slug(),
+                    id = %target.uuid(),
                     error = %error_chain(error.as_ref()),
                     "app_view.change_picture"
                 );

@@ -12,6 +12,7 @@ use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_
 use adamantine_core::group_chat::{
     CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
 };
+use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
@@ -73,6 +74,16 @@ pub enum OneShotError {
     ContinueWithoutDatabase { id: String },
     #[error("character not found: {name}")]
     CharacterNotFound { name: String },
+    #[error("persona not found: {name}")]
+    PersonaNotFound { name: String },
+    #[error(
+        "cannot use persona {name:?} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
+    )]
+    PersonaWithoutDatabase { name: String },
+    #[error(
+        "the config's default_persona {id} names no stored persona; choose another in the config"
+    )]
+    MissingDefaultPersona { id: PersonaId },
     #[error("could not inspect character path {path}")]
     CharacterPath {
         path: String,
@@ -156,7 +167,7 @@ pub async fn send_one_shot(
     };
     let instruct = &instruct.preset;
     let reasoning = &presets.reasoning(config).preset;
-    apply_session_overrides(&mut session, config, &overrides);
+    apply_session_overrides(&mut session, db.as_deref(), config, &overrides)?;
     let mut file_card = None;
     if !overrides.characters.is_empty() {
         file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
@@ -382,15 +393,38 @@ fn total_bytes(attachments: &[Attachment]) -> usize {
     attachments.iter().map(Attachment::byte_size).sum()
 }
 
-fn apply_session_overrides(session: &mut Session, config: &Config, overrides: &CliOverrides) {
-    if let Some(persona) = &overrides.persona {
-        session.persona = Some(persona.clone());
-    } else if session.persona.is_none() && session.tree.head().is_none() {
-        session.persona = config.default_persona.clone();
+/// Gives `session` the persona `overrides` names, matched by name in any case, or else the
+/// config's default persona when the session has no persona and no messages yet. Without a
+/// database no default persona applies, since none could be read. Errors when the named persona
+/// is not stored or there is no database to look it up in, and when the default persona is not
+/// stored.
+fn apply_session_overrides(
+    session: &mut Session,
+    db: Option<&Database>,
+    config: &Config,
+    overrides: &CliOverrides,
+) -> Result<(), OneShotError> {
+    if let Some(name) = &overrides.persona {
+        let db = db.ok_or_else(|| OneShotError::PersonaWithoutDatabase { name: name.clone() })?;
+        let (id, _) = db
+            .find_persona(name)?
+            .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
+        session.persona = Some(id);
+    } else if let (Some(db), Some(default)) = (db, &config.default_persona)
+        && session.persona.is_none()
+        && session.tree.head().is_none()
+    {
+        if optional(db.load_persona(default))?.is_none() {
+            return Err(OneShotError::MissingDefaultPersona {
+                id: default.clone(),
+            });
+        }
+        session.persona = Some(default.clone());
     }
     if let Some(scenario) = &overrides.scenario {
         session.scenario = Some(scenario.clone());
     }
+    Ok(())
 }
 
 /// Attaches the characters `overrides` names to `session`, with their greetings when it has no
@@ -443,6 +477,9 @@ fn apply_characters(
     Ok(if single { cards.next() } else { None })
 }
 
+/// The card `name` gives: the card file at that path, imported when there is a database, or else
+/// the live card whose name matches it in any case. Errors with
+/// [`OneShotError::CharacterNotFound`] when neither exists.
 fn resolve_character(
     name: &str,
     db: Option<&Database>,
@@ -459,16 +496,16 @@ fn resolve_character(
             Some(db) => Ok(import_character(db, path)?),
             None => {
                 let (card, _) = read_character_card(path).map_err(CharacterImportError::from)?;
-                // Without a database the card is stored nowhere and has no slug, so the session
-                // refers to it by its name, which is also what the chat calls it.
-                Ok((CharacterId::from_slug(card.name.clone()), card))
+                // Without a database the card is stored nowhere, so this run alone refers to it,
+                // by an id of its own; the chat names it by the card.
+                Ok((CharacterId::generate(), card))
             }
         };
     }
-    let id = CharacterId::from_name(name);
     if let Some(db) = db
-        && let Some(card) = optional(db.load_character(&id))?
+        && let Some((id, _)) = db.find_character(name)?
     {
+        let card = db.load_character(&id)?;
         return Ok((id, card));
     }
     Err(OneShotError::CharacterNotFound {

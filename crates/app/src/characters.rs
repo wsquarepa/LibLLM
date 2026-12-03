@@ -55,8 +55,8 @@ pub fn import_character(
     path: &Path,
 ) -> Result<(CharacterId, CharacterCard), CharacterImportError> {
     let (card, picture) = read_character_card(path)?;
-    let id = CharacterId::from_name(&card.name);
-    db.insert_character_with_picture(&id, &card, picture.as_deref())
+    let id = db
+        .insert_character_with_picture(&card, picture.as_deref())
         .map_err(|source| CharacterImportError::Storage {
             path: path.to_owned(),
             source: Box::new(source),
@@ -214,7 +214,7 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = id.as_slug(), error = %error_chain(&error), "characters.unreadable_card");
+                tracing::warn!(%id, error = %error_chain(&error), "characters.unreadable_card");
                 CharacterEntry {
                     name,
                     id,
@@ -238,7 +238,7 @@ pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreErr
                 problem: None,
             },
             Err(error) => {
-                tracing::warn!(slug = id.as_slug(), error = %error_chain(&error), "characters.unreadable_persona");
+                tracing::warn!(%id, error = %error_chain(&error), "characters.unreadable_persona");
                 PersonaEntry {
                     name,
                     id,
@@ -289,15 +289,14 @@ pub fn set_session_persona(
     Ok(())
 }
 
-/// Loads the card `id`, or errors with [`SessionStoreError::CharacterNotFound`].
+/// Loads the live card `id`, or errors with [`SessionStoreError::CharacterNotFound`] for an
+/// unknown or deleted one.
 pub(crate) fn require_character(
     db: &Database,
     id: &CharacterId,
 ) -> Result<CharacterCard, SessionStoreError> {
     if !db.list_characters()?.iter().any(|(stored, _)| stored == id) {
-        return Err(SessionStoreError::CharacterNotFound {
-            slug: id.as_slug().to_owned(),
-        });
+        return Err(SessionStoreError::CharacterNotFound { id: id.clone() });
     }
     Ok(db.load_character(id)?)
 }
@@ -308,9 +307,7 @@ pub(crate) fn require_persona(
     id: &PersonaId,
 ) -> Result<PersonaFile, SessionStoreError> {
     if !db.list_personas()?.iter().any(|(stored, _)| stored == id) {
-        return Err(SessionStoreError::PersonaNotFound {
-            slug: id.as_slug().to_owned(),
-        });
+        return Err(SessionStoreError::PersonaNotFound { id: id.clone() });
     }
     Ok(db.load_persona(id)?)
 }
@@ -365,22 +362,15 @@ pub(crate) mod tests {
             first_mes: greeting.to_owned(),
             ..CharacterCard::default()
         };
-        let id = CharacterId::from_name(name);
-        db.insert_character(&id, &card).expect("card is stored");
-        id
+        db.insert_character(&card).expect("card is stored")
     }
 
     pub(crate) fn import_persona(db: &Database, name: &str, text: &str) -> PersonaId {
-        let id = PersonaId::from_name(name);
-        db.insert_persona(
-            &id,
-            &PersonaFile {
-                name: name.to_owned(),
-                persona: text.to_owned(),
-            },
-        )
-        .expect("persona is stored");
-        id
+        db.insert_persona(&PersonaFile {
+            name: name.to_owned(),
+            persona: text.to_owned(),
+        })
+        .expect("persona is stored")
     }
 
     #[test]
@@ -449,18 +439,18 @@ pub(crate) mod tests {
         )
         .expect("group is stored");
         let legacy = sessions_store::create_session(&mut db).expect("session is created");
+        let stale = import_card(&db, "Stale", "", "");
         let raw = rusqlite::Connection::open(dir.path().join("data.db")).expect("opens");
         raw.execute(
-            "UPDATE sessions SET character = ?1 WHERE id = ?2",
-            [zed.as_slug(), &legacy],
+            "UPDATE sessions SET character_id = ?1 WHERE id = ?2",
+            [zed.to_string(), legacy],
         )
         .expect("a session without attachment rows is stored");
         raw.execute(
-            "UPDATE sessions SET character = ?1 WHERE id = ?2",
-            [&"stale".to_owned(), &group],
+            "UPDATE sessions SET character_id = ?1 WHERE id = ?2",
+            [stale.to_string(), group],
         )
         .expect("a group keeps a legacy column its attachments override");
-        import_card(&db, "Stale", "", "");
 
         let library = list_library(&db).expect("the Library lists");
 
@@ -496,8 +486,8 @@ pub(crate) mod tests {
     #[test]
     fn characters_are_listed_by_name() {
         let (_dir, db) = database();
-        import_card(&db, "Zed", "Last\nin line", "");
-        import_card(&db, "Ada Lovelace", "A mathematician.", "");
+        let zed = import_card(&db, "Zed", "Last\nin line", "");
+        let ada = import_card(&db, "ada Lovelace", "A mathematician.", "");
 
         let entries = list_characters(&db).expect("listing works");
 
@@ -505,12 +495,12 @@ pub(crate) mod tests {
             entries,
             [
                 CharacterEntry {
-                    id: CharacterId::from_slug("ada-lovelace"),
-                    name: "Ada Lovelace".to_owned(),
+                    id: ada,
+                    name: "ada Lovelace".to_owned(),
                     problem: None,
                 },
                 CharacterEntry {
-                    id: CharacterId::from_slug("zed"),
+                    id: zed,
                     name: "Zed".to_owned(),
                     problem: None,
                 },
@@ -521,37 +511,35 @@ pub(crate) mod tests {
     #[test]
     fn personas_are_listed_by_name() {
         let (_dir, db) = database();
-        import_persona(&db, "Me", "A curious person.");
-        import_persona(&db, "Alt", "");
+        let me = import_persona(&db, "Me", "A curious person.");
+        let alt = import_persona(&db, "alt", "");
 
         let entries = list_personas(&db).expect("listing works");
 
-        let shown: Vec<(&str, &str)> = entries
-            .iter()
-            .map(|e| (e.id.as_slug(), e.name.as_str()))
-            .collect();
-        assert_eq!(shown, [("alt", "Alt"), ("me", "Me")]);
+        let shown: Vec<(&PersonaId, &str)> =
+            entries.iter().map(|e| (&e.id, e.name.as_str())).collect();
+        assert_eq!(shown, [(&alt, "alt"), (&me, "Me")]);
     }
 
     #[test]
     fn an_unreadable_card_is_listed_as_unreadable_and_the_rest_still_list() {
         let (dir, db) = database();
-        import_card(&db, "Ada", "A mathematician.", "");
-        import_card(&db, "Broken", "", "");
+        let ada = import_card(&db, "Ada", "A mathematician.", "");
+        let broken = import_card(&db, "Broken", "", "");
         rusqlite::Connection::open(dir.path().join("data.db"))
             .expect("connection opens")
             .execute(
-                "UPDATE characters SET alternate_greetings = 'not json' WHERE slug = 'broken'",
-                [],
+                "UPDATE characters SET alternate_greetings = 'not json' WHERE id = ?1",
+                [broken.to_string()],
             )
             .expect("card is corrupted");
 
         let entries = list_characters(&db).expect("listing works");
 
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].id.as_slug(), "ada");
+        assert_eq!(entries[0].id, ada);
         assert_eq!(entries[0].problem, None);
-        assert_eq!(entries[1].id.as_slug(), "broken");
+        assert_eq!(entries[1].id, broken);
         assert_eq!(entries[1].name, "Broken");
         let problem = entries[1]
             .problem
@@ -563,22 +551,22 @@ pub(crate) mod tests {
     #[test]
     fn an_unreadable_persona_is_listed_as_unreadable_and_the_rest_still_list() {
         let (dir, db) = database();
-        import_persona(&db, "Me", "Fine.");
-        import_persona(&db, "Torn", "");
+        let me = import_persona(&db, "Me", "Fine.");
+        let torn = import_persona(&db, "Torn", "");
         rusqlite::Connection::open(dir.path().join("data.db"))
             .expect("connection opens")
             .execute(
-                "UPDATE personas SET persona = x'ff' WHERE slug = 'torn'",
-                [],
+                "UPDATE personas SET persona = x'ff' WHERE id = ?1",
+                [torn.to_string()],
             )
             .expect("persona is corrupted");
 
         let entries = list_personas(&db).expect("listing works");
 
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].id.as_slug(), "me");
+        assert_eq!(entries[0].id, me);
         assert_eq!(entries[0].problem, None);
-        assert_eq!(entries[1].id.as_slug(), "torn");
+        assert_eq!(entries[1].id, torn);
         assert!(entries[1].problem.is_some());
     }
 
@@ -602,7 +590,7 @@ pub(crate) mod tests {
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(
-            rendered_branch(&stored, Some(&db)).expect("branch renders")[0].content,
+            rendered_branch(&stored, &db).expect("branch renders")[0].content,
             "Good day, Babbage."
         );
         assert_eq!(stored.tree.branch_path()[0].content, "Good day, {{user}}.");
@@ -619,7 +607,7 @@ pub(crate) mod tests {
     #[test]
     fn choosing_a_character_is_stored_with_its_name_and_keeps_the_messages() {
         let (_dir, mut db) = database();
-        let slug = import_card(&db, "Ada Lovelace", "A mathematician.", "Hello!");
+        let ada = import_card(&db, "Ada Lovelace", "A mathematician.", "Hello!");
         let id = sessions_store::create_session(&mut db).expect("session is created");
         let mut with_message = Session::default();
         with_message
@@ -628,13 +616,10 @@ pub(crate) mod tests {
         db.save_session(&id, &with_message)
             .expect("message is stored");
 
-        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
+        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(
-            stored.character.as_ref().map(CharacterId::as_slug),
-            Some("ada-lovelace")
-        );
+        assert_eq!(stored.character, Some(ada));
         assert_eq!(stored.characters.len(), 1);
         assert_eq!(stored.tree.node_count(), 1);
         let listed = sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
@@ -660,19 +645,17 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_character_is_refused_and_the_session_keeps_its_own() {
         let (_dir, mut db) = database();
-        let slug = import_card(&db, "Ada", "A mathematician.", "");
+        let ada = import_card(&db, "Ada", "A mathematician.", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&slug)).expect("character is set");
+        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
+        let ghost = CharacterId::generate();
 
-        let error = set_session_character(&mut db, &id, Some(&CharacterId::from_slug("ghost")))
+        let error = set_session_character(&mut db, &id, Some(&ghost))
             .expect_err("an unknown card is refused");
 
-        assert!(matches!(error, SessionStoreError::CharacterNotFound { slug } if slug == "ghost"));
+        assert!(matches!(error, SessionStoreError::CharacterNotFound { id } if id == ghost));
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(
-            stored.character.as_ref().map(CharacterId::as_slug),
-            Some("ada")
-        );
+        assert_eq!(stored.character, Some(ada));
     }
 
     #[test]
@@ -696,8 +679,8 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
         let group = Session {
             characters: vec![
-                CharacterAttachment::new(CharacterId::from_slug("a")),
-                CharacterAttachment::new(CharacterId::from_slug("b")),
+                CharacterAttachment::new(import_card(&db, "A", "", "")),
+                CharacterAttachment::new(import_card(&db, "B", "", "")),
             ],
             ..Session::default()
         };
@@ -717,14 +700,7 @@ pub(crate) mod tests {
         let id = sessions_store::create_session(&mut db).expect("session is created");
 
         set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
-        assert_eq!(
-            open_session(&db, &id)
-                .expect("opens")
-                .persona
-                .as_ref()
-                .map(PersonaId::as_slug),
-            Some("me")
-        );
+        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(slug));
 
         set_session_persona(&db, &id, None).expect("persona is cleared");
         assert_eq!(open_session(&db, &id).expect("opens").persona, None);
@@ -733,21 +709,14 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_persona_is_refused_and_the_session_keeps_its_own() {
         let (_dir, mut db) = database();
-        let slug = import_persona(&db, "Me", "");
+        let me = import_persona(&db, "Me", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_persona(&db, &id, Some(&slug)).expect("persona is set");
+        set_session_persona(&db, &id, Some(&me)).expect("persona is set");
+        let ghost = PersonaId::generate();
 
-        let error = set_session_persona(&db, &id, Some(&PersonaId::from_slug("ghost")))
-            .expect_err("refused");
+        let error = set_session_persona(&db, &id, Some(&ghost)).expect_err("refused");
 
-        assert!(matches!(error, SessionStoreError::PersonaNotFound { slug } if slug == "ghost"));
-        assert_eq!(
-            open_session(&db, &id)
-                .expect("opens")
-                .persona
-                .as_ref()
-                .map(PersonaId::as_slug),
-            Some("me")
-        );
+        assert!(matches!(error, SessionStoreError::PersonaNotFound { id } if id == ghost));
+        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(me));
     }
 }

@@ -449,7 +449,7 @@ async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
     type_into_focus(&mut visual, "bob");
     activate_focused(&mut visual);
 
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("bob-builder"));
+    assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
     assert!(chip_focused(&view, &mut visual, ChipKind::Character));
     assert_eq!(composer_text(&view, &visual), "");
 
@@ -458,7 +458,7 @@ async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
     type_into_focus(&mut visual, "char");
     activate_focused(&mut visual);
 
-    assert_eq!(stored_roles(&id).1.as_deref(), Some("charles"));
+    assert_eq!(stored_roles(&id).1.as_deref(), Some("Charles"));
     assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
 
     submit(&mut visual, "/persona");

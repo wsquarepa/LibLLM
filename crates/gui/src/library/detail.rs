@@ -136,7 +136,7 @@ impl Library {
         let id = format!(
             "library-detail-scroll-{}-{}",
             self.kind.key(),
-            entry.id.as_slug()
+            entry.id.uuid()
         );
         Some(detail_panel::scrolled(SharedString::from(id), contents))
     }

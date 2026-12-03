@@ -1,11 +1,17 @@
-//! Character card CRUD operations against the SQLite characters table.
+//! Character card rows keyed by UUID (ADR-0018).
+//!
+//! A name is stored trimmed and must not be empty. Names are unique case-insensitively among live
+//! cards: the folded name is stored beside the name under a unique index that leaves out deleted
+//! characters. A deleted character keeps its UUID and name so that the sessions and messages
+//! naming it still read; it can be loaded by id but is never listed, found by name or changed.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, ffi, params};
 
-use super::picture_key;
+use super::{is_constraint, picture_key, read_uuid};
 use crate::error::{DbError, Result};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
+use adamantine_core::text::folded_name;
 
 /// Column tuple selected by `load_character`, in `SELECT` order.
 type CharacterRow = (
@@ -35,35 +41,78 @@ fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
     }
 }
 
+/// The trimmed `name`. Errors with [`DbError::BlankCharacterName`] when nothing is left.
+fn stored_name(name: &str) -> Result<&str> {
+    match name.trim() {
+        "" => Err(DbError::BlankCharacterName),
+        trimmed => Ok(trimmed),
+    }
+}
+
+fn alternate_greetings_json(card: &CharacterCard) -> Result<String> {
+    serde_json::to_string(&card.alternate_greetings).map_err(|source| DbError::Json {
+        context: "failed to serialize alternate_greetings".to_owned(),
+        source: source.into(),
+    })
+}
+
+/// The error for a write of a card named `name` that `source` refused: the live card already
+/// holding the name when the refusal is the name index's, else a query error saying `operation`.
+fn named_write_error(
+    conn: &Connection,
+    source: rusqlite::Error,
+    id: &CharacterId,
+    name: &str,
+    operation: &str,
+) -> DbError {
+    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
+        match find_character(conn, name) {
+            Ok(Some((_, holder))) => return DbError::CharacterNameInUse { name: holder },
+            Ok(None) => {}
+            Err(error) => return error,
+        }
+    }
+    DbError::Query {
+        context: format!("failed to {operation} character {id} named {name:?}"),
+        source,
+    }
+}
+
+fn require_live(changed: usize, id: &CharacterId) -> Result<()> {
+    if changed == 0 {
+        return Err(DbError::CharacterNotFound { id: id.clone() });
+    }
+    Ok(())
+}
+
+/// Stores `card` and its optional PNG bytes as a new card under a new UUIDv4 and returns its id.
+///
+/// Errors when the name is blank or a live card has it case-insensitively.
 pub fn insert_character(
     conn: &Connection,
-    id: &CharacterId,
     card: &CharacterCard,
     picture_png: Option<&[u8]>,
-) -> Result<()> {
-    let slug = id.as_slug();
+) -> Result<CharacterId> {
+    let id = CharacterId::generate();
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.character.insert",
-        slug = slug,
+        id = tracing::field::display(&id),
         alternate_greetings_count = alternate_greetings_count
         ; {
+            let name = stored_name(&card.name)?;
             let now = now_iso8601();
-            let alternate_greetings =
-                serde_json::to_string(&card.alternate_greetings)
-                    .map_err(|source| DbError::Json {
-                        context: "failed to serialize alternate_greetings".to_owned(),
-                        source: source.into(),
-                    })?;
+            let alternate_greetings = alternate_greetings_json(card)?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             let picture_key = picture_png.map(picture_key);
             conn.execute(
-                "INSERT INTO characters (slug, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
-                    slug,
-                    card.name,
+                    id.to_string(),
+                    name,
+                    folded_name(name),
                     card.description,
                     card.personality,
                     card.scenario,
@@ -73,7 +122,6 @@ pub fn insert_character(
                     card.post_history_instructions,
                     alternate_greetings,
                     now,
-                    now,
                     note_text,
                     note_depth,
                     note_at_top,
@@ -82,18 +130,28 @@ pub fn insert_character(
                     picture_key,
                 ],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to insert character".to_owned(),
-                source,
-            })?;
-            Ok(())
+            .map_err(|source| named_write_error(conn, source, &id, name, "insert"))?;
+            Ok(id.clone())
         }
     )
 }
 
+pub fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
+    conn.query_row(
+        "SELECT name FROM characters WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to read the name of character {id}"),
+        source,
+    })?
+    .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
+}
+
 pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCard> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", slug = slug ; {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", id = tracing::field::display(id) ; {
         let (
             name,
             description,
@@ -112,8 +170,8 @@ pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCa
             "SELECT name, description, personality, scenario, first_mes, mes_example,
                     system_prompt, post_history_instructions, alternate_greetings,
                     author_note, author_note_depth, author_note_at_top, creator_notes
-             FROM characters WHERE slug = ?1",
-            params![slug],
+             FROM characters WHERE id = ?1",
+            params![id.to_string()],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -133,11 +191,9 @@ pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCa
             },
         )
         .map_err(|source| match source {
-            rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound {
-                slug: slug.to_owned(),
-            },
+            rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound { id: id.clone() },
             source => DbError::Query {
-                context: format!("failed to load character: {slug}"),
+                context: format!("failed to load character {id}"),
                 source,
             },
         })?;
@@ -145,15 +201,15 @@ pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCa
         let alternate_greetings: Vec<String> =
             serde_json::from_str(&alternate_greetings_json)
                 .map_err(|source| DbError::Json {
-                    context: "failed to deserialize alternate_greetings".to_owned(),
+                    context: format!("failed to deserialize alternate_greetings of character {id}"),
                     source: source.into(),
                 })?;
         let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
             tracing::warn!(
-                slug = slug,
+                id = %id,
                 raw = author_note_depth,
-                "db.character.load: author_note_depth out of range, defaulting to {}",
-                adamantine_core::author_note::DEFAULT_DEPTH
+                default = adamantine_core::author_note::DEFAULT_DEPTH,
+                "db.character.load.author_note_depth_out_of_range"
             );
             adamantine_core::author_note::DEFAULT_DEPTH
         });
@@ -178,32 +234,49 @@ pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCa
     })
 }
 
+pub fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, String)>> {
+    conn.query_row(
+        "SELECT id, name FROM characters WHERE name_key = ?1 AND deleted_at IS NULL",
+        [folded_name(name)],
+        |row| Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to look up the character named {name:?}"),
+        source,
+    })
+}
+
 pub fn list_characters(conn: &Connection) -> Result<Vec<(CharacterId, String)>> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
-        let entries = super::query_slug_name_pairs(
-            conn,
-            "SELECT slug, name FROM characters ORDER BY name",
-            "failed to list characters",
-        )?
-        .into_iter()
-        .map(|(slug, name)| (CharacterId::from_slug(slug), name))
-        .collect::<Vec<_>>();
+        let query = || {
+            conn.prepare(
+                "SELECT id, name FROM characters WHERE deleted_at IS NULL ORDER BY name_key, name",
+            )?
+            .query_map([], |row| {
+                Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let entries = query().map_err(|source| DbError::Query {
+            context: "failed to list characters".to_owned(),
+            source,
+        })?;
         tracing::debug!(count = entries.len(), "db.character.list");
         Ok(entries)
     })
 }
 
 pub fn load_picture_key(conn: &Connection, id: &CharacterId) -> Result<Option<String>> {
-    let slug = id.as_slug();
     conn.query_row(
-        "SELECT picture_key FROM characters WHERE slug = ?1",
-        [slug],
+        "SELECT picture_key FROM characters WHERE id = ?1",
+        [id.to_string()],
         |row| row.get(0),
     )
     .optional()
     .map(Option::flatten)
     .map_err(|source| DbError::Query {
-        context: format!("failed to load character picture key: {slug}"),
+        context: format!("failed to load the picture key of character {id}"),
         source,
     })
 }
@@ -213,65 +286,56 @@ pub fn load_picture(
     id: &CharacterId,
     key: Option<&str>,
 ) -> Result<Option<Vec<u8>>> {
-    let slug = id.as_slug();
     match conn.query_row(
-        "SELECT picture_png FROM characters WHERE slug = ?1 AND (?2 IS NULL OR picture_key = ?2)",
-        params![slug, key],
+        "SELECT picture_png FROM characters WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
+        params![id.to_string(), key],
         |row| row.get(0),
     ) {
         Ok(png) => Ok(png),
         Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Err(DbError::CharacterNotFound {
-            slug: slug.to_owned(),
-        }),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            Err(DbError::CharacterNotFound { id: id.clone() })
+        }
         Err(source) => Err(DbError::Query {
-            context: format!("failed to load character picture: {slug}"),
+            context: format!("failed to load the picture of character {id}"),
             source,
         }),
     }
 }
 
+/// Stores `png` as the picture of the live card `id`.
 pub fn set_picture(conn: &Connection, id: &CharacterId, png: &[u8]) -> Result<()> {
-    let slug = id.as_slug();
-    let affected = conn
+    let changed = conn
         .execute(
-            "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE slug = ?4",
-            params![png, now_iso8601(), picture_key(png), slug],
+            "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3
+             WHERE id = ?4 AND deleted_at IS NULL",
+            params![png, now_iso8601(), picture_key(png), id.to_string()],
         )
         .map_err(|source| DbError::Query {
-            context: format!("failed to set character picture: {slug}"),
+            context: format!("failed to set the picture of character {id}"),
             source,
         })?;
-    if affected == 0 {
-        return Err(DbError::CharacterNotFound {
-            slug: slug.to_owned(),
-        });
-    }
-    Ok(())
+    require_live(changed, id)
 }
 
 pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
-    let slug = id.as_slug();
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
         "db.character.update",
-        slug = slug,
+        id = tracing::field::display(id),
         alternate_greetings_count = alternate_greetings_count
         ; {
-            let now = now_iso8601();
-            let alternate_greetings =
-                serde_json::to_string(&card.alternate_greetings)
-                    .map_err(|source| DbError::Json {
-                        context: "failed to serialize alternate_greetings".to_owned(),
-                        source: source.into(),
-                    })?;
+            let name = stored_name(&card.name)?;
+            let alternate_greetings = alternate_greetings_json(card)?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
-            let affected = conn
+            let changed = conn
                 .execute(
-                    "UPDATE characters SET name = ?1, description = ?2, personality = ?3, scenario = ?4, first_mes = ?5, mes_example = ?6, system_prompt = ?7, post_history_instructions = ?8, alternate_greetings = ?9, updated_at = ?10, author_note = ?11, author_note_depth = ?12, author_note_at_top = ?13, creator_notes = ?14 WHERE slug = ?15",
+                    "UPDATE characters SET name = ?1, name_key = ?2, description = ?3, personality = ?4, scenario = ?5, first_mes = ?6, mes_example = ?7, system_prompt = ?8, post_history_instructions = ?9, alternate_greetings = ?10, updated_at = ?11, author_note = ?12, author_note_depth = ?13, author_note_at_top = ?14, creator_notes = ?15
+                     WHERE id = ?16 AND deleted_at IS NULL",
                     params![
-                        card.name,
+                        name,
+                        folded_name(name),
                         card.description,
                         card.personality,
                         card.scenario,
@@ -280,100 +344,44 @@ pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCar
                         card.system_prompt,
                         card.post_history_instructions,
                         alternate_greetings,
-                        now,
+                        now_iso8601(),
                         note_text,
                         note_depth,
                         note_at_top,
                         card.about(),
-                        slug,
+                        id.to_string(),
                     ],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to update character".to_owned(),
-                    source,
-                })?;
-            tracing::debug!(slug = slug, affected = affected, "db.character.update");
-            if affected == 0 {
-                return Err(DbError::CharacterNotFound { slug: slug.to_owned() });
-            }
-            Ok(())
+                .map_err(|source| named_write_error(conn, source, id, name, "update"))?;
+            tracing::debug!(id = %id, changed, "db.character.update");
+            require_live(changed, id)
         }
     )
 }
 
-/// Overwrites every field of the character at `slug`, its picture included, keeping its slug.
-///
-/// Returns an error for an unknown slug or a database failure, and then changes nothing.
 pub fn replace_character(
     conn: &mut Connection,
     id: &CharacterId,
     card: &CharacterCard,
     picture_png: Option<&[u8]>,
 ) -> Result<()> {
-    let slug = id.as_slug();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|source| DbError::Query {
-            context: format!("failed to begin character replace: {slug}"),
+            context: format!("failed to begin replacing character {id}"),
             source,
         })?;
     update_character(&tx, id, card)?;
     tx.execute(
-        "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE slug = ?3",
-        params![picture_png, picture_png.map(picture_key), slug],
+        "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE id = ?3",
+        params![picture_png, picture_png.map(picture_key), id.to_string()],
     )
     .map_err(|source| DbError::Query {
-        context: format!("failed to replace character picture: {slug}"),
+        context: format!("failed to replace the picture of character {id}"),
         source,
     })?;
     tx.commit().map_err(|source| DbError::Query {
-        context: format!("failed to commit character replace: {slug}"),
-        source,
-    })
-}
-
-pub fn delete_character(conn: &Connection, id: &CharacterId) -> Result<()> {
-    let slug = id.as_slug();
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", slug = slug ; {
-        let affected = conn
-            .execute("DELETE FROM characters WHERE slug = ?1", params![slug])
-            .map_err(|source| DbError::Query {
-                context: "failed to delete character".to_owned(),
-                source,
-            })?;
-        tracing::debug!(slug = slug, affected = affected, "db.character.delete");
-        if affected == 0 {
-            return Err(DbError::CharacterNotFound { slug: slug.to_owned() });
-        }
-        Ok(())
-    })
-}
-
-pub fn rename_character(
-    conn: &mut Connection,
-    id: &CharacterId,
-    new_id: &CharacterId,
-    card: &CharacterCard,
-) -> Result<()> {
-    let slug = id.as_slug();
-    let new_slug = new_id.as_slug();
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|source| DbError::Query {
-            context: format!("failed to begin character rename from {slug} to {new_slug}"),
-            source,
-        })?;
-    let picture = load_picture(&tx, id, None)?;
-    delete_character(&tx, id)?;
-    insert_character(&tx, new_id, card, picture.as_deref()).map_err(|source| match source {
-        DbError::Query { source, .. } => DbError::Query {
-            context: format!("failed to rename character from {slug} to {new_slug}"),
-            source,
-        },
-        other => other,
-    })?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: format!("failed to commit character rename from {slug} to {new_slug}"),
+        context: format!("failed to commit replacing character {id}"),
         source,
     })
 }
@@ -394,14 +402,22 @@ mod tests {
         conn
     }
 
+    fn named(name: &str) -> CharacterCard {
+        CharacterCard {
+            name: name.to_owned(),
+            ..CharacterCard::default()
+        }
+    }
+
     #[test]
     fn loading_an_unknown_character_is_a_typed_not_found() {
         let conn = setup_db();
+        let ghost = CharacterId::generate();
 
-        let error = load_character(&conn, &CharacterId::from_slug("ghost")).unwrap_err();
+        let error = load_character(&conn, &ghost).unwrap_err();
 
         assert!(
-            matches!(&error, DbError::CharacterNotFound { slug } if slug == "ghost"),
+            matches!(&error, DbError::CharacterNotFound { id } if *id == ghost),
             "{error:?}"
         );
     }
@@ -423,43 +439,27 @@ mod tests {
     }
 
     #[test]
-    fn renaming_to_an_occupied_slug_preserves_both_characters() {
-        let mut conn = setup_db();
-        let original = make_card();
-        let destination = CharacterCard {
-            name: "Other card".to_owned(),
-            ..CharacterCard::default()
-        };
-        insert_character(&conn, &CharacterId::from_slug("aria"), &original, None).unwrap();
-        insert_character(
-            &conn,
-            &CharacterId::from_slug("other-card"),
-            &destination,
-            None,
-        )
-        .unwrap();
+    fn renaming_onto_a_live_name_in_any_case_is_refused_and_names_the_holder() {
+        let conn = setup_db();
+        let aria = insert_character(&conn, &make_card(), None).unwrap();
+        insert_character(&conn, &named("Other Card"), None).unwrap();
+
+        let error = update_character(&conn, &aria, &named("  other CARD ")).unwrap_err();
 
         assert!(
-            rename_character(
-                &mut conn,
-                &CharacterId::from_slug("aria"),
-                &CharacterId::from_slug("other-card"),
-                &destination
-            )
-            .is_err()
+            matches!(&error, DbError::CharacterNameInUse { name } if name == "Other Card"),
+            "{error:?}"
         );
-        assert_eq!(
-            load_character(&conn, &CharacterId::from_slug("aria"))
-                .unwrap()
-                .name,
-            original.name
+        assert_eq!(load_character(&conn, &aria).unwrap().name, "Aria");
+        let error = insert_character(&conn, &named("ARIA"), None).unwrap_err();
+        assert!(
+            matches!(&error, DbError::CharacterNameInUse { name } if name == "Aria"),
+            "{error:?}"
         );
-        assert_eq!(
-            load_character(&conn, &CharacterId::from_slug("other-card"))
-                .unwrap()
-                .name,
-            destination.name
-        );
+        assert!(matches!(
+            insert_character(&conn, &named("   "), None),
+            Err(DbError::BlankCharacterName)
+        ));
     }
 
     #[test]
@@ -467,8 +467,8 @@ mod tests {
         let conn = setup_db();
         let card = make_card();
 
-        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
-        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
+        let id = insert_character(&conn, &card, None).unwrap();
+        let loaded = load_character(&conn, &id).unwrap();
 
         assert_eq!(loaded.name, card.name);
         assert_eq!(loaded.description, card.description);
@@ -486,40 +486,52 @@ mod tests {
     }
 
     #[test]
-    fn list_characters_ordering() {
+    fn live_characters_are_listed_and_found_by_name_and_deleted_ones_are_not() {
         let conn = setup_db();
+        let zara = insert_character(&conn, &named("Zara"), None).unwrap();
+        let aria = insert_character(&conn, &named(" aria "), None).unwrap();
+        let gone = insert_character(&conn, &named("Gone"), None).unwrap();
+        conn.execute(
+            "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
+            [gone.to_string()],
+        )
+        .unwrap();
 
-        let mut card_b = make_card();
-        card_b.name = "Zara".to_owned();
-        let mut card_a = make_card();
-        card_a.name = "Aria".to_owned();
-
-        insert_character(&conn, &CharacterId::from_slug("zara"), &card_b, None).unwrap();
-        insert_character(&conn, &CharacterId::from_slug("aria"), &card_a, None).unwrap();
-
-        let list = list_characters(&conn).unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0], (CharacterId::from_slug("aria"), "Aria".to_owned()));
-        assert_eq!(list[1], (CharacterId::from_slug("zara"), "Zara".to_owned()));
+        assert_eq!(
+            list_characters(&conn).unwrap(),
+            [(aria.clone(), "aria".to_owned()), (zara, "Zara".to_owned())]
+        );
+        assert_eq!(
+            find_character(&conn, "ARIA").unwrap(),
+            Some((aria, "aria".to_owned()))
+        );
+        assert_eq!(find_character(&conn, "gone").unwrap(), None);
+        assert_eq!(load_character(&conn, &gone).unwrap().name, "Gone");
+        assert!(matches!(
+            update_character(&conn, &gone, &named("Back")),
+            Err(DbError::CharacterNotFound { .. })
+        ));
+        insert_character(&conn, &named("GONE"), None).unwrap();
     }
 
     #[test]
-    fn update_and_delete_character() {
+    fn updating_a_character_renames_it_in_place() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
+        let id = insert_character(&conn, &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.name = "Aria Updated".to_owned();
         updated.alternate_greetings = vec!["New greeting".to_owned()];
-        update_character(&conn, &CharacterId::from_slug("aria"), &updated).unwrap();
+        update_character(&conn, &id, &updated).unwrap();
 
-        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
+        let loaded = load_character(&conn, &id).unwrap();
         assert_eq!(loaded.name, "Aria Updated");
         assert_eq!(loaded.alternate_greetings, vec!["New greeting".to_owned()]);
-
-        delete_character(&conn, &CharacterId::from_slug("aria")).unwrap();
-        assert!(load_character(&conn, &CharacterId::from_slug("aria")).is_err());
+        assert_eq!(
+            list_characters(&conn).unwrap(),
+            [(id, "Aria Updated".to_owned())]
+        );
     }
 
     #[test]
@@ -532,8 +544,8 @@ mod tests {
             at_top: false,
         });
 
-        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
-        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
+        let id = insert_character(&conn, &card, None).unwrap();
+        let loaded = load_character(&conn, &id).unwrap();
 
         assert_eq!(loaded.author_note, card.author_note);
     }
@@ -542,7 +554,7 @@ mod tests {
     fn character_author_note_update_round_trip() {
         let conn = setup_db();
         let card = make_card();
-        insert_character(&conn, &CharacterId::from_slug("aria"), &card, None).unwrap();
+        let id = insert_character(&conn, &card, None).unwrap();
 
         let mut updated = card.clone();
         updated.author_note = Some(adamantine_core::author_note::AuthorNote {
@@ -550,9 +562,9 @@ mod tests {
             depth: 1,
             at_top: true,
         });
-        update_character(&conn, &CharacterId::from_slug("aria"), &updated).unwrap();
+        update_character(&conn, &id, &updated).unwrap();
 
-        let loaded = load_character(&conn, &CharacterId::from_slug("aria")).unwrap();
+        let loaded = load_character(&conn, &id).unwrap();
         assert_eq!(loaded.author_note, updated.author_note);
     }
 }

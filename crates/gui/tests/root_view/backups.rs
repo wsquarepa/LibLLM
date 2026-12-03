@@ -8,7 +8,6 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::settings::RetentionNumber;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::BackupConfig;
-use adamantine_core::persona::PersonaId;
 use adamantine_gui::app_view::{
     AppView, BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
     FeedbackText,
@@ -272,13 +271,10 @@ fn change_the_database(view: &Entity<AppView>, visual: &VisualTestContext) {
     view.read_with(visual, |view, _| {
         view.database()
             .expect("the database is open")
-            .insert_persona(
-                &PersonaId::from_slug("alice"),
-                &adamantine_core::persona::PersonaFile {
-                    name: "Alice".to_owned(),
-                    persona: "curious".to_owned(),
-                },
-            )
+            .insert_persona(&adamantine_core::persona::PersonaFile {
+                name: "Alice".to_owned(),
+                persona: "curious".to_owned(),
+            })
             .expect("a persona is stored");
     });
 }

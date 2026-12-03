@@ -11,7 +11,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use chrono::{DateTime, Local, TimeZone};
 
-use crate::prompt::{RoleNames, character_display_name, persona_name};
+use crate::prompt::{RoleNames, persona_name};
 
 /// The name a message of `role` goes by when nobody is known to have written it: a message from
 /// a session's user who has no persona, a reply no character is known to have written, or a
@@ -58,21 +58,21 @@ pub struct MessageAuthors {
 }
 
 impl MessageAuthors {
-    /// The authors of `session`'s messages, on every branch. A card that no longer exists is
-    /// named by its slug and a persona that no longer exists as the unnamed user. Errors when a
-    /// card or persona exists but cannot be read.
-    pub fn of(session: &Session, db: Option<&Database>) -> Result<Self, DbError> {
+    /// The authors of `session`'s messages, on every branch. A character is named by the name
+    /// stored for it, live or deleted, and a persona that no longer exists as the unnamed user.
+    /// Errors when a name or persona cannot be read.
+    pub fn of(session: &Session, db: &Database) -> Result<Self, DbError> {
         let persona = match session.persona.as_ref() {
             Some(id) => Some(Member {
                 id: id.clone(),
-                name: persona_name(session, db)?,
+                name: persona_name(session, Some(db))?,
             }),
             None => None,
         };
         let character = match session.character.as_ref() {
             Some(id) => Some(Member {
                 id: id.clone(),
-                name: character_display_name(id, db)?,
+                name: db.load_character_name(id)?,
             }),
             None => None,
         };
@@ -81,7 +81,7 @@ impl MessageAuthors {
             if let Some(id) = node.message.speaker.as_ref()
                 && !speakers.contains_key(id)
             {
-                speakers.insert(id.clone(), character_display_name(id, db)?);
+                speakers.insert(id.clone(), db.load_character_name(id)?);
             }
         }
         Ok(Self {
@@ -89,6 +89,18 @@ impl MessageAuthors {
             character,
             speakers,
         })
+    }
+
+    /// The name stored for the solo character, live or deleted. `None` for a session without one.
+    pub fn character_name(&self) -> Option<&str> {
+        self.character
+            .as_ref()
+            .map(|character| character.name.as_str())
+    }
+
+    /// The name of the session's persona. `None` for a session without one.
+    pub fn persona_name(&self) -> Option<&str> {
+        self.persona.as_ref().map(|persona| persona.name.as_str())
     }
 
     /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
@@ -104,7 +116,7 @@ impl MessageAuthors {
 
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
     /// written it, which a group chat's replies do; without one a reply is the solo
-    /// character's.
+    /// character's. A speaker none of the session's messages records goes by the role's name.
     pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a CharacterId>) -> Author<'a> {
         let unknown = |name| Author {
             name,
@@ -120,7 +132,10 @@ impl MessageAuthors {
             ),
             Role::Assistant => match speaker {
                 Some(id) => Author {
-                    name: self.speakers.get(id).map_or(id.as_slug(), String::as_str),
+                    name: self
+                        .speakers
+                        .get(id)
+                        .map_or(role_name(role), String::as_str),
                     portrait: Some(PortraitOf::Character(id)),
                 },
                 None => self.character.as_ref().map_or_else(
@@ -165,7 +180,8 @@ mod tests {
     use chrono::FixedOffset;
 
     use super::*;
-    use adamantine_core::character::CharacterId;
+    use crate::characters::tests::import_card;
+    use adamantine_core::session::Message;
 
     fn two_hours_east(timestamp: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(timestamp)
@@ -204,7 +220,8 @@ mod tests {
 
     #[test]
     fn a_session_with_nobody_names_each_message_by_its_role() {
-        let authors = MessageAuthors::of(&Session::default(), None).unwrap();
+        let (_dir, db) = crate::characters::tests::database();
+        let authors = MessageAuthors::of(&Session::default(), &db).unwrap();
 
         for (role, name) in [
             (Role::User, "User"),
@@ -224,24 +241,30 @@ mod tests {
 
     #[test]
     fn a_recorded_speaker_is_the_author_of_a_reply_rather_than_the_solo_character() {
-        let session = Session {
-            character: Some(CharacterId::from_slug("ada")),
+        let (_dir, db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let mut session = Session {
+            character: Some(ada.clone()),
             ..Session::default()
         };
-        let authors = MessageAuthors::of(&session, None).unwrap();
+        let mut reply = Message::new(Role::Assistant, "Hello".to_owned());
+        reply.speaker = Some(bob.clone());
+        session.tree.push(None, reply);
+        let authors = MessageAuthors::of(&session, &db).unwrap();
 
         assert_eq!(
-            authors.author(Role::Assistant, Some(&CharacterId::from_slug("bob"))),
+            authors.author(Role::Assistant, Some(&bob)),
             Author {
-                name: "bob",
-                portrait: Some(PortraitOf::Character(&CharacterId::from_slug("bob")))
+                name: "Bob",
+                portrait: Some(PortraitOf::Character(&bob))
             }
         );
         assert_eq!(
             authors.author(Role::Assistant, None),
             Author {
-                name: "ada",
-                portrait: Some(PortraitOf::Character(&CharacterId::from_slug("ada")))
+                name: "Ada",
+                portrait: Some(PortraitOf::Character(&ada))
             }
         );
     }

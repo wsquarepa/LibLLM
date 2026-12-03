@@ -84,13 +84,16 @@ const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
 actions!(new_chat, [NextStep]);
 
 /// Names a character's card so headless tests can click it.
-pub fn new_chat_card_selector(slug: &str) -> String {
-    format!("new-chat-character-{slug}")
+pub fn new_chat_card_selector(id: &CharacterId) -> String {
+    format!("new-chat-character-{id}")
 }
 
 /// Names a persona's card (`None` for "no persona") so headless tests can click it.
-pub fn new_chat_persona_selector(slug: Option<&str>) -> String {
-    format!("new-chat-persona-{}", slug.unwrap_or("none"))
+pub fn new_chat_persona_selector(id: Option<&PersonaId>) -> String {
+    id.map_or_else(
+        || "new-chat-persona-none".to_owned(),
+        |id| format!("new-chat-persona-{id}"),
+    )
 }
 
 /// Names a sampling preset's option in the open select so headless tests can click it.

@@ -1145,10 +1145,10 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use adamantine_core::author_note::AuthorNote;
-    use adamantine_core::character::{CharacterCard, CharacterId};
+    use adamantine_core::character::CharacterCard;
     use adamantine_core::config::Auth;
     use adamantine_core::files::build_snapshot_body;
-    use adamantine_core::persona::{PersonaFile, PersonaId};
+    use adamantine_core::persona::PersonaFile;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::regex_rules::{Scope, Target};
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
@@ -1409,25 +1409,22 @@ pub(crate) mod tests {
             first_mes: "Good day, {{user}}.".to_owned(),
             ..CharacterCard::default()
         };
-        store
+        let ada = store
             .reader
-            .insert_character(&CharacterId::from_slug("ada-lovelace"), &card)
+            .insert_character(&card)
             .expect("card is stored");
-        store
+        let charles = store
             .reader
-            .insert_persona(
-                &PersonaId::from_slug("charles"),
-                &PersonaFile {
-                    name: "Charles".to_owned(),
-                    persona: "An inventor of engines.".to_owned(),
-                },
-            )
+            .insert_persona(&PersonaFile {
+                name: "Charles".to_owned(),
+                persona: "An inventor of engines.".to_owned(),
+            })
             .expect("persona is stored");
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: &CharacterId::from_slug("ada-lovelace"),
-                persona: Some(&PersonaId::from_slug("charles")),
+                character: &ada,
+                persona: Some(&charles),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
@@ -1473,37 +1470,30 @@ pub(crate) mod tests {
             first_mes: "Good day, {{user}}.".to_owned(),
             ..CharacterCard::default()
         };
-        store
+        let ada = store
             .reader
-            .insert_character(&CharacterId::from_slug("ada-lovelace"), &card)
+            .insert_character(&card)
             .expect("card is stored");
-        for name in ["Charles", "Babbage"] {
+        let [charles, babbage] = ["Charles", "Babbage"].map(|name| {
             store
                 .reader
-                .insert_persona(
-                    &PersonaId::from_slug(name.to_lowercase()),
-                    &PersonaFile {
-                        name: name.to_owned(),
-                        persona: String::new(),
-                    },
-                )
-                .expect("persona is stored");
-        }
+                .insert_persona(&PersonaFile {
+                    name: name.to_owned(),
+                    persona: String::new(),
+                })
+                .expect("persona is stored")
+        });
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: &CharacterId::from_slug("ada-lovelace"),
-                persona: Some(&PersonaId::from_slug("charles")),
+                character: &ada,
+                persona: Some(&charles),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
         .expect("session is created");
-        crate::characters::set_session_persona(
-            &store.reader,
-            &session_id,
-            Some(&PersonaId::from_slug("babbage")),
-        )
-        .expect("persona is changed");
+        crate::characters::set_session_persona(&store.reader, &session_id, Some(&babbage))
+            .expect("persona is changed");
         let server =
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let ctx = context(&store, &api_url(&server));
@@ -1547,16 +1537,13 @@ pub(crate) mod tests {
         body["prompt"].as_str().expect("prompt is text").to_owned()
     }
 
-    /// Stores `card` as `ada-lovelace` and a session with it, and returns the session's id.
+    /// Stores `card` and a session with it, and returns the session's id.
     fn character_session(store: &mut Store, card: &CharacterCard) -> String {
-        store
-            .reader
-            .insert_character(&CharacterId::from_slug("ada-lovelace"), card)
-            .expect("card is stored");
+        let character = store.reader.insert_character(card).expect("card is stored");
         sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
-                character: &CharacterId::from_slug("ada-lovelace"),
+                character: &character,
                 persona: None,
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },

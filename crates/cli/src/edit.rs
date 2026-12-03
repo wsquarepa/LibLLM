@@ -1,17 +1,16 @@
 //! External editor integration for character cards and worldbooks.
 
-use adamantine_core::character::{CharacterCard, CharacterId};
+use adamantine_core::character::CharacterCard;
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
 use anyhow::Result;
 use std::io::Write;
 
 /// Opens the character card or World book `name` of `kind` in `$EDITOR` as JSON and saves what
-/// the editor leaves. A card is found by its slug; a World book by its name in any
-/// capitalisation, and it is saved in place under its UUID, so a changed name renames it.
-/// Errors for an unknown `kind`, when nothing is named `name`, when the editor fails or the JSON
-/// does not parse, and when storage refuses the save, such as a World book renamed onto another
-/// book's name.
+/// the editor leaves. Either is found by its name in any capitalisation and saved in place under
+/// its UUID, so a changed name renames it. Errors for an unknown `kind`, when nothing is named
+/// `name`, when the editor fails or the JSON does not parse, and when storage refuses the save,
+/// such as a rename onto another card's or book's name.
 pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<()> {
     match kind {
         "character" | "char" => edit_character(name, db),
@@ -20,40 +19,29 @@ pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<
     }
 }
 
-/// Edits the card whose slug is the slug of `name`; a changed name moves it to its new slug.
-/// Errors when no card has the slug, the editor fails, the JSON does not parse, or storage
-/// refuses the save.
+/// Edits the live card named `name` in any capitalisation and saves it in place under its UUID,
+/// so a changed name renames it and every session keeps it. Errors when no card has the name,
+/// the editor fails, the JSON does not parse, or storage refuses the save, such as a rename onto
+/// another card's name, which names that card and leaves both unchanged.
 fn edit_character(name: &str, db: &mut Database) -> Result<()> {
-    let id = CharacterId::from_name(name);
-    tracing::debug!(
-        phase = "start",
-        kind = "character",
-        slug = id.as_slug(),
-        "edit.run"
-    );
+    tracing::debug!(phase = "start", kind = "character", "edit.run");
+    let (id, _) = db
+        .find_character(name)?
+        .ok_or_else(|| anyhow::anyhow!("no character is named {name:?}"))?;
     let card = db.load_character(&id)?;
-    let edited = edit_in_editor(name, &serde_json::to_string_pretty(&card)?)?;
-    let card: CharacterCard = serde_json::from_str(&edited)
+    let edited = edit_in_editor(&id.to_string(), &serde_json::to_string_pretty(&card)?)?;
+    let edited_card: CharacterCard = serde_json::from_str(&edited)
         .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
-    let new_id = CharacterId::from_name(&card.name);
-    let operation = if new_id == id {
-        db.update_character(&id, &card)?;
-        "update"
-    } else {
-        db.rename_character(&id, &new_id, &card)?;
-        "rename"
-    };
+    db.update_character(&id, &edited_card)?;
     tracing::info!(
         kind = "character",
-        slug = id.as_slug(),
-        new_slug = new_id.as_slug(),
-        renamed = new_id != id,
-        operation = operation,
+        %id,
+        renamed = edited_card.name.trim() != card.name,
         bytes = edited.len(),
         result = "ok",
         "edit.save"
     );
-    eprintln!("Saved character: {}", card.name);
+    eprintln!("Saved character: {}", edited_card.name.trim());
     Ok(())
 }
 

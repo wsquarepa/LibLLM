@@ -72,7 +72,7 @@ where
         let key = match key {
             Ok(key) => key?,
             Err(error) => {
-                tracing::warn!(slug = portrait.as_slug(), error = %error_chain(&error), "app_view.role_picture");
+                tracing::warn!(id = %portrait.uuid(), error = %error_chain(&error), "app_view.role_picture");
                 return None;
             }
         };

@@ -332,7 +332,7 @@ fn a_cards_preview_counts_its_greetings_and_names_what_it_drops_and_a_world_book
             r#"{"spec": "chara_card_v3", "data": {"name": "Dropping", "first_mes": "Hi",
                 "tags": ["a"], "creator": "Me", "character_book": {"entries": []},
                 "extensions": {"fav": true, "depth_prompt": {"prompt": "p", "depth": 4}}}}"#,
-            "1 greeting · no picture · drops: tags, creator, character_book, fav",
+            "1 greeting · no picture · drops: tags, creator, character book, fav",
         ),
         (
             "lore.json",

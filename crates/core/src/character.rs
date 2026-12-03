@@ -124,18 +124,18 @@ struct RawUnkept {
     character_book: Option<Value>,
 }
 
-/// The unkept fields in the order they are reported: tags, the creator metadata other than About
-/// (V2's `creator` and `character_version`, V3's multilingual notes, sources and dates), and
-/// the character book.
+/// The human names of the unkept fields in the order they are reported: tags, the creator
+/// metadata other than About (V2's `creator` and `character_version`, V3's multilingual notes,
+/// sources and dates), and the character book.
 const UNKEPT_FIELDS: [&str; 8] = [
     "tags",
     "creator",
-    "character_version",
-    "creator_notes_multilingual",
+    "character version",
+    "multilingual creator notes",
     "source",
-    "creation_date",
-    "modification_date",
-    "character_book",
+    "creation date",
+    "modification date",
+    "character book",
 ];
 
 impl RawUnkept {
@@ -216,9 +216,9 @@ struct RawDepthPrompt {
 #[derive(Debug, Clone)]
 pub struct ParsedCard {
     pub card: CharacterCard,
-    /// The JSON keys dropped, each once: tags, creator metadata other than About and the character
-    /// book in a fixed order, then the keys of `extensions` other than `depth_prompt` in
-    /// alphabetical order. A key that is absent, null or empty is not listed.
+    /// The fields dropped, each once: the human names of tags, creator metadata other than About
+    /// and the character book in a fixed order, then the JSON keys of `extensions` other than
+    /// `depth_prompt` in alphabetical order. A field that is absent, null or empty is not listed.
     pub dropped: Vec<String>,
 }
 
@@ -663,8 +663,8 @@ mod tests {
             [
                 "tags",
                 "creator",
-                "character_version",
-                "character_book",
+                "character version",
+                "character book",
                 "fav",
                 "talkativeness"
             ]
@@ -679,10 +679,10 @@ mod tests {
         assert_eq!(
             dropped(json),
             [
-                "creator_notes_multilingual",
+                "multilingual creator notes",
                 "source",
-                "creation_date",
-                "modification_date"
+                "creation date",
+                "modification date"
             ]
         );
     }

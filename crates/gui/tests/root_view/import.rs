@@ -350,7 +350,8 @@ async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
     cx: &mut TestAppContext,
 ) {
     const DROPPING_CARD: &str = r#"{"spec": "chara_card_v3", "data": {"name": "Kept", "first_mes": "Hi",
-        "tags": ["a"], "creator": "Me", "extensions": {"fav": true}}}"#;
+        "tags": ["a"], "creator": "Me", "character_book": {"entries": []},
+        "extensions": {"fav": true}}}"#;
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -372,7 +373,7 @@ async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
             (
                 Some(ImportKind::CharacterCard),
                 "Kept",
-                "1 greeting · no picture · drops: tags, creator, fav",
+                "1 greeting · no picture · drops: tags, creator, character book, fav",
                 &RowState::Ready
             ),
             (

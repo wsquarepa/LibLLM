@@ -5,10 +5,10 @@ use adamantine_core::character::{CharacterCard, CharacterId};
 use gpui::{AppContext as _, Context, Window};
 
 use super::character_editor::{CharacterDraft, CharacterEditor};
-use super::draft_identity::{StartingPicture, shown_picture};
+use super::draft_identity::StartingPicture;
 use super::editing::EditorForm;
 use super::{Arrival, CharacterRequest, Kind, Library, LibraryEvent};
-use crate::portrait::PortraitId;
+use crate::portrait::{PortraitId, shown_picture};
 
 impl Library {
     /// Asks for the stored card `id` to be read and opened in the editor.

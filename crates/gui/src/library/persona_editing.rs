@@ -4,10 +4,11 @@
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{AppContext as _, Context, Window};
 
-use super::draft_identity::{StartingPicture, shown_picture};
+use super::draft_identity::StartingPicture;
 use super::editing::EditorForm;
 use super::persona_editor::{PersonaDraft, PersonaEditor};
 use super::{Arrival, Kind, Library, LibraryEvent, PersonaRequest};
+use crate::portrait::shown_picture;
 
 impl Library {
     /// Asks for the stored persona `id` to be read and opened in the editor.

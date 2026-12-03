@@ -62,6 +62,11 @@ impl From<PortraitOf<'_>> for PortraitId {
     }
 }
 
+/// PNG bytes as the image a portrait shows.
+pub(crate) fn shown_picture(png: Vec<u8>) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, png))
+}
+
 /// Shares live portrait images across views by the stored picture's content key.
 #[derive(Default)]
 pub(crate) struct PortraitCache {
@@ -86,7 +91,7 @@ impl PortraitCache {
                 return None;
             }
         };
-        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+        let image = shown_picture(png);
         self.images.insert(key.to_owned(), Arc::downgrade(&image));
         Some(image)
     }

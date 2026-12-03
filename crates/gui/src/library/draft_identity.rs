@@ -3,23 +3,16 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    App, Context, Div, Entity, Image, ImageFormat, Pixels, Role, SharedString, div, prelude::*, px,
-};
+use gpui::{App, Context, Div, Entity, Image, Pixels, Role, SharedString, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use crate::dialog_controls::labelled_button;
-use crate::portrait::{MonogramText, rounded_portrait};
+use crate::portrait::{MonogramText, rounded_portrait, shown_picture};
 
 const PICTURE_WIDTH: Pixels = px(80.);
-
-/// PNG bytes as the image the editors show.
-pub(super) fn shown_picture(png: Vec<u8>) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Png, png))
-}
 
 /// The picture a draft opens with.
 pub(crate) enum StartingPicture {

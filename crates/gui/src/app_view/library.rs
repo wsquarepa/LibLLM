@@ -1,6 +1,7 @@
 //! Opening the Library, and the database work behind what it asks for.
 
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
@@ -8,7 +9,7 @@ use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
+use gpui::{App, Context, Entity, Image, PathPromptOptions, Task, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::worker::{DatabaseLocation, read_database, run_blocking};
@@ -69,6 +70,40 @@ fn read_stored(db: &Database, target: &PortraitId) -> Result<StoredPicture, Sess
     Ok(StoredPicture { key, png })
 }
 
+/// The name of `file` as an error about it says it.
+fn file_name(file: &Path) -> String {
+    file.file_name().map_or_else(
+        || file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// What is shown when the picture file `name` cannot be used.
+fn picture_refused(name: &str, error: PictureError) -> anyhow::Error {
+    // The text shown leaves out the detected format and the decoder's own error, so these two
+    // keep only the picture error's own message.
+    match error {
+        PictureError::UnsupportedFormat { .. } => {
+            anyhow::Error::msg(format!("Could not use {name}: {error}."))
+        }
+        PictureError::Decode { .. } => anyhow::Error::msg(format!(
+            "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
+        )),
+        error => anyhow::Error::new(error).context(format!("Could not use {name}")),
+    }
+}
+
+/// The picture in `file` as the PNG a picture is stored as, for a draft that a save stores.
+/// Every error names the file, as the editor shows it.
+pub(super) fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
+    let name = file_name(file);
+    let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
+    characters::encode_picture(&bytes).map_err(|error| {
+        tracing::warn!(error = ?error, "app_view.draft_picture_rejected");
+        picture_refused(&name, error)
+    })
+}
+
 /// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
 /// the detail panel shows it.
 fn replace_picture(
@@ -76,10 +111,7 @@ fn replace_picture(
     target: &PortraitId,
     file: &Path,
 ) -> anyhow::Result<StoredPicture> {
-    let name = file.file_name().map_or_else(
-        || file.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = file_name(file);
     let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
     let db =
         Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
@@ -88,20 +120,32 @@ fn replace_picture(
         PortraitId::Persona(id) => characters::set_persona_picture(&db, id, &bytes),
     }
     .map_err(|error| {
-        // The text shown leaves out the detected format and the decoder's own error, so these
-        // two keep only the picture error's own message.
         tracing::warn!(id = %target.uuid(), error = ?error, "app_view.picture_rejected");
-        match error {
-            PictureError::UnsupportedFormat { .. } => {
-                anyhow::Error::msg(format!("Could not use {name}: {error}."))
-            }
-            PictureError::Decode { .. } => anyhow::Error::msg(format!(
-                "Could not use {name}: {error}. Choose a PNG, JPEG, or WebP picture."
-            )),
-            error => anyhow::Error::new(error).context(format!("Could not use {name}")),
-        }
+        picture_refused(&name, error)
     })?;
     read_stored(&db, target).with_context(|| format!("{name} was stored but could not be shown"))
+}
+
+/// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
+/// application crate decides which files it accepts. Resolves to `None` when the user chose
+/// none.
+pub(super) fn prompt_for_picture(
+    cx: &mut App,
+) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<> {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Change picture".into()),
+    });
+    async move {
+        let paths = match chosen.await {
+            Ok(chosen) => chosen,
+            Err(error) => Err(error.into()),
+        }
+        .context("The file dialog could not be opened")?;
+        Ok(paths.and_then(|paths| paths.into_iter().next()))
+    }
 }
 
 impl AppView {
@@ -193,6 +237,9 @@ impl AppView {
                 }
                 LibraryEvent::ChangePicture(target) => {
                     view.change_picture(target.clone(), window, cx).detach();
+                }
+                LibraryEvent::Character(request) => {
+                    view.library_character_request(library, request, window, cx);
                 }
                 LibraryEvent::SamplingPreset(request) => {
                     view.library_preset_request(library, request, window, cx);
@@ -344,27 +391,17 @@ impl AppView {
         })
     }
 
-    /// Asks for a picture file with the platform's dialog, which cannot filter by type, so the
-    /// application crate decides which files it accepts.
+    /// Asks for a picture file and stores it for `target` at once.
     fn change_picture(
         &mut self,
         target: PortraitId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Change picture".into()),
-        });
+        let chosen = prompt_for_picture(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(chosen) => chosen,
-                Err(error) => Err(error.into()),
-            };
-            let outcome = match chosen {
-                Ok(paths) => match paths.and_then(|paths| paths.into_iter().next()) {
+            let outcome = match chosen.await {
+                Ok(file) => match file {
                     Some(file) => {
                         // The directory is looked up now, as its key may have changed while
                         // the file dialog was open.
@@ -383,7 +420,7 @@ impl AppView {
                     }
                     None => Ok(None),
                 },
-                Err(error) => Err(error.context("The file dialog could not be opened")),
+                Err(error) => Err(error),
             };
             this.update_in(cx, |view, window, cx| {
                 view.finish_picture_change(target, outcome, window, cx)

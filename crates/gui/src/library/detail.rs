@@ -3,7 +3,8 @@
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*,
+    px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::text::TextViewState;
@@ -11,8 +12,8 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Layout, Library,
-    PICTURE_ERROR_SELECTOR, chat_count_label,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CHARACTER_EDIT_SELECTOR, FIRST_MESSAGE_SELECTOR, Kind,
+    Layout, Library, PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -91,14 +92,15 @@ impl Library {
         ))
     }
 
-    /// What the panel holds for the card at the cursor: its details. `None` without a card
-    /// there. In the narrow layout, a view of its own, the details start with Back.
+    /// What the panel holds for the card at the cursor: its details, and below a character's its
+    /// actions. `None` without a card there. In the narrow layout, a view of its own, the details
+    /// start with Back.
     pub(super) fn card_detail(
         &self,
         layout: Layout,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Vec<AnyElement>> {
         let entry = self.selected()?;
         let mut contents = Vec::new();
         if layout == Layout::Narrow {
@@ -138,7 +140,24 @@ impl Library {
             self.kind.key(),
             entry.id.uuid()
         );
-        Some(detail_panel::scrolled(SharedString::from(id), contents))
+        let details = detail_panel::scrolled(SharedString::from(id), contents).into_any_element();
+        Some(match self.kind {
+            Kind::Character => vec![details, self.character_actions(cx).into_any_element()],
+            _ => vec![details],
+        })
+    }
+
+    /// The actions under a character's details.
+    fn character_actions(&self, cx: &Context<Self>) -> Div {
+        let edit = labelled_button(
+            CHARACTER_EDIT_SELECTOR,
+            Some(IconName::Pencil),
+            "Edit\u{2026}",
+            None,
+        )
+        .secondary()
+        .on_click(cx.listener(|library, _, _, cx| library.edit_character_at_cursor(cx)));
+        detail_panel::footer().child(marked(CHARACTER_EDIT_SELECTOR, edit))
     }
 
     fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {

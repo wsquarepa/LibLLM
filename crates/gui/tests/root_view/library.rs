@@ -18,7 +18,7 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDIT_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
@@ -29,6 +29,7 @@ use adamantine_gui::library::{
     SystemPromptEditorStart, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
@@ -413,7 +414,7 @@ async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
+async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -423,7 +424,10 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
         PRESET_DELETE_SELECTOR,
     ];
 
-    for kind in [Kind::Character, Kind::Persona] {
+    // The filter, Import, the rail, Close, the grid and Change picture, and for a character
+    // Edit…: a persona cannot be edited from its details yet, and no card can be duplicated or
+    // deleted there.
+    for (kind, tab_stops) in [(Kind::Character, 7), (Kind::Persona, 6)] {
         click(&mut visual, leak(rail_selector(kind)));
         let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let change_picture = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
@@ -435,9 +439,12 @@ async fn library_details_offer_actions_only_for_sampling_presets(cx: &mut TestAp
                 "{selector} for {kind:?}"
             );
         }
-        // The filter, Import, the rail, Close, the grid and Change picture: a card cannot be
-        // edited, duplicated or deleted from its details.
-        assert_eq!(tab_stop_count(&mut visual), 6, "{kind:?}");
+        assert_eq!(
+            rendered(&mut visual, CHARACTER_EDIT_SELECTOR).is_some(),
+            kind == Kind::Character,
+            "{kind:?}"
+        );
+        assert_eq!(tab_stop_count(&mut visual), tab_stops, "{kind:?}");
     }
 
     show_presets(&mut visual);
@@ -685,22 +692,25 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
 }
 
 #[gpui::test]
-async fn a_library_card_has_no_menu_and_ignores_the_keys_that_change_presets(
+async fn a_persona_card_has_no_menu_and_ignores_the_keys_that_change_presets(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
     let cards = card_labels(&view, &visual);
+    let charles = leak(library_card(Kind::Persona, CHARLES_NAME));
 
-    right_click(&mut visual, character_card(ADA_NAME));
-    assert_eq!(preset_menu(&view, &visual), None);
-    click(&mut visual, character_card(ADA_NAME));
+    right_click(&mut visual, charles);
+    assert_eq!(rendered(&mut visual, ROW_MENU_SELECTOR), None);
+    click(&mut visual, charles);
     for key in ["shift-f10", "f2", "delete", DUPLICATE_ITEM_KEYS] {
         press(&mut visual, key);
         settle_stored_work(&mut visual);
 
-        assert_eq!(preset_menu(&view, &visual), None, "{key}");
+        assert_eq!(rendered(&mut visual, ROW_MENU_SELECTOR), None, "{key}");
+        assert_eq!(editor_breadcrumb(&view, &visual), None, "{key}");
         assert_eq!(
             rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
             None,

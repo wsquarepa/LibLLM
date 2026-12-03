@@ -4,6 +4,7 @@
 mod backend;
 mod backup_index;
 mod backups;
+mod characters;
 mod closing;
 mod database_loan;
 mod database_replace;
@@ -64,6 +65,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::oneshot;
 
 pub use self::backend::{BackendState, ModelStatus};
+use self::characters::CharacterWork;
 use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
@@ -289,6 +291,8 @@ pub struct AppView {
     pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
     world_book_work: Option<WorldBookWork>,
+    /// The read or change of a stored character that is under way.
+    character_work: Option<CharacterWork>,
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
@@ -495,6 +499,7 @@ impl AppView {
             prompt_chip_session: None,
             pending_preset_editor: None,
             world_book_work: None,
+            character_work: None,
             library_world_books_reading: None,
             world_book_chip_reading: None,
             world_book_chip_session: None,

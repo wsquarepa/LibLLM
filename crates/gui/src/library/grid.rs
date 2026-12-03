@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    App, Context, FocusHandle, Image, Pixels, Render, Role, ScrollStrategy, SharedString, Window,
-    div, prelude::*, px, size,
+    App, Context, FocusHandle, Image, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
+    ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_virtual_list};
 
 use super::{
     CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
-    PictureRequest, card_label,
+    PictureRequest, ShowItemMenu, card_label,
 };
 use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
 use crate::portrait::PortraitId;
@@ -135,6 +135,32 @@ impl CardGrid {
         self.scroll.base_handle().set_offset(gpui::Point::default());
     }
 
+    /// The position among the listed cards of the entry `id`.
+    pub(crate) fn position_of<Id: PartialEq>(
+        &self,
+        entries: &[LibraryEntry<Id>],
+        id: &Id,
+    ) -> Option<usize> {
+        self.filtered
+            .iter()
+            .position(|&at| entries.get(at).is_some_and(|entry| entry.id == *id))
+    }
+
+    /// Where a menu opened by key goes for the card at `position` in rows of `columns`: the top
+    /// left corner of the card, kept below the top of the grid when the card is scrolled above
+    /// it.
+    fn menu_origin(&self, position: usize, columns: usize, card_width: Pixels) -> Point<Pixels> {
+        let scroll = self.scroll.base_handle();
+        let grid = scroll.bounds();
+        let row = (position / columns) as f32;
+        let column = (position % columns) as f32;
+        let top = grid.top() + scroll.offset().y + (portrait_card::MAX_HEIGHT + GAP) * row;
+        point(
+            grid.left() + (card_width + GAP) * column,
+            top.max(grid.top()),
+        )
+    }
+
     /// The entry of the card at `position` among the listed ones.
     pub(crate) fn entry<'a, Id>(
         &self,
@@ -216,6 +242,17 @@ pub(crate) trait CardGridHost: Render {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+
+    /// The user asked for the menu of the card at `position` among the listed ones, to open at
+    /// `at` in window coordinates. A grid whose cards have no menu does nothing.
+    fn show_card_menu(
+        &mut self,
+        _position: usize,
+        _at: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 
     /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`].
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
@@ -316,6 +353,16 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
             let position = host.card_grid().cursor.unwrap_or(0);
             host.open_card(position, layout, window, cx);
         }))
+        .on_action(
+            cx.listener(move |host: &mut H, _: &ShowItemMenu, window, cx| {
+                let grid = host.card_grid();
+                if let Some(position) = grid.cursor {
+                    let at =
+                        grid.menu_origin(position, columns, host.card_width(CardState::Selected));
+                    host.show_card_menu(position, at, window, cx);
+                }
+            }),
+        )
         .on_action(cx.listener(move |host: &mut H, _: &PickCard, window, cx| {
             if let Some(position) = host.card_grid().cursor {
                 host.open_card(position, layout, window, cx);
@@ -406,7 +453,16 @@ fn card<H: CardGridHost>(
             .aria_selected(mark.unwrap_or(at_cursor))
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                 host.open_card(position, layout, window, cx);
-            })),
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |host: &mut H, event: &MouseDownEvent, window, cx| {
+                    // A press inside the grid would otherwise take focus back from the menu.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    host.show_card_menu(position, event.position, window, cx);
+                }),
+            ),
     )
 }
 

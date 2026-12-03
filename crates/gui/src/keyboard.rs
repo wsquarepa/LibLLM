@@ -10,7 +10,7 @@ use crate::app_view::{
 use crate::composer_chips::{DuplicatePreset, EditPreset, NewPreset};
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
-    FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu, ToggleItem,
+    EditItem, FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu, ToggleItem,
 };
 use crate::new_chat::NextStep;
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
@@ -118,6 +118,13 @@ actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    // The new-chat wizard draws the same card grid, whose cards have no menu and no editor.
+    let library_grid = format!("{LIBRARY_CONTEXT} > {CARD_GRID_CONTEXT}");
+    cx.bind_keys([
+        KeyBinding::new("f2", EditItem, Some(&library_grid)),
+        KeyBinding::new("shift-f10", ShowItemMenu, Some(&library_grid)),
+        KeyBinding::new("menu", ShowItemMenu, Some(&library_grid)),
+    ]);
     cx.bind_keys([
         KeyBinding::new(PANE_FOCUS_KEYS[0], FocusSidebar, Some(APP_CONTEXT)),
         KeyBinding::new(PANE_FOCUS_KEYS[1], FocusMessages, Some(APP_CONTEXT)),

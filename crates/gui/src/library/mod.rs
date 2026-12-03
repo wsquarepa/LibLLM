@@ -6,6 +6,8 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod character_editing;
+mod character_editor;
 mod colour_field;
 mod detail;
 mod editing;
@@ -41,6 +43,7 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
+use adamantine_core::character::CharacterId;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
@@ -50,6 +53,16 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
 use uuid::Uuid;
 
+pub(crate) use self::character_editor::CharacterSave;
+pub use self::character_editor::{
+    CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_ERROR_SELECTOR,
+    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_GREETINGS_SELECTOR,
+    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_NAME_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CHARACTER_EDITOR_PIN_SELECTOR, CHARACTER_EDITOR_SAVE_SELECTOR, CHARACTER_EDITOR_SELECTOR,
+    CharacterEditor, CharacterField,
+};
 pub use self::colour_field::{
     colour_derived_selector, colour_error_selector, colour_field_selector,
 };
@@ -130,6 +143,7 @@ pub use crate::ordered_list::{
 };
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
+use crate::row_menu::RowMenu;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
 
@@ -138,6 +152,8 @@ pub const CLOSE_SELECTOR: &str = "library-close";
 pub const DETAIL_SELECTOR: &str = "library-detail";
 pub const BACK_SELECTOR: &str = "library-back";
 pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
+/// The details' Edit… of the character at the cursor.
+pub const CHARACTER_EDIT_SELECTOR: &str = "library-character-edit";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -175,6 +191,7 @@ actions!(
         CloseDetail,
         NewItem,
         DuplicateItem,
+        EditItem,
         RenameItem,
         DeleteItem,
         ToggleItem,
@@ -337,6 +354,7 @@ pub(crate) enum LibraryEvent {
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or
     /// [`Library::cancel_picture_change`].
     ChangePicture(PortraitId),
+    Character(CharacterRequest),
     SamplingPreset(PresetRequest),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
@@ -353,6 +371,19 @@ pub(crate) enum LibraryEvent {
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind.
     ChooseImportFiles(ImportKind),
+}
+
+/// What the user asked of the stored characters.
+pub(crate) enum CharacterRequest {
+    /// Read the stored card and open the editor on it. Answered by
+    /// [`Library::open_character_editor`], or by a toast when the card cannot be read.
+    Edit(CharacterId),
+    /// Ask for a picture for the editor's draft with the platform's dialog. Answered by
+    /// [`Library::draft_picture_chosen`].
+    ChoosePicture,
+    /// Store the editor's draft. Answered by [`Library::character_saved`], or, when it is not
+    /// stored, by [`Library::character_name_refused`] or [`Library::draft_save_failed`].
+    Save(Box<CharacterSave>),
 }
 
 /// A change to the stored sampling presets that the user asked for.
@@ -491,6 +522,8 @@ pub struct Library {
     /// The bytes of each theme file as the themes were last listed.
     theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
     world_books: WorldBookList,
+    /// The context menu of a card.
+    card_menu: Entity<RowMenu>,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -550,6 +583,7 @@ impl Library {
             themes: ThemeList::new(cx),
             theme_contents: Rc::default(),
             world_books: WorldBookList::new(cx),
+            card_menu: cx.new(|_| RowMenu::default()),
             editor: None,
             import: None,
             held_import: None,
@@ -734,6 +768,7 @@ impl Library {
         self.regex.settle(cx);
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
+        self.close_card_menu(cx);
         self.kind = kind;
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
@@ -887,6 +922,11 @@ impl Library {
             // Lines the cards or rows up with the toolbar, outside the space their focus ring
             // reserves.
             .m(-GRID_RING)
+            .when(self.kind == Kind::Character, |items| {
+                items.on_action(cx.listener(|library, _: &EditItem, _, cx| {
+                    library.edit_character_at_cursor(cx);
+                }))
+            })
             .map(|items| match self.kind {
                 Kind::Character | Kind::Persona => items.children(self.kind.cards().map(|cards| {
                     render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
@@ -903,9 +943,7 @@ impl Library {
     /// The detail panel in `layout`, empty without anything at the cursor.
     fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
         let parts = match self.kind {
-            Kind::Character | Kind::Persona => self
-                .card_detail(layout, window, cx)
-                .map(|details| vec![details.into_any_element()]),
+            Kind::Character | Kind::Persona => self.card_detail(layout, window, cx),
             Kind::WorldBook => self.world_book_detail(layout, cx).map(Vec::from),
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
@@ -989,6 +1027,16 @@ impl CardGridHost for Library {
         cx.notify();
     }
 
+    fn show_card_menu(
+        &mut self,
+        position: usize,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_card_menu(position, at, window, cx);
+    }
+
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
         cx.emit(LibraryEvent::LoadPictures(requests));
     }
@@ -1060,6 +1108,7 @@ impl Render for Library {
             .child(self.regex.rows.row_menu.clone())
             .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
+            .child(self.card_menu.clone())
             .child(content)
             .children(overlay)
     }

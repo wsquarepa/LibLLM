@@ -10,6 +10,7 @@ mod attachment_edits;
 mod attachments;
 mod backups;
 mod branching;
+mod characters;
 mod chat;
 mod command_drawer;
 mod composer;

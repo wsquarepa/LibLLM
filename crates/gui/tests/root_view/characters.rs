@@ -1,0 +1,454 @@
+//! Characters in the Library: the editor, how it opens, what it refuses and what it stores.
+
+use adamantine_core::author_note::AuthorNote;
+use adamantine_core::character::{CharacterCard, CharacterId};
+use adamantine_gui::app_view::AppView;
+use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
+use adamantine_gui::keyboard::{EXPAND_FIELD_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor, CharacterField, Kind,
+};
+use adamantine_gui::portrait::PortraitId;
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+use gpui::{App, Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+
+use crate::support::*;
+
+fn ada_card() -> &'static str {
+    leak(library_card(Kind::Character, ADA_NAME))
+}
+
+fn in_editor<T>(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    read: impl FnOnce(&CharacterEditor, &App) -> T,
+) -> T {
+    library(view, visual).read_with(visual, |library, cx| {
+        let editor = library
+            .character_editor()
+            .expect("the character editor is open");
+        read(editor.read(cx), cx)
+    })
+}
+
+fn editor_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    library(view, visual).read_with(visual, |library, _| library.character_editor().is_some())
+}
+
+fn stored_card(id: &CharacterId) -> CharacterCard {
+    stored_database()
+        .load_character(id)
+        .expect("the card is read")
+}
+
+fn stored_picture(id: &CharacterId) -> Option<Vec<u8>> {
+    stored_database()
+        .load_character_picture(id)
+        .expect("the picture is read")
+}
+
+/// Opens the editor on Ada from her card's Edit… in the details.
+fn edit_ada(visual: &mut VisualTestContext) {
+    click(visual, ada_card());
+    click(visual, CHARACTER_EDIT_SELECTOR);
+}
+
+/// Scrolls the editor's page until the field named `selector` is in view, then clicks it.
+fn click_in_page(visual: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..40 {
+        let page = bounds_of(visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+        let field = bounds_of(visual, selector);
+        if page.contains(&field.center()) {
+            click(visual, selector);
+            return;
+        }
+        let delta = if field.center().y > page.center().y {
+            px(-80.)
+        } else {
+            px(80.)
+        };
+        visual.simulate_event(ScrollEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), delta)),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+    }
+    panic!("{selector} never scrolled into view");
+}
+
+/// Replaces the text of the long-text field `field` with `text`.
+fn write_field(visual: &mut VisualTestContext, field: CharacterField, text: &str) {
+    click_in_page(visual, field.selector());
+    press(visual, SELECT_ALL_KEYS);
+    press(visual, "backspace");
+    type_into_focus(visual, text);
+}
+
+fn save(visual: &mut VisualTestContext) {
+    press(visual, SAVE_DRAFT_KEYS);
+}
+
+#[gpui::test]
+async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+
+    // From the filter, past Import…, to the grid, whose cursor starts on Ada.
+    press(&mut visual, "tab tab f2");
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Characters / Ada Lovelace")
+    );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .value(CharacterField::About, cx)),
+        "A **pioneer** of computing."
+    );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .value(CharacterField::FirstMessage, cx)),
+        "Good day. Shall we *compute*?"
+    );
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Ada King");
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.name(cx)),
+        "Ada King",
+        "F2 puts the focus in Name"
+    );
+
+    press(&mut visual, "tab");
+    let tokens_before = in_editor(&view, &visual, |editor, cx| {
+        editor.token_line(CharacterField::About, cx)
+    });
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(
+        &mut visual,
+        "Countess of Lovelace, who wrote the first program.",
+    );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .value(CharacterField::About, cx)),
+        "Countess of Lovelace, who wrote the first program."
+    );
+    assert_ne!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .token_line(CharacterField::About, cx)),
+        tokens_before,
+        "the token count follows the text"
+    );
+
+    press(&mut visual, EXPAND_FIELD_KEYS);
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.expanded_field(cx)),
+        Some(CharacterField::About)
+    );
+    press(&mut visual, "escape");
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.expanded_field(cx)),
+        None
+    );
+    assert!(editor_open(&view, &visual), "Esc returns to the form");
+
+    // Past About's Expand, to Description.
+    press(&mut visual, "tab tab");
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "{{char}} writes programs.");
+    save(&mut visual);
+
+    assert!(!editor_open(&view, &visual));
+    let stored = stored_card(&ada);
+    assert_eq!(stored.name, "Ada King");
+    assert_eq!(
+        stored.about(),
+        Some("Countess of Lovelace, who wrote the first program.")
+    );
+    assert_eq!(stored.description, "{{char}} writes programs.");
+    assert_eq!(stored.first_mes, "Good day. Shall we *compute*?");
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Ada King, In 2 sessions", "Bob Builder, In 0 sessions"]
+    );
+}
+
+#[gpui::test]
+async fn a_renamed_character_keeps_its_sessions_whose_rows_show_the_new_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, session) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    assert_eq!(listed_names(&view, &visual), [ADA_NAME, ADA_NAME]);
+
+    edit_ada(&mut visual);
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Countess Ada");
+    save(&mut visual);
+
+    wait_until(&mut visual, |visual| {
+        listed_names(&view, visual) == ["Countess Ada", "Countess Ada"]
+    });
+    let sessions = stored_sessions();
+    assert!(
+        sessions
+            .iter()
+            .all(|summary| summary.character_id.as_ref() == Some(&ada)),
+        "{sessions:?}"
+    );
+    assert!(sessions.iter().any(|summary| summary.id == session));
+}
+
+#[gpui::test]
+async fn the_editor_opens_from_the_details_and_from_the_cards_menu(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let breadcrumb = Some("Library / Characters / Ada Lovelace".to_owned());
+
+    edit_ada(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), breadcrumb, "Edit…");
+    press(&mut visual, "escape");
+    assert!(!editor_open(&view, &visual));
+
+    right_click(&mut visual, ada_card());
+    assert!(rendered(&mut visual, ROW_MENU_SELECTOR).is_some());
+    press(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        breadcrumb,
+        "the pointer's menu"
+    );
+    press(&mut visual, "escape");
+
+    click(&mut visual, ada_card());
+    press(&mut visual, "shift-f10");
+    assert!(rendered(&mut visual, ROW_MENU_SELECTOR).is_some());
+    press(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual),
+        breadcrumb,
+        "the keyboard's menu"
+    );
+}
+
+#[gpui::test]
+async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    let name_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        in_editor(view, visual, |editor, _| {
+            editor.name_error().map(str::to_owned)
+        })
+    };
+    edit_ada(&mut visual);
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    press(&mut visual, "backspace");
+    save(&mut visual);
+    assert_eq!(
+        name_error(&view, &visual).as_deref(),
+        Some("Name is required")
+    );
+    assert!(rendered(&mut visual, CHARACTER_EDITOR_NAME_ERROR_SELECTOR).is_some());
+
+    type_into_focus(&mut visual, "bob builder");
+    assert_eq!(name_error(&view, &visual), None, "typing clears the error");
+    save(&mut visual);
+    assert_eq!(
+        name_error(&view, &visual).as_deref(),
+        Some("A character named Bob Builder already exists")
+    );
+    assert!(editor_open(&view, &visual));
+    assert_eq!(stored_card(&ada).name, ADA_NAME);
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "ADA LOVELACE");
+    save(&mut visual);
+    assert!(!editor_open(&view, &visual), "its own name in another case");
+    assert_eq!(stored_card(&ada).name, "ADA LOVELACE");
+}
+
+#[gpui::test]
+async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+
+    for route in [
+        Route::Back,
+        Route::Cancel,
+        Route::Escape,
+        Route::CloseButton,
+    ] {
+        edit_ada(&mut visual);
+        write_field(&mut visual, CharacterField::Personality, "Curious.");
+
+        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        assert!(guard_open(&mut visual), "{route:?}");
+        press(&mut visual, "escape");
+        assert!(!guard_open(&mut visual), "{route:?}");
+        assert_eq!(
+            in_editor(&view, &visual, |editor, cx| editor
+                .value(CharacterField::Personality, cx)),
+            "Curious.",
+            "{route:?}"
+        );
+
+        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+        assert_eq!(stored_card(&ada).personality, "", "{route:?}");
+        if matches!(route, Route::CloseButton) {
+            assert!(library_closed(&view, &visual));
+            submit(&mut visual, "/library");
+            wait_until(&mut visual, |visual| {
+                library(&view, visual).read_with(visual, |library, _| library.is_loaded())
+            });
+        } else {
+            assert!(!editor_open(&view, &visual), "{route:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_picture_changed_in_the_editor_is_stored_only_by_a_save(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    let picture = data_dir.path().join("ada.png");
+    std::fs::write(
+        &picture,
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+    )
+    .expect("the picture file is written");
+    let choose = |visual: &mut VisualTestContext, path: &std::path::Path| {
+        click(visual, CHARACTER_EDITOR_PICTURE_SELECTOR);
+        assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+        let path = path.to_path_buf();
+        visual.simulate_path_prompt_response(move |_| Some(vec![path]));
+        settle_stored_work(visual);
+    };
+    let draft_picture = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        in_editor(view, visual, |editor, _| {
+            editor.picture().map(|image| image.bytes.clone())
+        })
+    };
+    let grid_picture = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        library(view, visual).read_with(visual, |library, _| {
+            library
+                .picture(&PortraitId::Character(character_id(ADA_NAME)))
+                .map(|image| image.bytes.clone())
+        })
+    };
+
+    edit_ada(&mut visual);
+    choose(&mut visual, &picture);
+    wait_until(&mut visual, |visual| draft_picture(&view, visual).is_some());
+    assert_eq!(
+        stored_picture(&ada),
+        None,
+        "nothing is stored before a save"
+    );
+
+    press(&mut visual, "escape");
+    assert!(guard_open(&mut visual), "a new picture changes the draft");
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(stored_picture(&ada), None, "Discard drops the picture");
+    assert_eq!(grid_picture(&view, &visual), None);
+
+    edit_ada(&mut visual);
+    let rejected = data_dir.path().join("notes.png");
+    std::fs::write(&rejected, b"not a picture").expect("the file is written");
+    choose(&mut visual, &rejected);
+    wait_until(&mut visual, |visual| {
+        in_editor(&view, visual, |editor, _| editor.picture_error().is_some())
+    });
+    assert_eq!(
+        in_editor(&view, &visual, |editor, _| editor
+            .picture_error()
+            .map(str::to_owned))
+        .as_deref(),
+        Some("Could not use notes.png: this is not a PNG, JPEG, or WebP picture.")
+    );
+    assert!(rendered(&mut visual, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR).is_some());
+
+    choose(&mut visual, &picture);
+    wait_until(&mut visual, |visual| draft_picture(&view, visual).is_some());
+    save(&mut visual);
+    assert!(!editor_open(&view, &visual));
+    let stored = stored_picture(&ada).expect("Save stores the picture");
+    wait_until(&mut visual, |visual| grid_picture(&view, visual).is_some());
+    assert_eq!(grid_picture(&view, &visual), Some(stored));
+}
+
+#[gpui::test]
+async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    let depth_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        in_editor(view, visual, |editor, cx| editor.depth_error(cx))
+    };
+
+    edit_ada(&mut visual);
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.depth(cx)),
+        "4",
+        "a card without a note starts at the default depth"
+    );
+    write_field(&mut visual, CharacterField::AuthorsNote, "Stay formal.");
+    click_in_page(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "1000");
+    assert_eq!(
+        depth_error(&view, &visual).as_deref(),
+        Some("Enter a whole number from 0 to 999")
+    );
+    save(&mut visual);
+    assert!(
+        editor_open(&view, &visual),
+        "a depth out of range is not saved"
+    );
+    assert_eq!(stored_card(&ada).author_note, None);
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "2");
+    assert_eq!(depth_error(&view, &visual), None);
+    click_in_page(&mut visual, CHARACTER_EDITOR_PIN_SELECTOR);
+    save(&mut visual);
+    assert!(!editor_open(&view, &visual));
+    assert_eq!(
+        stored_card(&ada).author_note,
+        Some(AuthorNote {
+            text: "Stay formal.".to_owned(),
+            depth: 2,
+            at_top: true,
+        })
+    );
+
+    edit_ada(&mut visual);
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.depth(cx)),
+        "2"
+    );
+    write_field(&mut visual, CharacterField::AuthorsNote, "  ");
+    save(&mut visual);
+    assert!(!editor_open(&view, &visual));
+    assert_eq!(stored_card(&ada).author_note, None, "blank text is no note");
+}

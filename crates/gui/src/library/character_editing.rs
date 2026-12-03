@@ -171,11 +171,12 @@ impl Library {
     }
 
     /// Records that the draft was stored as the character `id`, leaves for where the save was
-    /// headed, and lists `entries` as the save left them with the cursor on the character.
+    /// headed, and lists `entries` as the save left them with the cursor on the character, or
+    /// says why they could not be read after the save.
     pub(crate) fn character_saved(
         &mut self,
         id: CharacterId,
-        entries: LibraryEntries,
+        entries: anyhow::Result<LibraryEntries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -183,7 +184,7 @@ impl Library {
             return;
         };
         self.leave(then, window, cx);
-        self.load(Ok(entries), cx);
+        self.load(entries, cx);
         self.select_card(&PortraitId::Character(id), cx);
     }
 

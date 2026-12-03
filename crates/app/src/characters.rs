@@ -183,7 +183,7 @@ pub enum CharacterSaveError {
     #[error("a character named {name:?} already exists")]
     NameTaken { name: String },
     /// No live card has this id.
-    #[error("character not found: {id}")]
+    #[error("this character no longer exists, so the changes cannot be saved to it")]
     NotFound { id: CharacterId },
     #[error("failed to store character {id}")]
     Storage {

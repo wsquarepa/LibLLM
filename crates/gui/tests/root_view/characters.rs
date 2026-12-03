@@ -196,6 +196,62 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn saving_a_character_deleted_meanwhile_says_so_without_its_id(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    edit_ada(&mut visual);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
+            [ada.to_string()],
+        )
+        .expect("Ada is deleted");
+
+    write_field(&mut visual, CharacterField::Description, "Changed.");
+    save(&mut visual);
+
+    assert!(editor_open(&view, &visual), "the draft is kept");
+    assert_eq!(
+        in_editor(&view, &visual, |editor, _| editor
+            .error()
+            .map(str::to_owned))
+        .as_deref(),
+        Some("this character no longer exists, so the changes cannot be saved to it")
+    );
+}
+
+#[gpui::test]
+async fn a_saved_character_whose_library_cannot_be_reread_is_saved_and_the_list_says_why(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    edit_ada(&mut visual);
+    corrupt_stored_persona(CHARLES_NAME);
+
+    write_field(&mut visual, CharacterField::Description, "Changed.");
+    save(&mut visual);
+
+    assert!(
+        !editor_open(&view, &visual),
+        "the save is not reported as failed"
+    );
+    assert_eq!(stored_card(&ada).description, "Changed.");
+    let error = library(&view, &visual).read_with(&visual, |library, _| {
+        library.cards_error().map(str::to_owned)
+    });
+    assert!(
+        error.is_some_and(|error| error.contains("failed to list Library personas")),
+        "the list says why it could not be read"
+    );
+}
+
+#[gpui::test]
 async fn a_renamed_character_keeps_its_sessions_whose_rows_show_the_new_name(
     cx: &mut TestAppContext,
 ) {

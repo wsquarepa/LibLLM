@@ -3,6 +3,7 @@
 //! whose parser takes any object with a `name`.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use adamantine_core::macros::{Macro, check_macro_name, validate};
 use adamantine_core::text::folded_name;
@@ -33,9 +34,9 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
 
 /// Parses the file into a Macro. Errors with [`ImportError::MacroFileShape`] when it is not an
 /// object with string `kind`, `name` and `template`, [`ImportError::NotMacroFile`] when its kind
-/// is not `"macro"` (a forced read of another kind of file), [`ImportError::InvalidMacroName`]
-/// when the name breaks the Macro name rule, and [`ImportError::InvalidMacroTemplate`] when the
-/// template is invalid.
+/// is not `"macro"` (a forced read of another kind of file), and
+/// [`ImportError::InvalidMacroTemplate`] when the template is invalid. The engine checks the name
+/// afterwards, as it does every kind's (see [`check_name`]).
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
     let parsed: MacroFile =
         serde_json::from_str(file.text()?).map_err(|source| ImportError::MacroFileShape {
@@ -48,11 +49,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
             kind: parsed.kind,
         });
     }
-    check_macro_name(&parsed.name).map_err(|source| ImportError::InvalidMacroName {
-        path: file.path.to_owned(),
-        name: parsed.name.clone(),
-        source,
-    })?;
     validate(&parsed.template).map_err(|source| ImportError::InvalidMacroTemplate {
         path: file.path.to_owned(),
         name: parsed.name.clone(),
@@ -66,6 +62,16 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
 
 pub(super) fn name_key(name: &str) -> String {
     folded_name(name)
+}
+
+/// Checks the Macro name rule beyond the emptiness every kind's name is checked for. Errors with
+/// [`ImportError::InvalidMacroName`] when the name holds whitespace.
+pub(super) fn check_name(path: &Path, name: &str) -> Result<(), ImportError> {
+    check_macro_name(name).map_err(|source| ImportError::InvalidMacroName {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        source,
+    })
 }
 
 /// A Macro name holds no whitespace, so a rename numbers it `name-2`, `name-3` and so on, as the
@@ -116,7 +122,7 @@ pub(super) fn replace(db: &Database, stored: &StoredItem, item: &Macro) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use adamantine_core::macros::MacroError;
     use tempfile::TempDir;
@@ -257,7 +263,13 @@ mod tests {
             "{spaced:?}"
         );
         assert!(
-            matches!(&empty, ImportError::InvalidMacroName { .. }),
+            matches!(
+                &empty,
+                ImportError::EmptyName {
+                    kind: ImportKind::Macro,
+                    ..
+                }
+            ),
             "{empty:?}"
         );
         assert!(

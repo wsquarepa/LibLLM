@@ -93,14 +93,74 @@ pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) 
         })
         .map_err(query_error("list the names"))?;
     for session_id in sessions {
-        let name = derived_name(conn, &load_session_cast(conn, &session_id)?)?;
-        conn.execute(
-            "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
-            params![name, session_id],
-        )
-        .map_err(query_error("store the names"))?;
+        store_derived_name(conn, &session_id)?;
     }
     Ok(())
+}
+
+/// Lists the session `session_id` under the name [`derived_name`] derives from its character
+/// or cast now. A name the user chose stays in front of it, and the activity time is kept.
+fn store_derived_name(conn: &Connection, session_id: &str) -> Result<()> {
+    let name = derived_name(conn, &load_session_cast(conn, session_id)?)?;
+    conn.execute(
+        "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
+        params![name, session_id],
+    )
+    .map_err(|source| DbError::Query {
+        context: format!("failed to store the derived name of session {session_id}"),
+        source,
+    })?;
+    Ok(())
+}
+
+/// Takes the character `id`, which is being deleted, out of every group cast that holds it, so
+/// a group goes on with its live members and its messages keep naming the deleted one as their
+/// speaker. A group left with one member becomes that member's one-character session. A
+/// one-character session keeps its link to `id`. Each group that changed is listed under its
+/// remaining cast. Returns how many sessions link `id` as their character or cast member.
+///
+/// It writes more than once, so a caller runs it inside the transaction that deletes `id`.
+pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
+    let linked = super::session_usage::with_character(conn, id)?;
+    let query_error = |context: &str| {
+        let context = format!("failed to {context} character {id} leaving the group casts");
+        move |source| DbError::Query { context, source }
+    };
+    let groups: Vec<String> = conn
+        .prepare(
+            "SELECT session_id FROM session_characters
+             WHERE character_id = ?1
+               AND session_id IN (
+                   SELECT session_id FROM session_characters
+                   GROUP BY session_id HAVING COUNT(*) > 1
+               )",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([id.to_string()], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(query_error("list the groups of"))?;
+    for session_id in groups {
+        conn.execute(
+            "DELETE FROM session_characters WHERE session_id = ?1 AND character_id = ?2",
+            params![session_id, id.to_string()],
+        )
+        .map_err(query_error("take out"))?;
+        conn.execute(
+            "UPDATE sessions SET character_id = (
+                 SELECT character_id FROM session_characters WHERE session_id = ?1
+             )
+             WHERE id = ?1
+               AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
+            params![session_id],
+        )
+        .map_err(query_error(
+            "make a one-character session of a group without",
+        ))?;
+        store_derived_name(conn, &session_id)?;
+    }
+    Ok(linked)
 }
 
 fn join_truncated_names(names: &[&str]) -> String {

@@ -218,7 +218,7 @@ fn recover_restore_round_trip() {
     let snapshot_id = index.entries[0].id.clone();
 
     {
-        let db = Database::open(&db_path, None).expect("open db for mutation");
+        let mut db = Database::open(&db_path, None).expect("open db for mutation");
         db.insert_persona(&PersonaFile {
             name: "bob".to_owned(),
             persona: "wise".to_owned(),

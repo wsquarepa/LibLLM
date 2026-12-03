@@ -182,7 +182,7 @@ fn import_round_trip_unencrypted() {
     );
 
     let carol = {
-        let plain = Database::open(&dump_path, None).expect("open dump");
+        let mut plain = Database::open(&dump_path, None).expect("open dump");
         plain.delete_persona(&alice).expect("delete alice in dump");
         plain
             .insert_persona(&PersonaFile {

@@ -4,7 +4,7 @@
 //! folded name is stored beside the name under a unique index. Deleting a persona removes its row,
 //! and the database sets every session's link to it to null.
 
-use rusqlite::{Connection, OptionalExtension, ffi, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, ffi, params};
 
 use super::{is_constraint, picture_key, read_uuid};
 use crate::error::{DbError, Result};
@@ -226,16 +226,26 @@ pub fn update_persona(
     })
 }
 
-pub fn delete_persona(conn: &Connection, id: &PersonaId) -> Result<()> {
+/// Removes the persona `id` in one transaction; the database sets every session's link to it to
+/// null. Returns how many sessions used it. Errors with [`DbError::PersonaNotFound`] when there
+/// is no such persona; nothing changes then.
+pub fn delete_persona(conn: &mut Connection, id: &PersonaId) -> Result<usize> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
-        let changed = conn
+        let query_error = |operation: &str| {
+            let context = format!("failed to {operation} persona {id}");
+            move |source| DbError::Query { context, source }
+        };
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_error("begin deleting"))?;
+        let sessions = super::session_usage::with_persona(&tx, id)?;
+        let changed = tx
             .execute("DELETE FROM personas WHERE id = ?1", params![id.to_string()])
-            .map_err(|source| DbError::Query {
-                context: format!("failed to delete persona {id}"),
-                source,
-            })?;
-        tracing::debug!(id = %id, changed, "db.persona.delete");
-        require_persona(changed, id)
+            .map_err(query_error("delete"))?;
+        require_persona(changed, id)?;
+        tx.commit().map_err(query_error("commit deleting"))?;
+        tracing::debug!(id = %id, sessions, "db.persona.delete");
+        Ok(sessions)
     })
 }
 
@@ -408,7 +418,7 @@ mod tests {
 
     #[test]
     fn replace_and_delete_persona() {
-        let conn = setup_db();
+        let mut conn = setup_db();
         let alice = insert_persona(&conn, &persona("Alice", "A curious explorer.")).unwrap();
 
         replace_persona(
@@ -422,7 +432,29 @@ mod tests {
         assert_eq!(loaded.name, "Alice Updated");
         assert_eq!(loaded.persona, "A seasoned adventurer.");
 
-        delete_persona(&conn, &alice).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO sessions (id, persona_id, created_at, updated_at) VALUES
+                 ('one', '{alice}', 'then', 'then'), ('two', '{alice}', 'then', 'then'),
+                 ('none', NULL, 'then', 'then');"
+        ))
+        .unwrap();
+
+        assert_eq!(delete_persona(&mut conn, &alice).unwrap(), 2);
         assert!(load_persona(&conn, &alice).is_err());
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE persona_id IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            linked, 0,
+            "every session that used it is left without a persona"
+        );
+        assert!(matches!(
+            delete_persona(&mut conn, &alice),
+            Err(DbError::PersonaNotFound { id }) if id == alice
+        ));
     }
 }

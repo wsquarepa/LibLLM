@@ -136,6 +136,35 @@ pub fn insert_character(
     )
 }
 
+/// A stored character as a reference to it resolves: its name, and whether it is a deleted
+/// character, which keeps the name and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCharacter {
+    pub name: String,
+    pub deleted: bool,
+}
+
+/// The character `id`, live or deleted, as a reference to it resolves. Errors with
+/// [`DbError::CharacterNotFound`] when none is stored.
+pub fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
+    conn.query_row(
+        "SELECT name, deleted_at IS NOT NULL FROM characters WHERE id = ?1",
+        [id.to_string()],
+        |row| {
+            Ok(ResolvedCharacter {
+                name: row.get(0)?,
+                deleted: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to resolve character {id}"),
+        source,
+    })?
+    .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
+}
+
 pub fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
     conn.query_row(
         "SELECT name FROM characters WHERE id = ?1",
@@ -413,6 +442,44 @@ pub fn replace_character(
     commit(tx, id, "replacing")
 }
 
+/// Makes the live card `id` a deleted character in one transaction: every content column and
+/// the picture are cleared and the UUID and name kept, so the sessions and messages naming it
+/// still read, while the name is free for another card. The card leaves every group cast as
+/// [`super::sessions::release_deleted_character`] says. Returns how many sessions linked it.
+///
+/// Errors with [`DbError::CharacterNotFound`] when there is no live card `id`; nothing changes
+/// then.
+pub fn delete_character(conn: &mut Connection, id: &CharacterId) -> Result<usize> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", id = tracing::field::display(id) ; {
+        let tx = begin(conn, id, "deleting")?;
+        let now = now_iso8601();
+        let changed = tx
+            .execute(
+                "UPDATE characters SET description = '', personality = '', scenario = '',
+                     first_mes = '', mes_example = '', system_prompt = '',
+                     post_history_instructions = '', alternate_greetings = '[]',
+                     author_note = NULL, author_note_depth = ?1, author_note_at_top = 0,
+                     creator_notes = NULL, picture_png = NULL, picture_key = NULL,
+                     updated_at = ?2, deleted_at = ?2
+                 WHERE id = ?3 AND deleted_at IS NULL",
+                params![
+                    i64::from(adamantine_core::author_note::DEFAULT_DEPTH),
+                    now,
+                    id.to_string()
+                ],
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to delete character {id}"),
+                source,
+            })?;
+        require_live(changed, id)?;
+        let sessions = super::sessions::release_deleted_character(&tx, id)?;
+        commit(tx, id, "deleting")?;
+        tracing::debug!(id = %id, sessions, "db.character.delete");
+        Ok(sessions)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -539,6 +606,49 @@ mod tests {
             Err(DbError::CharacterNotFound { .. })
         ));
         insert_character(&conn, &named("GONE"), None).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_character_clears_its_content_and_picture_and_keeps_its_id_and_name() {
+        let mut conn = setup_db();
+        let mut card = make_card();
+        card.author_note = Some(adamantine_core::author_note::AuthorNote {
+            text: "Stay in scene.".to_owned(),
+            depth: 2,
+            at_top: true,
+        });
+        card.creator_notes = Some("About Aria.".to_owned());
+        let aria = insert_character(&conn, &card, Some(b"png")).unwrap();
+
+        assert_eq!(delete_character(&mut conn, &aria).unwrap(), 0);
+
+        assert_eq!(
+            format!("{:?}", load_character(&conn, &aria).unwrap()),
+            format!("{:?}", named("Aria")),
+            "only the name is left"
+        );
+        assert_eq!(load_picture_key(&conn, &aria).unwrap(), None);
+        assert_eq!(load_picture(&conn, &aria, None).unwrap(), None);
+        assert_eq!(
+            resolve_character(&conn, &aria).unwrap(),
+            ResolvedCharacter {
+                name: "Aria".to_owned(),
+                deleted: true
+            }
+        );
+        assert!(list_characters(&conn).unwrap().is_empty());
+        assert!(matches!(
+            delete_character(&mut conn, &aria),
+            Err(DbError::CharacterNotFound { id }) if id == aria
+        ));
+        let again = insert_character(&conn, &named("aria"), None).unwrap();
+        assert_eq!(
+            resolve_character(&conn, &again).unwrap(),
+            ResolvedCharacter {
+                name: "aria".to_owned(),
+                deleted: false
+            }
+        );
     }
 
     #[test]

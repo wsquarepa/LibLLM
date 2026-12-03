@@ -31,6 +31,7 @@ mod session_usage;
 mod sessions;
 mod worldbooks;
 
+pub use characters::ResolvedCharacter;
 pub use dismissed_templates::{
     clear_all as clear_dismissed_templates, is_dismissed as is_template_dismissed,
     record_dismissal as record_template_dismissal,
@@ -594,6 +595,23 @@ impl Database {
         characters::load_character_name(&self.conn, id)
     }
 
+    /// The character `id`, live or deleted, as a reference to it resolves: its name and whether
+    /// it is a deleted character. Errors with [`DbError::CharacterNotFound`] when there is none.
+    pub fn resolve_character(&self, id: &CharacterId) -> Result<ResolvedCharacter> {
+        characters::resolve_character(&self.conn, id)
+    }
+
+    /// Makes the live card `id` a deleted character: its content and picture are cleared and its
+    /// UUID and name kept, so its sessions and messages still name it, and the name is free. It
+    /// leaves every group cast, and a group left with one member becomes that member's
+    /// one-character session. Returns how many sessions linked it.
+    ///
+    /// Errors with [`DbError::CharacterNotFound`] when there is no live card `id`; nothing
+    /// changes then.
+    pub fn delete_character(&mut self, id: &CharacterId) -> Result<usize> {
+        characters::delete_character(&mut self.conn, id)
+    }
+
     /// The live card whose name equals `name` case-insensitively, ignoring surrounding whitespace,
     /// with its stored name.
     pub fn find_character(&self, name: &str) -> Result<Option<(CharacterId, String)>> {
@@ -732,9 +750,10 @@ impl Database {
         personas::update_persona(&self.conn, id, persona, picture_png)
     }
 
-    /// Removes the persona `id`; every session that used it is left without a persona.
-    pub fn delete_persona(&self, id: &PersonaId) -> Result<()> {
-        personas::delete_persona(&self.conn, id)
+    /// Removes the persona `id`; every session that used it is left without a persona. Returns
+    /// how many sessions used it. Errors with [`DbError::PersonaNotFound`] when there is none.
+    pub fn delete_persona(&mut self, id: &PersonaId) -> Result<usize> {
+        personas::delete_persona(&mut self.conn, id)
     }
 
     /// Re-encrypts the database from `old_key`, which opened this connection, to `new_key` in one
@@ -933,10 +952,6 @@ impl Database {
 
     pub fn purge_sessions(&self) -> Result<u64> {
         self.purge_table_in_txn("sessions", "DELETE FROM sessions")
-    }
-
-    pub fn purge_characters(&self) -> Result<u64> {
-        self.purge_table_in_txn("characters", "DELETE FROM characters")
     }
 
     pub fn purge_personas(&self) -> Result<u64> {

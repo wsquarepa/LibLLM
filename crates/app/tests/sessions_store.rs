@@ -1240,3 +1240,55 @@ fn a_configured_preset_resolves_only_by_uuid_and_any_other_value_falls_back_to_t
         ]
     );
 }
+
+#[test]
+fn an_upgrade_trims_preset_names_and_names_blank_ones_before_telling_twins_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let connection = schema_v21_directory(dir.path());
+    for name in [" Story", "story ", "", "   "] {
+        store_copy_named(
+            &connection,
+            "context_presets",
+            DEFAULT_CONTEXT_PRESET_ID,
+            name,
+        );
+    }
+    drop(connection);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+
+    assert_eq!(
+        preset_names(&db.list_context_presets().unwrap()),
+        ["Default", "Story", "Unnamed", "Unnamed (2)", "story (2)"]
+    );
+}
+
+#[test]
+fn an_upgrade_leaves_built_in_names_alone_and_renames_the_other_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let connection = schema_v21_directory(dir.path());
+    store_copy_named(
+        &connection,
+        "instruct_presets",
+        DEFAULT_INSTRUCT_PRESET_ID,
+        "MISTRAL V3-TEKKEN",
+    );
+    drop(connection);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+
+    let instruct = db.list_instruct_presets().unwrap();
+    assert_eq!(
+        id_named(&instruct, "Mistral V3-Tekken"),
+        DEFAULT_INSTRUCT_PRESET_ID
+    );
+    assert!(
+        preset_names(&instruct).contains(&"MISTRAL V3-TEKKEN (2)"),
+        "{:?}",
+        preset_names(&instruct)
+    );
+}

@@ -2,14 +2,19 @@
 //! reached a Turn prompt (ADR-0029), makes the database refuse to delete Raw as it refuses each
 //! kind's default, and makes names unique ignoring case (ADR-0018).
 //!
-//! Until now a name was unique only as spelled, so two presets of a kind can have names that
-//! differ only in case. Each table is read in name order, and a name whose folded form an earlier
-//! row already has becomes the first " (2)", " (3)" form whose folded form no earlier row and no
-//! other row of the table has; each rename is logged.
+//! Until now a name was unique only as spelled and stored as the 3.x file stem gave it, so two
+//! presets of a kind can have names that differ only in case, and a name can have surrounding
+//! whitespace or be blank. Every name is trimmed, and a blank one becomes "Unnamed". The built-ins
+//! keep their names. Then every other preset, in name order, whose folded name a built-in or an
+//! earlier preset already has becomes the first " (2)", " (3)" form whose folded form no built-in,
+//! no earlier preset and no other preset's name has. Each changed name is logged.
 
 use std::collections::HashSet;
 
-use adamantine_core::preset::RAW_INSTRUCT_PRESET_ID;
+use adamantine_core::preset::{
+    RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets, builtin_instruct_presets,
+    builtin_reasoning_presets,
+};
 use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 
@@ -18,8 +23,8 @@ use crate::error::Result;
 
 pub(super) const VERSION: i64 = 22;
 
-/// The kinds whose table is `<kind>_presets`.
-const KINDS: [&str; 3] = ["instruct", "context", "reasoning"];
+/// What a name that is blank once trimmed becomes.
+const BLANK_NAME: &str = "Unnamed";
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -39,18 +44,21 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          END;",
     ))
     .map_err(query_error("failed to protect the Raw instruct preset"))?;
-    for kind in KINDS {
-        key_names(conn, kind)?;
-    }
-    Ok(())
+    key_names(conn, "instruct", &ids(builtin_instruct_presets()))?;
+    key_names(conn, "context", &ids(builtin_context_presets()))?;
+    key_names(conn, "reasoning", &ids(builtin_reasoning_presets()))
 }
 
-/// Stores each `kind` preset's folded name under a unique index, renaming the presets whose names
-/// differ only in case from an earlier one.
-fn key_names(conn: &Connection, kind: &str) -> Result<()> {
+fn ids<T>(built_ins: Vec<Stored<T>>) -> HashSet<String> {
+    built_ins.iter().map(|row| row.id.to_string()).collect()
+}
+
+/// Stores each `kind` preset's folded name under a unique index, after making the names distinct
+/// as the module describes. `built_ins` holds the UUIDs of the kind's built-ins.
+fn key_names(conn: &Connection, kind: &str, built_ins: &HashSet<String>) -> Result<()> {
     let rows: Vec<(String, String)> = conn
         .prepare(&format!(
-            "SELECT id, name FROM {kind}_presets ORDER BY name"
+            "SELECT id, name FROM {kind}_presets ORDER BY name, id"
         ))
         .and_then(|mut statement| {
             statement
@@ -69,14 +77,17 @@ fn key_names(conn: &Connection, kind: &str) -> Result<()> {
         "failed to add the folded name column to the {kind} presets"
     )))?;
 
-    let names: Vec<&str> = rows.iter().map(|(_, name)| name.as_str()).collect();
+    let names: Vec<(&str, bool)> = rows
+        .iter()
+        .map(|(id, name)| (name.as_str(), built_ins.contains(id)))
+        .collect();
     for ((id, old_name), name) in rows.iter().zip(distinct_names(&names)) {
         if name != *old_name {
             tracing::warn!(
                 kind,
                 old_name = %old_name,
                 new_name = %name,
-                "preset_migration.name_suffixed"
+                "preset_migration.renamed"
             );
         }
         conn.execute(
@@ -96,28 +107,47 @@ fn key_names(conn: &Connection, kind: &str) -> Result<()> {
     )))
 }
 
-/// The name each of `names`, given in name order, is stored under: its own, unless an earlier
-/// name has its folded form, in which case the first of `<name> (2)`, `<name> (3)` and so on, the
-/// name trimmed, whose folded form no earlier name and none of `names` has.
-fn distinct_names(names: &[&str]) -> Vec<String> {
-    let existing: HashSet<String> = names.iter().map(|name| folded_name(name)).collect();
-    let mut claimed = HashSet::new();
-    names
+/// `name` trimmed, or [`BLANK_NAME`] when that leaves nothing.
+fn base_name(name: &str) -> &str {
+    match name.trim() {
+        "" => BLANK_NAME,
+        trimmed => trimmed,
+    }
+}
+
+/// The name each of `rows`, given in name order with whether it is a built-in, is stored under, as
+/// the module describes.
+fn distinct_names(rows: &[(&str, bool)]) -> Vec<String> {
+    let existing: HashSet<String> = rows
         .iter()
-        .map(|&name| {
-            let base = name.trim();
-            let distinct = first_free_name(
-                name.to_owned(),
-                |number| format!("{base} ({number})"),
-                |candidate| {
-                    let key = folded_name(candidate);
-                    claimed.contains(&key) || (candidate != name && existing.contains(&key))
-                },
-            );
-            claimed.insert(folded_name(&distinct));
-            distinct
-        })
-        .collect()
+        .map(|&(name, _)| folded_name(base_name(name)))
+        .collect();
+    let mut claimed: HashSet<String> = rows
+        .iter()
+        .filter(|&&(_, built_in)| built_in)
+        .map(|&(name, _)| folded_name(base_name(name)))
+        .collect();
+    let mut names: Vec<String> = rows
+        .iter()
+        .map(|&(name, _)| base_name(name).to_owned())
+        .collect();
+    let mut others: Vec<usize> = (0..rows.len()).filter(|&row| !rows[row].1).collect();
+    // Stable, so rows whose names trim to the same base keep their stored order.
+    others.sort_by_key(|&row| base_name(rows[row].0));
+    for row in others {
+        let base = base_name(rows[row].0);
+        let name = first_free_name(
+            base.to_owned(),
+            |number| format!("{base} ({number})"),
+            |candidate| {
+                let key = folded_name(candidate);
+                claimed.contains(&key) || (candidate != base && existing.contains(&key))
+            },
+        );
+        claimed.insert(folded_name(&name));
+        names[row] = name;
+    }
+    names
 }
 
 #[cfg(test)]
@@ -126,7 +156,6 @@ mod tests {
         DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID,
     };
 
-    use super::KINDS;
     use crate::db::Database;
 
     #[test]
@@ -136,11 +165,11 @@ mod tests {
         drop(Database::open(&path, None).unwrap());
         let conn = rusqlite::Connection::open(&path).unwrap();
 
-        for (kind, id) in KINDS.into_iter().zip([
-            DEFAULT_INSTRUCT_PRESET_ID,
-            DEFAULT_CONTEXT_PRESET_ID,
-            OFF_REASONING_PRESET_ID,
-        ]) {
+        for (kind, id) in [
+            ("instruct", DEFAULT_INSTRUCT_PRESET_ID),
+            ("context", DEFAULT_CONTEXT_PRESET_ID),
+            ("reasoning", OFF_REASONING_PRESET_ID),
+        ] {
             let error = conn
                 .execute_batch(&format!(
                     "CREATE TEMP TABLE copy AS SELECT * FROM {kind}_presets WHERE id = '{id}';

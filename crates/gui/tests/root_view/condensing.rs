@@ -19,7 +19,7 @@ use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tokio::runtime::Runtime;
-use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
@@ -33,6 +33,15 @@ fn file_prompts(runtime: &Runtime, server: &MockServer) -> Vec<String> {
         .into_iter()
         .filter(|prompt| prompt.starts_with(FILE_REQUEST_START))
         .collect()
+}
+
+/// Whether `request` asks for a chat reply.
+fn asks_for_a_reply(request: &str) -> bool {
+    request.contains(r#""stream":true"#)
+}
+
+fn asks_for_a_file_summary(request: &str) -> bool {
+    request.contains(FILE_REQUEST_START)
 }
 
 fn status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -133,40 +142,48 @@ async fn a_send_that_waited_for_condensing_counts_its_own_message_before_it_goes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    // Counting the branch as the reply left it is answered only after the count has timed out,
-    // so the condensing after the reply is still planning when the next send arrives; every other
-    // count answers at once. The message sent next
-    // counts as enough tokens to cross the trigger only with it.
+    // The branch crosses the trigger only with the message sent next, until it is condensed.
     runtime.block_on(
         Mock::given(method("POST"))
             .and(path("/tokenize"))
             .respond_with(|request: &wiremock::Request| {
                 let body: serde_json::Value = request.body_json().expect("the request is JSON");
                 let content = body["content"].as_str().expect("the content is text");
-                let tokens = content.len() / 4 + if content.contains("Another") { 600 } else { 0 };
-                let answer =
-                    ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; tokens] }));
-                if content.contains("Fine.") && !content.contains("Another") {
-                    answer.set_delay(Duration::from_secs(60))
-                } else {
-                    answer
-                }
+                let crosses = content.contains("Another") && !content.contains(SUMMARY);
+                let tokens = content.len() / 4 + if crosses { 600 } else { 0 };
+                ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; tokens] }))
             })
             .mount(&server),
     );
+    // Holding the count of the branch as the reply left it keeps the condensing after the reply
+    // planning until the next send waits for it.
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        request.starts_with("POST /tokenize ")
+            && request.contains("Fine.")
+            && !request.contains("Another")
+    });
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (one, two) = (long("one"), long("two"));
-    let (_view, mut visual, id) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing(),
-        &mock_backend_url(&server),
+        &held.api_url,
         &[(Role::User, &one), (Role::Assistant, &two)],
     );
     send(&mut visual, "Go on");
-    wait_until(&mut visual, |_| stored_messages(&id).len() == 4);
+    wait_until(&mut visual, |visual| {
+        stored_messages(&id).len() == 4 && status(&view, visual).is_none()
+    });
 
     send(&mut visual, "Another");
+    wait_until(&mut visual, |visual| status(&view, visual).is_some());
+    assert_eq!(
+        prompts(&runtime, &server, true).len(),
+        1,
+        "the send waits for the condensing after the reply"
+    );
+    held.release();
     wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 2);
 
     assert_eq!(
@@ -446,18 +463,8 @@ async fn while_a_reply_streams_condensing_cannot_be_retried_and_stop_stops_the_r
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .and(body_partial_json(json!({ "stream": true })))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(sse_body(&["Fine."]))
-                    .set_delay(Duration::from_secs(60)),
-            )
-            .mount(&server),
-    );
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldReplies::start(&runtime, &server, asks_for_a_reply);
     summaries(
         &runtime,
         &server,
@@ -471,7 +478,7 @@ async fn while_a_reply_streams_condensing_cannot_be_retried_and_stop_stops_the_r
     let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing(),
-        &mock_backend_url(&server),
+        &held.api_url,
         &[
             (Role::User, &texts[0]),
             (Role::Assistant, &texts[1]),
@@ -673,16 +680,11 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
     stream_replies(&runtime, &server, "Fine.");
-    summaries(
-        &runtime,
-        &server,
-        summary_reply().set_delay(Duration::from_secs(3)),
-        None,
-    );
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let words = format!("{COUNTED_WORD} ").repeat(700);
-    let mut config = condensing();
+    let mut config = condensing_at(&held);
     config.files.per_message_bytes = words.len() + 5;
     let (view, mut visual, _) = open_chat_configured(
         cx,
@@ -714,6 +716,7 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     });
     std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
         .expect("config.toml is writable");
+    held.release();
 
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
@@ -1130,23 +1133,13 @@ async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_save
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .and(body_partial_json(json!({ "stream": true })))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(sse_body(&["Fine."]))
-                    .set_delay(Duration::from_secs(60)),
-            )
-            .mount(&server),
-    );
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldReplies::start(&runtime, &server, asks_for_a_reply);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
-        &mock_backend_url(&server),
+        &held.api_url,
         &[
             (Role::User, "Covered question"),
             (Role::Summary, SUMMARY),
@@ -1449,24 +1442,10 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .and(body_partial_json(json!({ "stream": true })))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(sse_body(&["Fine."]))
-                    .set_delay(Duration::from_secs(1)),
-            )
-            .mount(&server),
-    );
-    file_summaries(
-        &runtime,
-        &server,
-        file_summary_reply(NOTES_SUMMARY).set_delay(Duration::from_secs(60)),
-        Some(1),
-    );
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        asks_for_a_reply(request) || asks_for_a_file_summary(request)
+    });
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
@@ -1476,7 +1455,7 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
     let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing(),
-        &mock_backend_url(&server),
+        &held.api_url,
         &[
             (Role::System, &snapshot),
             (Role::User, &texts[0]),
@@ -1500,6 +1479,7 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
         "the cancelled summary is not left pending"
     );
     assert!(stored_summaries(&id).is_empty());
+    held.release();
     wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
     assert_eq!(
         file_prompts(&runtime, &server).len(),
@@ -1569,7 +1549,7 @@ async fn a_fork_carries_the_file_summaries_so_it_asks_for_none_again(cx: &mut Te
 /// a message with the file snapshot of notes.txt above it. Returns the row of the Summary too.
 fn open_summary_over_a_file(
     cx: &mut TestAppContext,
-    server: &MockServer,
+    api_url: &str,
 ) -> (Entity<AppView>, VisualTestContext, String, usize) {
     let mut config = condensing();
     config.summarization.enabled = false;
@@ -1577,7 +1557,7 @@ fn open_summary_over_a_file(
     let (view, visual, id) = open_chat_configured(
         cx,
         config,
-        &mock_backend_url(server),
+        api_url,
         &[
             (Role::System, &snapshot),
             (Role::User, "Covered question"),
@@ -1603,7 +1583,7 @@ async fn regenerating_a_summary_carries_the_file_summary_of_a_snapshot_in_its_ra
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (_view, mut visual, id, row) = open_summary_over_a_file(cx, &server);
+    let (_view, mut visual, id, row) = open_summary_over_a_file(cx, &mock_backend_url(&server));
 
     click(&mut visual, leak(summary_regenerate_selector(row)));
     wait_until(&mut visual, |_| {
@@ -1629,17 +1609,12 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    file_summaries(
-        &runtime,
-        &server,
-        file_summary_reply(NOTES_SUMMARY).set_delay(Duration::from_secs(60)),
-        Some(1),
-    );
+    let held = HeldReplies::start(&runtime, &server, asks_for_a_file_summary);
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id, row) = open_summary_over_a_file(cx, &server);
+    let (view, mut visual, id, row) = open_summary_over_a_file(cx, &held.api_url);
     click(&mut visual, leak(summary_regenerate_selector(row)));
     wait_until(&mut visual, |_| !file_prompts(&runtime, &server).is_empty());
     send(&mut visual, "Go on");
@@ -1665,6 +1640,7 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
         "Old summary text",
         "the summary is unchanged"
     );
+    held.release();
     click(&mut visual, leak(summary_regenerate_selector(row)));
     wait_until(&mut visual, |_| stored_summaries(&id)[0].0 == SUMMARY);
     assert_eq!(

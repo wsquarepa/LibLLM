@@ -207,6 +207,56 @@ async fn a_streaming_reply_is_rendered_as_markdown_as_it_arrives(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_streaming_code_block_stays_intact_when_its_fence_closes(cx: &mut TestAppContext) {
+    const COMPLETE_REPLY: &str = "fn main() {\n    // **first**\n    // **second**\n}\nAfterward.";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![
+            phase(&["```rust\nfn main() {\n    // **first**"]),
+            phase(&["\n    // **second**\n}"]),
+            phase(&["\n```\n\n**Afterward.**"]),
+        ],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    for (source, code) in [
+        (
+            "```rust\nfn main() {\n    // **first**",
+            "fn main() {\n    // **first**",
+        ),
+        (
+            "```rust\nfn main() {\n    // **first**\n    // **second**\n}",
+            "fn main() {\n    // **first**\n    // **second**\n}",
+        ),
+        (
+            "```rust\nfn main() {\n    // **first**\n    // **second**\n}\n```\n\n**Afterward.**",
+            COMPLETE_REPLY,
+        ),
+    ] {
+        wait_for_draft(&view, &mut visual, source);
+        assert_eq!(
+            chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx))
+                .as_deref()
+                .map(|text| text.trim_end_matches('\n')),
+            Some(code)
+        );
+        stream.release();
+    }
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        rendered_text(&view, &visual, 1)
+            .as_deref()
+            .map(|text| text.trim_end_matches('\n')),
+        Some(COMPLETE_REPLY)
+    );
+}
+
+#[gpui::test]
 async fn a_streaming_reply_is_shown_through_the_display_rules(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["the colour red"])]);

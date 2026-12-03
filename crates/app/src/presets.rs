@@ -258,6 +258,11 @@ impl PresetLibrary {
         self.instruct.chosen(config.instruct_preset.as_deref())
     }
 
+    /// Every stored instruct preset.
+    pub(crate) fn instruct_rows(&self) -> &[Stored<InstructPreset>] {
+        &self.instruct.rows
+    }
+
     /// The context preset whose UUID `config` holds, or the default when it holds none that
     /// exists.
     pub fn context(&self, config: &Config) -> &Stored<ContextPreset> {

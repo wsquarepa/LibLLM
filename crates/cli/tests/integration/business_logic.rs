@@ -121,7 +121,7 @@ impl From<probes::StartupEvent> for ProbeMessage {
 }
 
 #[tokio::test]
-async fn startup_probes_preserve_event_order_and_wrapped_channel_backpressure() {
+async fn the_backend_probe_preserves_event_order_and_wrapped_channel_backpressure() {
     let server = MockServer::start().await;
     let model_requested = Arc::new(tokio::sync::Notify::new());
     let model_signal = Arc::clone(&model_requested);
@@ -159,7 +159,7 @@ async fn startup_probes_preserve_event_order_and_wrapped_channel_backpressure() 
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     tx.send(ProbeMessage::Busy).await.unwrap();
-    probes::spawn_startup_probes(client, tx, None);
+    probes::spawn_backend_probe(client, tx);
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         model_requested.notified(),

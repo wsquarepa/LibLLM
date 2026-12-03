@@ -123,10 +123,9 @@ impl AppView {
     /// folds each event into the view as it arrives. The task ends once the probes finish.
     fn probe_backend(&mut self, client: ApiClient, cx: &mut Context<Self>) -> Task<()> {
         let (events_tx, mut events_rx) = mpsc::channel(PROBE_EVENT_CAPACITY);
-        // The probes call `tokio::spawn`, so they must be started from inside the runtime.
-        // No template candidates are passed because the root view does not offer to switch presets.
+        // The probe calls `tokio::spawn`, so it must be started from inside the runtime.
         let launched = tokio_bridge::spawn(cx, async move {
-            probes::spawn_startup_probes(client, events_tx, None);
+            probes::spawn_backend_probe(client, events_tx);
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = launched.await {
@@ -164,7 +163,6 @@ impl AppView {
                 self.set_token_counter(Some(counter), cx);
                 self.connect_chat(cx);
             }
-            StartupEvent::TemplateMatch { .. } => {}
         }
         cx.notify();
     }

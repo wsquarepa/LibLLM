@@ -36,6 +36,7 @@ pub mod regex_rules;
 pub mod remembered_device;
 pub mod sampling_parameters;
 pub mod sampling_presets;
+pub mod server_template;
 pub mod session_backup;
 pub mod session_prompt;
 pub mod sessions;

@@ -38,7 +38,6 @@ pub use dismissed_templates::{
 };
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
-pub use macros::{Macro, MacroNameError, check_macro_name};
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, LegacyMacro, MACRO_IMPORT_VERSION,
     MigrationInputs, PRESET_IMPORT_VERSION, legacy_macros,

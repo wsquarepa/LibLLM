@@ -10,11 +10,12 @@ use adamantine_backup::index::{load_index, save_index};
 use adamantine_backup::rekey::prepare_rekey;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
+use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_storage::db::migrations::rewind::rewind_schema;
-use adamantine_storage::db::{Database, Macro, MigrationInputs};
+use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
 
 #[test]

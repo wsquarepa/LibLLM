@@ -1500,7 +1500,7 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
     ] {
         adamantine_app::macros::create(
             &stored_database(),
-            &adamantine_app::macros::Macro {
+            &adamantine_core::macros::Macro {
                 name: name.to_owned(),
                 template: template.to_owned(),
             },
@@ -1553,7 +1553,7 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     let db = stored_database();
     adamantine_app::macros::create(
         &db,
-        &adamantine_app::macros::Macro {
+        &adamantine_core::macros::Macro {
             name: "greet".to_owned(),
             template: "Hello {{}}".to_owned(),
         },
@@ -1600,7 +1600,7 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     let (startup, _) = library_startup();
     adamantine_app::macros::create(
         &stored_database(),
-        &adamantine_app::macros::Macro {
+        &adamantine_core::macros::Macro {
             name: "Translate".to_owned(),
             template: "Original".to_owned(),
         },
@@ -1676,7 +1676,7 @@ async fn macro_detail_and_preview_only_open_allowed_links(cx: &mut TestAppContex
     let (startup, _) = library_startup();
     adamantine_app::macros::create(
         &stored_database(),
-        &adamantine_app::macros::Macro {
+        &adamantine_core::macros::Macro {
             name: "edit".to_owned(),
             template: "[Open](test-app://documentation)".to_owned(),
         },
@@ -1723,7 +1723,7 @@ fn store_greet_macro() {
     let db = stored_database();
     adamantine_app::macros::create(
         &db,
-        &adamantine_app::macros::Macro {
+        &adamantine_core::macros::Macro {
             name: "Greet".to_owned(),
             template: "Hi {{1}}\nsecond line".to_owned(),
         },

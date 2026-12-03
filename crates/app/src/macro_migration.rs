@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::{Database, LegacyMacro, Macro, legacy_macros};
+use adamantine_storage::db::{Database, LegacyMacro, legacy_macros};
 
 /// The `[macros]` entries one open of the database renamed or did not import.
 #[derive(Debug)]
@@ -132,8 +133,9 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use adamantine_core::macros::{Macro, MacroNameError};
+    use adamantine_storage::db::LegacyMacro;
     use adamantine_storage::db::migrations::rewind::rewind_schema;
-    use adamantine_storage::db::{LegacyMacro, Macro, MacroNameError};
 
     use super::MacroMigrationReport;
     use crate::data_dir::{open_plaintext, set_up_plaintext};

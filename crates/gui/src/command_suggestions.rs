@@ -1,8 +1,8 @@
 //! What the command drawer lists while the composer holds a command name being typed, or the
 //! partial name of a Macro after `/macro `.
 
-use adamantine_app::macros::Macro;
 use adamantine_core::commands::{self, CommandInfo};
+use adamantine_core::macros::Macro;
 use adamantine_core::text::folded_name;
 
 /// The command the Macro list is entered through.

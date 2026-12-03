@@ -25,12 +25,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterError};
-use adamantine_core::macros::MacroError;
+use adamantine_core::macros::{Macro, MacroError, MacroNameError};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, Macro, MacroNameError};
+use adamantine_storage::db::Database;
 use serde_json::{Map, Value};
 
 use crate::theme_store::{ThemeStoreError, ThemeWriteError};
@@ -160,11 +160,16 @@ impl ImportKind {
         }
     }
 
-    /// `name` made unique by `number`, as Rename numbers it.
+    /// `name` made unique by `number`, as Rename numbers it: `name (2)`, except `name-2` for a
+    /// Macro, whose name cannot hold whitespace.
     fn numbered_name(self, name: &str, number: u64) -> String {
         match self {
+            Self::CharacterCard
+            | Self::WorldBook
+            | Self::Persona
+            | Self::SystemPrompt
+            | Self::Theme => format!("{name} ({number})"),
             Self::Macro => macro_file::numbered_name(name, number),
-            _ => format!("{name} ({number})"),
         }
     }
 

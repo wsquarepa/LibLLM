@@ -1,7 +1,7 @@
 //! The in-place Macro draft and its argument preview.
 
-use adamantine_app::macros::{Macro, check_macro_name};
 use adamantine_core::macros::{self, MacroError};
+use adamantine_core::macros::{Macro, check_macro_name};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
     SharedString, Subscription, Window, div, prelude::*,

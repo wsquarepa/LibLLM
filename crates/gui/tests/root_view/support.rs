@@ -15,7 +15,7 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
-use adamantine_app::macros::{self, Macro};
+use adamantine_app::macros;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::regex_rules;
@@ -31,6 +31,7 @@ use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
 };
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
+use adamantine_core::macros::Macro;
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};

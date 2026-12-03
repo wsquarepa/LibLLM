@@ -8,11 +8,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use adamantine_core::macros::{Macro, MacroNameError, check_macro_name};
 use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::Connection;
 
 use super::{MigrationInputs, query_error};
-use crate::db::macros::{self, Macro, MacroNameError, check_macro_name};
+use crate::db::macros;
 use crate::error::Result;
 
 pub(super) const VERSION: i64 = 22;
@@ -40,15 +41,15 @@ impl LegacyMacro {
         self.stored.name != self.original_name
     }
 
-    /// Why the entry was renamed, as a log field.
-    fn rename_reason(&self) -> &'static str {
+    /// Why the entry was renamed, as a log field, or `None` when it keeps its 3.x name.
+    fn rename_reason(&self) -> Option<&'static str> {
         match (self.name_error, self.suffixed) {
-            (None, false) => "none",
-            (None, true) => "case_collision",
-            (Some(MacroNameError::Empty), false) => "empty",
-            (Some(MacroNameError::Empty), true) => "empty_and_case_collision",
-            (Some(MacroNameError::Whitespace), false) => "whitespace",
-            (Some(MacroNameError::Whitespace), true) => "whitespace_and_case_collision",
+            (None, false) => None,
+            (None, true) => Some("case_collision"),
+            (Some(MacroNameError::Empty), false) => Some("empty"),
+            (Some(MacroNameError::Empty), true) => Some("empty_and_case_collision"),
+            (Some(MacroNameError::Whitespace), false) => Some("whitespace"),
+            (Some(MacroNameError::Whitespace), true) => Some("whitespace_and_case_collision"),
         }
     }
 }
@@ -118,11 +119,11 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
     .map_err(query_error("failed to create the macro table"))?;
     for entry in legacy_macros(&inputs.macros) {
         macros::insert(conn, &entry.stored)?;
-        if entry.is_renamed() {
+        if let Some(reason) = entry.rename_reason() {
             tracing::warn!(
                 original = entry.original_name.as_str(),
                 renamed = entry.stored.name.as_str(),
-                reason = entry.rename_reason(),
+                reason,
                 "macro_migration.renamed"
             );
         }
@@ -134,7 +135,9 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
 mod tests {
     use std::collections::HashMap;
 
-    use crate::db::{Database, Macro, MacroNameError, MigrationInputs};
+    use adamantine_core::macros::{Macro, MacroNameError};
+
+    use crate::db::{Database, MigrationInputs};
 
     use super::{LegacyMacro, legacy_macros};
 

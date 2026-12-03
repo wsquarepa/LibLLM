@@ -4,10 +4,10 @@
 
 use std::collections::HashSet;
 
-use adamantine_core::macros::validate;
+use adamantine_core::macros::{Macro, check_macro_name, validate};
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, Macro, check_macro_name};
+use adamantine_storage::db::Database;
 
 use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
 use crate::macros::{FILE_KIND, MacroFile};

@@ -1,6 +1,7 @@
 //! The Macros row list, its selection, and the drafts opened from its actions.
 
-use adamantine_app::macros::{Macro, copy_name};
+use adamantine_app::macros::copy_name;
+use adamantine_core::macros::Macro;
 use adamantine_core::macros::{self, MacroError};
 use adamantine_core::text::folded_name;
 use gpui::{

@@ -13,8 +13,8 @@
 //! or Enter on a partial name fills a Macro's name for typing arguments. Enter on a name typed in
 //! full runs the Macro.
 
-use adamantine_app::macros::Macro;
 use adamantine_core::commands::CommandInfo;
+use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{

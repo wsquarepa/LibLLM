@@ -3,41 +3,12 @@
 //! A name follows [`check_macro_name`]. Names are unique ignoring case: the folded name (ADR-0018)
 //! is stored beside the name under a unique index, and every lookup by name goes through it.
 
+use adamantine_core::macros::{Macro, check_macro_name};
 use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
 
 use super::{Database, is_constraint};
 use crate::error::{DbError, Result};
-
-/// A stored Macro: its name and its template, kept as written whether or not it is valid.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Macro {
-    pub name: String,
-    pub template: String,
-}
-
-/// Why a name cannot be a Macro's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum MacroNameError {
-    /// Nothing is left once surrounding whitespace is trimmed.
-    #[error("a macro needs a name")]
-    Empty,
-    /// A run names its Macro up to the first whitespace, so a name holding any cannot be run.
-    #[error("a macro name cannot contain whitespace")]
-    Whitespace,
-}
-
-/// Checks the name rule: a name is not empty after trimming and holds no whitespace, as
-/// [`char::is_whitespace`] defines it. Returns the first rule `name` breaks, in that order.
-pub fn check_macro_name(name: &str) -> std::result::Result<(), MacroNameError> {
-    if name.trim().is_empty() {
-        Err(MacroNameError::Empty)
-    } else if name.contains(char::is_whitespace) {
-        Err(MacroNameError::Whitespace)
-    } else {
-        Ok(())
-    }
-}
 
 fn valid_name(name: &str) -> Result<&str> {
     check_macro_name(name).map_err(|reason| DbError::InvalidMacroName {

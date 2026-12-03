@@ -81,7 +81,7 @@ pub enum DbError {
     InvalidMacroName {
         name: String,
         #[source]
-        reason: crate::db::MacroNameError,
+        reason: adamantine_core::macros::MacroNameError,
     },
 
     /// The requested character was not found.

@@ -1,6 +1,71 @@
-//! User-defined macro expansion with positional argument substitution.
+//! Macros: named templates the composer expands with positional arguments (ADR-0021).
+//!
+//! # Template grammar
+//!
+//! A template is text with placeholders, which [`expand`] fills from the arguments: the text
+//! after the Macro name. Numbered placeholders take whitespace-separated arguments, with no
+//! quoting, and indices start at 1.
+//!
+//! - `{{}}` is the whole argument text, exactly as given.
+//! - `{{N}}` is argument N.
+//! - `{{N..M}}` or `{{N...M}}` is arguments N through M, joined by single spaces.
+//! - `{{N..}}` or `{{N...}}`, a tail, is argument N and every one after it, joined by single
+//!   spaces.
+//!
+//! Whitespace just inside the braces is ignored, so `{{ 2... }}` is `{{2...}}`, but whitespace
+//! between an index and its dots is not. An argument that was not given expands to nothing, so
+//! `{{3}}` with two arguments is empty.
+//!
+//! These placeholders are always invalid:
+//!
+//! - any other text between the braces, such as `{{foo}}`
+//! - index 0
+//! - a range whose start is greater than its end
+//! - a range spanning more than 256 indices
+//!
+//! These rules hold only for a template without `{{}}`, since `{{}}` already uses every argument:
+//!
+//! - the highest index is at most 256
+//! - the numbered placeholders cover every index from 1 to the highest, with no gap
+//! - no `{{N}}` falls inside a range or a tail
+//!
+//! Repeating `{{N}}` and overlapping ranges are allowed.
+//!
+//! The name placeholders `{{char}}`, `{{user}}`, `{{ char }}` and `{{ user }}` pass through as
+//! written, for name substitution to fill later (ADR-0022). `\{{` writes a literal `{{`, dropping
+//! the backslash and leaving what follows as text, and a `{{` with no `}}` after it is literal.
 
 const MAX_MACRO_PLACEHOLDER_RANGE: usize = 256;
+
+/// A stored Macro: its name and its template, kept as written whether or not it is valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Macro {
+    pub name: String,
+    pub template: String,
+}
+
+/// Why a name cannot be a Macro's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MacroNameError {
+    /// Nothing is left once surrounding whitespace is trimmed.
+    #[error("a macro needs a name")]
+    Empty,
+    /// A run names its Macro up to the first whitespace, so a name holding any cannot be run.
+    #[error("a macro name cannot contain whitespace")]
+    Whitespace,
+}
+
+/// Checks the name rule: a name is not empty after trimming and holds no whitespace, as
+/// [`char::is_whitespace`] defines it. Returns the first rule `name` breaks, in that order.
+pub fn check_macro_name(name: &str) -> Result<(), MacroNameError> {
+    if name.trim().is_empty() {
+        Err(MacroNameError::Empty)
+    } else if name.contains(char::is_whitespace) {
+        Err(MacroNameError::Whitespace)
+    } else {
+        Ok(())
+    }
+}
 
 /// A template error carrying the original text of the offending placeholder.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -37,7 +102,8 @@ enum ScanItem<'a> {
     },
 }
 
-/// Checks a macro template independently of its arguments.
+/// Checks `template` against the grammar of this module's documentation, independently of any
+/// arguments.
 ///
 /// # Errors
 ///
@@ -46,11 +112,10 @@ pub fn validate(template: &str) -> Result<(), MacroError> {
     validate_placeholders(&scan_template(template)?)
 }
 
-/// Expands a macro template with the raw argument string following the macro name.
+/// Expands `template` by the grammar of this module's documentation.
 ///
-/// The whole-argument placeholder preserves that string verbatim. Numbered
-/// placeholders use whitespace-separated arguments, with no quoting. Name
-/// placeholders pass through for later substitution.
+/// `arguments` is the text after the Macro name with the one whitespace character separating
+/// them removed; `{{}}` writes it exactly, and the numbered placeholders split it on whitespace.
 ///
 /// # Errors
 ///
@@ -245,7 +310,7 @@ fn validate_placeholders(items: &[ScanItem<'_>]) -> Result<(), MacroError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MacroError, expand, validate};
+    use super::{MacroError, MacroNameError, check_macro_name, expand, validate};
     use crate::files::file_reference_ranges;
 
     #[test]
@@ -522,6 +587,13 @@ mod tests {
     }
 
     #[test]
+    fn an_escape_before_a_third_brace_leaves_the_placeholder_literal() {
+        let template = r"\{{{1}}";
+        validate(template).unwrap();
+        assert_eq!(expand(template, "hello").unwrap(), "{{{1}}");
+    }
+
+    #[test]
     fn unclosed_opening_braces_remain_literal() {
         let template = r"{{1}} ends with {{ and \{{";
         validate(template).unwrap();
@@ -607,5 +679,19 @@ mod tests {
             assert!(error.to_string().contains(placeholder));
             assert_eq!(expand(template, "a b c").unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn a_name_is_valid_when_it_is_not_empty_and_holds_no_whitespace() {
+        assert_eq!(check_macro_name("tr"), Ok(()));
+        assert_eq!(check_macro_name("é-{x}_1"), Ok(()));
+        assert_eq!(check_macro_name(""), Err(MacroNameError::Empty));
+        assert_eq!(check_macro_name(" \t\n"), Err(MacroNameError::Empty));
+        assert_eq!(check_macro_name("a b"), Err(MacroNameError::Whitespace));
+        assert_eq!(check_macro_name(" lead"), Err(MacroNameError::Whitespace));
+        assert_eq!(
+            check_macro_name("nb\u{a0}sp"),
+            Err(MacroNameError::Whitespace)
+        );
     }
 }

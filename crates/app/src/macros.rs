@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use adamantine_core::macros::Macro;
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -10,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::worldbooks::export_file_name;
-
-pub use adamantine_storage::db::{Macro, MacroNameError, check_macro_name};
 
 /// The `kind` value that marks a file as a Macro file.
 pub const FILE_KIND: &str = "macro";
@@ -105,6 +104,7 @@ pub fn delete(db: &Database, name: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::macros::MacroNameError;
     use adamantine_storage::DbError;
     use tempfile::TempDir;
 
@@ -287,19 +287,5 @@ mod tests {
             ]
         );
         assert_eq!(list(&db).unwrap(), [stored("valid", "x")]);
-    }
-
-    #[test]
-    fn a_name_is_valid_when_it_is_not_empty_and_holds_no_whitespace() {
-        assert_eq!(check_macro_name("tr"), Ok(()));
-        assert_eq!(check_macro_name("é-{x}_1"), Ok(()));
-        assert_eq!(check_macro_name(""), Err(MacroNameError::Empty));
-        assert_eq!(check_macro_name(" \t\n"), Err(MacroNameError::Empty));
-        assert_eq!(check_macro_name("a b"), Err(MacroNameError::Whitespace));
-        assert_eq!(check_macro_name(" lead"), Err(MacroNameError::Whitespace));
-        assert_eq!(
-            check_macro_name("nb\u{a0}sp"),
-            Err(MacroNameError::Whitespace)
-        );
     }
 }

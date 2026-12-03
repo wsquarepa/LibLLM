@@ -267,9 +267,8 @@ pub enum ChipEvent {
         session_id: String,
         note: AuthorNote,
     },
-    /// The editor of the session's own character, from the Prompt chip.
-    EditCharacter,
-    /// The editor of the stored character, from its row in the Character chip's menu.
+    /// The editor of the stored character, from its row in the Character chip's menu or from
+    /// the card line or card note of a Prompt menu, which name the card read for its session.
     EditStoredCharacter(CharacterId),
     NewCharacter,
     /// The editor of the stored persona, from its row in the Persona chip's menu.
@@ -357,7 +356,7 @@ enum PromptState {
     Loaded {
         /// The session the prompts and the note were read for.
         session_id: String,
-        choices: PromptChoices,
+        choices: Box<PromptChoices>,
     },
     /// They could not be read, which the chips' error says.
     Failed,
@@ -642,7 +641,7 @@ impl ComposerChips {
                 self.clear_error_from(&[ErrorSource::Prompt]);
                 PromptState::Loaded {
                     session_id,
-                    choices,
+                    choices: Box::new(choices),
                 }
             }
             Err(error) => {

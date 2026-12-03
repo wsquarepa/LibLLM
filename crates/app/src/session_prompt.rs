@@ -2,7 +2,7 @@
 //! and changes them.
 
 use adamantine_core::author_note::AuthorNote;
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::system_block::SystemSlot;
 use adamantine_core::system_prompt::{SystemPrompt, built_in_for};
 use adamantine_core::text::error_chain;
@@ -21,10 +21,11 @@ pub enum CardSlot {
     Linked,
     /// A group chat, where each speaker's own card may override the linked prompt.
     EachSpeaker,
-    /// The one character's card replaces the linked prompt.
-    Overridden { character: String },
-    /// The one character's card uses the linked prompt through `{{original}}`.
-    Extended { character: String },
+    /// The one character's card, `id` named `character`, replaces the linked prompt.
+    Overridden { id: CharacterId, character: String },
+    /// The one character's card, `id` named `character`, uses the linked prompt through
+    /// `{{original}}`.
+    Extended { id: CharacterId, character: String },
     /// The one character's card exists but cannot be read, so what it does is unknown.
     Unreadable,
 }
@@ -40,7 +41,8 @@ pub enum CardNote {
     None,
     /// A group chat, where each speaker's own card note is added on that speaker's turn.
     EachSpeaker,
-    Card(AuthorNote),
+    /// The note of the one character's card, `id`.
+    Card { id: CharacterId, note: AuthorNote },
     /// The session's card exists but cannot be read.
     Unreadable,
 }
@@ -80,17 +82,33 @@ pub struct PromptChoices {
     pub card_note: CardNote,
 }
 
-/// How a single character's `card`, if any, bears on the system slot.
-fn card_slot(card: Option<&CharacterCard>) -> CardSlot {
-    let character = || card.map(|card| card.name.clone()).unwrap_or_default();
-    match SystemSlot::of(card, None) {
-        SystemSlot::CardExtends => CardSlot::Extended {
-            character: character(),
-        },
-        SystemSlot::CardOverrides => CardSlot::Overridden {
-            character: character(),
-        },
+/// How a single character's card `id`, if any, bears on the system slot.
+fn card_slot(card: Option<(&CharacterId, &CharacterCard)>) -> CardSlot {
+    let Some((id, card)) = card else {
+        return CardSlot::Linked;
+    };
+    let (id, character) = (id.clone(), card.name.clone());
+    match SystemSlot::of(Some(card), None) {
+        SystemSlot::CardExtends => CardSlot::Extended { id, character },
+        SystemSlot::CardOverrides => CardSlot::Overridden { id, character },
         SystemSlot::Linked | SystemSlot::RunOverride => CardSlot::Linked,
+    }
+}
+
+/// The note of a single character's card `id`, if any.
+fn card_note(card: Option<(&CharacterId, &CharacterCard)>) -> CardNote {
+    match card {
+        Some((
+            id,
+            CharacterCard {
+                author_note: Some(note),
+                ..
+            },
+        )) => CardNote::Card {
+            id: id.clone(),
+            note: note.clone(),
+        },
+        _ => CardNote::None,
     }
 }
 
@@ -108,11 +126,10 @@ pub fn choices_for_session(
         (CardSlot::EachSpeaker, CardNote::EachSpeaker)
     } else {
         match session_card(&session, Some(db)) {
-            Ok(card) => (
-                card_slot(card.as_ref()),
-                card.and_then(|card| card.author_note)
-                    .map_or(CardNote::None, CardNote::Card),
-            ),
+            Ok(card) => {
+                let card = session.character.as_ref().zip(card.as_ref());
+                (card_slot(card), card_note(card))
+            }
             Err(error) => {
                 tracing::warn!(session_id, error = %error_chain(&error), "session_prompt.card_unreadable");
                 (CardSlot::Unreadable, CardNote::Unreadable)
@@ -175,17 +192,21 @@ mod tests {
         let extends = card("{{original}} Stay Ada.");
         let overrides = card("Only Ada.");
 
+        let id = CharacterId::from_uuid(Uuid::new_v4());
+
         assert_eq!(card_slot(None), CardSlot::Linked);
-        assert_eq!(card_slot(Some(&blank)), CardSlot::Linked);
+        assert_eq!(card_slot(Some((&id, &blank))), CardSlot::Linked);
         assert_eq!(
-            card_slot(Some(&extends)),
+            card_slot(Some((&id, &extends))),
             CardSlot::Extended {
+                id: id.clone(),
                 character: "Ada".to_owned()
             }
         );
         assert_eq!(
-            card_slot(Some(&overrides)),
+            card_slot(Some((&id, &overrides))),
             CardSlot::Overridden {
+                id,
                 character: "Ada".to_owned()
             }
         );
@@ -242,7 +263,13 @@ mod tests {
         );
         assert_eq!(plain.card_note, CardNote::None);
         assert_eq!(solo.note, note);
-        assert_eq!(solo.card_note, CardNote::Card(ada.author_note.unwrap()));
+        assert_eq!(
+            solo.card_note,
+            CardNote::Card {
+                id: ada_id,
+                note: ada.author_note.unwrap()
+            }
+        );
         assert!(matches!(
             set_note_for_session(&db, "nope", &note),
             Err(SessionStoreError::NotFound { .. })
@@ -295,6 +322,7 @@ mod tests {
         assert_eq!(
             solo.card,
             CardSlot::Overridden {
+                id: ada_id,
                 character: "Ada".to_owned()
             }
         );

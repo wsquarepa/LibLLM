@@ -155,16 +155,6 @@ impl AppView {
                 self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
-            ChipEvent::EditCharacter => {
-                if let Some(character) = self
-                    .open
-                    .as_ref()
-                    .filter(|open| !open.chosen.deleted)
-                    .and_then(|open| open.chosen.character.clone())
-                {
-                    self.open_character_editor(character, window, cx);
-                }
-            }
             ChipEvent::EditStoredCharacter(character) => {
                 self.open_character_editor(character, window, cx);
             }

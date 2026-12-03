@@ -1504,6 +1504,37 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
 }
 
 #[gpui::test]
+async fn edit_character_in_the_prompt_menu_says_when_its_card_was_deleted_since(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_prompts();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    pick(
+        &mut visual,
+        CHARACTER_CHIP_SELECTOR,
+        character_option(Some("Grace Hopper")),
+    );
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
+            [character_id("Grace Hopper").to_string()],
+        )
+        .expect("Grace is deleted");
+
+    allow_library_reads(&visual);
+    click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+
+    assert_toast_text(&shown, "Could not open the character");
+    assert!(editor_breadcrumb(&view, &visual).is_none());
+}
+
+#[gpui::test]
 async fn a_group_chat_says_each_speakers_card_may_override_the_prompt(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();

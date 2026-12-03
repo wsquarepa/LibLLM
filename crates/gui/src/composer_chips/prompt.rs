@@ -46,8 +46,8 @@ pub fn card_line(card: &CardSlot) -> Option<String> {
     match card {
         CardSlot::Linked => None,
         CardSlot::EachSpeaker => Some(EACH_SPEAKER_NOTE.to_owned()),
-        CardSlot::Overridden { character } => Some(format!("Overridden by {character}'s card")),
-        CardSlot::Extended { character } => Some(format!("Extended by {character}'s card")),
+        CardSlot::Overridden { character, .. } => Some(format!("Overridden by {character}'s card")),
+        CardSlot::Extended { character, .. } => Some(format!("Extended by {character}'s card")),
         CardSlot::Unreadable => Some(UNREADABLE_CARD_LINE.to_owned()),
     }
 }
@@ -150,10 +150,10 @@ pub(super) fn below_rows(
         ))
         .into_any_element();
     let card = card_line(&choices.card).map(|line| {
-        let edits_character = matches!(
-            choices.card,
-            CardSlot::Overridden { .. } | CardSlot::Extended { .. }
-        );
+        let edited_character = match &choices.card {
+            CardSlot::Overridden { id, .. } | CardSlot::Extended { id, .. } => Some(id.clone()),
+            CardSlot::Linked | CardSlot::EachSpeaker | CardSlot::Unreadable => None,
+        };
         h_flex()
             .debug_selector(|| PROMPT_CARD_LINE_SELECTOR.to_owned())
             .px(SECTION_PADDING)
@@ -161,12 +161,12 @@ pub(super) fn below_rows(
             .justify_between()
             .items_center()
             .child(muted_line(line.into(), cx).flex_1().min_w_0())
-            .when(edits_character, |row| {
+            .when_some(edited_character, |row, id| {
                 row.child(action(
                     PROMPT_EDIT_CHARACTER_SELECTOR,
                     "Edit character\u{2026}",
                     None,
-                    ChipEvent::EditCharacter,
+                    ChipEvent::EditStoredCharacter(id),
                     chips,
                     cx,
                 ))
@@ -206,15 +206,19 @@ impl ComposerChips {
 #[cfg(test)]
 mod tests {
     use adamantine_app::session_prompt::CardSlot;
+    use adamantine_core::character::CharacterId;
+    use uuid::Uuid;
 
     use super::card_line;
 
     #[test]
     fn the_card_line_names_the_character_and_what_its_card_does() {
         let named = |character: &str| character.to_owned();
+        let id = CharacterId::from_uuid(Uuid::nil());
         assert_eq!(card_line(&CardSlot::Linked), None);
         assert_eq!(
             card_line(&CardSlot::Overridden {
+                id: id.clone(),
                 character: named("Ada")
             })
             .as_deref(),
@@ -222,6 +226,7 @@ mod tests {
         );
         assert_eq!(
             card_line(&CardSlot::Extended {
+                id,
                 character: named("Ada")
             })
             .as_deref(),

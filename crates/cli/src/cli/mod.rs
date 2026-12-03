@@ -145,7 +145,7 @@ pub enum Command {
         /// Name of the character or worldbook
         name: String,
     },
-    /// Import characters, worldbooks, personas, or system prompts from files
+    /// Import characters, worldbooks, personas, system prompts, or macros from files
     Import {
         /// File(s) to import (.json, .png, or .txt)
         files: Vec<std::path::PathBuf>,

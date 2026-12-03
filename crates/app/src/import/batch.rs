@@ -18,7 +18,8 @@ use crate::theme_store::ThemeStore;
 /// What the user chose for an item whose name is taken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum CollisionChoice {
-    /// Store it under its name with the first free suffix: " (2)", " (3)" and so on.
+    /// Store it under its name with the first free number its kind gives it, as
+    /// `ImportKind::numbered_name` writes it.
     #[default]
     Rename,
     /// Leave it out of the commit.
@@ -193,8 +194,8 @@ pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resoluti
         .collect()
 }
 
-/// `name`, or `name` with the first suffix " (2)", " (3)" and so on, whose comparison key as a
-/// `kind` is not `taken`.
+/// `name`, or `name` numbered from 2 as `ImportKind::numbered_name` writes it for `kind`,
+/// whichever comes first whose comparison key as a `kind` is not `taken`.
 fn free_name(kind: ImportKind, name: &str, taken: impl Fn(&str) -> bool) -> String {
     first_free_name(
         name.to_owned(),

@@ -17,6 +17,7 @@ use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::panic_hook;
 use adamantine_gui::startup::{self, ProcessInputs};
 use clap::Parser as _;
+use gpui::QuitMode;
 
 fn main() -> ExitCode {
     let log_filter = std::env::var_os(adamantine_diagnostics::LOG_FILTER_ENV);
@@ -51,6 +52,8 @@ fn main() -> ExitCode {
     let launch_failed = Rc::clone(&failed);
     gpui_platform::application()
         .with_assets(AppAssets)
+        // GPUI's macOS default keeps a windowless app running, which would keep the writer lock.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             if let Err(error) = startup::init(cx) {
                 eprintln!("adamantine: {error:#}");
@@ -73,6 +76,7 @@ fn main() -> ExitCode {
                     return;
                 }
             };
+            startup::set_app_menu(cx, window);
             #[cfg(unix)]
             if let Err(error) = startup::watch_quit_signals(cx, window) {
                 eprintln!(

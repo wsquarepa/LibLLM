@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -77,7 +78,7 @@ use gpui_component::{Root, WindowExt as _};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
@@ -835,7 +836,7 @@ impl ScriptedStream {
 
 /// The connection that asks for a completion. Anything else, such as the app's probes, is
 /// told there is no such endpoint.
-async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+async fn accept_completion(listener: &TcpListener) -> (TcpStream, Vec<u8>) {
     loop {
         let (mut socket, _) = listener.accept().await.expect("client connects");
         let mut buffer = [0u8; 4096];
@@ -856,7 +857,7 @@ async fn accept_completion(listener: &TcpListener) -> (tokio::net::TcpStream, Ve
 }
 
 /// Reads the rest of `request`, whose head is complete, and returns the prompt in its body.
-async fn read_prompt(socket: &mut tokio::net::TcpStream, request: &mut Vec<u8>) -> String {
+async fn read_prompt(socket: &mut TcpStream, request: &mut Vec<u8>) -> String {
     loop {
         let head = request
             .windows(4)
@@ -945,6 +946,99 @@ impl HeldSummaries {
     /// Answers every request held so far, and every later one at once.
     pub(crate) fn release(&self) {
         self.released.send_replace(true);
+    }
+}
+
+/// Passes requests on to a mock server and holds its replies to some of them until
+/// [`HeldReplies::release`], so a test acts while a request waits instead of racing a delay. The
+/// mock server records a held request as it arrives, and every other request is answered
+/// meanwhile.
+pub(crate) struct HeldReplies {
+    pub(crate) api_url: String,
+    released: watch::Sender<bool>,
+}
+
+impl HeldReplies {
+    /// `holds` picks the requests whose replies are held from their whole text, head and body.
+    pub(crate) fn start(
+        runtime: &Runtime,
+        server: &MockServer,
+        holds: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let listener = runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("port is bound");
+        let api_url = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        let (released, waiting) = watch::channel(false);
+        let server = *server.address();
+        let holds = Arc::new(holds);
+        runtime.spawn(async move {
+            loop {
+                let (client, _) = listener.accept().await.expect("client connects");
+                let (holds, released) = (holds.clone(), waiting.clone());
+                tokio::spawn(async move {
+                    // A client that gives up on its request closes the connection at any point,
+                    // and some tests make it do so.
+                    Self::pass_on(client, server, &*holds, released).await.ok();
+                });
+            }
+        });
+        Self { api_url, released }
+    }
+
+    /// Answers the one request of `client`'s connection with the reply of `server`.
+    async fn pass_on(
+        mut client: TcpStream,
+        server: SocketAddr,
+        holds: &(impl Fn(&str) -> bool + Sync),
+        mut released: watch::Receiver<bool>,
+    ) -> std::io::Result<()> {
+        let request = read_request(&mut client).await?;
+        // Asking for the connection to be closed makes the end of the reply its end, and the
+        // reply says the same to the client.
+        let (first_line, rest) = request.split_once("\r\n").expect("the head has lines");
+        let mut upstream = TcpStream::connect(server).await?;
+        upstream
+            .write_all(format!("{first_line}\r\nconnection: close\r\n{rest}").as_bytes())
+            .await?;
+        let mut reply = Vec::new();
+        upstream.read_to_end(&mut reply).await?;
+        if holds(&request) && released.wait_for(|released| *released).await.is_err() {
+            // The test ended without releasing it.
+            return Ok(());
+        }
+        client.write_all(&reply).await
+    }
+
+    /// Passes on every reply held so far, and every later one at once.
+    pub(crate) fn release(&self) {
+        self.released.send_replace(true);
+    }
+}
+
+/// Reads one request, whose body is as long as its head says.
+async fn read_request(client: &mut TcpStream) -> std::io::Result<String> {
+    let mut request = Vec::new();
+    loop {
+        if client.read_buf(&mut request).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let Some(head) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let body = String::from_utf8_lossy(&request[..head])
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, length)| {
+                length.trim().parse().expect("the length is a number")
+            });
+        if request.len() >= head + 4 + body {
+            return Ok(String::from_utf8(request).expect("the request is text"));
+        }
     }
 }
 

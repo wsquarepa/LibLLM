@@ -64,7 +64,6 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use tokio::sync::oneshot;
 
 pub use self::backend::{BackendState, ModelStatus};
-pub(crate) use self::closing::CloseTarget;
 use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
@@ -109,7 +108,8 @@ actions!(
         OpenSettings,
         OpenCommandDrawer,
         AttachFiles,
-        ForgetThisDevice
+        ForgetThisDevice,
+        Quit
     ]
 );
 
@@ -359,14 +359,16 @@ impl AppView {
         let panes = cx.new(|_| ResizableState::default());
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |view, cx| {
-                view.close_requested(CloseTarget::Window, window, cx)
-            })
-            .unwrap_or(true)
+            this.update(cx, |view, cx| view.close_requested(window, cx))
+                .unwrap_or(true)
         });
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);
+            }),
+            cx.on_app_quit(|view, _| {
+                view.app_quitting();
+                std::future::ready(())
             }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);
@@ -645,7 +647,7 @@ impl AppView {
                 .chat
                 .update(cx, |chat, cx| chat.attach_files(window, cx)),
             Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
-            Some(Action::Quit) => self.close_window(CloseTarget::App, window, cx),
+            Some(Action::Quit) => self.close_window(window, cx),
             None => {
                 let note = slash_commands::unavailable_note(command);
                 self.chat.update(cx, |chat, cx| chat.show_note(note, cx));

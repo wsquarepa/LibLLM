@@ -109,26 +109,11 @@ async fn with_attachments_turned_off_no_way_of_attaching_is_offered(cx: &mut Tes
     assert!(!listed.contains(&"/attach"), "{listed:?}");
 }
 
-/// Makes the server tokenizer take `delay` to count any text holding `marker`, as `tokens`.
-fn slow_tokenizer(
-    runtime: &Runtime,
-    server: &wiremock::MockServer,
-    marker: &str,
-    tokens: usize,
-    delay: Duration,
-) {
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/tokenize"))
-            .and(body_string_contains(marker))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "tokens": vec![0; tokens] }))
-                    .set_delay(delay),
-            )
-            .with_priority(1)
-            .mount(server),
-    );
+/// [`HeldReplies`] over the counts of any text holding "slow".
+fn hold_slow_counts(runtime: &Runtime, server: &MockServer) -> HeldReplies {
+    HeldReplies::start(runtime, server, |request| {
+        request.starts_with("POST /tokenize ") && request.contains("slow")
+    })
 }
 
 /// A tokenizer's answer that waits until the sender is dropped.
@@ -272,15 +257,19 @@ async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    slow_tokenizer(&runtime, &server, "slow", 7, Duration::from_millis(1000));
+    let held = hold_slow_counts(&runtime, &server);
     cx.executor().allow_parking();
     let mut config = Config::default();
     config.files.per_message_bytes = 10;
-    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+    let (view, mut visual, _) = open_chat_configured(cx, config, &held.api_url, &[]);
     wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
     let (_files, paths) = files_on_disk(&[("first.md", "slow12"), ("second.md", "78901")]);
 
     attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(1))
+    });
+    held.release();
     wait_until(&mut visual, |visual| {
         !refusals(&view, visual).is_empty()
             && thumbnails(&view, visual)
@@ -313,21 +302,11 @@ async fn send_waits_for_a_file_being_read_whose_tokens_the_estimate_then_adds(
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/tokenize"))
-            .and(body_string_contains("slow"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "tokens": vec![0; 40] }))
-                    .set_delay(Duration::from_millis(1500)),
-            )
-            .with_priority(1)
-            .mount(&server),
-    );
+    let counted = ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; 40] }));
     let (_files, paths) = files_on_disk(&[("slow.md", "slow zebra")]);
     type_message(&mut visual, "Have a look");
     wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
+    let held_count = hold_tokenizer(&runtime, &server, "slow", counted);
 
     attach(&mut visual, &paths);
     visual.run_until_parked();
@@ -346,6 +325,7 @@ async fn send_waits_for_a_file_being_read_whose_tokens_the_estimate_then_adds(
         "Have a look",
         "nothing is sent"
     );
+    drop(held_count);
     wait_until(&mut visual, |visual| {
         thumbnails(&view, visual) == ["slow.md \u{b7} 10 B \u{b7} 40 tokens"]
     });
@@ -653,8 +633,11 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
 async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
-    slow_tokenizer(&runtime, &server, "slow", 9, Duration::from_secs(30));
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    let held = hold_slow_counts(&runtime, &server);
+    cx.executor().allow_parking();
+    let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
+    wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
     let (_files, paths) = files_on_disk(&[("slow.md", "slow words"), ("fast.md", "fast")]);
     type_message(&mut visual, "Have a look");
     attach(&mut visual, &paths);
@@ -959,8 +942,6 @@ async fn the_remove_button_of_a_thumbnail_removes_it_without_opening_the_viewer(
     assert!(viewed(&view, &visual).is_none(), "the viewer stays shut");
 }
 
-const SECOND_SUMMARY: &str = "Zebras, twice over.";
-
 fn file_summary_requests(runtime: &Runtime, server: &MockServer) -> usize {
     runtime
         .block_on(server.received_requests())
@@ -969,6 +950,13 @@ fn file_summary_requests(runtime: &Runtime, server: &MockServer) -> usize {
         .filter(|request| request.url.path() == "/v1/completions")
         .filter(|request| String::from_utf8_lossy(&request.body).contains(FILE_REQUEST_START))
         .count()
+}
+
+/// The default config with its summary requests sent to `held`.
+fn summarizing_at(held: &HeldSummaries) -> Config {
+    let mut config = Config::default();
+    config.summarization.api_url = Some(held.api_url.clone());
+    config
 }
 
 /// Opens a chat holding `notes.md` as [`STORED_TEXT`] and a user message, under `config`.
@@ -996,16 +984,14 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id, server) =
-        open_chat_over_stored_file(cx, &runtime, Config::default());
-    let slow = file_summary_reply(FIRST_SUMMARY).set_delay(Duration::from_millis(600));
-    file_summaries(&runtime, &server, slow, None);
+    let held = HeldSummaries::start(&runtime);
+    let (view, mut visual, id, _server) =
+        open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
     assert_eq!(summary_shown(&view, &visual).1, Some(SUMMARIZE_NOW));
-    assert_eq!(
-        file_summary_requests(&runtime, &server),
-        0,
+    assert!(
+        held.prompts().is_empty(),
         "opening the viewer asks for nothing"
     );
 
@@ -1016,15 +1002,16 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
         (Some(SUMMARIZING.to_owned()), None),
         "the action is gone while the summary is made"
     );
-    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
-    assert_eq!(file_summary_requests(&runtime, &server), 1);
+    assert_eq!(held.prompts().len(), 1);
     assert_eq!(
         stored_database()
             .file_summary(&id, &content_hash_hex(STORED_TEXT.as_bytes()))
             .expect("the row is read")
             .map(|row| (row.status, row.summary)),
-        Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+        Some((FileSummaryStatus::Done, SUMMARY.to_owned()))
     );
 }
 
@@ -1032,10 +1019,9 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
 async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id, server) =
-        open_chat_over_stored_file(cx, &runtime, Config::default());
-    let slow = file_summary_reply(SECOND_SUMMARY).set_delay(Duration::from_millis(600));
-    file_summaries(&runtime, &server, slow, None);
+    let held = HeldSummaries::start(&runtime);
+    let (view, mut visual, id, _server) =
+        open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
     seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
@@ -1052,10 +1038,11 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
         viewed(&view, &visual).is_some_and(|viewed| viewed.regenerating),
         "the viewer says it regenerates"
     );
-    wait_for_summary(&view, &mut visual, SECOND_SUMMARY);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
     assert!(viewed(&view, &visual).is_some_and(|viewed| !viewed.regenerating));
-    assert_eq!(file_summary_requests(&runtime, &server), 1);
+    assert_eq!(held.prompts().len(), 1);
 }
 
 #[gpui::test]
@@ -1727,16 +1714,20 @@ async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    slow_tokenizer(&runtime, &server, "slow", 7, Duration::from_millis(1000));
+    let held = hold_slow_counts(&runtime, &server);
     cx.executor().allow_parking();
     let mut config = Config::default();
     config.files.per_message_bytes = 10;
-    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+    let (view, mut visual, _) = open_chat_configured(cx, config, &held.api_url, &[]);
     wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
     let (_files, paths) = files_on_disk(&[("first.md", "slow12"), ("second.md", "78901")]);
     let composer = composer_center(&mut visual);
 
     drop_files(&mut visual, composer, &paths);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(1))
+    });
+    held.release();
     wait_until(&mut visual, |visual| {
         !refusals(&view, visual).is_empty()
             && thumbnails(&view, visual)

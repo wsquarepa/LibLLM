@@ -21,6 +21,7 @@ Every surface follows one key contract so users never relearn navigation per dia
 | `Ctrl/Cmd+Enter` | Next step in a wizard. |
 | `Ctrl/Cmd+Shift+E` | Expand the focused long-text field to fill the modal body. |
 | `Ctrl/Cmd+O` | Attach files to the composer draft. Inactive while a modal is open. |
+| `Cmd+Q` (macOS only) | Quit, through the same steps as closing the window. |
 
 A focused message takes `Left`/`Right` (branch), `R` (retry), `E` (edit), `C` (copy), `F` (fork), and shows its hover actions. Every action is either a slash command or a visible control with a shortcut, and every hover action also appears in a context menu, so nothing is reachable only by mouse. A dirty draft is never closed by `Esc` directly: the unsaved-changes guard (Save, Discard, Cancel) is the only place that question is asked. Closing a modal returns focus to the control that opened it.
 

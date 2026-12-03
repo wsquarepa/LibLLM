@@ -14,6 +14,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Focus composer | Ctrl+3 | Cmd+3 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
+| Quit (also `/quit`, or closing the window) | | Cmd+Q |
 | Go to the sidebar's search field; in Settings, the Library or the new-session wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
 | Go to the next step of the new-session wizard, or create the session on the last one | Ctrl+Enter | Cmd+Enter |
 | Pick the card at the cursor in the new-session wizard (a picked character is dropped) | Space / Enter | Space / Enter |
@@ -247,7 +248,8 @@ backup point when the window closes, every hour while the database changed since
 and before a passkey change, a database replace or an import that replaces an item other than a
 theme. Those last
 three stop if the backup fails. **Enabled** under Retention switches the automatic backups off;
-the others are always taken.
+the others are always taken. On macOS, quitting from the Dock or logging out with the app open
+skips the backup on closing, so quit with Cmd+Q or close the window to get one.
 
 - **Back up now** takes a backup point even with automatic backups off.
 - The backup point list shows each point, newest first, with its time and age, Base or Diff, its

@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterCard;
@@ -1010,15 +1009,17 @@ async fn changing_the_server_url_in_settings_probes_the_new_server(cx: &mut Test
 
 #[gpui::test]
 async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
-    const SLOW_ANSWER: Duration = Duration::from_millis(1500);
     let runtime = Runtime::new().expect("test runtime starts");
     let slow = runtime.block_on(MockServer::start());
-    mock_models(&runtime, &slow, models_response().set_delay(SLOW_ANSWER));
+    mock_models(&runtime, &slow, models_response());
     mock_props_and_tokenizer(&runtime, &slow, PROBED_CONTEXT_SIZE, 11);
+    let held = HeldReplies::start(&runtime, &slow, |request| {
+        request.starts_with("GET /v1/models ")
+    });
     let fast = probed_server(&runtime, MOCK_CONTEXT_SIZE, 22);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&slow), &[]);
+    let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
     open_settings_at(&mut visual, Section::Connection);
     type_into(
         &mut visual,
@@ -1028,6 +1029,7 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
     keys(&mut visual, "escape");
     wait_for_strip_reading(&view, &mut visual, "22 / 4,096 tokens");
 
+    held.release();
     // The slow server's probe goes on to its last request; nothing it reports may land.
     wait_until(&mut visual, |_| requests_to(&runtime, &slow, "/props") > 0);
     for _ in 0..20 {

@@ -1832,7 +1832,9 @@ fn export_from_the_details(
 
     click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
     answer_save_dialog(&mut visual, Some(file.clone()));
-    wait_until(&mut visual, |_| file.exists());
+    wait_until(&mut visual, |_| {
+        matches!(shown.borrow().last(), Some(FeedbackText::Toast(_)))
+    });
 
     assert_toast_mentions(&shown, &[&file.display().to_string()]);
     advance_feedback_clock(&visual, Duration::from_secs(1));

@@ -455,6 +455,7 @@ impl Library {
     }
 
     /// The exact expansion shown by the open Macro editor when its template is valid.
+    #[doc(hidden)]
     pub fn macro_preview(&self, cx: &App) -> Option<String> {
         let EditorForm::Macro(form) = &self.editor.as_ref()?.form else {
             return None;

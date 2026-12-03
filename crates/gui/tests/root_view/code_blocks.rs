@@ -22,6 +22,9 @@ use crate::support::*;
 /// container indentation is not part of their code.
 const THREE_BLOCKS: &str = "Top:\n\n```python\nprint(\"top\")\n```\n\n- In a list:\n\n  ```rust\n  fn listed() {}\n  ```\n\n> Quoted:\n>\n> ```\n> quoted line\n>   indented\n> ```";
 const ONE_BLOCK: &str = "Run:\n\n```sh\nls -la\n```";
+/// A fenced block above indented code and display math, which are not code blocks.
+const FENCED_INDENTED_AND_MATH: &str =
+    "```sh\nls -la\n```\n\nIndented:\n\n    indented line\n\nMath:\n\n$$\nx^2\n$$";
 /// How long the check stays on a Copy button.
 const FEEDBACK: Duration = Duration::from_secs(2);
 /// More Tab presses than the Library has stops before its detail panel's text.
@@ -133,6 +136,29 @@ async fn the_menu_of_a_message_with_several_blocks_lists_each_in_a_submenu(
     let body = bounds_of(&mut visual, leak(body_selector(1)));
     let copied = copied_bounds(&mut visual).expect("the chosen block's Copy shows a check");
     assert!(body.contains(&copied.center()), "{copied:?} in {body:?}");
+}
+
+#[gpui::test]
+async fn only_a_fenced_block_has_a_header_and_a_copy_code_entry(cx: &mut TestAppContext) {
+    let (_data_dir, view, mut visual) = open_reply(cx, FENCED_INDENTED_AND_MATH);
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.code_copy(1)),
+        Some(CodeCopy::One)
+    );
+    focus_message(&mut visual, 1);
+    let body = bounds_of(&mut visual, leak(body_selector(1)));
+    // Of several shown Copy buttons the last drawn is found, which would be the math's.
+    let copy =
+        rendered(&mut visual, SHOWN_CODE_COPY_SELECTOR).expect("the fenced block's Copy shows");
+    assert!(
+        copy.bottom() < body.center().y,
+        "{copy:?} over the fenced block at the top of {body:?}"
+    );
+    keys(&mut visual, "shift-f10");
+    // Retry, Copy, then Copy code.
+    choose_from_menu(&mut visual, 3);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("ls -la"));
 }
 
 #[gpui::test]

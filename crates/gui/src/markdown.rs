@@ -121,8 +121,9 @@ pub(crate) struct CodeBlockHeader {
 }
 
 impl CodeBlockHeader {
-    /// The header of the code block that starts at `start` in the rendered markdown. A block
-    /// with no place in the markdown, which is one drawn from an HTML `<pre>`, has none.
+    /// The header of the fenced code block that starts at `start` in the rendered markdown. A
+    /// block that is not fenced, or has no place in the markdown as one drawn from an HTML
+    /// `<pre>`, has none.
     fn render(
         &self,
         start: Option<usize>,
@@ -233,19 +234,25 @@ fn below_the_header() -> StyleRefinement {
 }
 
 /// Draws `state`, whose text [`prepare`] made, as read-only Markdown, with `header` over each
-/// code block.
+/// fenced code block.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
     header: CodeBlockHeader,
     window: &Window,
     cx: &App,
 ) -> TextView {
+    // The toolkit draws indented code and display math as code blocks too. Their spans index the
+    // source of the parse being drawn, which can trail the text the owner holds.
+    let drawn = state.read(cx).rendered_text();
     let view = TextView::new(state)
         .markdown_extensions(EXTENSIONS.clone())
         .style(TextViewStyle::default().code_block(below_the_header()))
         .code_block_actions(move |block, window, cx| {
             header.render(
-                block.span.map(|span| span.start),
+                block
+                    .span
+                    .map(|span| span.start)
+                    .filter(|&start| is_fenced_code_at(drawn.source(), start)),
                 block.lang(),
                 block.code(),
                 window,
@@ -268,35 +275,43 @@ pub(crate) struct CodeBlockSource {
     pub(crate) code: String,
 }
 
-/// The code blocks of `markdown`, in order: the blocks the toolkit draws as code blocks and
-/// keeps the place of, which are fenced and indented code and display math. Empty for markdown
-/// that cannot be parsed.
+/// The fenced code blocks of `markdown`, in order. Empty for markdown that cannot be parsed.
 pub(crate) fn code_blocks(markdown: &str) -> Vec<CodeBlockSource> {
     let mut blocks = Vec::new();
     if let Some(root) = parse(markdown) {
-        collect_code_blocks(&root, &mut blocks);
+        collect_code_blocks(markdown, &root, &mut blocks);
     }
     blocks
 }
 
-fn collect_code_blocks(node: &Node, blocks: &mut Vec<CodeBlockSource>) {
-    let (position, lang, code) = match node {
-        Node::Code(code) => (&code.position, code.lang.clone(), &code.value),
-        Node::Math(math) => (&math.position, None, &math.value),
+fn collect_code_blocks(markdown: &str, node: &Node, blocks: &mut Vec<CodeBlockSource>) {
+    match node {
+        Node::Code(code) => {
+            if let Some(position) = &code.position
+                && is_fenced_code_at(markdown, position.start.offset)
+            {
+                blocks.push(CodeBlockSource {
+                    start: position.start.offset,
+                    lang: code.lang.clone(),
+                    code: code.value.clone(),
+                });
+            }
+        }
         _ => {
             for child in node.children().into_iter().flatten() {
-                collect_code_blocks(child, blocks);
+                collect_code_blocks(markdown, child, blocks);
             }
-            return;
         }
-    };
-    if let Some(position) = position {
-        blocks.push(CodeBlockSource {
-            start: position.start.offset,
-            lang,
-            code: code.clone(),
-        });
     }
+}
+
+/// Whether the code block that starts at byte `start` of `markdown` is fenced, by backticks or
+/// tildes. A fence's block starts at the fence, past any indentation, while indented code starts
+/// with its indentation and display math with `$$`. `false` for a `start` outside `markdown`.
+fn is_fenced_code_at(markdown: &str, start: usize) -> bool {
+    markdown
+        .get(start..)
+        .is_some_and(|block| block.starts_with("```") || block.starts_with("~~~"))
 }
 
 /// Markdown that renders as `text` exactly, every ASCII punctuation character escaped so that
@@ -695,7 +710,7 @@ mod tests {
 
     #[test]
     fn a_code_blocks_code_leaves_out_its_fences_and_the_indentation_of_its_container() {
-        let markdown = "Top:\n\n```Python extra\nprint(1)\n```\n\n- item\n\n  ```rust\n  fn a() {}\n  ```\n\n> ```\n> quoted\n>   indented\n> ```\n\n$$\nx^2\n$$";
+        let markdown = "Top:\n\n```Python extra\nprint(1)\n```\n\n- item\n\n  ```rust\n  fn a() {}\n  ```\n\n> ```\n> quoted\n>   indented\n> ```\n\n   ~~~\n   tilde\n   ~~~";
         let fence =
             |from: usize, written: &str| from + markdown[from..].find(written).expect("written");
 
@@ -718,17 +733,25 @@ mod tests {
                     code: "quoted\n  indented".to_owned(),
                 },
                 CodeBlockSource {
-                    start: fence(0, "$$"),
+                    start: fence(0, "~~~"),
                     lang: None,
-                    code: "x^2".to_owned(),
+                    code: "tilde".to_owned(),
                 },
             ]
         );
     }
 
     #[test]
-    fn inline_code_is_no_code_block() {
-        assert_eq!(code_blocks("Run `ls` now."), []);
+    fn inline_code_indented_code_and_display_math_are_no_code_blocks() {
+        for markdown in [
+            "Run `ls` now.",
+            "Run:\n\n    ls",
+            "Run:\n\n    ```\n    ls\n    ```",
+            "Run:\n\n\t```\n\tls",
+            "$$\nx^2\n$$",
+        ] {
+            assert_eq!(code_blocks(markdown), [], "{markdown:?}");
+        }
     }
 
     #[test]

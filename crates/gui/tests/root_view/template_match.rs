@@ -270,10 +270,14 @@ async fn another_preset_chosen_while_the_server_is_away_is_named_on_the_banner(
     assert_eq!(props_requests(&runtime, &server), 2);
 }
 
-#[gpui::test]
-async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let runtime = Runtime::new().expect("runtime starts");
+/// Opens a chat under Ask against a server whose first model reports ChatML, waits for its
+/// banner, then makes the server report another model, whose props `mount_later_props` mounts
+/// after the first two props requests, and waits until that model is matched.
+fn swap_models(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    mount_later_props: impl FnOnce(&MockServer),
+) -> (Entity<AppView>, VisualTestContext) {
     let server = runtime.block_on(MockServer::start());
     runtime.block_on(async {
         Mock::given(method("GET"))
@@ -289,8 +293,17 @@ async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &m
             )
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/props"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "chat_template": CHATML_TEMPLATE,
+                "default_generation_settings": { "n_ctx": 4096 },
+            })))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
     });
-    mount_props_reporting_the_template_first(&runtime, &server);
+    mount_later_props(&server);
     let answering = Arc::new(AtomicBool::new(true));
     let still_answering = answering.clone();
     runtime.block_on(
@@ -327,8 +340,51 @@ async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &m
         matches!(backend(&view, visual).model, ModelStatus::Ready(ref model) if model == "swapped")
             && !template_match_busy(&view, visual)
     });
+    (view, visual)
+}
+
+/// Mounts props that report `template`, or no template for `None`, after the first two.
+fn later_props(runtime: &Runtime, template: Option<&'static str>) -> impl FnOnce(&MockServer) {
+    move |server| {
+        let body = match template {
+            Some(template) => json!({
+                "chat_template": template,
+                "default_generation_settings": { "n_ctx": 4096 },
+            }),
+            None => json!({ "default_generation_settings": { "n_ctx": 4096 } }),
+        };
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/props"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(server),
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_model_swap_to_a_model_without_a_template_takes_the_banner_away(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, visual) = swap_models(cx, &runtime, later_props(&runtime, None));
 
     assert_eq!(banner_text(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_model_swap_matches_the_new_models_template(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, visual) = swap_models(
+        cx,
+        &runtime,
+        later_props(&runtime, Some(UNLIKE_ANY_TEMPLATE)),
+    );
+
+    assert_eq!(
+        banner_text(&view, &visual).as_deref(),
+        Some("The loaded model's chat template matches no instruct preset.")
+    );
 }
 
 #[gpui::test]

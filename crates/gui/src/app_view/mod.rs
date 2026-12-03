@@ -299,7 +299,11 @@ pub struct AppView {
     pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
     world_book_work: Option<WorldBookWork>,
+    /// The save, export or deletion of a Macro that is under way. Another one asked for before
+    /// it ends is refused at once.
     macro_work: Option<MacroRequest>,
+    /// The latest reading of the Library's Macros. Replacing it drops what it would still have
+    /// shown, and a save or deletion drops it once it shows its own listing.
     library_macros_reading: Option<Task<()>>,
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.

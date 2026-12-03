@@ -311,7 +311,10 @@ impl ChatView {
             .ghost()
             .xsmall()
             .disabled(!enabled)
-            .when(confirms_copy, |button| button.icon(copy_icon(true)))
+            // Always an icon, so the check swaps in without moving the row.
+            .when(action == MessageAction::Copy, |button| {
+                button.icon(copy_icon(confirms_copy))
+            })
             .when(action.is_branch(), |button| {
                 button
                     .accessibility_label(action.name())

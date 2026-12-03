@@ -6,7 +6,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{body_selector, copy_selector};
+use adamantine_gui::chat_view::{body_selector, copy_selector, edit_selector};
 use adamantine_gui::copy_feedback::{COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
@@ -240,6 +240,20 @@ async fn copied_shows_after_a_block_copy_and_after_a_message_copy(cx: &mut TestA
         copied_bounds(&mut visual).is_some_and(|copied| copied.top() >= body.bottom()),
         "the C key shows the check on message Copy"
     );
+}
+
+#[gpui::test]
+async fn the_message_copy_keeps_its_width_while_it_shows_its_check(cx: &mut TestAppContext) {
+    let (_data_dir, _view, mut visual) = open_reply(cx, "Answer");
+    focus_message(&mut visual, 1);
+    let copy = bounds_of(&mut visual, leak(copy_selector(1)));
+    let edit = bounds_of(&mut visual, leak(edit_selector(1)));
+
+    click(&mut visual, leak(copy_selector(1)));
+
+    assert!(copied_bounds(&mut visual).is_some(), "Copy shows its check");
+    assert_eq!(bounds_of(&mut visual, leak(copy_selector(1))), copy);
+    assert_eq!(bounds_of(&mut visual, leak(edit_selector(1))), edit);
 }
 
 #[gpui::test]

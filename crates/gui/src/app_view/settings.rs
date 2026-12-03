@@ -121,9 +121,12 @@ impl AppView {
                 self.client = Some(client.clone());
                 self.probe_new_connection(effective.connection(), client, window, cx);
                 self.effective = Some(effective);
+                let previous_match = self.saved_config.server_template_match;
                 let instruct_changed = self.saved_config.instruct_preset != file.instruct_preset;
                 self.adopt_chat_settings(file, cx);
-                if instruct_changed {
+                if previous_match != self.saved_config.server_template_match {
+                    self.template_match_mode_changed(previous_match, window, cx);
+                } else if instruct_changed {
                     self.instruct_default_changed(window, cx);
                 }
                 self.connect_chat(cx);

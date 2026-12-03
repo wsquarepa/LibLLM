@@ -7,12 +7,13 @@ use adamantine_app::server_template::{
     self, MatchSchedule, Suggestion, TemplateDecision, TemplateSuggestion,
 };
 use adamantine_app::settings::SettingChange;
-use adamantine_core::config::Config;
+use adamantine_core::config::{Config, ServerTemplateMatch};
 use adamantine_core::preset::InstructPreset;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 use uuid::Uuid;
 
+use super::backend::ModelStatus;
 use super::global_presets::PendingEditor;
 use super::library::LibraryStart;
 use super::worker::{WorkSlot, read_database};
@@ -114,10 +115,30 @@ impl AppView {
         }
     }
 
-    /// The instruct default changed: a banner on screen may now offer the preset in use or name
-    /// the wrong one, so the template already fetched is decided on again.
+    /// The instruct default changed: moving off the preset that matches the loaded model raises
+    /// a banner, and a banner on screen may now offer the preset in use or name the wrong one, so
+    /// the template already fetched is decided on again. A Switch it leads to is left alone, so
+    /// under Always the instruct preset the user just chose is not overwritten.
     pub(super) fn instruct_default_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.read(cx).template_suggestion().is_some() {
+        self.decide_server_template(Outcomes::BannerOnly, window, cx);
+    }
+
+    /// The match behaviour changed from `previous`: under Never the match ends and its banner
+    /// goes; leaving Never asks the server again once it has reported a model; between Ask and
+    /// Always the template already fetched is decided on again, so Always switches at once.
+    pub(super) fn template_match_mode_changed(
+        &mut self,
+        previous: ServerTemplateMatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saved_config.server_template_match == ServerTemplateMatch::Never {
+            self.end_template_match(cx);
+        } else if previous == ServerTemplateMatch::Never {
+            if matches!(self.backend.model, ModelStatus::Ready(_)) {
+                self.match_server_template(window, cx);
+            }
+        } else {
             self.decide_server_template(Outcomes::All, window, cx);
         }
     }

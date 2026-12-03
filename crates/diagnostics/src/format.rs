@@ -12,17 +12,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 
 const TARGET_WIDTH: usize = 28;
-const STRIP_PREFIXES: &[&str] = &[
-    "adamantine_app::",
-    "adamantine_core::",
-    "adamantine_storage::",
-    "adamantine_protocol::",
-    "adamantine_config::",
-    "adamantine_diagnostics::",
-    "adamantine_backup::",
-    "adamantine_cli::",
-    "adamantine_gui::",
-];
+const WORKSPACE_CRATE_PREFIX: &str = "adamantine_";
 
 pub(super) struct FileLayer {
     start: Instant,
@@ -99,10 +89,10 @@ fn format_level(level: &tracing::Level) -> &'static str {
 }
 
 fn format_target(raw: &str) -> String {
-    let stripped = STRIP_PREFIXES
-        .iter()
-        .find_map(|p| raw.strip_prefix(p))
-        .unwrap_or(raw);
+    let stripped = raw
+        .strip_prefix(WORKSPACE_CRATE_PREFIX)
+        .and_then(|rest| rest.split_once("::"))
+        .map_or(raw, |(_, path)| path);
     let stripped_len = stripped.chars().count();
     if stripped_len <= TARGET_WIDTH {
         let mut out = String::with_capacity(TARGET_WIDTH);
@@ -232,6 +222,11 @@ mod tests {
         assert_eq!(rendered.chars().count(), TARGET_WIDTH);
         assert!(rendered.ends_with('…'));
         assert!(rendered.starts_with("validation::resolve"));
+    }
+
+    #[test]
+    fn target_strips_any_workspace_crate_prefix() {
+        assert!(format_target("adamantine_future_crate::module").starts_with("module "));
     }
 
     #[test]

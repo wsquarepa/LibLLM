@@ -909,3 +909,37 @@ fn context_and_reasoning_built_ins_restore_like_instruct_ones() {
         deepseek.preset
     );
 }
+
+#[test]
+fn a_failed_restore_of_deleted_built_ins_restores_none_of_them() {
+    let mut data = DataDir::new();
+    let alpaca = builtin_instruct_presets()
+        .into_iter()
+        .find(|built_in| built_in.preset.name == "Alpaca")
+        .unwrap()
+        .id;
+    delete(&mut data, CHATML_ID).unwrap();
+    delete(&mut data, alpaca).unwrap();
+    let last_restored = builtin_instruct_presets()
+        .into_iter()
+        .map(|built_in| built_in.id)
+        .rfind(|id| [CHATML_ID, alpaca].contains(id))
+        .unwrap();
+    rusqlite::Connection::open(data.dir.path().join("data.db"))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON instruct_presets \
+             WHEN NEW.id = '{last_restored}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .unwrap();
+
+    let error = preset_store::restore_deleted::<InstructPreset>(&data.db).unwrap_err();
+
+    assert!(matches!(error, DbError::Query { .. }), "{error:?}");
+    for id in [CHATML_ID, alpaca] {
+        assert!(
+            preset_store::get::<InstructPreset>(&data.db, id).is_err(),
+            "neither built-in is restored"
+        );
+    }
+}

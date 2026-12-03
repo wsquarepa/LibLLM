@@ -730,7 +730,7 @@ fn an_unknown_story_string_variable_warns_without_blocking_and_known_ones_do_not
     assert_eq!(
         messages(&diagnostics, Severity::Warning),
         [
-            "Unknown variable {{mood}} renders as nothing.",
+            "Unknown variable {{mood}} is never set, so {{#if mood}} never renders its block.",
             "Unknown variable {{bogus}} renders as nothing.",
         ]
     );

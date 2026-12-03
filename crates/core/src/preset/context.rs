@@ -164,23 +164,61 @@ fn lookup_var(vars: &ContextVars, name: &str) -> String {
     StoryVariable::parse(name).map_or_else(String::new, |variable| variable.value(vars, name))
 }
 
+/// A `{{...}}` tag of a story string as the renderer reads it.
+#[derive(Debug, PartialEq)]
+enum StoryTag<'a> {
+    IfOpen { name: &'a str },
+    IfClose,
+    Trim,
+    Variable { name: &'a str },
+}
+
+/// The tags of `template` in order. A `{{` with no `}}` after it is no tag, as the renderer shows
+/// it literally.
+fn story_tags(template: &str) -> impl Iterator<Item = StoryTag<'_>> {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        while let Some(found) = template[cursor..].find("{{") {
+            let rest = &template[cursor + found..];
+            if rest.starts_with(IF_CLOSE) {
+                cursor += found + IF_CLOSE.len();
+                return Some(StoryTag::IfClose);
+            }
+            if rest.starts_with(TRIM_TAG) {
+                cursor += found + TRIM_TAG.len();
+                return Some(StoryTag::Trim);
+            }
+            let Some(close) = rest[2..].find("}}") else {
+                cursor += found + 2;
+                continue;
+            };
+            cursor += found + 2 + close + 2;
+            return Some(match rest.strip_prefix(IF_OPEN) {
+                Some(condition) => StoryTag::IfOpen {
+                    name: condition[..close + 2 - IF_OPEN.len()].trim(),
+                },
+                None => StoryTag::Variable {
+                    name: &rest[2..2 + close],
+                },
+            });
+        }
+        None
+    })
+}
+
 impl ContextPreset {
     /// The distinct names the story string refers to, in order of first use: those of its
-    /// `{{name}}` and `{{#if name}}` tags, but not the `{{trim}}` and `{{/if}}` tags.
+    /// `{{name}}` and `{{#if name}}` tags, but not the `{{trim}}` and `{{/if}}` tags, nor an
+    /// empty `{{}}`.
     pub fn variable_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
-        let mut rest = self.story_string.as_str();
-        while let Some(open) = rest.find("{{") {
-            let after = &rest[open + 2..];
-            let Some(close) = after.find("}}") else {
-                break;
-            };
-            let tag = after[..close].trim();
-            let name = tag.strip_prefix("#if ").map_or(tag, str::trim);
-            if name != "trim" && !name.starts_with(['/', '#']) && !names.contains(&name) {
+        for tag in story_tags(&self.story_string) {
+            if let StoryTag::IfOpen { name } | StoryTag::Variable { name } = tag
+                && !name.is_empty()
+                && !names.contains(&name)
+            {
                 names.push(name);
             }
-            rest = &after[close + 2..];
         }
         names
     }
@@ -190,43 +228,40 @@ impl ContextPreset {
     /// an unclosed `{{#if}}` literally and a stray `{{/if}}` as nothing, and closes a block at the
     /// first `{{/if}}`, so an inner `{{#if}}` renders literally and the text after that first
     /// `{{/if}}` renders whether or not the outer condition holds. A name that is no variable is
-    /// a warning, as it renders as nothing.
+    /// a warning: it renders as nothing, and an `{{#if}}` on it never renders its block.
     pub fn story_string_diagnostics(&self) -> Vec<Diagnostic> {
-        let template = self.story_string.as_str();
         let mut diagnostics = Vec::new();
         let mut open_blocks = 0_usize;
-        let mut cursor = 0;
-        while let Some(found) = template[cursor..].find("{{") {
-            let tag_start = cursor + found;
-            let rest = &template[tag_start..];
-            if rest.starts_with(IF_CLOSE) {
-                if open_blocks == 0 {
+        for tag in story_tags(&self.story_string) {
+            match tag {
+                StoryTag::IfClose if open_blocks == 0 => {
                     diagnostics.push(Diagnostic::error(
                         "{{/if}} has no {{#if}} before it, so it renders as nothing.",
                     ));
-                } else {
-                    open_blocks -= 1;
                 }
-                cursor = tag_start + IF_CLOSE.len();
-            } else if rest.starts_with(TRIM_TAG) {
-                cursor = tag_start + TRIM_TAG.len();
-            } else if let Some(close) = rest[2..].find("}}") {
-                let tag_end = tag_start + 2 + close + 2;
-                if rest.starts_with(IF_OPEN) {
+                StoryTag::IfClose => open_blocks -= 1,
+                StoryTag::Trim => {}
+                StoryTag::IfOpen { name } => {
                     if open_blocks > 0 {
                         diagnostics.push(Diagnostic::error(
                             "{{#if}} cannot be nested inside another {{#if}}.",
                         ));
                     }
                     open_blocks += 1;
-                    let name = rest[IF_OPEN.len()..2 + close].trim();
-                    diagnostics.extend(unknown_variable(name));
-                } else {
-                    diagnostics.extend(unknown_variable(&rest[2..2 + close]));
+                    if StoryVariable::parse(name).is_none() {
+                        diagnostics.push(Diagnostic::warning(format!(
+                            "Unknown variable {{{{{name}}}}} is never set, so {{{{#if {name}}}}} \
+                             never renders its block."
+                        )));
+                    }
                 }
-                cursor = tag_end;
-            } else {
-                cursor = tag_start + 2;
+                StoryTag::Variable { name } => {
+                    if StoryVariable::parse(name).is_none() {
+                        diagnostics.push(Diagnostic::warning(format!(
+                            "Unknown variable {{{{{name}}}}} renders as nothing."
+                        )));
+                    }
+                }
             }
         }
         if open_blocks > 0 {
@@ -236,14 +271,6 @@ impl ContextPreset {
         }
         diagnostics
     }
-}
-
-fn unknown_variable(name: &str) -> Option<Diagnostic> {
-    StoryVariable::parse(name).is_none().then(|| {
-        Diagnostic::warning(format!(
-            "Unknown variable {{{{{name}}}}} renders as nothing."
-        ))
-    })
 }
 
 #[cfg(test)]
@@ -285,6 +312,39 @@ mod tests {
         assert_eq!(render(nested, ""), "C");
         assert_eq!(render("{{#if persona}}X", "P"), "{{#if persona}}X");
         assert_eq!(render("X{{/if}}Y", "P"), "XY");
+    }
+
+    fn story(story_string: &str) -> ContextPreset {
+        ContextPreset {
+            name: "Story".to_owned(),
+            story_string: story_string.to_owned(),
+        }
+    }
+
+    fn messages(preset: &ContextPreset) -> Vec<String> {
+        preset
+            .story_string_diagnostics()
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    }
+
+    #[test]
+    fn variable_names_and_diagnostics_read_the_same_tags() {
+        let preset = story(
+            "{{#if persona}}{{persona}}{{/if}}{{trim}}{{}}{{mood}}{{#if weather}}x{{/if}}{{open",
+        );
+
+        assert_eq!(preset.variable_names(), ["persona", "mood", "weather"]);
+        assert_eq!(
+            messages(&preset),
+            [
+                "Unknown variable {{}} renders as nothing.",
+                "Unknown variable {{mood}} renders as nothing.",
+                "Unknown variable {{weather}} is never set, so {{#if weather}} never renders its \
+                 block.",
+            ]
+        );
     }
 
     #[test]

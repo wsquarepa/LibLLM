@@ -6,7 +6,7 @@ use std::path::Path;
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
-use adamantine_core::preset::{InstructPreset, Stored};
+use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, Stored};
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, PresetRow};
@@ -26,6 +26,14 @@ pub trait GlobalPreset: PresetRow + Clone + PartialEq {
 
 impl GlobalPreset for InstructPreset {
     const PRESET_KIND: PresetKind = PresetKind::Instruct;
+}
+
+impl GlobalPreset for ContextPreset {
+    const PRESET_KIND: PresetKind = PresetKind::Context;
+}
+
+impl GlobalPreset for ReasoningPreset {
+    const PRESET_KIND: PresetKind = PresetKind::Reasoning;
 }
 
 /// Where a stored preset came from, as a built-in preset is a row with one of the fixed built-in

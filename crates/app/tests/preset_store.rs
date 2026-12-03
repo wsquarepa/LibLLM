@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use adamantine_app::preset_store::{self, Origin, PresetDeleteError, PresetEntry};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
-    DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID, StopSequence,
+    ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
+    DEFAULT_INSTRUCT_PRESET_ID, Diagnostic, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID,
+    RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
 };
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -391,4 +393,252 @@ fn a_delete_without_a_config_file_writes_none() {
     delete(&mut data, mine).unwrap();
 
     assert!(!Path::new(&data.config_path()).exists());
+}
+
+fn story(name: &str, story_string: &str) -> ContextPreset {
+    ContextPreset {
+        name: name.to_owned(),
+        story_string: story_string.to_owned(),
+    }
+}
+
+fn thinking(name: &str, prefix: &str, suffix: &str) -> ReasoningPreset {
+    ReasoningPreset {
+        name: name.to_owned(),
+        prefix: prefix.to_owned(),
+        suffix: suffix.to_owned(),
+    }
+}
+
+fn kept_error<T: std::fmt::Debug>(result: Result<T, PresetDeleteError>) -> (&'static str, String) {
+    match result {
+        Err(PresetDeleteError::Database(DbError::KeptPreset { kind, name })) => (kind, name),
+        other => panic!("expected a kept preset, got {other:?}"),
+    }
+}
+
+fn config_with(context: Option<Uuid>, reasoning: Option<Uuid>) -> Config {
+    Config {
+        template_preset: context.map(|id| id.to_string()),
+        reasoning_preset: reasoning.map(|id| id.to_string()),
+        ..Config::default()
+    }
+}
+
+#[test]
+fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones() {
+    let data = DataDir::new();
+    let default = DEFAULT_CONTEXT_PRESET_ID;
+
+    let entries = preset_store::list::<ContextPreset>(&data.db, &Config::default()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (entries[0].origin, entries[0].default, entries[0].locked),
+        (Origin::BuiltIn, true, false)
+    );
+
+    let id = preset_store::create(&data.db, &story("  Mine  ", "{{description}}")).unwrap();
+    assert_eq!(
+        preset_store::get::<ContextPreset>(&data.db, id)
+            .unwrap()
+            .preset,
+        story("Mine", "{{description}}")
+    );
+    let clash = preset_store::create(&data.db, &story("DEFAULT", ""));
+    assert!(
+        matches!(&clash, Err(DbError::PresetNameInUse { kind: "context", name }) if name == "DEFAULT"),
+        "{clash:?}"
+    );
+    let blank = preset_store::create(&data.db, &story(" ", ""));
+    assert!(
+        matches!(blank, Err(DbError::BlankPresetName { kind: "context" })),
+        "{blank:?}"
+    );
+
+    preset_store::save(&data.db, id, &story("Final", "{{persona}}")).unwrap();
+    preset_store::rename::<ContextPreset>(&data.db, id, " Renamed ").unwrap();
+    assert_eq!(
+        preset_store::get::<ContextPreset>(&data.db, id)
+            .unwrap()
+            .preset,
+        story("Renamed", "{{persona}}")
+    );
+
+    preset_store::rename::<ContextPreset>(&data.db, default, "Mine (default)").unwrap();
+    let edited = preset_store::list::<ContextPreset>(&data.db, &Config::default()).unwrap();
+    let edited = edited.iter().find(|entry| entry.id == default).unwrap();
+    assert_eq!(edited.origin, Origin::EditedBuiltIn);
+
+    let copy = preset_store::duplicate::<ContextPreset>(&data.db, id).unwrap();
+    let copied = preset_store::get::<ContextPreset>(&data.db, copy)
+        .unwrap()
+        .preset;
+    assert_eq!(copied, story("Renamed copy", "{{persona}}"));
+}
+
+#[test]
+fn the_context_default_cannot_be_deleted_and_deleting_the_chosen_one_restores_it_in_the_config() {
+    let mut data = DataDir::new();
+    let mine = preset_store::create(&data.db, &story("Mine", "")).unwrap();
+    adamantine_config::save_at(&data.config_path(), &config_with(Some(mine), None)).unwrap();
+    let path = data.config_path();
+
+    assert_eq!(
+        kept_error(preset_store::delete::<ContextPreset>(
+            &mut data.db,
+            &path,
+            DEFAULT_CONTEXT_PRESET_ID
+        )),
+        ("context", "Default".to_owned())
+    );
+    preset_store::delete::<ContextPreset>(&mut data.db, &path, mine).unwrap();
+
+    assert_eq!(
+        data.config().template_preset,
+        Some(DEFAULT_CONTEXT_PRESET_ID.to_string())
+    );
+    let missing = preset_store::get::<ContextPreset>(&data.db, mine);
+    assert!(
+        matches!(
+            missing,
+            Err(DbError::PresetNotFound {
+                kind: "context",
+                ..
+            })
+        ),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_deleted() {
+    let mut data = DataDir::new();
+    let path = data.config_path();
+
+    let locked = |result: Result<(), DbError>| {
+        assert!(
+            matches!(&result, Err(DbError::LockedPreset { kind: "reasoning", name }) if name == "Off"),
+            "{result:?}"
+        );
+    };
+    locked(preset_store::save(
+        &data.db,
+        OFF_REASONING_PRESET_ID,
+        &thinking("Off", "<think>", "</think>"),
+    ));
+    locked(preset_store::rename::<ReasoningPreset>(
+        &data.db,
+        OFF_REASONING_PRESET_ID,
+        "Quiet",
+    ));
+    assert_eq!(
+        kept_error(preset_store::delete::<ReasoningPreset>(
+            &mut data.db,
+            &path,
+            OFF_REASONING_PRESET_ID
+        )),
+        ("reasoning", "Off".to_owned())
+    );
+
+    let entries = preset_store::list::<ReasoningPreset>(&data.db, &Config::default()).unwrap();
+    let off = entries
+        .iter()
+        .find(|entry| entry.id == OFF_REASONING_PRESET_ID)
+        .unwrap();
+    assert_eq!((off.default, off.locked), (true, true));
+
+    let copy =
+        preset_store::duplicate::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap();
+    assert_eq!(
+        preset_store::get::<ReasoningPreset>(&data.db, copy)
+            .unwrap()
+            .preset,
+        thinking("Off copy", "", "")
+    );
+    preset_store::save(&data.db, copy, &thinking("Off copy", "<a>", "</a>")).unwrap();
+
+    preset_store::save(
+        &data.db,
+        DEEPSEEK_REASONING_PRESET_ID,
+        &thinking("DeepSeek", "<think>", "</think>"),
+    )
+    .unwrap();
+    adamantine_config::save_at(
+        &data.config_path(),
+        &config_with(None, Some(DEEPSEEK_REASONING_PRESET_ID)),
+    )
+    .unwrap();
+    preset_store::delete::<ReasoningPreset>(&mut data.db, &path, DEEPSEEK_REASONING_PRESET_ID)
+        .unwrap();
+    assert_eq!(
+        data.config().reasoning_preset,
+        Some(OFF_REASONING_PRESET_ID.to_string())
+    );
+}
+
+fn messages(diagnostics: &[Diagnostic], severity: Severity) -> Vec<&str> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == severity)
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect()
+}
+
+#[test]
+fn an_unbalanced_story_string_is_an_error_that_blocks_saving() {
+    for broken in [
+        "{{#if persona}}{{persona}}",
+        "{{persona}}{{/if}}",
+        "{{#if persona}}{{#if scenario}}{{scenario}}{{/if}}{{/if}}",
+    ] {
+        let diagnostics = story("Broken", broken).diagnostics();
+        assert!(blocks_save(&diagnostics), "{broken}: {diagnostics:?}");
+        assert_eq!(
+            messages(&diagnostics, Severity::Error).len(),
+            1,
+            "{broken}: {diagnostics:?}"
+        );
+    }
+    let closed = story("Closed", "{{#if persona}}{{persona}}\n{{/if}}{{trim}}").diagnostics();
+    assert_eq!(closed, []);
+}
+
+#[test]
+fn an_unknown_story_string_variable_warns_without_blocking_and_known_ones_do_not() {
+    let known = "{{system}}{{description}}{{personality}}{{scenario}}{{persona}}{{wiBefore}}\
+        {{wi_before}}{{wiAfter}}{{wi_after}}{{mesExamples}}{{mes_examples}}{{mesExamplesRaw}}\
+        {{dialogueExamples}}{{activeSpeaker}}{{active_speaker}}{{otherSpeakers}}\
+        {{other_speakers}}{{characters_block}}{{roster_block}}{{char}}{{user}}{{trim}}\
+        {{#if wi_before}}x{{/if}}";
+    assert_eq!(story("Known", known).diagnostics(), []);
+
+    let diagnostics = story("Unknown", "{{#if mood}}{{bogus}}{{/if}}").diagnostics();
+
+    assert!(!blocks_save(&diagnostics), "{diagnostics:?}");
+    assert_eq!(
+        messages(&diagnostics, Severity::Warning),
+        [
+            "Unknown variable {{mood}} renders as nothing.",
+            "Unknown variable {{bogus}} renders as nothing.",
+        ]
+    );
+}
+
+#[test]
+fn a_reasoning_preset_with_one_of_prefix_and_suffix_warns_that_nothing_will_be_recognised() {
+    for (prefix, suffix) in [("<think>", ""), ("", "</think>")] {
+        let diagnostics = thinking("One", prefix, suffix).diagnostics();
+        assert_eq!(
+            diagnostics,
+            [Diagnostic::warning("No thinking block will be recognised.")]
+        );
+        assert!(!blocks_save(&diagnostics));
+    }
+    assert_eq!(thinking("Both", "<think>", "</think>").diagnostics(), []);
+    assert_eq!(thinking("Neither", "", "").diagnostics(), []);
+}
+
+#[test]
+fn an_instruct_preset_has_nothing_to_diagnose() {
+    assert_eq!(full_preset("Any").diagnostics(), []);
 }

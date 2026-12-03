@@ -326,8 +326,6 @@ pub struct TurnPrompt {
     /// The speaking character's post-history instructions with `{{char}}` and `{{user}}` filled,
     /// sent after the branch path and before the reply prefix. `None` when they are blank.
     post_history: Option<String>,
-    /// The name that fills `{{user}}` in text this prompt fills for a speaker.
-    user_name: String,
     rules: Vec<CompiledRule>,
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
@@ -386,7 +384,6 @@ impl TurnPrompt {
             post_history: system
                 .card
                 .and_then(|card| post_history_instructions(card, &user_name)),
-            user_name,
             rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
@@ -407,13 +404,6 @@ impl TurnPrompt {
     /// Replaces the session note for this turn. `None` clears it for the turn.
     pub(crate) fn with_session_note(mut self, note: Option<AuthorNote>) -> Self {
         self.session_note = note;
-        self
-    }
-
-    /// The prompt for a turn spoken by `card`'s character: that card's post-history instructions
-    /// are the only ones sent. Used where the session has no single character, as in a group chat.
-    pub fn speaking(mut self, card: &CharacterCard) -> Self {
-        self.post_history = post_history_instructions(card, &self.user_name);
         self
     }
 
@@ -650,7 +640,6 @@ mod tests {
     use adamantine_core::character::CharacterId;
     use adamantine_core::config::FilesConfig;
     use adamantine_core::files::build_snapshot_body;
-    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::worldinfo::Entry;
@@ -1208,27 +1197,5 @@ mod tests {
 
         assert_eq!(empty, "<U>hello</U><A><think>");
         assert_eq!(whitespace, empty);
-    }
-
-    #[test]
-    fn a_group_turn_sends_only_the_speakers_instructions_after_the_branch_path() {
-        let (_dir, db) = database();
-        let ada = card_with_instructions("Ada", "ADA-INSTRUCTIONS for {{char}}");
-        let bob = card_with_instructions("Bob", "BOB-INSTRUCTIONS for {{char}}");
-        let group = Session {
-            characters: [&ada, &bob]
-                .map(|card| CharacterAttachment::new(store_card(&db, card)))
-                .into(),
-            ..session_with_user_message("hello")
-        };
-
-        let silent = turn_prompt(&group, &db, None).render(0).text;
-        let spoken_by_bob = turn_prompt(&group, &db, None).speaking(&bob).render(0).text;
-
-        assert_eq!(silent, "<U>hello</U><A><think>");
-        assert_eq!(
-            spoken_by_bob,
-            "<U>hello</U><S>BOB-INSTRUCTIONS for Bob</S><A><think>"
-        );
     }
 }

@@ -208,9 +208,9 @@ struct RawDepthPrompt {
 #[derive(Debug, Clone)]
 pub struct ParsedCard {
     pub card: CharacterCard,
-    /// The JSON keys dropped, each once: those in [`UNKEPT_FIELDS`] in its order, then the keys
-    /// of `extensions` other than `depth_prompt` in alphabetical order. A key that
-    /// is absent, null or empty is not listed.
+    /// The JSON keys dropped, each once: tags, creator metadata other than About and the character
+    /// book in a fixed order, then the keys of `extensions` other than `depth_prompt` in
+    /// alphabetical order. A key that is absent, null or empty is not listed.
     pub dropped: Vec<String>,
 }
 

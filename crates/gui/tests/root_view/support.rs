@@ -1,5 +1,10 @@
 //! Set-up and helpers shared by more than one module: isolated data directories, opening
 //! the window, mock servers, waiting on the GUI's runtime and driving the views.
+//!
+//! wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a
+//! `tokio::runtime::Runtime` for its mock server and calls `cx.executor().allow_parking()`
+//! before awaiting a view task that waits on the GUI's own runtime. A helper used by one
+//! module stays in that module.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

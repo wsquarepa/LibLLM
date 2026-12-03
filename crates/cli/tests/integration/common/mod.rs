@@ -111,9 +111,9 @@ pub fn write_json_file(path: &Path, json: &str) {
     std::fs::write(path, json).expect("failed to write JSON file");
 }
 
-/// Path to the compiled `client` binary, resolved at compile time by Cargo.
+/// Path to the compiled `admc` binary, resolved at compile time by Cargo.
 ///
-/// Used by integration tests that spawn the CLI as a subprocess.
+/// Spawn it with `.output()`, not `.status()`, so a failing assertion can print its stderr.
 pub fn client_bin() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_admc"))
 }

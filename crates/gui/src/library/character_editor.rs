@@ -59,12 +59,6 @@ const NEW_CHARACTER_TITLE: &str = "New character";
 const NO_ALTERNATE_GREETINGS: &str = "No alternate greetings";
 const GREETING_LABEL: &str = "Alternate greeting";
 const REMOVE_GREETING: &str = "Remove greeting";
-/// Every greeting row's field has these names; tests find a row's field and Remove by position
-/// with [`alternate_greeting_selector`] and [`remove_greeting_selector`].
-const GREETING_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: "character-editor-alternate-greeting-text",
-    expand: "character-editor-alternate-greeting-expand",
-};
 
 /// Names the field of the alternate greeting at `position`, counting from 0, so headless tests
 /// can find it.
@@ -78,9 +72,27 @@ pub fn remove_greeting_selector(position: usize) -> String {
     format!("character-editor-remove-greeting-{position}")
 }
 
+/// Names the text and the Expand of the alternate greeting at `position`, counting from 0.
+fn greeting_text_selectors(position: usize) -> LongTextSelectors {
+    LongTextSelectors {
+        field: format!("character-editor-alternate-greeting-{position}-text").into(),
+        expand: format!("character-editor-alternate-greeting-{position}-expand").into(),
+    }
+}
+
+/// The visible label of the alternate greeting at `position`, counting from 0.
+fn greeting_field_label(position: usize) -> String {
+    format!("{GREETING_LABEL} {}", position + 1)
+}
+
 /// What a screen reader says for the alternate greeting row at `position` of `total`.
 fn greeting_label(position: usize, total: usize) -> String {
     format!("{GREETING_LABEL} {} of {total}", position + 1)
+}
+
+/// The name of the Remove of the alternate greeting at `position`, counting from 0.
+fn remove_greeting_label(position: usize) -> String {
+    format!("{REMOVE_GREETING} {}", position + 1)
 }
 
 /// A multiline field of the card, each the shared long-text field.
@@ -130,11 +142,17 @@ impl CharacterField {
 
     /// Names the field's text so headless tests can find it.
     pub fn selector(self) -> &'static str {
-        self.selectors().field
+        self.selector_names().0
     }
 
     fn selectors(self) -> LongTextSelectors {
-        let (field, expand) = match self {
+        let (field, expand) = self.selector_names();
+        LongTextSelectors::new(field, expand)
+    }
+
+    /// The names of the field's text and its Expand.
+    fn selector_names(self) -> (&'static str, &'static str) {
+        match self {
             Self::About => ("character-editor-about", "character-editor-about-expand"),
             Self::Description => (
                 "character-editor-description",
@@ -165,8 +183,7 @@ impl CharacterField {
                 "character-editor-post-history-expand",
             ),
             Self::AuthorsNote => ("character-editor-note", "character-editor-note-expand"),
-        };
-        LongTextSelectors { field, expand }
+        }
     }
 
     /// The card's text for the field.
@@ -214,9 +231,22 @@ struct GreetingRow {
 }
 
 impl GreetingRow {
-    fn new(text: &str, window: &mut Window, cx: &mut Context<CharacterEditor>) -> Self {
+    /// The row at `position`, counting from 0.
+    fn new(
+        text: &str,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<CharacterEditor>,
+    ) -> Self {
         let text = cx.new(|cx| {
-            LongTextField::new(text, GREETING_LABEL, GREETING_SELECTORS, None, window, cx)
+            LongTextField::new(
+                text,
+                greeting_field_label(position),
+                greeting_text_selectors(position),
+                None,
+                window,
+                cx,
+            )
         });
         Self {
             focus: cx.focus_handle(),
@@ -296,7 +326,8 @@ impl CharacterEditor {
         let greetings = card
             .alternate_greetings
             .iter()
-            .map(|greeting| GreetingRow::new(greeting, window, cx))
+            .enumerate()
+            .map(|(position, greeting)| GreetingRow::new(greeting, position, window, cx))
             .collect();
         let greeting_order = cx.new(|_| OrderedList::default());
         subscriptions.push(cx.subscribe(&greeting_order, |editor, _, moved, cx| {
@@ -361,6 +392,14 @@ impl CharacterEditor {
         self.greetings
             .iter()
             .map(|row| row.text.read(cx).value(cx))
+            .collect()
+    }
+
+    /// The visible labels of the alternate greeting rows in order.
+    pub fn alternate_greeting_labels(&self, cx: &App) -> Vec<String> {
+        self.greetings
+            .iter()
+            .map(|row| row.text.read(cx).label().to_string())
             .collect()
     }
 
@@ -525,9 +564,22 @@ impl CharacterEditor {
         }
     }
 
+    /// Names every greeting row's field after its position, once a row moved.
+    fn renumber_greetings(&self, cx: &mut Context<Self>) {
+        for (position, row) in self.greetings.iter().enumerate() {
+            row.text.update(cx, |text, cx| {
+                text.rename(
+                    greeting_field_label(position).into(),
+                    greeting_text_selectors(position),
+                    cx,
+                );
+            });
+        }
+    }
+
     /// Adds a blank alternate greeting at the end, with the focus in it.
     fn add_greeting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = GreetingRow::new("", window, cx);
+        let row = GreetingRow::new("", self.greetings.len(), window, cx);
         row.focus_text(window, cx);
         self.greetings.push(row);
         self.clear_errors(cx);
@@ -541,6 +593,7 @@ impl CharacterEditor {
             return;
         }
         self.greetings.remove(index);
+        self.renumber_greetings(cx);
         match self.greetings.get(index).or(self.greetings.last()) {
             Some(row) => row.focus_text(window, cx),
             None => window.focus(&self.add_greeting_focus, cx),
@@ -555,6 +608,7 @@ impl CharacterEditor {
         }
         let row = self.greetings.remove(from);
         self.greetings.insert(to, row);
+        self.renumber_greetings(cx);
         self.clear_errors(cx);
         cx.notify();
     }
@@ -602,13 +656,14 @@ impl CharacterEditor {
 
     /// A greeting row's content: its field and its Remove.
     fn greeting_row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let remove_label = remove_greeting_label(index);
         let remove = icon_button(
-            "remove-greeting",
+            ("remove-greeting", index),
             Icon::new(IconName::Trash).text_color(cx.theme().danger),
-            REMOVE_GREETING,
+            remove_label.clone(),
         )
         .ghost()
-        .tooltip(REMOVE_GREETING)
+        .tooltip(remove_label)
         .on_click(cx.listener(move |editor, _, window, cx| {
             editor.remove_greeting(index, window, cx);
         }));

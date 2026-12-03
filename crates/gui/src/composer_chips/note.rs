@@ -4,6 +4,7 @@
 
 use adamantine_app::session_prompt::{CardNote, InvalidNoteDepth, parse_note_depth};
 use adamantine_core::author_note::AuthorNote;
+use adamantine_core::character::CharacterId;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div,
@@ -31,10 +32,8 @@ pub const PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR: &str = "prompt-card-note-edi
 pub const PROMPT_EACH_SPEAKER_NOTE: &str = "Each speaker's card note is added on their turn";
 const UNREADABLE_CARD_NOTE: &str = "The character's card cannot be read, so its note is unknown";
 
-const NOTE_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: PROMPT_NOTE_SELECTOR,
-    expand: PROMPT_NOTE_EXPAND_SELECTOR,
-};
+const NOTE_SELECTORS: LongTextSelectors =
+    LongTextSelectors::new(PROMPT_NOTE_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR);
 const EXPANDED_NOTE_HEIGHT: Pixels = px(280.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
@@ -301,7 +300,7 @@ impl NoteSection {
             CardNote::EachSpeaker => {
                 Some(muted_line(PROMPT_EACH_SPEAKER_NOTE.into(), cx).into_any_element())
             }
-            CardNote::Card(note) => Some(card_note(note, chips, cx)),
+            CardNote::Card { id, note } => Some(card_note(id, note, chips, cx)),
             CardNote::Unreadable => {
                 Some(muted_line(UNREADABLE_CARD_NOTE.into(), cx).into_any_element())
             }
@@ -330,7 +329,12 @@ impl NoteSection {
 }
 
 /// The card's note, read-only, with where it lands and the way to the card.
-fn card_note(note: &AuthorNote, chips: &WeakEntity<ComposerChips>, cx: &App) -> AnyElement {
+fn card_note(
+    id: &CharacterId,
+    note: &AuthorNote,
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let heading = format!("Character's note \u{b7} {}", placement(note));
     let heading_selector = heading.clone();
@@ -355,7 +359,7 @@ fn card_note(note: &AuthorNote, chips: &WeakEntity<ComposerChips>, cx: &App) -> 
             PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
             "Edit character\u{2026}",
             None,
-            ChipEvent::EditCharacter,
+            ChipEvent::EditStoredCharacter(id.clone()),
             chips,
             cx,
         ))

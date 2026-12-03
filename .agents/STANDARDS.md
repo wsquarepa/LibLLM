@@ -320,10 +320,13 @@ Rules:
   process boundary (`adamantine-config` and `adamantine-cli`).
 - Convert raw inputs into validated domain types before they reach core logic.
 - Do not read environment variables deep inside library code.
-- Avoid global mutable state. The two sanctioned exceptions are: the
+- Avoid global mutable state. The sanctioned exceptions are: the
   `OnceLock`-based data-directory override in `adamantine-config`, which confines
   process-global path state to the process-boundary crate (see RULES.md for
-  its per-process test constraints); and the `OnceLock`-based subscriber and
+  its per-process test constraints); the config write lock in
+  `adamantine-config`, which every `config.toml` write takes from its read to
+  its write, so a change to the file's settings goes through
+  `adamantine_config::edit` (or `edit_at`) rather than `load` then `save`; and the `OnceLock`-based subscriber and
   init state in `adamantine-diagnostics`, which confines tracing initialization to
   the diagnostics crate. The desktop app's `main` also replaces the process
   panic hook once, through `adamantine_gui::panic_hook::install`, so that a

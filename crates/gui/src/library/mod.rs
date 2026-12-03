@@ -771,6 +771,11 @@ impl Library {
         self.entries.is_some()
     }
 
+    /// Why the characters and personas could not be read, when they could not.
+    pub fn cards_error(&self) -> Option<&str> {
+        self.entries.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
         self.grid.labels(self.all_cards())

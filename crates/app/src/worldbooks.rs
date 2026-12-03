@@ -259,12 +259,12 @@ fn write_global(
     id: Uuid,
     global: bool,
 ) -> Result<(), ConfigError> {
-    let mut config = adamantine_config::load_at(config_path)?;
+    let mut config = adamantine_config::edit_at(config_path)?;
     let Some(worldbooks) = with_global(&config.worldbooks, stored, id, global) else {
         return Ok(());
     };
     config.worldbooks = worldbooks;
-    adamantine_config::save_at(config_path, &config)
+    config.save()
 }
 
 /// Attaches the World book `id` to every chat, or stops attaching it, through the config at

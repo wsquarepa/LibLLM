@@ -773,10 +773,10 @@ pub fn write_settings(
     cli: &CliOverrides,
     changes: &[SettingChange],
 ) -> Result<(), SettingsWriteError> {
-    let file = adamantine_config::load()?;
-    let settings = effective_settings(&file, env, cli);
-    let updated = apply_changes(file, &settings, changes)?;
-    adamantine_config::save(&updated)?;
+    let mut config = adamantine_config::edit()?;
+    let settings = effective_settings(&config, env, cli);
+    *config = apply_changes(config.clone(), &settings, changes)?;
+    config.save()?;
     Ok(())
 }
 

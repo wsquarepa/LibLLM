@@ -196,6 +196,62 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn saving_a_character_deleted_meanwhile_says_so_without_its_id(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    edit_ada(&mut visual);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
+            [ada.to_string()],
+        )
+        .expect("Ada is deleted");
+
+    write_field(&mut visual, CharacterField::Description, "Changed.");
+    save(&mut visual);
+
+    assert!(editor_open(&view, &visual), "the draft is kept");
+    assert_eq!(
+        in_editor(&view, &visual, |editor, _| editor
+            .error()
+            .map(str::to_owned))
+        .as_deref(),
+        Some("this character no longer exists, so the changes cannot be saved to it")
+    );
+}
+
+#[gpui::test]
+async fn a_saved_character_whose_library_cannot_be_reread_is_saved_and_the_list_says_why(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+    edit_ada(&mut visual);
+    corrupt_stored_persona(CHARLES_NAME);
+
+    write_field(&mut visual, CharacterField::Description, "Changed.");
+    save(&mut visual);
+
+    assert!(
+        !editor_open(&view, &visual),
+        "the save is not reported as failed"
+    );
+    assert_eq!(stored_card(&ada).description, "Changed.");
+    let error = library(&view, &visual).read_with(&visual, |library, _| {
+        library.cards_error().map(str::to_owned)
+    });
+    assert!(
+        error.is_some_and(|error| error.contains("failed to list Library personas")),
+        "the list says why it could not be read"
+    );
+}
+
+#[gpui::test]
 async fn a_renamed_character_keeps_its_sessions_whose_rows_show_the_new_name(
     cx: &mut TestAppContext,
 ) {
@@ -548,6 +604,16 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         alternate_greetings(&view, &visual),
         ["Welcome back.", "Hello.", " ", "Hi."]
     );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .alternate_greeting_labels(cx)),
+        [
+            "Alternate greeting 1",
+            "Alternate greeting 2",
+            "Alternate greeting 3",
+            "Alternate greeting 4"
+        ]
+    );
     assert!(rendered(&mut visual, "Moved to position 1 of 4").is_some());
     press(&mut visual, "alt-down alt-down");
     assert_eq!(
@@ -570,6 +636,18 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         alternate_greetings(&view, &visual),
         [" ", "Welcome back.", "Hi."]
     );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .alternate_greeting_labels(cx)),
+        [
+            "Alternate greeting 1",
+            "Alternate greeting 2",
+            "Alternate greeting 3"
+        ],
+        "every row is labelled with its position, which follows a removal"
+    );
+    assert!(rendered(&mut visual, "character-editor-alternate-greeting-2-text").is_some());
+    assert!(rendered(&mut visual, "character-editor-alternate-greeting-3-text").is_none());
     save(&mut visual);
 
     assert!(!editor_open(&view, &visual));
@@ -577,6 +655,45 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         stored_card(&ada).alternate_greetings,
         ["Welcome back.", "Hi."],
         "the blank greeting is dropped"
+    );
+}
+
+#[gpui::test]
+async fn removing_a_greeting_puts_the_focus_in_the_next_row_else_the_one_before_else_add(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    edit_ada(&mut visual);
+    for text in ["A", "B", "C"] {
+        add_greeting(&mut visual, text);
+    }
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(1)));
+    type_into_focus(&mut visual, "x");
+    let greetings = alternate_greetings(&view, &visual);
+    assert_eq!(greetings[0], "A");
+    assert!(
+        greetings[1].contains('x'),
+        "C took B's place: {greetings:?}"
+    );
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(1)));
+    type_into_focus(&mut visual, "y");
+    let greetings = alternate_greetings(&view, &visual);
+    assert_eq!(greetings.len(), 1);
+    assert!(
+        greetings[0].contains('y'),
+        "the last row's removal goes back: {greetings:?}"
+    );
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(0)));
+    activate_focused(&mut visual);
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        [""],
+        "the focus is on + Add greeting"
     );
 }
 
@@ -1106,6 +1223,13 @@ async fn editing_from_the_character_chip_returns_to_the_chat_and_applies_from_th
     assert!(back_in_the_chat(&view, &mut visual));
     assert_eq!(stored_card(&ada).name, "Ada King");
     assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Ada King");
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.message_header(1, cx))
+            .map(|header| header.name)
+            .as_deref(),
+        Some("Ada King"),
+        "the open chat's reply header follows the rename"
+    );
     send_message(&view, &mut visual, "Again");
     let prompts = completion_prompts(&runtime, &server);
     assert_eq!(prompts.len(), 2);

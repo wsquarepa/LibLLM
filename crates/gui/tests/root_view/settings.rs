@@ -1917,6 +1917,37 @@ async fn the_default_persona_select_lists_none_and_the_personas_and_saves_a_choi
 }
 
 #[gpui::test]
+async fn a_refused_default_persona_write_says_why_and_keeps_the_shown_choice(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::General);
+    let broken = "tls_skip_verify = nope\n";
+    std::fs::write(adamantine_config::config_path(), broken).expect("config.toml is writable");
+
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&persona_id("Dana"))),
+    );
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("config.toml"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(adamantine_config::config_path()).expect("readable"),
+        broken,
+        "the file is left as it was"
+    );
+    assert_eq!(
+        settings_modal(&view, &visual).read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
+        Some(None),
+        "the select still shows what is saved"
+    );
+}
+
+#[gpui::test]
 async fn a_default_persona_that_is_not_stored_is_marked_and_has_nothing_to_edit(
     cx: &mut TestAppContext,
 ) {

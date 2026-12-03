@@ -263,14 +263,23 @@ impl AppView {
             move |db| -> anyhow::Result<_> {
                 let stored =
                     characters::save_character(db, id, &card, picture_png.as_deref())?;
+                // The save has committed, so a read after it fails on its own, not the save.
                 let picture_key = match picture_png {
-                    Some(_) => characters::character_picture_key(db, &stored)?,
-                    None => None,
+                    Some(_) => characters::character_picture_key(db, &stored),
+                    None => Ok(None),
                 };
-                Ok((stored, characters::list_library(db)?, picture_key))
+                let entries = characters::list_library(db).map_err(anyhow::Error::new);
+                Ok((stored, entries, picture_key))
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, entries, picture_key)) => {
+                    let picture_key = picture_key.unwrap_or_else(|error| {
+                        tracing::warn!(error = %error_chain(&error), "app_view.character_picture_key");
+                        None
+                    });
+                    if let Err(error) = &entries {
+                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.character_relist");
+                    }
                     if let (Some(key), Some(png)) = (picture_key, png) {
                         let picture = view.portraits.get_or_load(&key, || Ok(Some(png)));
                         let target = PortraitId::Character(id.clone());

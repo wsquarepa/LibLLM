@@ -4,7 +4,9 @@
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
@@ -283,14 +285,80 @@ fn line_column(contents: &str, offset: usize) -> (usize, usize) {
         })
 }
 
-/// Serializes and atomically writes the config to `config.toml` in the data directory.
+/// Serializes every write of a config file in this process with the read it was based on, so
+/// two writers cannot each save a copy read before the other's save and undo it.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> MutexGuard<'static, ()> {
+    // The lock guards no data and every write is atomic, so a writer that panicked while
+    // holding it left nothing half-written.
+    WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A config read for a change, holding this process's config write lock until it is saved or
+/// dropped. Dropping it unsaved writes nothing. Every other config write in the process,
+/// [`save`], [`save_at`], [`rewrite_config`] and another edit, waits for it, so a write made
+/// in between cannot be lost; never call one of them on the thread that holds an edit, or it
+/// waits forever.
+pub struct ConfigEdit {
+    path: PathBuf,
+    config: Config,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl ConfigEdit {
+    /// Saves the edited config with [`save_at`]'s comment-keeping merge and errors, then
+    /// releases the lock.
+    pub fn save(self) -> Result<(), ConfigError> {
+        save_unlocked(&self.path, &self.config)
+    }
+}
+
+impl Deref for ConfigEdit {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.config
+    }
+}
+
+impl DerefMut for ConfigEdit {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+}
+
+/// Reads `config.toml` in the data directory for a change; see [`edit_at`].
+pub fn edit() -> Result<ConfigEdit, ConfigError> {
+    edit_at(&config_path())
+}
+
+/// Takes the config write lock, then loads the config at `path` with [`load_at`]'s defaults
+/// and errors, for a change that [`ConfigEdit::save`] writes. A load error releases the lock.
+pub fn edit_at(path: &Path) -> Result<ConfigEdit, ConfigError> {
+    let lock = write_lock();
+    let config = load_at(path)?;
+    Ok(ConfigEdit {
+        path: path.to_path_buf(),
+        config,
+        _lock: lock,
+    })
+}
+
+/// Serializes and atomically writes the config to `config.toml` in the data directory. A
+/// change to the file's current settings goes through [`edit`] instead, which covers the read.
 pub fn save(cfg: &Config) -> Result<(), ConfigError> {
     save_at(&config_path(), cfg)
 }
 
 /// Serializes and atomically writes the config to `path`, with the same comment-keeping merge
-/// and errors as [`save`].
+/// and errors as [`save`]. Waits for any [`ConfigEdit`] in the process.
 pub fn save_at(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
+    let _lock = write_lock();
+    save_unlocked(path, cfg)
+}
+
+fn save_unlocked(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
     let serialize_start = Instant::now();
     let serialized = toml::to_string_pretty(cfg).map_err(ConfigError::Serialize)?;
     let toml_str = match std::fs::read_to_string(path) {
@@ -421,10 +489,12 @@ fn merge_config(
 
 /// Edits an existing config document and atomically replaces it if `edit` returns true.
 /// Missing files are left absent. Read, parse and write failures include the config path.
+/// Holds the config write lock from the read to the write, as [`ConfigEdit`] does.
 pub fn rewrite_config(
     path: &Path,
     edit: impl FnOnce(&mut DocumentMut) -> bool,
 ) -> Result<(), ConfigError> {
+    let _lock = write_lock();
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -585,6 +655,33 @@ mod tests {
                 .replace("= false", "= true")
                 .replace("default_persona = 'ada'\n", "")
                 .replace("+5", "9")
+        );
+    }
+
+    #[test]
+    fn concurrent_edits_lose_no_change() {
+        const WRITERS: u32 = 8;
+        const EDITS_EACH: u32 = 20;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save_at(&path, &Config::default()).unwrap();
+        let start = load_at(&path).unwrap().backup.keep_all_days;
+
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS {
+                scope.spawn(|| {
+                    for _ in 0..EDITS_EACH {
+                        let mut edit = edit_at(&path).unwrap();
+                        edit.backup.keep_all_days += 1;
+                        edit.save().unwrap();
+                    }
+                });
+            }
+        });
+
+        assert_eq!(
+            load_at(&path).unwrap().backup.keep_all_days,
+            start + WRITERS * EDITS_EACH
         );
     }
 

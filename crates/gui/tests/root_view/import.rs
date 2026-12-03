@@ -417,6 +417,29 @@ async fn import_in_personas_reads_a_text_file_as_a_persona(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_persona_file_whose_stem_is_blank_is_refused_on_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("   .txt", "A nobody.")]);
+    click(&mut visual, leak(rail_selector(Kind::Persona)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+
+    let [row] = rows.as_slice() else {
+        panic!("one row: {rows:?}");
+    };
+    let RowState::Unreadable(reason) = &row.state else {
+        panic!("the row is refused: {row:?}");
+    };
+    assert!(
+        reason.ends_with("   .txt: the Persona name is empty"),
+        "{reason}"
+    );
+}
+
+#[gpui::test]
 async fn import_in_system_prompts_reads_a_text_file_as_a_system_prompt_and_offers_replace_on_a_collision(
     cx: &mut TestAppContext,
 ) {

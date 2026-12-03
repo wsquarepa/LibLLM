@@ -32,10 +32,10 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     cancel: PERSONA_EDITOR_CANCEL_SELECTOR,
     save: PERSONA_EDITOR_SAVE_SELECTOR,
 };
-const DESCRIPTION_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: PERSONA_EDITOR_DESCRIPTION_SELECTOR,
-    expand: DESCRIPTION_EXPAND_SELECTOR,
-};
+const DESCRIPTION_SELECTORS: LongTextSelectors = LongTextSelectors::new(
+    PERSONA_EDITOR_DESCRIPTION_SELECTOR,
+    DESCRIPTION_EXPAND_SELECTOR,
+);
 const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
     picture: PERSONA_EDITOR_PICTURE_SELECTOR,
     name: PERSONA_EDITOR_NAME_SELECTOR,

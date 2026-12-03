@@ -511,6 +511,11 @@ pub fn list_characters(db: &Database) -> Result<Vec<CharacterEntry>, SessionStor
         .collect())
 }
 
+/// Every stored persona's id and name, ordered by name, without reading the personas.
+pub fn persona_names(db: &Database) -> Result<Vec<(PersonaId, String)>, SessionStoreError> {
+    Ok(db.list_personas()?)
+}
+
 /// Every stored persona, ordered by name. One that cannot be read is listed with
 /// the reason in [`PersonaEntry::problem`].
 pub fn list_personas(db: &Database) -> Result<Vec<PersonaEntry>, SessionStoreError> {

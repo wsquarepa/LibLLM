@@ -3028,6 +3028,28 @@ mod tests {
     }
 
     #[test]
+    fn a_character_saved_under_its_own_name_leaves_its_sessions_names_alone() {
+        use adamantine_core::group_chat::CharacterAttachment;
+
+        let mut conn = setup_db();
+        let solo = Session {
+            characters: vec![CharacterAttachment::new(character("alice"))],
+            ..Session::default()
+        };
+        insert_session(&mut conn, "solo", &solo).unwrap();
+        conn.execute("UPDATE sessions SET display_name = 'Listed before'", [])
+            .unwrap();
+        let mut card =
+            super::super::characters::load_character(&conn, &character("alice")).unwrap();
+        card.description = "Changed.".to_owned();
+
+        super::super::characters::update_character(&conn, &character("alice"), &card).unwrap();
+
+        let listed = list_sessions(&conn).unwrap();
+        assert_eq!(listed[0].name, "Listed before");
+    }
+
+    #[test]
     fn renaming_a_character_renames_the_sessions_listed_under_its_name() {
         use adamantine_core::group_chat::CharacterAttachment;
 

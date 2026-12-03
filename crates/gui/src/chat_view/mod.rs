@@ -361,12 +361,14 @@ pub struct ShownSession {
     pub(crate) role_problem: Option<SharedString>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatViewEvent {
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
+    /// A Macro was submitted from the composer. The owner provides the open database.
+    RunMacro { name: String, arguments: String },
     /// The user asked to move to the sibling of this message in the given direction.
     SwitchBranch {
         node_id: NodeId,
@@ -1389,6 +1391,21 @@ impl ChatView {
             {
                 self.suggestions = None;
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
+            }
+            Input::Command { command, args }
+                if matches!(slash_commands::action_for(command), Some(Action::Macro))
+                    && !args.is_empty() =>
+            {
+                // The generic parser trims command arguments. A Macro's whole-argument
+                // placeholder keeps every character after the first separator after its name.
+                let raw = text
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, rest)| rest.trim_start());
+                let (name, arguments) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
+                cx.emit(ChatViewEvent::RunMacro {
+                    name: name.to_owned(),
+                    arguments: arguments.to_owned(),
+                });
             }
             Input::Command { command, .. } => {
                 self.clear_composer(window, cx);

@@ -2,7 +2,11 @@
 //! generates, and the context strip under it.
 
 use adamantine_app::condensing::CONDENSING_STATUS;
+use adamantine_app::macros;
+use adamantine_core::macros::expand;
 use adamantine_core::session::Role;
+use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
@@ -210,6 +214,29 @@ impl ChatView {
                 })
                 .ok();
         });
+    }
+
+    /// Expands a stored Macro with the raw argument text and submits it as a new user message.
+    pub(crate) fn run_macro(
+        &mut self,
+        db: &Database,
+        name: &str,
+        arguments: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stored = match macros::find(db, name) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return self.show_note(format!("Unknown macro {name:?}."), cx),
+            Err(error) => return self.show_note(error_chain(&error), cx),
+        };
+        match expand(&stored.template, arguments) {
+            Ok(text) if text.trim().is_empty() => {
+                self.show_note(format!("Macro {name:?} expanded to an empty message."), cx);
+            }
+            Ok(text) => self.send_message(text, window, cx),
+            Err(error) => self.show_note(error.to_string(), cx),
+        }
     }
 
     /// Why Send is disabled, which is its accessible description, or `None` while it sends.

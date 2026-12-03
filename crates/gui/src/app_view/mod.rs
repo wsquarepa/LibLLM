@@ -432,6 +432,16 @@ impl AppView {
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
+                ChatViewEvent::RunMacro {
+                    ref name,
+                    ref arguments,
+                } => view.chat.update(cx, |chat, cx| {
+                    if let Some(db) = view.database() {
+                        chat.run_macro(db, name, arguments, window, cx);
+                    } else {
+                        chat.show_note("Open the data directory to run a macro.", cx);
+                    }
+                }),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
@@ -643,6 +653,9 @@ impl AppView {
             }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::RegexRules) => self.open_regex_rules(window, cx),
+            Some(Action::Macro) => self.chat.update(cx, |chat, cx| {
+                chat.show_note("Enter a macro name after /macro.", cx);
+            }),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }

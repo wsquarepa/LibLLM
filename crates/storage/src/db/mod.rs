@@ -631,12 +631,13 @@ impl Database {
     }
 
     /// Overwrites every field of the live card `id` but its picture, in place, so a changed name
-    /// renames it and every reference to it holds.
+    /// renames it and every reference to it holds. The sessions listed under the card's name are
+    /// listed under the new one.
     ///
     /// Errors when the name is blank, another live card has it case-insensitively, or there is no
     /// live card `id`; nothing changes then.
-    pub fn update_character(&self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
-        characters::update_character(&self.conn, id, card)
+    pub fn update_character(&mut self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+        characters::update_character_atomically(&mut self.conn, id, card)
     }
 
     /// Overwrites every field of the live card `id`, its picture included, keeping its UUID.

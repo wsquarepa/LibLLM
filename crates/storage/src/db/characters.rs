@@ -5,7 +5,7 @@
 //! characters. A deleted character keeps its UUID and name so that the sessions and messages
 //! naming it still read; it can be loaded by id but is never listed, found by name or changed.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, ffi, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 
 use super::{is_constraint, picture_key, read_uuid};
 use crate::error::{DbError, Result};
@@ -318,6 +318,9 @@ pub fn set_picture(conn: &Connection, id: &CharacterId, png: &[u8]) -> Result<()
     require_live(changed, id)
 }
 
+/// Overwrites every field of the live card `id` but its picture, and gives the sessions listed
+/// under its name the name it now has. It writes more than once, so a caller that must change
+/// nothing on failure runs it inside a transaction, as [`replace_character`] does.
 pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
@@ -354,9 +357,41 @@ pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCar
                 )
                 .map_err(|source| named_write_error(conn, source, id, name, "update"))?;
             tracing::debug!(id = %id, changed, "db.character.update");
-            require_live(changed, id)
+            require_live(changed, id)?;
+            super::sessions::rename_sessions_of_character(conn, id)
         }
     )
+}
+
+/// A write transaction for `operation` ("replacing", "updating") on the character `id`.
+fn begin<'c>(
+    conn: &'c mut Connection,
+    id: &CharacterId,
+    operation: &str,
+) -> Result<Transaction<'c>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|source| DbError::Query {
+            context: format!("failed to begin {operation} character {id}"),
+            source,
+        })
+}
+
+fn commit(tx: Transaction<'_>, id: &CharacterId, operation: &str) -> Result<()> {
+    tx.commit().map_err(|source| DbError::Query {
+        context: format!("failed to commit {operation} character {id}"),
+        source,
+    })
+}
+
+/// [`update_character`] in one transaction, which changes nothing when it fails.
+pub fn update_character_atomically(
+    conn: &mut Connection,
+    id: &CharacterId,
+    card: &CharacterCard,
+) -> Result<()> {
+    let tx = begin(conn, id, "updating")?;
+    update_character(&tx, id, card)?;
+    commit(tx, id, "updating")
 }
 
 pub fn replace_character(
@@ -365,12 +400,7 @@ pub fn replace_character(
     card: &CharacterCard,
     picture_png: Option<&[u8]>,
 ) -> Result<()> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|source| DbError::Query {
-            context: format!("failed to begin replacing character {id}"),
-            source,
-        })?;
+    let tx = begin(conn, id, "replacing")?;
     update_character(&tx, id, card)?;
     tx.execute(
         "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE id = ?3",
@@ -380,10 +410,7 @@ pub fn replace_character(
         context: format!("failed to replace the picture of character {id}"),
         source,
     })?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: format!("failed to commit replacing character {id}"),
-        source,
-    })
+    commit(tx, id, "replacing")
 }
 
 #[cfg(test)]

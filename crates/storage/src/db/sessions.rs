@@ -72,6 +72,53 @@ fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
     Ok(join_truncated_names(&names))
 }
 
+/// Gives every session whose character or cast holds the card `id` the name [`derived_name`]
+/// would derive now, so that a renamed card's sessions are listed under its new name before they
+/// are next saved. A name the user chose stays in front of it, and the activity time is kept.
+pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) -> Result<()> {
+    let query_error = |context: &str| {
+        let context = format!("failed to {context} of the sessions of character {id}");
+        move |source| DbError::Query { context, source }
+    };
+    let sessions: Vec<(String, Option<String>)> = conn
+        .prepare(
+            "SELECT s.id, c.name FROM sessions s
+             LEFT JOIN characters c ON c.id = s.character_id
+             WHERE s.character_id = ?1
+                OR s.id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(query_error("list the names"))?;
+    let mut cast_names = conn
+        .prepare(
+            "SELECT c.name FROM session_characters sc
+             JOIN characters c ON c.id = sc.character_id
+             WHERE sc.session_id = ?1 ORDER BY sc.attach_index",
+        )
+        .map_err(query_error("read the casts"))?;
+    for (session_id, mirrored) in sessions {
+        let cast: Vec<String> = cast_names
+            .query_map([&session_id], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(query_error("read the casts"))?;
+        let name = match cast.as_slice() {
+            [] => mirrored.unwrap_or_else(|| BLANK_SESSION_NAME.to_owned()),
+            [one] => one.clone(),
+            many => join_truncated_names(&many.iter().map(String::as_str).collect::<Vec<_>>()),
+        };
+        conn.execute(
+            "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
+            params![name, session_id],
+        )
+        .map_err(query_error("store the names"))?;
+    }
+    Ok(())
+}
+
 fn join_truncated_names(names: &[&str]) -> String {
     if names.len() <= 3 {
         names.join(", ")
@@ -2936,5 +2983,57 @@ mod tests {
         assert!(!characters.iter().any(|c| c.id == character("legacy")));
         assert_eq!(characters[0].id, character("bob"));
         assert_eq!(characters[1].id, character("alice"));
+    }
+
+    #[test]
+    fn renaming_a_character_renames_the_sessions_listed_under_its_name() {
+        use adamantine_core::group_chat::CharacterAttachment;
+
+        let mut conn = setup_db();
+        let cast = |names: &[&str]| Session {
+            characters: names
+                .iter()
+                .map(|name| CharacterAttachment::new(character(name)))
+                .collect(),
+            ..Session::default()
+        };
+        insert_session(&mut conn, "solo", &cast(&["alice"])).unwrap();
+        insert_session(&mut conn, "group", &cast(&["bob", "alice", "charlie"])).unwrap();
+        insert_session(&mut conn, "named", &cast(&["alice"])).unwrap();
+        rename_session(&conn, "named", "Planning").unwrap();
+        insert_session(&mut conn, "other", &cast(&["bob"])).unwrap();
+        let legacy = Session {
+            character: Some(character("alice")),
+            ..Session::default()
+        };
+        insert_session(&mut conn, "legacy", &legacy).unwrap();
+        conn.execute(
+            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+        let mut card =
+            super::super::characters::load_character(&conn, &character("alice")).unwrap();
+        card.name = "Alicia".to_owned();
+
+        super::super::characters::update_character(&conn, &character("alice"), &card).unwrap();
+
+        let listed: HashMap<String, (String, String)> = list_sessions(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.id, (entry.name, entry.updated_at)))
+            .collect();
+        let name = |id: &str| listed[id].0.as_str();
+        assert_eq!(name("solo"), "Alicia");
+        assert_eq!(name("group"), "bob, Alicia, charlie");
+        assert_eq!(name("named"), "Planning");
+        assert_eq!(name("other"), "bob");
+        assert_eq!(name("legacy"), "Alicia");
+        assert!(
+            listed
+                .values()
+                .all(|(_, updated_at)| updated_at == "2026-01-01T00:00:00Z"),
+            "{listed:?}"
+        );
     }
 }

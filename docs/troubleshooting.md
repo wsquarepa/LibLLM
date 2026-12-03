@@ -55,7 +55,8 @@ Use a different `--data` directory if you want a separate encryption mode.
 Use `admc db` to inspect or repair rows directly:
 
 ```sh
-admc db sql "SELECT slug, name FROM personas;"
+admc db sql "SELECT id, name FROM personas;"
+admc db sql "SELECT id, name FROM characters WHERE deleted_at IS NULL;"
 admc db shell --write
 ```
 

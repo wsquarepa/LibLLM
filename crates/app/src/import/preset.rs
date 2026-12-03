@@ -17,8 +17,9 @@ use crate::preset_store::{self, GlobalPreset};
 
 const NAME_KEY: &str = "name";
 
-/// The preset `object` holds, named by the file stem when `object` has no `name`. Keys the preset
-/// does not have are ignored, and keys it has that `object` lacks are empty.
+/// The preset `object` holds, its name trimmed, and named by the file stem when `object` has no
+/// `name` or a null one, as a sampling preset is. Keys the preset does not have are ignored, and
+/// keys it has that `object` lacks are empty.
 ///
 /// Errors with [`ImportError::FileNameNotUtf8`] when a nameless preset's file stem is not UTF-8,
 /// and with [`ImportError::InvalidPreset`] when a key holds the wrong kind of value.
@@ -27,9 +28,12 @@ pub(super) fn from_object<T: DeserializeOwned>(
     kind: ImportKind,
     mut object: Map<String, Value>,
 ) -> Result<T, ImportError> {
-    if !object.contains_key(NAME_KEY) {
-        object.insert(NAME_KEY.to_owned(), Value::String(file.name_from_stem()?));
-    }
+    let name = match object.remove(NAME_KEY) {
+        None | Some(Value::Null) => Value::String(file.name_from_stem()?),
+        Some(Value::String(name)) => Value::String(name.trim().to_owned()),
+        Some(other) => other,
+    };
+    object.insert(NAME_KEY.to_owned(), name);
     serde_json::from_value(Value::Object(object)).map_err(|source| ImportError::InvalidPreset {
         path: file.path.to_owned(),
         kind,

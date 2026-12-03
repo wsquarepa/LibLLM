@@ -1811,3 +1811,43 @@ fn import_without_overwrite_stores_a_macro_file_and_refuses_a_taken_name() {
         second[0].outcome
     );
 }
+
+#[test]
+fn a_preset_name_is_trimmed_and_a_null_one_falls_back_to_the_file_stem() {
+    let (dir, _db) = database();
+    for (file, body, kind) in [
+        (
+            "padded.json",
+            &br#"{"name": "  Padded  ", "story_string": "{{persona}}"}"#[..],
+            ImportKind::Context,
+        ),
+        (
+            "nameless.json",
+            br#"{"name": null, "story_string": "{{persona}}"}"#,
+            ImportKind::Context,
+        ),
+        (
+            "think.json",
+            br#"{"name": null, "prefix": "<think>", "suffix": "</think>"}"#,
+            ImportKind::Reasoning,
+        ),
+        (
+            "chat.json",
+            br#"{"name": " Chat ", "input_sequence": "<in>", "output_sequence": "<out>"}"#,
+            ImportKind::Instruct,
+        ),
+    ] {
+        let path = write(&dir, file, body);
+
+        let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
+
+        assert_eq!(parsed.kind(), Some(kind), "{file}");
+        let expected = match file {
+            "padded.json" => "Padded",
+            "nameless.json" => "nameless",
+            "think.json" => "think",
+            _ => "Chat",
+        };
+        assert_eq!(parsed.items()[0].name(), expected, "{file}");
+    }
+}

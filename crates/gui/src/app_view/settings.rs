@@ -304,6 +304,9 @@ impl AppView {
             return true;
         };
         tracing::warn!(error = %error_chain(&error), "app_view.settings_write");
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
+        }
         self.show_settings_error(error_chain(&error), cx);
         false
     }

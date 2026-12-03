@@ -1110,17 +1110,25 @@ impl SettingsModal {
                 .set_text(kind.value(config), window, cx);
         }
         self.saved = config.clone();
-        self.show_chosen_persona(window, cx);
         show_choice(&self.theme_select, &theme_mode, window, cx);
-        show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
+        self.effective = Some(settings);
+        self.show_saved_choices(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the saved default persona, authentication and server template match in their
+    /// selects again, for a choice whose write was refused.
+    pub(crate) fn show_saved_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chosen_persona(window, cx);
+        if let Some(settings) = &self.effective {
+            show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
+        }
         show_choice(
             &self.template_match_select,
-            &config.server_template_match,
+            &self.saved.server_template_match,
             window,
             cx,
         );
-        self.effective = Some(settings);
-        cx.notify();
     }
 
     /// Offers "None" and the stored `personas` as the default persona, showing the one the saved

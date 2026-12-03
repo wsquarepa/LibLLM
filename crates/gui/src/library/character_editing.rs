@@ -170,12 +170,12 @@ impl Library {
         }
     }
 
-    /// Records that the draft was stored as the character `id`, leaves for where the save was
-    /// headed, and lists `entries` as the save left them with the cursor on the character, or
-    /// says why they could not be read after the save.
-    pub(crate) fn character_saved(
+    /// Records that the draft was stored as the character or persona `card`, leaves for where
+    /// the save was headed, and lists `entries` as the save left them with the cursor on the card,
+    /// or says why they could not be read after the save.
+    pub(crate) fn role_saved(
         &mut self,
-        id: CharacterId,
+        card: PortraitId,
         entries: anyhow::Result<LibraryEntries>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -185,12 +185,12 @@ impl Library {
         };
         self.leave(then, window, cx);
         self.load(entries, cx);
-        self.select_card(&PortraitId::Character(id), cx);
+        self.select_card(&card, cx);
     }
 
     /// Keeps the editor open and says at its Name field why the name was refused, or at the foot
-    /// of an editor that is not a character's.
-    pub(crate) fn character_name_refused(
+    /// of an editor that is neither a character's nor a persona's.
+    pub(crate) fn role_name_refused(
         &mut self,
         message: String,
         window: &mut Window,
@@ -199,6 +199,9 @@ impl Library {
         self.refuse_save(
             |form, window, cx| match form {
                 EditorForm::Character(form) => {
+                    form.update(cx, |form, cx| form.fail_name(message, window, cx));
+                }
+                EditorForm::Persona(form) => {
                     form.update(cx, |form, cx| form.fail_name(message, window, cx));
                 }
                 other => other.fail(message, cx),

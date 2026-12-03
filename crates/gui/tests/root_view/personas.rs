@@ -227,6 +227,34 @@ async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_saved_persona_whose_library_cannot_be_reread_is_saved_and_the_list_says_why(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_personas(cx);
+    let charles = persona_id(CHARLES_NAME);
+    edit_charles(&mut visual);
+    corrupt_stored_persona(DANA_NAME);
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Charles Babbage");
+    save(&mut visual);
+
+    assert!(
+        !editor_open(&view, &visual),
+        "the save is not reported as failed"
+    );
+    assert_eq!(stored_persona(&charles).name, "Charles Babbage");
+    let error = library(&view, &visual).read_with(&visual, |library, _| {
+        library.cards_error().map(str::to_owned)
+    });
+    assert!(
+        error.is_some_and(|error| error.contains("failed to list Library personas")),
+        "the list says why it could not be read"
+    );
+}
+
+#[gpui::test]
 async fn every_way_out_of_a_changed_persona_draft_asks_first(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_personas(cx);

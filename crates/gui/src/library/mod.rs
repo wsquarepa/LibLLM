@@ -493,8 +493,8 @@ pub(crate) enum CharacterRequest {
     /// may have left that draft for another before the picture is read.
     ChoosePicture(EntityId),
     /// Store the editor's draft, as a new character when it has no id. Answered by
-    /// [`Library::character_saved`], or, when it is not stored, by
-    /// [`Library::character_name_refused`] or [`Library::draft_save_failed`].
+    /// [`Library::role_saved`], or, when it is not stored, by
+    /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<CharacterSave>),
 }
 
@@ -508,8 +508,8 @@ pub(crate) enum PersonaRequest {
     /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
     Duplicate(PersonaId),
     /// Store the editor's draft, as a new persona when it has no id. Answered by
-    /// [`Library::persona_saved`], or, when it is not stored, by
-    /// [`Library::persona_name_refused`] or [`Library::draft_save_failed`].
+    /// [`Library::role_saved`], or, when it is not stored, by
+    /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
     Save(Box<PersonaSave>),
 }
 

@@ -172,32 +172,92 @@ pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
     encode_png(bytes)
 }
 
-/// Why a character card was not stored.
+/// The id of a character or persona, which a save of either refuses alike.
+pub trait RoleId: Clone + std::fmt::Display + std::fmt::Debug {
+    /// What the user calls an object of this kind: `character` or `persona`.
+    const NOUN: &'static str;
+
+    /// The refusal `error` is when a save of this kind returns it: a blank name, a name in use,
+    /// or no such object. Any other error comes back as it was.
+    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError>;
+}
+
+impl RoleId for CharacterId {
+    const NOUN: &'static str = "character";
+
+    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError> {
+        match error {
+            DbError::BlankCharacterName => Ok(RoleSaveError::NameRequired),
+            DbError::CharacterNameInUse { name } => Ok(RoleSaveError::NameTaken { name }),
+            DbError::CharacterNotFound { id } => Ok(RoleSaveError::NotFound { id }),
+            other => Err(other),
+        }
+    }
+}
+
+impl RoleId for PersonaId {
+    const NOUN: &'static str = "persona";
+
+    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError> {
+        match error {
+            DbError::BlankPersonaName => Ok(RoleSaveError::NameRequired),
+            DbError::PersonaNameInUse { name } => Ok(RoleSaveError::NameTaken { name }),
+            DbError::PersonaNotFound { id } => Ok(RoleSaveError::NotFound { id }),
+            other => Err(other),
+        }
+    }
+}
+
+/// Why a character card or persona was not stored.
 #[derive(Debug, thiserror::Error)]
-pub enum CharacterSaveError {
+pub enum RoleSaveError<Id: RoleId> {
     /// The name is empty or holds only whitespace.
-    #[error("a character needs a name")]
+    #[error("a {} needs a name", Id::NOUN)]
     NameRequired,
-    /// Another live card's name equals this one case-insensitively. `name` is that card's name
-    /// as stored.
-    #[error("a character named {name:?} already exists")]
+    /// Another one's name equals this one case-insensitively: a live card for a character.
+    /// `name` is that one's name as stored.
+    #[error("a {} named {name:?} already exists", Id::NOUN)]
     NameTaken { name: String },
-    /// No live card has this id.
-    #[error("this character no longer exists, so the changes cannot be saved to it")]
-    NotFound { id: CharacterId },
-    #[error("failed to store character {id}")]
+    /// None has this id; for a character, no live card.
+    #[error(
+        "this {} no longer exists, so the changes cannot be saved to it",
+        Id::NOUN
+    )]
+    NotFound { id: Id },
+    #[error("failed to store {} {id}", Id::NOUN)]
     Storage {
-        id: CharacterId,
+        id: Id,
         #[source]
         source: DbError,
     },
-    /// The database failed while storing a new character.
-    #[error("failed to store the new character")]
+    /// The database failed while storing a new one.
+    #[error("failed to store the new {}", Id::NOUN)]
     NotStored {
         #[source]
         source: DbError,
     },
 }
+
+impl<Id: RoleId> RoleSaveError<Id> {
+    /// The error a database write creating a new one returned.
+    fn of_create(error: DbError) -> Self {
+        Id::refusal(error).unwrap_or_else(|source| Self::NotStored { source })
+    }
+
+    /// The error a database write changing the stored `id` returned.
+    fn of_update(id: &Id, error: DbError) -> Self {
+        Id::refusal(error).unwrap_or_else(|source| Self::Storage {
+            id: id.clone(),
+            source,
+        })
+    }
+}
+
+/// Why a character card was not stored.
+pub type CharacterSaveError = RoleSaveError<CharacterId>;
+
+/// Why a persona was not stored.
+pub type PersonaSaveError = RoleSaveError<PersonaId>;
 
 /// Stores `card` as a new live card under a new UUID, and returns its id. `picture_png`, from
 /// [`encode_picture`], is stored with it in the same write.
@@ -210,11 +270,7 @@ pub fn create_character(
     picture_png: Option<&[u8]>,
 ) -> Result<CharacterId, CharacterSaveError> {
     db.insert_character_with_picture(card, picture_png)
-        .map_err(|error| match error {
-            DbError::BlankCharacterName => CharacterSaveError::NameRequired,
-            DbError::CharacterNameInUse { name } => CharacterSaveError::NameTaken { name },
-            source => CharacterSaveError::NotStored { source },
-        })
+        .map_err(CharacterSaveError::of_create)
 }
 
 /// An unsaved copy of a stored character: what the editor opens on, and a save stores.
@@ -272,15 +328,7 @@ pub fn update_character(
         Some(png) => db.replace_character(id, card, Some(png)),
         None => db.update_character(id, card),
     }
-    .map_err(|error| match error {
-        DbError::BlankCharacterName => CharacterSaveError::NameRequired,
-        DbError::CharacterNameInUse { name } => CharacterSaveError::NameTaken { name },
-        DbError::CharacterNotFound { id } => CharacterSaveError::NotFound { id },
-        source => CharacterSaveError::Storage {
-            id: id.clone(),
-            source,
-        },
-    })
+    .map_err(|error| CharacterSaveError::of_update(id, error))
 }
 
 /// Stores `card` over the live card `id`, or as a new card when `id` is `None`, and returns the
@@ -314,33 +362,6 @@ pub fn character_to_edit(
     require_character(db, id)
 }
 
-/// Why a persona was not stored.
-#[derive(Debug, thiserror::Error)]
-pub enum PersonaSaveError {
-    /// The name is empty or holds only whitespace.
-    #[error("a persona needs a name")]
-    NameRequired,
-    /// Another persona's name equals this one case-insensitively. `name` is that persona's name
-    /// as stored.
-    #[error("a persona named {name:?} already exists")]
-    NameTaken { name: String },
-    /// No persona has this id.
-    #[error("persona not found: {id}")]
-    NotFound { id: PersonaId },
-    #[error("failed to store persona {id}")]
-    Storage {
-        id: PersonaId,
-        #[source]
-        source: DbError,
-    },
-    /// The database failed while storing a new persona.
-    #[error("failed to store the new persona")]
-    NotStored {
-        #[source]
-        source: DbError,
-    },
-}
-
 /// Stores `persona` as a new persona under a new UUID, and returns its id. `picture_png`, from
 /// [`encode_picture`], is stored with it in the same write.
 ///
@@ -352,11 +373,7 @@ pub fn create_persona(
     picture_png: Option<&[u8]>,
 ) -> Result<PersonaId, PersonaSaveError> {
     db.insert_persona_with_picture(persona, picture_png)
-        .map_err(|error| match error {
-            DbError::BlankPersonaName => PersonaSaveError::NameRequired,
-            DbError::PersonaNameInUse { name } => PersonaSaveError::NameTaken { name },
-            source => PersonaSaveError::NotStored { source },
-        })
+        .map_err(PersonaSaveError::of_create)
 }
 
 /// A persona and its picture as the editor opens on them: a stored persona, or an unsaved copy
@@ -397,15 +414,7 @@ pub fn update_persona(
     picture_png: Option<&[u8]>,
 ) -> Result<(), PersonaSaveError> {
     db.update_persona(id, persona, picture_png)
-        .map_err(|error| match error {
-            DbError::BlankPersonaName => PersonaSaveError::NameRequired,
-            DbError::PersonaNameInUse { name } => PersonaSaveError::NameTaken { name },
-            DbError::PersonaNotFound { id } => PersonaSaveError::NotFound { id },
-            source => PersonaSaveError::Storage {
-                id: id.clone(),
-                source,
-            },
-        })
+        .map_err(|error| PersonaSaveError::of_update(id, error))
 }
 
 /// Reads the persona `id` and its picture for the editor to open on.
@@ -1525,6 +1534,10 @@ pub(crate) mod tests {
         assert!(
             matches!(&error, PersonaSaveError::NotFound { id } if *id == ghost),
             "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "this persona no longer exists, so the changes cannot be saved to it"
         );
         assert_eq!(db.load_persona(&ada).expect("read").persona, "Counts.");
 

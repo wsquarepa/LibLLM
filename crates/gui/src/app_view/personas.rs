@@ -1,15 +1,15 @@
 //! The database work behind the Library's personas: reading a persona into the editor, and
 //! storing the draft. The picture chosen for a draft is the characters' own request.
 
-use adamantine_app::characters::{self, PersonaDraft, PersonaSaveError};
+use adamantine_app::characters::{self, PersonaDraft};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window};
 
+use super::characters::{AfterSave, role_save_refused};
 use super::worker::WorkSlot;
 use super::{AppView, feedback};
 use crate::library::{Arrival, Library, PersonaRequest, PersonaSave};
-use crate::portrait::PortraitId;
 
 static PERSONA_WORK: WorkSlot<PersonaWork> = WorkSlot {
     running: |view| &mut view.persona_work,
@@ -25,20 +25,6 @@ pub(super) enum PersonaWork {
     Save(PersonaId),
     /// Storing a new persona.
     Create,
-}
-
-/// What the editor says at its Name field about a save that refused the name, or `None` when
-/// the save failed for another reason.
-fn name_refusal(error: &anyhow::Error) -> Option<String> {
-    match error.downcast_ref::<PersonaSaveError>()? {
-        PersonaSaveError::NameRequired => Some("Name is required".to_owned()),
-        PersonaSaveError::NameTaken { name } => {
-            Some(format!("A persona named {name} already exists"))
-        }
-        PersonaSaveError::NotFound { .. }
-        | PersonaSaveError::Storage { .. }
-        | PersonaSaveError::NotStored { .. } => None,
-    }
 }
 
 impl AppView {
@@ -171,32 +157,21 @@ impl AppView {
             move |db| -> anyhow::Result<_> {
                 let stored = characters::save_persona(db, id, &persona, picture_png.as_deref())?;
                 let picture_key = match picture_png {
-                    Some(_) => characters::persona_picture_key(db, &stored)?,
-                    None => None,
+                    Some(_) => characters::persona_picture_key(db, &stored),
+                    None => Ok(None),
                 };
-                Ok((stored, characters::list_library(db)?, picture_key))
+                let entries = characters::list_library(db).map_err(anyhow::Error::new);
+                Ok((
+                    stored,
+                    AfterSave {
+                        picture_key,
+                        entries,
+                    },
+                ))
             },
             move |view, saved, window, cx| match saved {
-                Ok((id, entries, picture_key)) => {
-                    if let (Some(key), Some(png)) = (picture_key, png) {
-                        let picture = view.portraits.get_or_load(&key, || Ok(Some(png)));
-                        let target = PortraitId::Persona(id.clone());
-                        library.update(cx, |library, cx| {
-                            library.show_changed_picture(target, picture, cx);
-                        });
-                    }
-                    library.update(cx, |library, cx| {
-                        library.persona_saved(id, entries, window, cx);
-                    });
-                    view.relist_sessions(cx);
-                }
-                Err(error) => {
-                    tracing::warn!(id = ?saving, error = %error_chain(error.as_ref()), "app_view.persona_save");
-                    library.update(cx, |library, cx| match name_refusal(&error) {
-                        Some(message) => library.persona_name_refused(message, window, cx),
-                        None => library.draft_save_failed(format!("{error:#}"), window, cx),
-                    });
-                }
+                Ok((id, after)) => view.role_saved(&library, id.into(), png, after, window, cx),
+                Err(error) => role_save_refused(&library, saving.as_ref(), &error, window, cx),
             },
             window,
             cx,

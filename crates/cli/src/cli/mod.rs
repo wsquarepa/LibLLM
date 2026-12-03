@@ -181,6 +181,18 @@ pub enum PresetCommand {
         kind: PresetKindArg,
         name: String,
     },
+    /// Reset an edited built-in preset to its bundled copy, or with --deleted store every deleted
+    /// built-in again at its original identity (instruct, context and reasoning only)
+    Restore {
+        #[arg(long)]
+        kind: PresetKindArg,
+        /// The built-in's current name
+        #[arg(required_unless_present = "deleted")]
+        name: Option<String>,
+        /// Restore the built-ins that were deleted, instead of one that was edited
+        #[arg(long, conflicts_with = "name")]
+        deleted: bool,
+    },
     /// Edit a preset's JSON in $EDITOR
     Edit {
         #[arg(long)]

@@ -539,6 +539,142 @@ fn edit_refuses_what_the_app_refuses_and_keeps_the_stored_preset() {
     assert_eq!(shown(dir.path(), &INSTRUCT, "ChatML")["name"], "ChatML");
 }
 
+/// The global kinds with a built-in that can be edited and deleted, and its name.
+const RESTORABLE: [(Kind, &str); 3] = [
+    (INSTRUCT, "ChatML"),
+    (CONTEXT, "Default"),
+    (REASONING, "DeepSeek"),
+];
+
+fn taken_message(name: &str) -> String {
+    format!("A preset named {name} already exists; rename it first.")
+}
+
+/// Gives the preset `holder` of `kind` the name `taken` in another case than the built-in has.
+fn squat(dir: &Path, kind: &Kind, holder: &str, taken: &str) {
+    succeeds(preset(dir, "duplicate", kind, &[holder]));
+    succeeds(preset(
+        dir,
+        "rename",
+        kind,
+        &[&format!("{holder} copy"), &taken.to_lowercase()],
+    ));
+}
+
+#[test]
+fn restore_resets_an_edited_built_in_and_refuses_one_that_is_as_bundled() {
+    let dir = new_data_dir();
+
+    for (kind, built_in) in RESTORABLE {
+        let bundled = shown(dir.path(), &kind, built_in);
+        let unchanged = refused(preset(dir.path(), "restore", &kind, &[built_in]));
+        assert!(
+            unchanged.contains("nothing to restore"),
+            "{}: {unchanged}",
+            kind.name
+        );
+
+        succeeds(preset(dir.path(), "rename", &kind, &[built_in, "Mine"]));
+        let edited = succeeds(preset(dir.path(), "list", &kind, &[]));
+        let row = edited
+            .lines()
+            .find(|line| line.starts_with("Mine"))
+            .unwrap();
+        assert!(row.contains("edited built-in"), "{}: {row}", kind.name);
+
+        let said = succeeds(preset(dir.path(), "restore", &kind, &["Mine"]));
+
+        assert_eq!(
+            said,
+            format!("Restored the {} preset \"{built_in}\".\n", kind.name),
+        );
+        assert_eq!(shown(dir.path(), &kind, built_in), bundled);
+        assert!(!listed_names(dir.path(), &kind).contains(&"Mine".to_owned()));
+    }
+}
+
+#[test]
+fn restore_is_refused_while_another_preset_holds_the_built_ins_name() {
+    let dir = new_data_dir();
+
+    for (kind, built_in) in RESTORABLE {
+        succeeds(preset(dir.path(), "rename", &kind, &[built_in, "Mine"]));
+        squat(dir.path(), &kind, "Mine", built_in);
+
+        let stderr = refused(preset(dir.path(), "restore", &kind, &["Mine"]));
+
+        assert!(
+            stderr.contains(&taken_message(built_in)),
+            "{}: {stderr}",
+            kind.name
+        );
+        assert!(listed_names(dir.path(), &kind).contains(&"Mine".to_owned()));
+    }
+}
+
+#[test]
+fn restore_deleted_stores_missing_built_ins_again_and_reports_each_clash_on_stderr() {
+    let dir = new_data_dir();
+    succeeds(preset(dir.path(), "delete", &INSTRUCT, &["ChatML"]));
+    succeeds(preset(dir.path(), "delete", &INSTRUCT, &["Alpaca"]));
+    squat(dir.path(), &INSTRUCT, "Phi", "ChatML");
+
+    let output = preset(dir.path(), "restore", &INSTRUCT, &["--deleted"]);
+
+    assert!(!output.status.success(), "a refusal fails the command");
+    assert_eq!(
+        text(&output.stdout),
+        "Restored the instruct preset \"Alpaca\".\n"
+    );
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(&taken_message("ChatML")), "{stderr}");
+    let names = listed_names(dir.path(), &INSTRUCT);
+    assert!(names.contains(&"Alpaca".to_owned()), "{names:?}");
+    assert!(!names.contains(&"ChatML".to_owned()), "{names:?}");
+    assert_eq!(
+        stored_id(dir.path(), &INSTRUCT, "Alpaca"),
+        "7edf93af-c01c-4e11-8684-18f7cc87ee14",
+    );
+}
+
+#[test]
+fn restore_deleted_with_nothing_missing_says_so() {
+    let dir = new_data_dir();
+
+    for (kind, _) in RESTORABLE {
+        let said = succeeds(preset(dir.path(), "restore", &kind, &["--deleted"]));
+
+        assert_eq!(
+            said,
+            format!("No built-in {} presets are missing.\n", kind.name)
+        );
+    }
+}
+
+#[test]
+fn restore_is_refused_for_sampling_and_needs_a_name_or_deleted() {
+    let dir = new_data_dir();
+
+    for rest in [vec!["Default"], vec!["--deleted"]] {
+        let stderr = refused(preset(dir.path(), "restore", &SAMPLING, &rest));
+        assert!(
+            stderr.contains("instruct, context and reasoning"),
+            "{rest:?}: {stderr}"
+        );
+    }
+    for rest in [vec![], vec!["ChatML", "--deleted"]] {
+        let output = preset(dir.path(), "restore", &INSTRUCT, &rest);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{rest:?}: {}",
+            text(&output.stderr)
+        );
+    }
+    let unknown = refused(preset(dir.path(), "restore", &INSTRUCT, &["Nope"]));
+    assert!(unknown.contains("Valid names:"), "{unknown}");
+}
+
 #[test]
 fn only_the_commands_that_write_are_refused_while_another_writer_holds_the_data_directory() {
     let dir = new_data_dir();
@@ -554,6 +690,8 @@ fn only_the_commands_that_write_are_refused_while_another_writer_holds_the_data_
         ("delete", vec!["ChatML"]),
         ("edit", vec!["ChatML"]),
         ("default", vec!["ChatML"]),
+        ("restore", vec!["ChatML"]),
+        ("restore", vec!["--deleted"]),
     ] {
         let output = preset(dir.path(), command, &INSTRUCT, &rest);
 

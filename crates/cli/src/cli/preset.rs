@@ -62,6 +62,14 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Re
             duplicate(library(*kind).as_ref(), db, name)?;
         }
         PresetCommand::Delete { kind, name } => delete(library(*kind).as_ref(), db, name)?,
+        PresetCommand::Restore {
+            kind,
+            name: Some(name),
+            ..
+        } => restore(library(*kind).as_ref(), db, name)?,
+        PresetCommand::Restore {
+            kind, name: None, ..
+        } => restore_deleted(library(*kind).as_ref(), db)?,
         PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name)?,
         PresetCommand::Default { kind, name } => {
             set_default(library(*kind).as_ref(), db, name)?;
@@ -106,6 +114,13 @@ trait Library {
     /// Deletes preset `id` and returns what else the app did, as a sentence to print, or an empty
     /// string.
     fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<String>;
+    /// Errors for a kind whose built-ins are not restored.
+    fn ensure_restorable(&self) -> anyhow::Result<()>;
+    /// Resets built-in preset `id` to the bundled copy and returns the name it has again.
+    fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
+    /// Stores every missing built-in again and returns the names restored, and one message per
+    /// built-in whose name another preset holds.
+    fn restore_deleted(&self, db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)>;
     /// Makes preset `id` the Settings default, or refuses for a kind that has none.
     fn set_default(&self, id: Uuid) -> anyhow::Result<()>;
 }
@@ -170,6 +185,39 @@ fn delete(library: &dyn Library, db: &mut Database, name: &str) -> anyhow::Resul
     let id = resolve(library, db, name)?.id;
     let moved = library.delete(db, id)?;
     println!("Deleted the {} preset \"{name}\".{moved}", library.kind());
+    Ok(())
+}
+
+fn restore(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+    library.ensure_restorable()?;
+    let id = resolve(library, db, name)?.id;
+    println!(
+        "Restored the {} preset \"{}\".",
+        library.kind(),
+        library.restore(db, id)?
+    );
+    Ok(())
+}
+
+fn restore_deleted(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
+    library.ensure_restorable()?;
+    let (restored, refused) = library.restore_deleted(db)?;
+    for name in &restored {
+        println!("Restored the {} preset \"{name}\".", library.kind());
+    }
+    if restored.is_empty() && refused.is_empty() {
+        println!("No built-in {} presets are missing.", library.kind());
+    }
+    for message in &refused {
+        eprintln!("{message}");
+    }
+    if !refused.is_empty() {
+        bail!(
+            "{} built-in {} presets were not restored",
+            refused.len(),
+            library.kind()
+        );
+    }
     Ok(())
 }
 
@@ -273,6 +321,21 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
         Ok(String::new())
     }
 
+    fn ensure_restorable(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        preset_store::restore::<T>(db, id)?;
+        self.name(db, id)
+    }
+
+    fn restore_deleted(&self, db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+        let outcome = preset_store::restore_deleted::<T>(db)?;
+        let refused = outcome.refused.iter().map(ToString::to_string).collect();
+        Ok((outcome.restored, refused))
+    }
+
     fn set_default(&self, id: Uuid) -> anyhow::Result<()> {
         Ok(settings::write_settings(
             &Environment::from_process(),
@@ -351,6 +414,21 @@ impl Library for Sampling {
             1 => " 1 session moved to Default.".to_owned(),
             moved => format!(" {moved} sessions moved to Default."),
         })
+    }
+
+    fn ensure_restorable(&self) -> anyhow::Result<()> {
+        bail!(
+            "sampling presets have no built-ins to restore: restore applies to instruct, context \
+             and reasoning presets"
+        )
+    }
+
+    fn restore(&self, _db: &Database, _id: Uuid) -> anyhow::Result<String> {
+        self.ensure_restorable().map(|()| String::new())
+    }
+
+    fn restore_deleted(&self, _db: &Database) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+        self.ensure_restorable().map(|()| Default::default())
     }
 
     fn set_default(&self, _id: Uuid) -> anyhow::Result<()> {

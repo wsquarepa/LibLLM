@@ -771,6 +771,8 @@ mod tests {
             &["preset", "delete", "--kind", "instruct", "ChatML"],
             &["preset", "edit", "--kind", "context", "Default"],
             &["preset", "default", "--kind", "instruct", "ChatML"],
+            &["preset", "restore", "--kind", "instruct", "ChatML"],
+            &["preset", "restore", "--kind", "context", "--deleted"],
         ];
         for command in commands {
             let args = Args::try_parse_from(std::iter::once("admc").chain(command.iter().copied()))

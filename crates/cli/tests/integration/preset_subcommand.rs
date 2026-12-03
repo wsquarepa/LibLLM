@@ -68,6 +68,18 @@ fn forget_dismissals_clears_every_dismissed_template_and_says_how_many() {
         text(&again.stdout),
         "Forgot 0 dismissed template suggestions.\n"
     );
+
+    db.record_template_dismissal("third").unwrap();
+    drop(db);
+    let one = admc(dir.path(), &["preset", "forget-dismissals"])
+        .output()
+        .unwrap();
+
+    assert_succeeded(&one);
+    assert_eq!(
+        text(&one.stdout),
+        "Forgot 1 dismissed template suggestion.\n"
+    );
 }
 
 #[tokio::test]

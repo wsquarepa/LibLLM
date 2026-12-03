@@ -11,7 +11,12 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &Database) -> anyhow::Result
     match command {
         PresetCommand::ForgetDismissals => {
             let forgotten = server_template::forget_dismissals(db)?;
-            println!("Forgot {forgotten} dismissed template suggestions.");
+            let noun = if forgotten == 1 {
+                "suggestion"
+            } else {
+                "suggestions"
+            };
+            println!("Forgot {forgotten} dismissed template {noun}.");
         }
     }
     Ok(())

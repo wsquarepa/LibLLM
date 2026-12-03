@@ -118,7 +118,7 @@ impl ComposerChips {
         if choice.problem.is_some() {
             return None;
         }
-        Some(match choice.id? {
+        Some(match choice.id.stored()? {
             PortraitId::Character(id) => ChipEvent::EditStoredCharacter(id),
             PortraitId::Persona(id) => ChipEvent::EditStoredPersona(id),
         })

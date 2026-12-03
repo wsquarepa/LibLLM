@@ -1,6 +1,5 @@
 //! Opening the persona editor, on a stored persona from the details, the card's menu or F2, from
-//! outside the Library, or on a new or duplicated one that only a save stores, and what its Save
-//! leads to.
+//! outside the Library, or on a new or duplicated one that only a save stores.
 
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{AppContext as _, Context, Window};

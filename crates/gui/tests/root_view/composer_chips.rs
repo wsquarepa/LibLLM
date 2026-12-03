@@ -20,7 +20,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ChipKind,
-    Chosen, PERSONA_CHIP_SELECTOR, PROMPT_CARD_LINE_SELECTOR,
+    Chosen, ChosenRole, PERSONA_CHIP_SELECTOR, PROMPT_CARD_LINE_SELECTOR,
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR,
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
@@ -392,12 +392,13 @@ async fn choosing_a_character_changes_the_session_and_the_next_prompt_carries_th
     assert_eq!(
         chosen_roles(&view, &visual),
         Some(Chosen {
-            character: Some(character_id("Ada Lovelace")),
-            persona: None,
+            character: ChosenRole {
+                id: Some(character_id("Ada Lovelace")),
+                name: Some("Ada Lovelace".to_owned()),
+            },
+            persona: ChosenRole::default(),
             group: false,
-            character_name: Some("Ada Lovelace".to_owned()),
             deleted: false,
-            persona_name: None,
         })
     );
     assert_eq!(
@@ -443,7 +444,7 @@ async fn choosing_a_persona_changes_the_session_and_the_next_prompt_carries_it(
         (Some("Ada Lovelace".to_owned()), Some("Charles".to_owned()))
     );
     assert_eq!(
-        chosen_roles(&view, &visual).map(|chosen| chosen.persona),
+        chosen_roles(&view, &visual).map(|chosen| chosen.persona.id),
         Some(Some(persona_id("Charles")))
     );
     send_message(&view, &mut visual, "Hello there");
@@ -534,7 +535,7 @@ async fn the_chips_show_each_sessions_own_choice(cx: &mut TestAppContext) {
     assert_eq!(chosen_roles(&view, &visual), Some(Chosen::default()));
     click_row(&mut visual, &first);
     assert_eq!(
-        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        chosen_roles(&view, &visual).map(|chosen| chosen.character.id),
         Some(Some(character_id("Ada Lovelace")))
     );
 }
@@ -571,7 +572,7 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
     assert_eq!(summary.character.as_deref(), Some("Ada Lovelace"));
     assert_eq!(stored_roles(&created).0.as_deref(), Some("Ada Lovelace"));
     assert_eq!(
-        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        chosen_roles(&view, &visual).map(|chosen| chosen.character.id),
         Some(Some(character_id("Ada Lovelace")))
     );
 }
@@ -612,7 +613,7 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     assert_ne!(blank, first);
     assert_eq!(stored_roles(&blank), (None, Some("Charles".to_owned())));
     assert_eq!(
-        chosen_roles(&view, &visual).map(|chosen| chosen.persona),
+        chosen_roles(&view, &visual).map(|chosen| chosen.persona.id),
         Some(Some(persona_id("Charles")))
     );
 
@@ -819,7 +820,7 @@ async fn when_the_characters_cannot_be_listed_the_chips_follow_the_open_session_
 
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(
-        chosen_roles(&view, &visual).map(|chosen| chosen.character),
+        chosen_roles(&view, &visual).map(|chosen| chosen.character.id),
         Some(Some(ada.clone()))
     );
     assert!(roles_error(&view, &visual).is_some());

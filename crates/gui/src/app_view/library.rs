@@ -324,6 +324,9 @@ impl AppView {
                 LibraryEvent::DeleteCard(card) => {
                     view.confirm_card_deletion(library, card.clone(), window, cx);
                 }
+                LibraryEvent::ChooseDraftPicture(requester) => {
+                    view.choose_draft_picture(library, *requester, window, cx);
+                }
                 LibraryEvent::Character(request) => {
                     view.library_character_request(library, request, window, cx);
                 }

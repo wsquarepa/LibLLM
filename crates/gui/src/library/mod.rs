@@ -7,6 +7,7 @@
 //! back. Pictures are asked for only for the cards the grid draws.
 
 mod card_deleting;
+mod cards;
 mod character_editing;
 mod character_editor;
 mod colour_field;
@@ -449,6 +450,10 @@ pub(crate) enum LibraryEvent {
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or
     /// [`Library::cancel_picture_change`].
     ChangePicture(PortraitId),
+    /// Ask for a picture for the character or persona draft of the editor form that is this
+    /// entity with the platform's dialog. Answered by [`Library::draft_picture_chosen`] with the
+    /// same entity, as the user may have left that draft for another before the picture is read.
+    ChooseDraftPicture(EntityId),
     Character(CharacterRequest),
     Persona(PersonaRequest),
     /// Delete this character or persona once the user confirms it. Answered by
@@ -487,11 +492,6 @@ pub(crate) enum CharacterRequest {
     /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
     /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
     Duplicate(CharacterId),
-    /// Ask for a picture for the character or persona draft of the editor form that is this
-    /// entity with the platform's
-    /// dialog. Answered by [`Library::draft_picture_chosen`] with the same entity, as the user
-    /// may have left that draft for another before the picture is read.
-    ChoosePicture(EntityId),
     /// Store the editor's draft, as a new character when it has no id. Answered by
     /// [`Library::role_saved`], or, when it is not stored, by
     /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].

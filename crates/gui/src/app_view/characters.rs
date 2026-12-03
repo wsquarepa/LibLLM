@@ -140,9 +140,6 @@ impl AppView {
             CharacterRequest::Duplicate(id) => {
                 self.duplicate_character(library, id.clone(), window, cx)
             }
-            CharacterRequest::ChoosePicture(requester) => {
-                self.choose_draft_picture(library, *requester, window, cx)
-            }
             CharacterRequest::Save(draft) => {
                 self.save_character(library, (**draft).clone(), window, cx)
             }
@@ -220,7 +217,7 @@ impl AppView {
 
     /// Asks for a picture file and hands it to the draft of the editor form `requester` as PNG
     /// bytes, or says in that editor why it cannot be used.
-    fn choose_draft_picture(
+    pub(super) fn choose_draft_picture(
         &mut self,
         library: &Entity<Library>,
         requester: EntityId,

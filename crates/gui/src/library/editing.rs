@@ -19,7 +19,7 @@ use super::{
     Kind, Library, LibraryEvent, PresetRequest, RegexRequest, SaveDraft, SystemPromptRequest,
     ThemeDraftRequest, WorldBookRequest,
 };
-use crate::app_view::{CloseTarget, ReturnFocus};
+use crate::app_view::ReturnFocus;
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -32,7 +32,7 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 pub(crate) enum Leave {
     ToList,
     CloseLibrary,
-    CloseWindow(CloseTarget),
+    CloseWindow,
     /// Settings, which replaces every other dialog, handing the focus back as its caller asked.
     OpenSettings(Section, ReturnFocus),
     /// The Import view, for files dropped on the Library or a finished commit's result.
@@ -739,9 +739,9 @@ impl Library {
                 window.focus(self.items_focus(), cx);
             }
             Leave::CloseLibrary => cx.emit(LibraryEvent::Close),
-            Leave::CloseWindow(target) => {
+            Leave::CloseWindow => {
                 window.focus(self.items_focus(), cx);
-                cx.emit(LibraryEvent::CloseWindow(target));
+                cx.emit(LibraryEvent::CloseWindow);
             }
             Leave::OpenSettings(section, return_focus) => {
                 window.focus(self.items_focus(), cx);

@@ -120,7 +120,7 @@ pub use self::world_book_editor::{
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
-use crate::app_view::{CloseTarget, ReturnFocus};
+use crate::app_view::ReturnFocus;
 use crate::detail_panel;
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
 use crate::import_view::file_drop_layer;
@@ -352,7 +352,7 @@ pub(crate) enum LibraryEvent {
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
-    CloseWindow(CloseTarget),
+    CloseWindow,
     /// Settings that were held back for a draft may open, handing the focus back as first asked.
     OpenSettings(Section, ReturnFocus),
     /// Import these dropped files into a new Import view, shown in place of the list.

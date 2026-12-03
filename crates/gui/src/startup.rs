@@ -24,7 +24,7 @@ use gpui_component::Root;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::app_view::{AppView, CloseTarget, Quit};
+use crate::app_view::{AppView, Quit};
 use crate::assets;
 use crate::keyboard;
 use crate::launch::Startup;
@@ -175,9 +175,7 @@ pub fn set_app_menu(cx: &mut App, window: WindowHandle<Root>) {
         // The focused window dispatches the action from within its own update, and a window
         // cannot be updated again until that ends.
         cx.defer(move |cx| {
-            let _ = quit_through(window, cx, |view, window, cx| {
-                view.close_window(CloseTarget::App, window, cx);
-            });
+            let _ = quit_through(window, cx, AppView::close_window);
         });
     });
     cx.set_menus([

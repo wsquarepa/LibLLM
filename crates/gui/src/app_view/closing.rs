@@ -24,42 +24,26 @@ pub(super) enum CloseProgress {
     FinishingWrites,
 }
 
-/// What a close the user asked for ends: the window alone, or the app with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseTarget {
-    Window,
-    App,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(super) enum CloseRequest {
-    Interactive(CloseTarget),
+    /// The user asked for it.
+    Interactive,
     Signal,
 }
 
 impl CloseRequest {
-    /// The request that answers both `self` and `other`: either one quitting quits, and a
-    /// signal wins over an interactive request, whose failed backup would keep the window open.
+    /// The request that answers both `self` and `other`: a signal wins over an interactive
+    /// request, whose failed backup would keep the window open.
     fn joined(self, other: Self) -> Self {
         match (self, other) {
             (Self::Signal, _) | (_, Self::Signal) => Self::Signal,
-            (Self::Interactive(CloseTarget::Window), Self::Interactive(CloseTarget::Window)) => {
-                Self::Interactive(CloseTarget::Window)
-            }
-            (Self::Interactive(_), Self::Interactive(_)) => Self::Interactive(CloseTarget::App),
-        }
-    }
-
-    fn finish(self, window: &mut Window, cx: &App) {
-        window.remove_window();
-        if !matches!(self, Self::Interactive(CloseTarget::Window)) {
-            cx.quit();
+            (Self::Interactive, Self::Interactive) => Self::Interactive,
         }
     }
 }
 
 impl AppView {
-    /// Whether the window may close now, ending `target`. Once a data
+    /// Whether the window may close now, which quits the app with it. Once a data
     /// directory has been unlocked, the first request takes the end-of-session backup instead and
     /// closes when it is written. A backup that fails keeps the window open with a report, and
     /// the next request closes without one. A request while the backup is still being written
@@ -82,13 +66,8 @@ impl AppView {
     /// has to be asked for again afterwards. A close that waited asks the same before it ends, so
     /// a draft changed while it waited is never discarded, and one that waited for the session
     /// writes is held instead when the database went on loan meanwhile.
-    pub(super) fn close_requested(
-        &mut self,
-        target: CloseTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.request_close(CloseRequest::Interactive(target), window, cx)
+    pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.request_close(CloseRequest::Interactive, window, cx)
     }
 
     fn request_close(
@@ -98,12 +77,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window);
-        if let CloseRequest::Interactive(target) = request
+        if request == CloseRequest::Interactive
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow(target), window, cx);
+                library.request_leave(Leave::CloseWindow, window, cx);
             });
             return false;
         }
@@ -160,15 +139,9 @@ impl AppView {
         }
     }
 
-    /// Closes the window, and quits with it when `target` is the app, once nothing holds the
-    /// close back.
-    pub(crate) fn close_window(
-        &mut self,
-        target: CloseTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close(CloseRequest::Interactive(target), window, cx);
+    /// Closes the window, which quits the app with it, once nothing holds the close back.
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(CloseRequest::Interactive, window, cx);
     }
 
     /// Quits after saving window geometry and attempting the close backup, without prompting.
@@ -204,7 +177,7 @@ impl AppView {
 
     fn close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.request_close(request, window, cx) {
-            request.finish(window, cx);
+            window.remove_window();
         }
     }
 
@@ -280,7 +253,7 @@ impl AppView {
     /// changed meanwhile: then the unsaved-changes guard asks about the draft, and discarding or
     /// saving it asks for the close again.
     fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if let CloseRequest::Interactive(target) = request
+        if request == CloseRequest::Interactive
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
         {
@@ -288,12 +261,12 @@ impl AppView {
                 availability.resume();
             }
             library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow(target), window, cx);
+                library.request_leave(Leave::CloseWindow, window, cx);
             });
             cx.notify();
             return;
         }
-        request.finish(window, cx);
+        window.remove_window();
     }
 
     /// Waits for any running data operation to end, stores the note typed in the open Prompt
@@ -415,7 +388,7 @@ impl AppView {
                     error = %error_chain(error.as_ref()),
                     "app_view.close_backup"
                 );
-                if matches!(request, CloseRequest::Interactive { .. }) {
+                if request == CloseRequest::Interactive {
                     if let Some(availability) = &self.focus_availability {
                         availability.resume();
                     }

@@ -214,7 +214,7 @@ impl AppView {
                     view.theme_draft_request(library, request, window, cx);
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
-                LibraryEvent::CloseWindow(target) => view.close_window(*target, window, cx),
+                LibraryEvent::CloseWindow => view.close_window(window, cx),
                 LibraryEvent::OpenSettings(section, return_focus) => {
                     view.open_settings(*section, *return_focus, window, cx);
                 }

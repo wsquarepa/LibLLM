@@ -232,12 +232,12 @@ impl PresetLibrary {
             )?,
             context: Shelf::new(
                 "context",
-                db.list_context_presets()?,
+                db.list_presets::<ContextPreset>()?,
                 DEFAULT_CONTEXT_PRESET_ID,
             )?,
             reasoning: Shelf::new(
                 "reasoning",
-                db.list_reasoning_presets()?,
+                db.list_presets::<ReasoningPreset>()?,
                 OFF_REASONING_PRESET_ID,
             )?,
         })

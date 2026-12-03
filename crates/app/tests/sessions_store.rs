@@ -19,9 +19,10 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::preset::{
-    DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, Stored,
-    builtin_context_presets, builtin_instruct_presets,
+    ContextPreset, DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID,
+    DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID,
+    RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Stored, builtin_context_presets,
+    builtin_instruct_presets,
 };
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
@@ -714,7 +715,7 @@ fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them(
         .unwrap();
     assert_eq!(chatml.id, id_named(&builtin_instruct_presets(), "ChatML"));
     assert_eq!(chatml.preset.input_sequence, "<edited>");
-    let story = id_named(&db.list_context_presets().unwrap(), "Story");
+    let story = id_named(&db.list_presets::<ContextPreset>().unwrap(), "Story");
     assert!(!builtin_context_presets().iter().any(|row| row.id == story));
     assert_ne!(id_named(&instruct, "My Own"), id_named(&instruct, "ChatML"));
 
@@ -734,7 +735,7 @@ fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
     let db = adamantine_app::data_dir::set_up_plaintext(dir.path())
         .unwrap()
         .database;
-    let rows = db.list_reasoning_presets().unwrap();
+    let rows = db.list_presets::<ReasoningPreset>().unwrap();
     drop(db);
     // A committed migration can leave the old file behind if the rewrite failed.
     let config = dir.path().join("config.toml");
@@ -751,7 +752,7 @@ fn preset_names_left_in_the_config_are_rewritten_on_the_next_open() {
         .unwrap()
         .database;
 
-    assert_eq!(db.list_reasoning_presets().unwrap(), rows);
+    assert_eq!(db.list_presets::<ReasoningPreset>().unwrap(), rows);
     assert!(dir.path().join("presets/reasoning/Later.json").exists());
     let rewritten = format!(
         "instruct_preset = \"{DEFAULT_INSTRUCT_PRESET_ID}\"\n\
@@ -776,7 +777,10 @@ fn a_new_encrypted_directory_imports_the_preset_files_already_in_it() {
     )
     .unwrap();
 
-    id_named(&db.database.list_reasoning_presets().unwrap(), "Mine");
+    id_named(
+        &db.database.list_presets::<ReasoningPreset>().unwrap(),
+        "Mine",
+    );
     assert!(!dir.path().join("presets").exists());
 }
 
@@ -1027,10 +1031,10 @@ fn an_upgrade_renames_preset_names_that_differ_only_in_case_in_name_order() {
         preset_names(&instruct)
     );
     assert_eq!(
-        preset_names(&db.list_context_presets().unwrap()),
+        preset_names(&db.list_presets::<ContextPreset>().unwrap()),
         ["Default", "STORY", "Story (3)", "story (2)", "story (4)"]
     );
-    let reasoning = db.list_reasoning_presets().unwrap();
+    let reasoning = db.list_presets::<ReasoningPreset>().unwrap();
     assert_eq!(
         preset_names(&reasoning),
         ["DeepSeek", "Off", "deepseek (2)"]
@@ -1087,13 +1091,13 @@ fn an_upgrade_drops_the_preset_fields_no_prompt_used_and_files_that_set_them_sti
         .find(|row| row.preset.name == "Wrapped")
         .unwrap();
     assert_eq!(wrapped.preset.input_sequence, "<in>");
-    let context = db.list_context_presets().unwrap();
+    let context = db.list_presets::<ContextPreset>().unwrap();
     let separated = context
         .iter()
         .find(|row| row.preset.name == "Separated")
         .unwrap();
     assert_eq!(separated.preset.story_string, "{{description}}");
-    let reasoning = db.list_reasoning_presets().unwrap();
+    let reasoning = db.list_presets::<ReasoningPreset>().unwrap();
     let split = reasoning
         .iter()
         .find(|row| row.preset.name == "Split")
@@ -1181,10 +1185,10 @@ fn preset_identities(db: &Database) -> Vec<(&'static str, String, uuid::Uuid)> {
     for row in db.list_presets::<InstructPreset>().unwrap() {
         identities.push(("instruct", row.preset.name, row.id));
     }
-    for row in db.list_context_presets().unwrap() {
+    for row in db.list_presets::<ContextPreset>().unwrap() {
         identities.push(("context", row.preset.name, row.id));
     }
-    for row in db.list_reasoning_presets().unwrap() {
+    for row in db.list_presets::<ReasoningPreset>().unwrap() {
         identities.push(("reasoning", row.preset.name, row.id));
     }
     identities
@@ -1293,8 +1297,10 @@ fn the_config_rewrite_keeps_the_preset_a_3x_name_meant_after_the_upgrade_renames
     assert!(preset_names(&instruct).contains(&"Foo"));
     let renamed_twin = id_named(&instruct, "foo (2)");
     assert!(
-        id_named(&db.list_reasoning_presets().unwrap(), "off (imported)")
-            != OFF_REASONING_PRESET_ID
+        id_named(
+            &db.list_presets::<ReasoningPreset>().unwrap(),
+            "off (imported)"
+        ) != OFF_REASONING_PRESET_ID
     );
     assert_eq!(
         std::fs::read_to_string(&config).unwrap(),
@@ -1323,7 +1329,7 @@ fn an_upgrade_trims_preset_names_and_names_blank_ones_before_telling_twins_apart
         .database;
 
     assert_eq!(
-        preset_names(&db.list_context_presets().unwrap()),
+        preset_names(&db.list_presets::<ContextPreset>().unwrap()),
         ["Default", "Story", "Unnamed", "Unnamed (2)", "story (2)"]
     );
 }

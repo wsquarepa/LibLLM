@@ -170,8 +170,8 @@ fn keep_default(conn: &Connection, kind: &str, id: Uuid) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use adamantine_core::preset::{
-        DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset, NamedPreset,
-        OFF_REASONING_PRESET_ID, PresetFiles, ReasoningPreset, StopSequence, Stored,
+        ContextPreset, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset,
+        NamedPreset, OFF_REASONING_PRESET_ID, PresetFiles, ReasoningPreset, StopSequence, Stored,
         builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, find_by_name,
     };
 
@@ -193,11 +193,11 @@ mod tests {
             sorted_by_name(builtin_instruct_presets())
         );
         assert_eq!(
-            db.list_context_presets().unwrap(),
+            db.list_presets::<ContextPreset>().unwrap(),
             sorted_by_name(builtin_context_presets())
         );
         assert_eq!(
-            db.list_reasoning_presets().unwrap(),
+            db.list_presets::<ReasoningPreset>().unwrap(),
             sorted_by_name(builtin_reasoning_presets())
         );
     }
@@ -251,7 +251,7 @@ mod tests {
             .unwrap();
         assert_eq!(imported.preset, own);
         assert!(
-            db.list_reasoning_presets()
+            db.list_presets::<ReasoningPreset>()
                 .unwrap()
                 .iter()
                 .any(|row| row.preset.name == "Quiet" && row.preset.prefix == "<q>")

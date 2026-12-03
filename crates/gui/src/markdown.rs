@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, DispatchPhase, Empty, Entity, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString, StyleRefinement,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, SharedString, StyleRefinement,
     Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -184,13 +184,24 @@ fn block_hover(hovered: Entity<bool>) -> impl IntoElement {
     canvas(
         |_, window, _| window.insert_hitbox(window.content_mask().bounds, HitboxBehavior::Normal),
         move |_, block, window, _| {
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let over = block.is_hovered(window);
-                if phase == DispatchPhase::Capture && *hovered.read(cx) != over {
+            let set_hovered = move |over: bool, cx: &mut App| {
+                if *hovered.read(cx) != over {
                     hovered.update(cx, |hovered, cx| {
                         *hovered = over;
                         cx.notify();
                     });
+                }
+            };
+            let on_move = set_hovered.clone();
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    on_move(block.is_hovered(window), cx);
+                }
+            });
+            // The pointer can leave the window without a final MouseMove.
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble {
+                    set_hovered(false, cx);
                 }
             });
         },

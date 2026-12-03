@@ -604,31 +604,20 @@ pub fn renormalize_action_values(characters: &[CharacterAttachment]) -> Vec<Char
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::persona::PersonaId;
-
-    use crate::session::Session;
-
-    thread_local! {
-        static LABELS: std::cell::RefCell<std::collections::HashMap<CharacterId, String>> =
-            std::cell::RefCell::default();
-    }
-
-    /// The id of the test character labelled `label`, which [`label`] reads back.
-    fn id(label: &str) -> CharacterId {
-        let id = CharacterId::from_uuid(uuid::Uuid::new_v5(
-            &uuid::Uuid::NAMESPACE_OID,
-            label.as_bytes(),
-        ));
-        LABELS.with(|labels| labels.borrow_mut().insert(id.clone(), label.to_owned()));
-        id
-    }
-
-    fn label(id: &CharacterId) -> String {
-        LABELS.with(|labels| labels.borrow()[id].clone())
-    }
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+
+    use super::*;
+    use crate::persona::PersonaId;
+    use crate::session::Session;
+
+    /// The id of the test character labelled `label`, the same for the same label.
+    fn id(label: &str) -> CharacterId {
+        CharacterId::from_uuid(uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            label.as_bytes(),
+        ))
+    }
 
     fn card(
         name: &str,
@@ -900,18 +889,18 @@ mod tests {
         // a: AV=2 (waiting), b: AV=0.5 (sooner). b wins under ActionValue.
         let cs = vec![att("a", 0.5, 2.0), att("b", 0.5, 0.5)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(label(&d.speaker), "b");
+        assert_eq!(d.speaker, id("b"));
         // Time advance = 0.5. a: 2 - 0.5 = 1.5. b: reset to base = 1/0.5 = 2.
         let new_a = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| label(s) == "a")
+            .find(|(s, _)| *s == id("a"))
             .unwrap()
             .1;
         let new_b = d
             .updated_action_points
             .iter()
-            .find(|(s, _)| label(s) == "b")
+            .find(|(s, _)| *s == id("b"))
             .unwrap()
             .1;
         assert!((new_a - 1.5).abs() < 1e-4, "new_a={new_a}");
@@ -935,7 +924,7 @@ mod tests {
         for _ in 0..3000 {
             let cs = vec![att("a", 0.25, 0.0), att("b", 0.75, 0.0)];
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            if label(&d.speaker) == "a" {
+            if d.speaker == id("a") {
                 counts.0 += 1;
             } else {
                 counts.1 += 1;
@@ -955,7 +944,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.0, f32::INFINITY), att("b", 0.5, 1.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(label(&d.speaker), "b");
+        assert_eq!(d.speaker, id("b"));
     }
 
     #[test]
@@ -1046,10 +1035,10 @@ mod tests {
         user_rounds: usize,
         max_per_round: usize,
         seed: u64,
-    ) -> Vec<Vec<String>> {
+    ) -> Vec<Vec<CharacterId>> {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut state = characters;
-        let mut rounds: Vec<Vec<String>> = Vec::new();
+        let mut rounds: Vec<Vec<CharacterId>> = Vec::new();
         for _ in 0..user_rounds {
             for c in &mut state {
                 c.spoke_this_round = false;
@@ -1060,7 +1049,7 @@ mod tests {
                 let Some(d) = decide_next_speaker(&state, mode, &mut rng, None) else {
                     break;
                 };
-                order.push(label(&d.speaker));
+                order.push(d.speaker.clone());
                 state = state
                     .into_iter()
                     .map(|mut c| {
@@ -1086,7 +1075,7 @@ mod tests {
         let cs = vec![att("a", 0.5, 0.0), att("b", 0.5, 0.0), att("c", 0.5, 0.0)];
         let rounds = simulate(cs, ChatMode::ActionValue, 3, 10, 0);
         for (i, order) in rounds.iter().enumerate() {
-            let unique: std::collections::HashSet<&String> = order.iter().collect();
+            let unique: std::collections::HashSet<&CharacterId> = order.iter().collect();
             assert_eq!(unique.len(), order.len(), "round {i}: duplicate speaker");
         }
     }
@@ -1100,7 +1089,7 @@ mod tests {
         let rounds = simulate(cs, ChatMode::ActionValue, 1, 5, 0);
         assert_eq!(rounds[0].len(), 2, "both should speak in one round");
         assert!(
-            rounds[0].contains(&"loud".to_owned()) && rounds[0].contains(&"quiet".to_owned()),
+            rounds[0].contains(&id("loud")) && rounds[0].contains(&id("quiet")),
             "expected both speakers to appear: {:?}",
             rounds[0],
         );
@@ -1115,7 +1104,7 @@ mod tests {
         let rounds = simulate(cs, ChatMode::ActionValue, 20, 2, 0);
         let first_slot_loud = rounds
             .iter()
-            .filter(|r| r.first() == Some(&"loud".to_owned()))
+            .filter(|r| r.first() == Some(&id("loud")))
             .count();
         assert!(
             first_slot_loud >= 18,
@@ -1129,7 +1118,7 @@ mod tests {
         state: &mut [CharacterAttachment],
         mode: ChatMode,
         rng: &mut StdRng,
-    ) -> Vec<String> {
+    ) -> Vec<CharacterId> {
         let mut local: Vec<_> = state.to_vec();
         for c in &mut local {
             c.spoke_this_round = false;
@@ -1143,7 +1132,7 @@ mod tests {
             let Some(d) = decide_next_speaker(&local, mode, rng, tb) else {
                 break;
             };
-            order.push(label(&d.speaker));
+            order.push(d.speaker.clone());
             budget -= d.time_advanced.max(0.0);
             local = local
                 .into_iter()
@@ -1222,12 +1211,15 @@ mod tests {
         let mut counts = (0u32, 0u32, 0u32);
         for _ in 0..120 {
             let order = run_cascade(&mut state, ChatMode::ActionValue, &mut rng);
-            for slug in order {
-                match slug.as_str() {
-                    "a" => counts.0 += 1,
-                    "b" => counts.1 += 1,
-                    "c" => counts.2 += 1,
-                    other => panic!("unexpected speaker: {other}"),
+            for speaker in order {
+                if speaker == id("a") {
+                    counts.0 += 1;
+                } else if speaker == id("b") {
+                    counts.1 += 1;
+                } else if speaker == id("c") {
+                    counts.2 += 1;
+                } else {
+                    panic!("unexpected speaker: {speaker:?}");
                 }
             }
         }
@@ -1252,7 +1244,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0);
         let cs = vec![att("a", 0.5, 99.0), att("b", 0.5, 100.0)];
         let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(label(&d.speaker), "a", "no budget → always picks lowest AV");
+        assert_eq!(d.speaker, id("a"), "no budget → always picks lowest AV");
         assert!((d.time_advanced - 99.0).abs() < 1e-3);
     }
 
@@ -1266,8 +1258,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         for _ in 0..10 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            assert!(label(&d.speaker) == "alice" || label(&d.speaker) == "bob");
-            assert_ne!(label(&d.speaker), "carol");
+            assert!(d.speaker == id("alice") || d.speaker == id("bob"));
+            assert_ne!(d.speaker, id("carol"));
         }
     }
 
@@ -1279,10 +1271,10 @@ mod tests {
         let mut saw_bob = false;
         for _ in 0..100 {
             let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            if label(&d.speaker) == "alice" {
+            if d.speaker == id("alice") {
                 saw_alice = true;
             }
-            if label(&d.speaker) == "bob" {
+            if d.speaker == id("bob") {
                 saw_bob = true;
             }
             if saw_alice && saw_bob {
@@ -1317,7 +1309,7 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(0);
         let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert_eq!(label(&d.speaker), "bob");
+        assert_eq!(d.speaker, id("bob"));
     }
 
     #[test]
@@ -1329,7 +1321,7 @@ mod tests {
             d.is_some(),
             "RoundRobin ignores time_budget; should still pick alice"
         );
-        assert_eq!(label(&d.unwrap().speaker), "alice");
+        assert_eq!(d.unwrap().speaker, id("alice"));
     }
 
     #[test]
@@ -1338,7 +1330,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(7);
         for _ in 0..50 {
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            assert_eq!(label(&d.speaker), "talker");
+            assert_eq!(d.speaker, id("talker"));
         }
     }
 

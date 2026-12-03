@@ -1073,7 +1073,7 @@ impl ReplyStream {
     fn push(&mut self, fragment: &str, received_at: Instant) -> Vec<ChatEvent> {
         self.first_fragment_at.get_or_insert(received_at);
         self.raw.push_str(fragment);
-        let Some(preset) = self.reasoning.as_ref().filter(|p| splits_thoughts(p)) else {
+        let Some(preset) = self.reasoning.as_ref().filter(|p| p.splits_thoughts()) else {
             return vec![ChatEvent::Token(fragment.to_owned())];
         };
         let opener = preset.prefix.trim();
@@ -1119,10 +1119,6 @@ impl ReplyStream {
         }
         events
     }
-}
-
-fn splits_thoughts(preset: &ReasoningPreset) -> bool {
-    !preset.prefix.trim().is_empty() && !preset.suffix.trim().is_empty()
 }
 
 /// The length of the longest tail of `text` that is the start of `marker`, which may be the

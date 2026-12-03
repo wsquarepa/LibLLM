@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::Diagnostic;
+
 /// A context template that controls how character description, persona, and worldbook entries
 /// are assembled into the story string portion of the system prompt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -92,28 +94,134 @@ fn parse_if_block(s: &str) -> Option<(&str, &str)> {
     Some((var_name, body))
 }
 
-fn lookup_var(vars: &ContextVars, name: &str) -> String {
-    match name {
-        "system" => vars.system.clone(),
-        "description" => vars.description.clone(),
-        "personality" => vars.personality.clone(),
-        "scenario" => vars.scenario.clone(),
-        "persona" => vars.persona.clone(),
-        // World book entries inject only by depth (ADR-0027); these exist for SillyTavern
-        // compatibility.
-        "wiBefore" | "wi_before" | "wiAfter" | "wi_after" => String::new(),
-        "mesExamples" | "mes_examples" | "mesExamplesRaw" | "dialogueExamples" => {
-            vars.mes_examples.clone()
-        }
-        "characters_block" | "charactersBlock" => vars.characters_block.clone(),
-        "roster_block" | "rosterBlock" => vars.roster_block.clone(),
-        "active_speaker" | "activeSpeaker" => vars.active_speaker.clone(),
-        "other_speakers" | "otherSpeakers" => vars.other_speakers.clone(),
-        // The turn prompt's single substitution pass fills these, and only in a session with a
-        // character (ADR-0022), so the story string keeps them as written.
-        "char" | "user" => format!("{{{{{name}}}}}"),
-        _ => String::new(),
+/// What a name in a story string stands for. The renderer and the validator both read this, so
+/// a name is known to one exactly when the other renders it.
+#[derive(Clone, Copy)]
+enum StoryVariable {
+    System,
+    Description,
+    Personality,
+    Scenario,
+    Persona,
+    MesExamples,
+    CharactersBlock,
+    RosterBlock,
+    ActiveSpeaker,
+    OtherSpeakers,
+    /// Accepted for SillyTavern compatibility, and always empty.
+    Empty,
+    /// Kept as written for the turn prompt's single substitution pass.
+    Placeholder,
+}
+
+impl StoryVariable {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "system" => Self::System,
+            "description" => Self::Description,
+            "personality" => Self::Personality,
+            "scenario" => Self::Scenario,
+            "persona" => Self::Persona,
+            // World book entries inject only by depth (ADR-0027).
+            "wiBefore" | "wi_before" | "wiAfter" | "wi_after" => Self::Empty,
+            "mesExamples" | "mes_examples" | "mesExamplesRaw" | "dialogueExamples" => {
+                Self::MesExamples
+            }
+            "characters_block" | "charactersBlock" => Self::CharactersBlock,
+            "roster_block" | "rosterBlock" => Self::RosterBlock,
+            "active_speaker" | "activeSpeaker" => Self::ActiveSpeaker,
+            "other_speakers" | "otherSpeakers" => Self::OtherSpeakers,
+            // The turn prompt's single substitution pass fills these, and only in a session with
+            // a character (ADR-0022).
+            "char" | "user" => Self::Placeholder,
+            _ => return None,
+        })
     }
+
+    fn value(self, vars: &ContextVars, name: &str) -> String {
+        match self {
+            Self::System => vars.system.clone(),
+            Self::Description => vars.description.clone(),
+            Self::Personality => vars.personality.clone(),
+            Self::Scenario => vars.scenario.clone(),
+            Self::Persona => vars.persona.clone(),
+            Self::MesExamples => vars.mes_examples.clone(),
+            Self::CharactersBlock => vars.characters_block.clone(),
+            Self::RosterBlock => vars.roster_block.clone(),
+            Self::ActiveSpeaker => vars.active_speaker.clone(),
+            Self::OtherSpeakers => vars.other_speakers.clone(),
+            Self::Empty => String::new(),
+            Self::Placeholder => format!("{{{{{name}}}}}"),
+        }
+    }
+}
+
+fn lookup_var(vars: &ContextVars, name: &str) -> String {
+    StoryVariable::parse(name).map_or_else(String::new, |variable| variable.value(vars, name))
+}
+
+const IF_OPEN: &str = "{{#if ";
+const IF_CLOSE: &str = "{{/if}}";
+const TRIM_TAG: &str = "{{trim}}";
+
+impl ContextPreset {
+    /// What would stop the story string rendering as written. An `{{#if}}` with no `{{/if}}`, a
+    /// `{{/if}}` with no `{{#if}}` and an `{{#if}}` inside another are errors, since the renderer
+    /// closes a block at the first `{{/if}}` and drops the rest. A name that is no variable is
+    /// a warning, as it renders as nothing.
+    pub fn story_string_diagnostics(&self) -> Vec<Diagnostic> {
+        let template = self.story_string.as_str();
+        let mut diagnostics = Vec::new();
+        let mut open_blocks = 0_usize;
+        let mut cursor = 0;
+        while let Some(found) = template[cursor..].find("{{") {
+            let tag_start = cursor + found;
+            let rest = &template[tag_start..];
+            if rest.starts_with(IF_CLOSE) {
+                if open_blocks == 0 {
+                    diagnostics.push(Diagnostic::error(
+                        "{{/if}} has no {{#if}} before it, so it renders as nothing.",
+                    ));
+                } else {
+                    open_blocks -= 1;
+                }
+                cursor = tag_start + IF_CLOSE.len();
+            } else if rest.starts_with(TRIM_TAG) {
+                cursor = tag_start + TRIM_TAG.len();
+            } else if let Some(close) = rest[2..].find("}}") {
+                let tag_end = tag_start + 2 + close + 2;
+                if rest.starts_with(IF_OPEN) {
+                    if open_blocks > 0 {
+                        diagnostics.push(Diagnostic::error(
+                            "{{#if}} cannot be nested inside another {{#if}}.",
+                        ));
+                    }
+                    open_blocks += 1;
+                    let name = rest[IF_OPEN.len()..2 + close].trim();
+                    diagnostics.extend(unknown_variable(name));
+                } else {
+                    diagnostics.extend(unknown_variable(&rest[2..2 + close]));
+                }
+                cursor = tag_end;
+            } else {
+                cursor = tag_start + 2;
+            }
+        }
+        if open_blocks > 0 {
+            diagnostics.push(Diagnostic::error(
+                "{{#if}} has no {{/if}} after it, so the story string is not rendered as written.",
+            ));
+        }
+        diagnostics
+    }
+}
+
+fn unknown_variable(name: &str) -> Option<Diagnostic> {
+    StoryVariable::parse(name).is_none().then(|| {
+        Diagnostic::warning(format!(
+            "Unknown variable {{{{{name}}}}} renders as nothing."
+        ))
+    })
 }
 
 #[cfg(test)]

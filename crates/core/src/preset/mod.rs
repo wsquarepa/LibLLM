@@ -2,6 +2,7 @@
 //! by name. The library itself lives in the database; the built-ins are the rows it starts with.
 
 mod context;
+mod diagnostic;
 mod import;
 mod instruct;
 pub mod matching;
@@ -11,6 +12,7 @@ use serde::de::DeserializeOwned;
 use uuid::{Uuid, uuid};
 
 pub use context::{ContextPreset, ContextVars};
+pub use diagnostic::{Diagnostic, Severity, blocks_save};
 pub use import::{
     PRESET_FOLDERS, PresetFileError, PresetFiles, PresetScan, PresetScanError, RejectedPresetFile,
     imported_rows, scan_preset_files,
@@ -81,12 +83,15 @@ pub trait NamedPreset: Sized {
 
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
+    /// What is wrong with the content, which the editor shows beside the form. Empty for a
+    /// preset that has nothing to check.
+    fn diagnostics(&self) -> Vec<Diagnostic>;
     /// The bundled presets of the kind, the default first: the seed and the restore source.
     fn built_ins() -> Vec<Stored<Self>>;
 }
 
 macro_rules! named_preset {
-    ($($preset:ty => $kind:literal, $default:expr, $locked:expr, $built_ins:path);+ $(;)?) => {$(
+    ($($preset:ty => $kind:literal, $default:expr, $locked:expr, $built_ins:path, $diagnostics:expr);+ $(;)?) => {$(
         impl NamedPreset for $preset {
             const KIND: &'static str = $kind;
             const DEFAULT_ID: Uuid = $default;
@@ -100,6 +105,10 @@ macro_rules! named_preset {
                 self.name = name;
             }
 
+            fn diagnostics(&self) -> Vec<Diagnostic> {
+                $diagnostics(self)
+            }
+
             fn built_ins() -> Vec<Stored<Self>> {
                 $built_ins()
             }
@@ -109,10 +118,11 @@ macro_rules! named_preset {
 
 named_preset!(
     InstructPreset => "instruct", DEFAULT_INSTRUCT_PRESET_ID, Some(RAW_INSTRUCT_PRESET_ID),
-        builtin_instruct_presets;
-    ContextPreset => "context", DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets;
+        builtin_instruct_presets, |_: &InstructPreset| Vec::new();
+    ContextPreset => "context", DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets,
+        ContextPreset::story_string_diagnostics;
     ReasoningPreset => "reasoning", OFF_REASONING_PRESET_ID, Some(OFF_REASONING_PRESET_ID),
-        builtin_reasoning_presets;
+        builtin_reasoning_presets, ReasoningPreset::thinking_block_diagnostics;
 );
 
 /// The preset called exactly `name`, matched case-sensitively.

@@ -20,22 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install GPUI system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libwayland-dev \
-            libxcb1-dev \
-            libx11-xcb-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libvulkan-dev \
-            libfontconfig-dev \
-            libfreetype-dev \
-            libasound2-dev
+        run: packaging/linux/install-build-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -79,22 +64,7 @@ jobs:
 
       - name: Install GPUI system libraries
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libwayland-dev \
-            libxcb1-dev \
-            libx11-xcb-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libvulkan-dev \
-            libfontconfig-dev \
-            libfreetype-dev \
-            libasound2-dev
+        run: packaging/linux/install-build-deps.sh --appimage
 
       - uses: Swatinem/rust-cache@v2
         with:

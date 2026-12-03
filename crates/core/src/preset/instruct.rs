@@ -69,8 +69,6 @@ pub struct InstructPreset {
     #[serde(default)]
     pub stop_sequence: StopSequence,
     #[serde(default)]
-    pub wrap: bool,
-    #[serde(default)]
     pub system_same_as_user: bool,
     #[serde(default)]
     pub sequences_as_stop_strings: bool,

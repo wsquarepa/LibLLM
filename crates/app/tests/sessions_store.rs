@@ -16,11 +16,10 @@ use adamantine_core::character::CharacterCard;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-#[cfg(unix)]
-use adamantine_core::preset::RAW_INSTRUCT_PRESET_ID;
 use adamantine_core::preset::{
-    DEEPSEEK_REASONING_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, NamedPreset, OFF_REASONING_PRESET_ID,
-    Stored, builtin_context_presets, builtin_instruct_presets,
+    DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
+    NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets,
+    builtin_instruct_presets,
 };
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
@@ -954,3 +953,243 @@ fn sampling_resolution_uses_the_link_with_run_only_overrides() {
     ));
     assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, preset);
 }
+
+/// A plaintext data directory in `dir` whose database is as a schema v21 build left it, and an
+/// open connection to that database.
+fn schema_v21_directory(dir: &std::path::Path) -> rusqlite::Connection {
+    drop(adamantine_app::data_dir::set_up_plaintext(dir).unwrap());
+    let connection = rusqlite::Connection::open(dir.join("data.db")).unwrap();
+    rewind_schema(&connection, 21).unwrap();
+    connection
+}
+
+/// Stores a copy of the `table` row `source` under a new UUID and `name`, which a build that did
+/// not fold preset names accepted beside a name differing only in case.
+fn store_copy_named(
+    connection: &rusqlite::Connection,
+    table: &str,
+    source: uuid::Uuid,
+    name: &str,
+) {
+    connection
+        .execute(
+            &format!("CREATE TEMP TABLE copy AS SELECT * FROM {table} WHERE id = ?1"),
+            [source.to_string()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE temp.copy SET id = ?1, name = ?2",
+            [uuid::Uuid::new_v4().to_string(), name.to_owned()],
+        )
+        .unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO {table} SELECT * FROM temp.copy; DROP TABLE temp.copy;"
+        ))
+        .unwrap();
+}
+
+fn preset_names<T: NamedPreset>(rows: &[Stored<T>]) -> Vec<&str> {
+    rows.iter().map(|row| row.preset.name()).collect()
+}
+
+#[test]
+fn an_upgrade_renames_preset_names_that_differ_only_in_case_in_name_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let connection = schema_v21_directory(dir.path());
+    let chatml = id_named(&builtin_instruct_presets(), "ChatML");
+    store_copy_named(&connection, "instruct_presets", chatml, "chatml");
+    for name in ["story", "Story", "story (2)", "STORY"] {
+        store_copy_named(
+            &connection,
+            "context_presets",
+            DEFAULT_CONTEXT_PRESET_ID,
+            name,
+        );
+    }
+    store_copy_named(
+        &connection,
+        "reasoning_presets",
+        DEEPSEEK_REASONING_PRESET_ID,
+        "deepseek",
+    );
+    drop(connection);
+
+    let db = adamantine_app::data_dir::open_plaintext(dir.path())
+        .unwrap()
+        .database;
+
+    let instruct = db.list_instruct_presets().unwrap();
+    assert_eq!(id_named(&instruct, "ChatML"), chatml);
+    assert!(
+        preset_names(&instruct).contains(&"chatml (2)"),
+        "{:?}",
+        preset_names(&instruct)
+    );
+    assert_eq!(
+        preset_names(&db.list_context_presets().unwrap()),
+        ["Default", "STORY", "Story (3)", "story (2)", "story (4)"]
+    );
+    let reasoning = db.list_reasoning_presets().unwrap();
+    assert_eq!(
+        preset_names(&reasoning),
+        ["DeepSeek", "Off", "deepseek (2)"]
+    );
+    assert_eq!(
+        id_named(&reasoning, "DeepSeek"),
+        DEEPSEEK_REASONING_PRESET_ID
+    );
+}
+
+fn column_names(database: &std::path::Path, table: &str) -> Vec<String> {
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let mut statement = connection
+        .prepare("SELECT name FROM pragma_table_info(?1)")
+        .unwrap();
+    statement
+        .query_map([table], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn an_upgrade_drops_the_preset_fields_no_prompt_used_and_files_that_set_them_still_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("data.db");
+    rewind_to_schema_v12(&database, None);
+    write_preset_file(
+        dir.path(),
+        "instruct",
+        "Wrapped",
+        r#"{"name":"Wrapped","input_sequence":"<in>","wrap":true}"#,
+    );
+    write_preset_file(
+        dir.path(),
+        "template",
+        "Separated",
+        r#"{"name":"x","story_string":"{{description}}","example_separator":"***","chat_start":"---"}"#,
+    );
+    write_preset_file(
+        dir.path(),
+        "reasoning",
+        "Split",
+        r#"{"name":"x","prefix":"<t>","suffix":"</t>","separator":"\n\n"}"#,
+    );
+
+    let opened = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
+
+    assert!(opened.rejected_presets.is_empty());
+    let db = opened.database;
+    let instruct = db.list_instruct_presets().unwrap();
+    let wrapped = instruct
+        .iter()
+        .find(|row| row.preset.name == "Wrapped")
+        .unwrap();
+    assert_eq!(wrapped.preset.input_sequence, "<in>");
+    let context = db.list_context_presets().unwrap();
+    let separated = context
+        .iter()
+        .find(|row| row.preset.name == "Separated")
+        .unwrap();
+    assert_eq!(separated.preset.story_string, "{{description}}");
+    let reasoning = db.list_reasoning_presets().unwrap();
+    let split = reasoning
+        .iter()
+        .find(|row| row.preset.name == "Split")
+        .unwrap();
+    assert_eq!(
+        (split.preset.prefix.as_str(), split.preset.suffix.as_str()),
+        ("<t>", "</t>")
+    );
+    for (table, dropped) in [
+        ("instruct_presets", &["wrap"][..]),
+        ("context_presets", &["example_separator", "chat_start"][..]),
+        ("reasoning_presets", &["separator"][..]),
+    ] {
+        let columns = column_names(&database, table);
+        assert!(
+            dropped
+                .iter()
+                .all(|column| !columns.iter().any(|name| name == column)),
+            "{table}: {columns:?}"
+        );
+    }
+}
+
+#[test]
+fn after_an_upgrade_the_database_refuses_to_delete_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(schema_v21_directory(dir.path()));
+    drop(adamantine_app::data_dir::open_plaintext(dir.path()).unwrap());
+    let connection = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+
+    let error = connection
+        .execute(
+            "DELETE FROM instruct_presets WHERE id = ?1",
+            [RAW_INSTRUCT_PRESET_ID.to_string()],
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains("Raw"), "{error}");
+    let raw_kept: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM instruct_presets WHERE id = ?1)",
+            [RAW_INSTRUCT_PRESET_ID.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(raw_kept);
+}
+
+/// Every preset's kind, name and UUID, in order.
+fn preset_identities(db: &Database) -> Vec<(&'static str, String, uuid::Uuid)> {
+    let mut identities = Vec::new();
+    for row in db.list_instruct_presets().unwrap() {
+        identities.push(("instruct", row.preset.name, row.id));
+    }
+    for row in db.list_context_presets().unwrap() {
+        identities.push(("context", row.preset.name, row.id));
+    }
+    for row in db.list_reasoning_presets().unwrap() {
+        identities.push(("reasoning", row.preset.name, row.id));
+    }
+    identities
+}
+
+#[test]
+fn importing_the_same_preset_files_into_a_restored_older_backup_gives_them_the_same_uuids() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("data.db");
+    let write_files = || {
+        write_preset_file(dir.path(), "instruct", "Mine", r#"{"name":"x"}"#);
+        write_preset_file(dir.path(), "instruct", "ChatML", r#"{"name":"x"}"#);
+        write_preset_file(dir.path(), "template", "Story", r#"{"name":"x"}"#);
+        write_preset_file(dir.path(), "reasoning", "Off", r#"{"name":"x"}"#);
+    };
+    rewind_to_schema_v12(&database, None);
+    write_files();
+    let first = preset_identities(
+        &adamantine_app::data_dir::open_plaintext(dir.path())
+            .unwrap()
+            .database,
+    );
+    rewind_schema(&rusqlite::Connection::open(&database).unwrap(), 15).unwrap();
+    write_files();
+
+    let again = preset_identities(
+        &adamantine_app::data_dir::open_plaintext(dir.path())
+            .unwrap()
+            .database,
+    );
+
+    assert_eq!(again, first);
+    for name in ["Mine", "Story", "Off (imported)"] {
+        assert!(
+            first.iter().any(|(_, stored, _)| stored == name),
+            "{name}: {first:?}"
+        );
+    }
+}
+

@@ -1360,8 +1360,6 @@ mod tests {
                 {{#if scenario}}{{scenario}}\n{{/if}}\
                 {{#if persona}}{{persona}}\n{{/if}}{{trim}}"
                 .to_owned(),
-            example_separator: String::new(),
-            chat_start: String::new(),
         };
         let p = build_turn_prompt(TurnPromptInputs {
             persona: Some(&persona),

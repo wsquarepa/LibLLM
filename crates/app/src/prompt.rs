@@ -723,7 +723,6 @@ mod tests {
             name: "test".to_owned(),
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
-            separator: String::new(),
         };
 
         let prompt = TurnPrompt::load(

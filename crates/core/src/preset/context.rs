@@ -7,10 +7,6 @@ pub struct ContextPreset {
     pub name: String,
     #[serde(default)]
     pub story_string: String,
-    #[serde(default)]
-    pub example_separator: String,
-    #[serde(default)]
-    pub chat_start: String,
 }
 
 /// Variable bindings for context template rendering (handlebars-style `{{variable}}`).
@@ -199,7 +195,6 @@ mod tests {
             story_string:
                 "{{characters_block}}|{{roster_block}}|{{active_speaker}}|{{other_speakers}}"
                     .to_owned(),
-            ..Default::default()
         };
         let vars = ContextVars {
             system: String::new(),

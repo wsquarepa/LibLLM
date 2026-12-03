@@ -124,7 +124,6 @@ mod tests {
             name: "test".to_owned(),
             prefix: prefix.to_owned(),
             suffix: suffix.to_owned(),
-            separator: String::new(),
         }
     }
 

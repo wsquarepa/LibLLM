@@ -1,15 +1,18 @@
 //! v16 moves the instruct, context and reasoning presets into the database: one table per kind,
 //! holding the built-ins and the user's imported preset files.
+//!
+//! The rows are written as this schema had them, with the fields v22 drops left blank: nothing
+//! reads those fields before v22 drops them.
 
 use adamantine_core::preset::{
-    DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID,
-    builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets, imported_rows,
+    ContextPreset, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID, InstructPreset,
+    OFF_REASONING_PRESET_ID, ReasoningPreset, Stored, builtin_context_presets,
+    builtin_instruct_presets, builtin_reasoning_presets, imported_rows,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::MigrationInputs;
-use crate::db::{context_presets, instruct_presets, reasoning_presets};
 use crate::error::{DbError, Result};
 
 pub(super) const VERSION: i64 = 16;
@@ -60,27 +63,92 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
     keep_default(conn, "reasoning", OFF_REASONING_PRESET_ID)?;
 
     let files = &inputs.preset_files;
-    for row in imported_rows(
-        builtin_instruct_presets(),
-        files.instruct.clone(),
-        Uuid::new_v4,
-    ) {
-        instruct_presets::insert(conn, &row)?;
+    for row in imported_rows(builtin_instruct_presets(), files.instruct.clone()) {
+        insert_instruct(conn, &row)?;
     }
-    for row in imported_rows(
-        builtin_context_presets(),
-        files.context.clone(),
-        Uuid::new_v4,
-    ) {
-        context_presets::insert(conn, &row)?;
+    for row in imported_rows(builtin_context_presets(), files.context.clone()) {
+        insert_context(conn, &row)?;
     }
-    for row in imported_rows(
-        builtin_reasoning_presets(),
-        files.reasoning.clone(),
-        Uuid::new_v4,
-    ) {
-        reasoning_presets::insert(conn, &row)?;
+    for row in imported_rows(builtin_reasoning_presets(), files.reasoning.clone()) {
+        insert_reasoning(conn, &row)?;
     }
+    Ok(())
+}
+
+fn insert_instruct(conn: &Connection, stored: &Stored<InstructPreset>) -> Result<()> {
+    let Stored { id, preset } = stored;
+    let stop_sequence =
+        serde_json::to_string(&preset.stop_sequence).map_err(|source| DbError::Json {
+            context: format!("failed to encode the stop sequence of instruct preset {id}"),
+            source: source.into(),
+        })?;
+    conn.execute(
+        "INSERT INTO instruct_presets
+             (id, name, input_sequence, output_sequence, system_sequence, input_suffix,
+              output_suffix, system_suffix, first_input_sequence, last_input_sequence,
+              first_output_sequence, last_output_sequence, separator_sequence, stop_sequence,
+              wrap, system_same_as_user, sequences_as_stop_strings)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16)",
+        params![
+            id.to_string(),
+            preset.name,
+            preset.input_sequence,
+            preset.output_sequence,
+            preset.system_sequence,
+            preset.input_suffix,
+            preset.output_suffix,
+            preset.system_suffix,
+            preset.first_input_sequence,
+            preset.last_input_sequence,
+            preset.first_output_sequence,
+            preset.last_output_sequence,
+            preset.separator_sequence,
+            stop_sequence,
+            preset.system_same_as_user,
+            preset.sequences_as_stop_strings,
+        ],
+    )
+    .map_err(|source| DbError::Query {
+        context: format!(
+            "failed to insert instruct preset {id} named {:?}",
+            preset.name
+        ),
+        source,
+    })?;
+    Ok(())
+}
+
+fn insert_context(conn: &Connection, stored: &Stored<ContextPreset>) -> Result<()> {
+    let Stored { id, preset } = stored;
+    conn.execute(
+        "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
+         VALUES (?1, ?2, ?3, '', '')",
+        params![id.to_string(), preset.name, preset.story_string],
+    )
+    .map_err(|source| DbError::Query {
+        context: format!(
+            "failed to insert context preset {id} named {:?}",
+            preset.name
+        ),
+        source,
+    })?;
+    Ok(())
+}
+
+fn insert_reasoning(conn: &Connection, stored: &Stored<ReasoningPreset>) -> Result<()> {
+    let Stored { id, preset } = stored;
+    conn.execute(
+        "INSERT INTO reasoning_presets (id, name, prefix, suffix, separator)
+         VALUES (?1, ?2, ?3, ?4, '')",
+        params![id.to_string(), preset.name, preset.prefix, preset.suffix],
+    )
+    .map_err(|source| DbError::Query {
+        context: format!(
+            "failed to insert reasoning preset {id} named {:?}",
+            preset.name
+        ),
+        source,
+    })?;
     Ok(())
 }
 
@@ -141,7 +209,6 @@ mod tests {
             name: "chatml".to_owned(),
             input_sequence: "<shadow>".to_owned(),
             stop_sequence: StopSequence::Single("</s>".to_owned()),
-            wrap: true,
             ..InstructPreset::default()
         };
         let own = InstructPreset {
@@ -157,7 +224,6 @@ mod tests {
                     name: "Quiet".to_owned(),
                     prefix: "<q>".to_owned(),
                     suffix: "</q>".to_owned(),
-                    separator: "\n".to_owned(),
                 }],
                 ..PresetFiles::default()
             },
@@ -188,7 +254,7 @@ mod tests {
             db.list_reasoning_presets()
                 .unwrap()
                 .iter()
-                .any(|row| row.preset.name == "Quiet" && row.preset.separator == "\n")
+                .any(|row| row.preset.name == "Quiet" && row.preset.prefix == "<q>")
         );
     }
 

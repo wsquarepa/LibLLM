@@ -8,8 +8,6 @@ pub struct ReasoningPreset {
     pub prefix: String,
     #[serde(default)]
     pub suffix: String,
-    #[serde(default)]
-    pub separator: String,
 }
 
 impl ReasoningPreset {
@@ -30,7 +28,6 @@ mod tests {
             name: "DeepSeek".to_owned(),
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
-            separator: "\n\n".to_owned(),
         };
 
         assert_eq!(preset.apply_prefix("assistant:"), "assistant:<think>\n");

@@ -1212,7 +1212,6 @@ pub(crate) mod tests {
             name: "deepseek".to_owned(),
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
-            separator: String::new(),
         }
     }
 

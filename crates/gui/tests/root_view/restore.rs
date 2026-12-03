@@ -518,8 +518,8 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("database opens")
         .execute(
-            "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
-             VALUES (?1, 'Mine', 'story', '***', 'start')",
+            "INSERT INTO context_presets (id, name, name_key, story_string)
+             VALUES (?1, 'Mine', 'mine', 'story')",
             [Uuid::new_v4().to_string()],
         )
         .expect("a context preset of the user's is stored");
@@ -744,8 +744,8 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("database opens")
         .execute(
-            "INSERT INTO context_presets (id, name, story_string, example_separator, chat_start)
-             VALUES (?1, 'Mine', 'story', '***', 'start')",
+            "INSERT INTO context_presets (id, name, name_key, story_string)
+             VALUES (?1, 'Mine', 'mine', 'story')",
             [Uuid::new_v4().to_string()],
         )
         .expect("a context preset of the user's is stored");

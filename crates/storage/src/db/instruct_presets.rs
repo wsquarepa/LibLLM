@@ -1,16 +1,16 @@
 //! Instruct preset rows.
 
 use adamantine_core::preset::{InstructPreset, StopSequence, Stored};
-use rusqlite::{Connection, Row, params, types::Type};
+use rusqlite::{Row, types::Type};
 
 use super::{Database, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::Result;
 
 const SELECT_PRESET: &str = "SELECT id, name, input_sequence, output_sequence, system_sequence,
                                    input_suffix, output_suffix, system_suffix,
                                    first_input_sequence, last_input_sequence,
                                    first_output_sequence, last_output_sequence,
-                                   separator_sequence, stop_sequence, wrap, system_same_as_user,
+                                   separator_sequence, stop_sequence, system_same_as_user,
                                    sequences_as_stop_strings
                             FROM instruct_presets";
 
@@ -43,55 +43,10 @@ fn read_preset(row: &Row<'_>) -> rusqlite::Result<Stored<InstructPreset>> {
             last_output_sequence: row.get(11)?,
             separator_sequence: row.get(12)?,
             stop_sequence: read_stop_sequence(row, 13)?,
-            wrap: row.get(14)?,
-            system_same_as_user: row.get(15)?,
-            sequences_as_stop_strings: row.get(16)?,
+            system_same_as_user: row.get(14)?,
+            sequences_as_stop_strings: row.get(15)?,
         },
     })
-}
-
-pub(super) fn insert(conn: &Connection, stored: &Stored<InstructPreset>) -> Result<()> {
-    let Stored { id, preset } = stored;
-    let stop_sequence =
-        serde_json::to_string(&preset.stop_sequence).map_err(|source| DbError::Json {
-            context: format!("failed to encode the stop sequence of instruct preset {id}"),
-            source: source.into(),
-        })?;
-    conn.execute(
-        "INSERT INTO instruct_presets
-             (id, name, input_sequence, output_sequence, system_sequence, input_suffix,
-              output_suffix, system_suffix, first_input_sequence, last_input_sequence,
-              first_output_sequence, last_output_sequence, separator_sequence, stop_sequence,
-              wrap, system_same_as_user, sequences_as_stop_strings)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-        params![
-            id.to_string(),
-            preset.name,
-            preset.input_sequence,
-            preset.output_sequence,
-            preset.system_sequence,
-            preset.input_suffix,
-            preset.output_suffix,
-            preset.system_suffix,
-            preset.first_input_sequence,
-            preset.last_input_sequence,
-            preset.first_output_sequence,
-            preset.last_output_sequence,
-            preset.separator_sequence,
-            stop_sequence,
-            preset.wrap,
-            preset.system_same_as_user,
-            preset.sequences_as_stop_strings,
-        ],
-    )
-    .map_err(|source| DbError::Query {
-        context: format!(
-            "failed to insert instruct preset {id} named {:?}",
-            preset.name
-        ),
-        source,
-    })?;
-    Ok(())
 }
 
 impl Database {

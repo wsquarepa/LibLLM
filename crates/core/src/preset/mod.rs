@@ -71,13 +71,18 @@ pub struct Stored<T> {
 
 /// The free-text name every kind of preset carries, unique within its kind.
 pub trait NamedPreset {
+    /// The kind a preset file of this type was imported as: `instruct`, `context` or `reasoning`.
+    const KIND: &'static str;
+
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
 }
 
 macro_rules! named_preset {
-    ($($preset:ty),+) => {$(
+    ($($preset:ty => $kind:literal),+) => {$(
         impl NamedPreset for $preset {
+            const KIND: &'static str = $kind;
+
             fn name(&self) -> &str {
                 &self.name
             }
@@ -89,9 +94,13 @@ macro_rules! named_preset {
     )+};
 }
 
-named_preset!(InstructPreset, ContextPreset, ReasoningPreset);
+named_preset!(
+    InstructPreset => "instruct",
+    ContextPreset => "context",
+    ReasoningPreset => "reasoning"
+);
 
-/// The preset called exactly `name`. Names are unique case-sensitively.
+/// The preset called exactly `name`, matched case-sensitively.
 pub fn find_by_name<'a, T: NamedPreset>(
     presets: &'a [Stored<T>],
     name: &str,

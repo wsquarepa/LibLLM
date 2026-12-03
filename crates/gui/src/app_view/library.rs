@@ -259,7 +259,7 @@ impl AppView {
                 })
         });
         window.focus(&library.read(cx).filter_focus(cx), cx);
-        let (preset, global, prompt, theme) = match start {
+        let (preset, mut global, prompt, theme) = match start {
             LibraryStart::Browse => (None, None, None, None),
             LibraryStart::Preset(start) => (Some(start), None, None, None),
             LibraryStart::GlobalPreset(pending) => (None, Some(pending), None, None),
@@ -267,7 +267,7 @@ impl AppView {
             LibraryStart::Theme(start) => (None, None, None, Some(start)),
         };
         self.show_library_presets(&library, preset, window, cx);
-        self.show_library_global_presets::<InstructPreset>(&library, global, window, cx);
+        self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
         self.show_library_world_books(&library, window, cx);

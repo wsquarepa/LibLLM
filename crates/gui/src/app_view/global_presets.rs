@@ -41,6 +41,7 @@ pub(super) enum GlobalPresetWork {
 
 /// The editor the Library opens once the presets of its kind are listed.
 pub(super) struct PendingEditor {
+    kind: PresetKind,
     open: fn(&mut Library, Uuid, Arrival, &mut Window, &mut Context<Library>) -> EditResult,
     id: Uuid,
     arrival: Arrival,
@@ -48,14 +49,57 @@ pub(super) struct PendingEditor {
 
 type EditResult = Result<(), EditorRefused>;
 
-/// The state of the work on the instruct, context and reasoning presets.
+impl PendingEditor {
+    /// The editor of preset `id` of kind `T`, reached by `arrival`.
+    pub(super) fn new<T: LibraryPreset>(id: Uuid, arrival: Arrival) -> Self {
+        Self {
+            kind: T::PRESET_KIND,
+            open: Library::edit_global_from_outside::<T>,
+            id,
+            arrival,
+        }
+    }
+
+    /// Takes the editor out of `pending` when it is one of `kind`, and leaves any other.
+    pub(super) fn take_for(pending: &mut Option<Self>, kind: PresetKind) -> Option<Self> {
+        pending.take_if(|editor| editor.kind == kind)
+    }
+}
+
+/// The reading of one kind's presets for the Library, and the editor waiting for it.
+#[derive(Default)]
+pub(super) struct KindReading {
+    /// The latest reading of the kind. Replacing it drops what it would still have shown.
+    reading: Option<Task<()>>,
+    pending_editor: Option<PendingEditor>,
+}
+
+/// The state of the work on the instruct, context and reasoning presets. A change runs one at a
+/// time across the kinds; each kind is read, and waited for by its editor, on its own.
 #[derive(Default)]
 pub(super) struct GlobalPresets {
     work: Option<GlobalPresetWork>,
-    /// The latest reading of the Library's presets. Replacing it drops what it would still have
-    /// shown.
-    reading: Option<Task<()>>,
-    pending_editor: Option<PendingEditor>,
+    instruct: KindReading,
+    context: KindReading,
+    reasoning: KindReading,
+}
+
+impl GlobalPresets {
+    fn kind_mut(&mut self, kind: PresetKind) -> &mut KindReading {
+        match kind {
+            PresetKind::Instruct => &mut self.instruct,
+            PresetKind::Context => &mut self.context,
+            PresetKind::Reasoning => &mut self.reasoning,
+        }
+    }
+
+    /// Whether a change is under way or any kind is still being read.
+    fn busy(&self) -> bool {
+        self.work.is_some()
+            || [&self.instruct, &self.context, &self.reasoning]
+                .iter()
+                .any(|kind| kind.reading.is_some())
+    }
 }
 
 /// The kinds Settings › Generation offers Edit… for, each with how its editor is opened on the
@@ -100,39 +144,43 @@ impl AppView {
     /// Whether the instruct, context or reasoning presets are still being read or changed.
     #[doc(hidden)]
     pub fn global_presets_busy(&self) -> bool {
-        self.global_presets.work.is_some() || self.global_presets.reading.is_some()
+        self.global_presets.busy()
     }
 
     /// Lists the presets of kind `T` in the Library, read off the foreground, then opens the
-    /// editor `pending` asks for. A change that lands first lists them and opens it in its
-    /// place.
+    /// editor `pending` asks for when it is one of kind `T`; an editor of another kind is left in
+    /// `pending` for its own kind's listing. A change that lands first lists them and opens it in
+    /// its place.
     pub(super) fn show_library_global_presets<T: LibraryPreset>(
         &mut self,
         library: &Entity<Library>,
-        pending: Option<PendingEditor>,
+        pending: &mut Option<PendingEditor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pending = PendingEditor::take_for(pending, T::PRESET_KIND);
         let Some(location) = self.database_location() else {
             library.update(cx, |library, cx| {
                 library.show_global_presets::<T>(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
             });
             return;
         };
-        self.global_presets.pending_editor = pending;
         let config = self.saved_config.clone();
         let reading = read_database(cx, location, move |db| list::<T>(db, &config));
         let library = library.downgrade();
-        self.global_presets.reading = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let listed = reading.await;
             this.update_in(cx, |view, window, cx| {
                 if let Some(library) = library.upgrade() {
                     view.show_listed_global_presets(&library, listed, window, cx);
                 }
-                view.global_presets.reading = None;
+                view.global_presets.kind_mut(T::PRESET_KIND).reading = None;
             })
             .ok();
-        }));
+        });
+        let kind = self.global_presets.kind_mut(T::PRESET_KIND);
+        kind.pending_editor = pending;
+        kind.reading = Some(task);
     }
 
     /// Shows `listed` in the Library, then opens the editor the listing was waited for.
@@ -143,7 +191,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.global_presets.pending_editor.take();
+        let pending = self
+            .global_presets
+            .kind_mut(T::PRESET_KIND)
+            .pending_editor
+            .take();
         let refused = library.update(cx, |library, cx| {
             library.show_global_presets(listed, cx);
             let pending = pending?;
@@ -164,8 +216,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A reading still under way may predate the change.
-        self.global_presets.reading = None;
+        // A reading of this kind still under way may predate the change.
+        self.global_presets.kind_mut(T::PRESET_KIND).reading = None;
         self.show_listed_global_presets(library, listed.map_err(Into::into), window, cx);
         match presets {
             Ok(presets) => self.use_presets(Arc::new(presets), cx),
@@ -394,11 +446,7 @@ impl AppView {
         let id = chat_library
             .presets
             .chosen_id(T::PRESET_KIND, &self.saved_config);
-        let pending = PendingEditor {
-            open: Library::edit_global_from_outside::<T>,
-            id,
-            arrival: Arrival::Settings(Section::Generation),
-        };
+        let pending = PendingEditor::new::<T>(id, Arrival::Settings(Section::Generation));
         self.close_settings(window, cx);
         self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
     }
@@ -424,7 +472,63 @@ fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut Context<
 
 #[cfg(test)]
 mod tests {
-    use super::deletion_consequence;
+    use adamantine_app::presets::PresetKind;
+    use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, InstructPreset};
+    use gpui::Task;
+
+    use super::{GlobalPresets, PendingEditor, deletion_consequence};
+    use crate::library::Arrival;
+    use crate::settings_modal::Section;
+
+    fn instruct_editor() -> Option<PendingEditor> {
+        Some(PendingEditor::new::<InstructPreset>(
+            DEFAULT_INSTRUCT_PRESET_ID,
+            Arrival::Settings(Section::Generation),
+        ))
+    }
+
+    #[test]
+    fn a_pending_editor_is_handed_only_to_the_listing_of_its_own_kind() {
+        let mut pending = instruct_editor();
+
+        for kind in [PresetKind::Context, PresetKind::Reasoning] {
+            assert!(PendingEditor::take_for(&mut pending, kind).is_none());
+        }
+        assert!(
+            pending.is_some(),
+            "another kind's listing leaves it waiting"
+        );
+        let taken = PendingEditor::take_for(&mut pending, PresetKind::Instruct);
+        assert_eq!(taken.map(|editor| editor.kind), Some(PresetKind::Instruct));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn each_kind_reads_and_waits_for_its_editor_on_its_own() {
+        let mut presets = GlobalPresets::default();
+        presets.kind_mut(PresetKind::Instruct).pending_editor = instruct_editor();
+        presets.kind_mut(PresetKind::Instruct).reading = Some(Task::ready(()));
+        presets.kind_mut(PresetKind::Context).reading = Some(Task::ready(()));
+        assert!(presets.busy());
+
+        presets.kind_mut(PresetKind::Context).reading = None;
+        assert!(presets.busy(), "the instruct reading is still under way");
+        assert!(
+            presets
+                .kind_mut(PresetKind::Instruct)
+                .pending_editor
+                .is_some()
+        );
+        assert!(
+            presets
+                .kind_mut(PresetKind::Reasoning)
+                .pending_editor
+                .is_none()
+        );
+
+        presets.kind_mut(PresetKind::Instruct).reading = None;
+        assert!(!presets.busy());
+    }
 
     #[test]
     fn a_delete_confirmation_names_the_fallback_only_for_the_settings_default() {

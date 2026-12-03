@@ -1994,8 +1994,8 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for Macro reads, sampling preset, regex rule and World book reads and writes, the wizard's
-/// new chat, and session reads and writes that opening the app or an input started on the GUI's
+/// Waits for Macro, sampling preset, regex rule and World book database work, new chats started
+/// by the wizard, and session reads and writes on the GUI's
 /// tokio runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
@@ -2011,7 +2011,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                         view.sampling_presets_busy()
                             || view.prompt_chip_busy()
                             || view.regex_rules_busy()
-                            || view.macro_busy()
+                            || view.macros_busy()
                             || view.world_books_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy()

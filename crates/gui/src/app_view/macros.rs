@@ -31,7 +31,7 @@ impl AppView {
     ) {
         let Some(location) = self.database_location() else {
             library.update(cx, |library, cx| {
-                library.show_macros(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx)
+                library.show_macros(Err(anyhow::Error::msg(DATABASE_CLOSED)), None, cx)
             });
             return;
         };
@@ -41,7 +41,7 @@ impl AppView {
             let listed = reading.await;
             this.update(cx, |view, cx| {
                 library
-                    .update(cx, |library, cx| library.show_macros(listed, cx))
+                    .update(cx, |library, cx| library.show_macros(listed, None, cx))
                     .ok();
                 view.library_macros_reading = None;
             })
@@ -85,8 +85,8 @@ impl AppView {
                 Ok(listed) => {
                     view.library_macros_reading = None;
                     library.update(cx, |library, cx| {
-                        library.show_macros(listed.map_err(Into::into), cx);
-                        library.macro_saved(&name, window, cx);
+                        library.show_macros(listed.map_err(Into::into), Some(&name), cx);
+                        library.macro_saved(window, cx);
                     });
                 }
                 Err(error) => {
@@ -154,7 +154,7 @@ impl AppView {
                     reported.finish(window, cx);
                     library
                         .update(cx, |library, cx| {
-                            library.show_macros(listed.map_err(Into::into), cx);
+                            library.show_macros(listed.map_err(Into::into), None, cx);
                             library.return_after_macro_delete(window, cx);
                         })
                         .ok();
@@ -221,7 +221,7 @@ impl AppView {
 
     /// Whether the composer or Library still has Macro database work in flight.
     #[doc(hidden)]
-    pub fn macro_busy(&self) -> bool {
+    pub fn macros_busy(&self) -> bool {
         self.macro_reading.is_some()
             || self.library_macros_reading.is_some()
             || self.macro_work.is_some()

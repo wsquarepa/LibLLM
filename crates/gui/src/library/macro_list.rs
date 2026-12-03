@@ -1,19 +1,21 @@
 //! The Macros row list, its selection, and the drafts opened from its actions.
 
-use std::collections::HashSet;
-
-use adamantine_app::macros::Macro;
+use adamantine_app::macros::{Macro, copy_name};
 use adamantine_core::macros::{self, MacroError};
-use adamantine_core::text::{first_free_name, folded_name};
+use adamantine_core::text::folded_name;
 use gpui::{
-    AppContext as _, ClickEvent, Context, Div, Pixels, Point, Stateful, Window, div, prelude::*, px,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, Pixels, Point, Stateful, Window, div,
+    prelude::*, px,
 };
+use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, h_flex};
 
 use super::editing::{Arrival, EditorForm};
 use super::macro_editor::{MacroDraft, MacroEditor};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::{Kind, Layout, Library, LibraryEvent};
+use crate::keyboard::CursorDirection;
+use crate::markdown::prepare;
 
 const ROW_HEIGHT: Pixels = px(52.);
 
@@ -62,12 +64,33 @@ impl Row<String> for ListedMacro {
     }
 }
 
-pub(super) type MacroList = RowList<ListedMacro, String>;
+pub(super) struct MacroList {
+    pub(super) rows: RowList<ListedMacro, String>,
+    pub(super) markdown: Option<Entity<TextViewState>>,
+}
+
+impl MacroList {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            rows: RowList::new(cx),
+            markdown: None,
+        }
+    }
+
+    fn render_selected(&mut self, cx: &mut App) {
+        self.markdown = self
+            .rows
+            .selected()
+            .map(|row| row.stored.template.as_str())
+            .filter(|template| !template.is_empty())
+            .map(|template| cx.new(|cx| TextViewState::markdown(&prepare(template).markdown, cx)));
+    }
+}
 
 impl Library {
     /// The accessible labels of the Macro rows the filter keeps, in name order.
     pub fn macro_row_labels(&self) -> Vec<String> {
-        self.macros.shown().map(ListedMacro::label).collect()
+        self.macros.rows.shown().map(ListedMacro::label).collect()
     }
 
     pub(crate) fn browse_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,20 +103,42 @@ impl Library {
     pub(crate) fn show_macros(
         &mut self,
         listed: anyhow::Result<Vec<Macro>>,
+        select: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.macros.relist(
+        let list = &mut self.macros;
+        list.rows.relist(
             listed
                 .map(|macros| macros.into_iter().map(ListedMacro::new).collect())
                 .map_err(|error| format!("{error:#}")),
         );
+        if let Some(name) = select {
+            list.rows.select_id(folded_name(name));
+        }
+        list.render_selected(cx);
         cx.notify();
     }
 
     pub(super) fn filter_macros(&mut self, query: String, cx: &mut Context<Self>) {
-        self.macros.close_menu(cx);
-        self.macros.filter(query);
+        self.macros.rows.close_menu(cx);
+        self.macros.rows.filter(query);
+        self.macros.render_selected(cx);
         cx.notify();
+    }
+
+    fn move_macro_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {
+        if let Some(moved) = self.macros.rows.step(direction) {
+            if moved {
+                self.macros.render_selected(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn select_macro(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.macros.rows.select_id(key) {
+            self.macros.render_selected(cx);
+        }
     }
 
     /// Opens a new Macro draft and returns to where `arrival` came from when it finishes.
@@ -123,7 +168,7 @@ impl Library {
     }
 
     pub(super) fn edit_macro(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.macros.get(key) else {
+        let Some(row) = self.macros.rows.get(key) else {
             return;
         };
         let stored = row.stored.clone();
@@ -139,7 +184,7 @@ impl Library {
     }
 
     pub(super) fn duplicate_selected_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.macros.selected() {
+        if let Some(row) = self.macros.rows.selected() {
             self.duplicate_macro(row.id(), window, cx);
         }
     }
@@ -149,7 +194,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.macros.shown_count() == 0 {
+        if self.macros.rows.shown_count() == 0 {
             self.focus_filter(window, cx);
         } else {
             self.close_detail_view(window, cx);
@@ -162,20 +207,12 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.macros.get(key) else {
+        let Some(row) = self.macros.rows.get(key) else {
             return;
         };
-        let taken: HashSet<&str> = self
-            .macros
-            .all()
-            .iter()
-            .map(|row| row.key.as_str())
-            .collect();
-        let base = format!("{}-copy", row.stored.name);
-        let name = first_free_name(
-            base.clone(),
-            |number| format!("{base}-{number}"),
-            |name| taken.contains(folded_name(name).as_str()),
+        let name = copy_name(
+            &row.stored.name,
+            self.macros.rows.all().iter().map(Row::name),
         );
         let stored = Macro {
             name,
@@ -202,7 +239,7 @@ impl Library {
         if self.holds_editor_or_import() {
             return;
         }
-        self.macros.close_menu(cx);
+        self.macros.rows.close_menu(cx);
         let form = cx.new(|cx| MacroEditor::new(draft, window, cx));
         let subscription = self.subscribe_to_form(&form, window, cx);
         self.open_editor(
@@ -216,7 +253,7 @@ impl Library {
     }
 
     pub(super) fn delete_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.macros.get(key) {
+        if let Some(row) = self.macros.rows.get(key) {
             cx.emit(LibraryEvent::Macro(MacroRequest::Delete(
                 row.stored.name.clone(),
             )));
@@ -224,7 +261,7 @@ impl Library {
     }
 
     fn open_macro_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.macros.selected() else {
+        let Some(row) = self.macros.rows.selected() else {
             return;
         };
         if layout == Layout::Narrow {
@@ -243,16 +280,16 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.macros.close_menu(cx);
-        self.macros.select_id(key.clone());
-        window.focus(&self.macros.focus, cx);
+        self.macros.rows.close_menu(cx);
+        self.select_macro(key.clone(), cx);
+        window.focus(&self.macros.rows.focus, cx);
         let item = menu_item(key.clone(), cx);
         let items = vec![
             item("Edit…", Self::edit_macro),
             item("Duplicate", Self::duplicate_macro),
             item("Delete", Self::delete_macro),
         ];
-        self.macros.open_menu(key, position, items, window, cx);
+        self.macros.rows.open_menu(key, position, items, window, cx);
         cx.notify();
     }
 
@@ -265,19 +302,16 @@ impl Library {
         RowListView {
             id: "library-macro-list",
             rows_id: "library-macro-rows",
-            list: &self.macros,
+            list: &self.macros.rows,
             kind: "macros",
             row_height: |_, _| ROW_HEIGHT,
             row: Self::macro_row,
-            move_cursor: |library, direction, cx| {
-                library.macros.step(direction);
-                cx.notify();
-            },
+            move_cursor: Self::move_macro_cursor,
             open: Self::open_macro_row,
             rename: Self::edit_macro,
             delete: Self::delete_macro,
             show_menu: Self::show_macro_menu,
-            state: |library| &library.macros,
+            state: |library| &library.macros.rows,
         }
         .render(self, width, layout, cx)
     }
@@ -288,16 +322,16 @@ impl Library {
         layout: Layout,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let row = self.macros.at(position)?;
+        let row = self.macros.rows.at(position)?;
         let key = row.id();
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         Some(
             row_frame(
-                format!("library-macro-{}", row.name()),
+                format!("library-macro-row-{}", row.name()),
                 row.label(),
                 ROW_HEIGHT,
-                self.macros.cursor == Some(position),
+                self.macros.rows.cursor == Some(position),
                 key.clone(),
                 Self::show_macro_menu,
                 cx,
@@ -330,8 +364,8 @@ impl Library {
                     .child(row.first_line().to_owned()),
             )
             .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
-                library.macros.select_id(key.clone());
-                window.focus(&library.macros.focus, cx);
+                library.select_macro(key.clone(), cx);
+                window.focus(&library.macros.rows.focus, cx);
                 if layout == Layout::Narrow || event.click_count() == 2 {
                     library.open_macro_row(layout, window, cx);
                 }

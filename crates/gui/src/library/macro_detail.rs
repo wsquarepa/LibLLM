@@ -1,8 +1,7 @@
 //! The selected Macro's template, validation error and actions.
 
-use gpui::{AnyElement, Context, SharedString, prelude::*};
+use gpui::{AnyElement, Context, SharedString, Window, prelude::*};
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Icon};
 use gpui_kit_assets::IconName;
 
@@ -12,7 +11,6 @@ use super::row_list::Row;
 use super::{Layout, Library};
 use crate::detail_panel;
 use crate::dialog_controls::{icon_button, labelled_button};
-use crate::markdown::prepare;
 use crate::tooltip::tooltipped;
 
 const EDIT: &str = "library-macro-edit";
@@ -23,30 +21,23 @@ impl Library {
     pub(super) fn macro_detail(
         &self,
         layout: Layout,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<[AnyElement; 2]> {
-        let row = self.macros.selected()?;
+        let row = self.macros.rows.selected()?;
         let key = row.id();
         let mut contents = Vec::new();
         if layout == Layout::Narrow {
             contents.push(self.detail_back(cx).into_any_element());
         }
-        let template = if row.stored.template.is_empty() {
-            detail_panel::hint("No template", cx).into_any_element()
-        } else {
-            marked(
-                "library-macro-template",
-                TextView::markdown(
-                    "library-macro-template",
-                    prepare(&row.stored.template).markdown,
-                ),
-            )
-            .into_any_element()
-        };
+        let template = marked(
+            "library-macro-template",
+            detail_panel::body_text(self.macros.markdown.as_ref(), "No template", window, cx),
+        );
         contents.extend([
             detail_panel::heading(&row.stored.name).into_any_element(),
             detail_panel::section_label("TEMPLATE", cx).into_any_element(),
-            template,
+            template.into_any_element(),
         ]);
         contents.extend(
             editor_error(

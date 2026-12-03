@@ -1,7 +1,7 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
-use adamantine_core::text::{error_chain, folded_name};
+use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
     SharedString, Subscription, Window, div, prelude::*,
@@ -703,11 +703,10 @@ impl Library {
         self.leave(then, window, cx);
     }
 
-    pub(crate) fn macro_saved(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn macro_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(then) = self.finish_save() else {
             return;
         };
-        self.macros.select_id(folded_name(name));
         self.leave(then, window, cx);
     }
 

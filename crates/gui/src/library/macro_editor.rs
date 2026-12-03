@@ -8,11 +8,12 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::text::TextView;
+use gpui_component::text::TextViewState;
 use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use crate::detail_panel;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::markdown::prepare;
 
@@ -40,6 +41,7 @@ pub(super) struct MacroEditor {
     template: Entity<LongTextField>,
     arguments: Entity<InputState>,
     preview: Result<String, MacroError>,
+    preview_markdown: Entity<TextViewState>,
     saving: bool,
     name_error: Option<SharedString>,
     save_error: Option<SharedString>,
@@ -84,8 +86,14 @@ impl MacroEditor {
                     form.update_preview(cx);
                 }
             });
+        let preview = macros::expand(&original.stored.template, "");
+        let preview_markdown = cx.new(|cx| {
+            let markdown = prepare(preview.as_deref().unwrap_or_default()).markdown;
+            TextViewState::markdown(&markdown, cx)
+        });
         Self {
-            preview: macros::expand(&original.stored.template, ""),
+            preview,
+            preview_markdown,
             original,
             name,
             template,
@@ -124,10 +132,18 @@ impl MacroEditor {
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview = macros::expand(
+        let preview = macros::expand(
             &self.template.read(cx).value(cx),
             &self.arguments.read(cx).value(),
         );
+        if let Ok(text) = &preview
+            && self.preview.as_ref().ok() != Some(text)
+        {
+            let markdown = prepare(text).markdown;
+            self.preview_markdown
+                .update(cx, |state, cx| state.set_text(&markdown, cx));
+        }
+        self.preview = preview;
         cx.notify();
     }
 
@@ -165,7 +181,7 @@ impl MacroEditor {
 }
 
 impl Render for MacroEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = if self.saving {
             FormState::Saving
         } else {
@@ -189,8 +205,11 @@ impl Render for MacroEditor {
         }
 
         let preview = match self.preview() {
-            Ok(text) => marked(PREVIEW, TextView::markdown(PREVIEW, prepare(text).markdown))
-                .into_any_element(),
+            Ok(_) => marked(
+                PREVIEW,
+                detail_panel::markdown_text(&self.preview_markdown, window, cx),
+            )
+            .into_any_element(),
             Err(_) => div()
                 .children(editor_error(
                     "macro-editor-preview-error",

@@ -753,12 +753,10 @@ async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_op
         ],
     );
     click(&mut visual, MACROS_MIGRATED_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, cx| {
-            view.library()
-                .is_some_and(|library| library.read(cx).filter_label() == "Filter macros")
-        })
-    });
+    assert!(view.read_with(&visual, |view, cx| {
+        view.library()
+            .is_some_and(|library| library.read(cx).filter_label() == "Filter macros")
+    }));
 }
 
 #[gpui::test]

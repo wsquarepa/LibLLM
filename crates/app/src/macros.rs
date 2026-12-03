@@ -1,9 +1,24 @@
 //! The Macro store (ADR-0021): Macros keyed by name, unique ignoring case.
 
+use std::collections::HashSet;
+
+use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 
 pub use adamantine_storage::db::{Macro, MacroNameError, check_macro_name};
+
+/// Names a copy of `source` with the first free suffix: `-copy`, then `-copy-2` and up.
+/// `taken` supplies existing names, compared with the Macro store's folded name key.
+pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: HashSet<_> = taken.into_iter().map(folded_name).collect();
+    let base = format!("{source}-copy");
+    first_free_name(
+        base.clone(),
+        |number| format!("{base}-{number}"),
+        |name| taken.contains(&folded_name(name)),
+    )
+}
 
 /// Every Macro, by name ignoring case. Returns a database error if the rows cannot be read.
 pub fn list(db: &Database) -> Result<Vec<Macro>> {
@@ -39,6 +54,21 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn a_macro_copy_takes_the_first_copy_name_free_ignoring_case() {
+        assert_eq!(copy_name("Greet", []), "Greet-copy");
+        assert_eq!(copy_name("Greet", ["GREET-COPY"]), "Greet-copy-2");
+        assert_eq!(copy_name("Écho", ["éCHO-COPY"]), "Écho-copy-2");
+        assert_eq!(
+            copy_name("Greet", ["GREET-COPY", "greet-COPY-2", "Greet-copy-4"]),
+            "Greet-copy-3",
+        );
+        assert_eq!(
+            copy_name("Greet-copy", ["Greet-copy", "GREET-COPY-COPY"]),
+            "Greet-copy-copy-2",
+        );
+    }
 
     fn database() -> (TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();

@@ -516,7 +516,7 @@ impl Library {
             library.presets.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
-            library.macros.close_orphaned_menu(window, cx);
+            library.macros.rows.close_orphaned_menu(window, cx);
             library.themes.close_orphaned_menu(window, cx);
             library.world_books.rows.close_orphaned_menu(window, cx);
         });
@@ -589,7 +589,7 @@ impl Library {
             Kind::SamplingPreset => self.presets.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
-            Kind::Macro => self.macros.count(),
+            Kind::Macro => self.macros.rows.count(),
             Kind::Theme => self.themes.count(),
             Kind::WorldBook => self.world_books.rows.count(),
         }
@@ -725,7 +725,7 @@ impl Library {
         self.presets.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
-        self.macros.close_menu(cx);
+        self.macros.rows.close_menu(cx);
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
         self.kind = kind;
@@ -766,7 +766,7 @@ impl Library {
             Kind::SamplingPreset => &self.presets.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
-            Kind::Macro => &self.macros.focus,
+            Kind::Macro => &self.macros.rows.focus,
             Kind::Theme => &self.themes.focus,
         }
     }
@@ -906,7 +906,7 @@ impl Library {
             Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
-            Kind::Macro => self.macro_detail(layout, cx).map(Vec::from),
+            Kind::Macro => self.macro_detail(layout, window, cx).map(Vec::from),
             Kind::Theme => self.theme_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
@@ -1054,7 +1054,7 @@ impl Render for Library {
             .child(self.presets.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
-            .child(self.macros.row_menu.clone())
+            .child(self.macros.rows.row_menu.clone())
             .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
             .child(content)

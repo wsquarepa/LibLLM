@@ -56,7 +56,7 @@ pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
     summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
-use crate::command_suggestions::{Acceptance, Suggestions, macro_name_prefix};
+use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
@@ -2329,11 +2329,12 @@ impl ChatView {
     /// what was done, or `None` when no suggestions are shown.
     fn accept_suggestion(
         &mut self,
+        key: AcceptKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Acceptance> {
         let text = self.composer.read(cx).value().to_string();
-        let acceptance = self.suggestions.as_ref()?.accept(&text);
+        let acceptance = self.suggestions.as_ref()?.accept(&text, key);
         self.apply_acceptance(&acceptance, window, cx);
         Some(acceptance)
     }
@@ -2360,7 +2361,7 @@ impl ChatView {
             return;
         }
         if !matches!(
-            self.accept_suggestion(window, cx),
+            self.accept_suggestion(AcceptKey::Enter, window, cx),
             None | Some(Acceptance::Run)
         ) {
             cx.stop_propagation();
@@ -2372,7 +2373,7 @@ impl ChatView {
     }
 
     fn tab_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.accept_suggestion(window, cx).is_some() {
+        if self.accept_suggestion(AcceptKey::Tab, window, cx).is_some() {
             cx.stop_propagation();
         }
     }

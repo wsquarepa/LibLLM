@@ -9,8 +9,9 @@
 //!
 //! After `/macro ` the drawer lists the Macros instead (see
 //! [`Suggestions::for_macros`](crate::command_suggestions::Suggestions::for_macros)). The list is
-//! read once when the composer enters that mode and kept until it leaves it, and Tab, Enter or a
-//! click on a Macro fills its name for typing arguments.
+//! read when the composer enters that mode and again after the Library closes, and Tab, a click
+//! or Enter on a partial name fills a Macro's name for typing arguments. Enter on a name typed in
+//! full runs the Macro.
 
 use adamantine_app::macros::Macro;
 use adamantine_core::commands::CommandInfo;
@@ -26,7 +27,9 @@ use gpui_kit_assets::IconName;
 
 use super::dock::docked_surface;
 use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
-use crate::command_suggestions::{Acceptance, MACRO_COMMAND, MacroEntry, Suggestions};
+use crate::command_suggestions::{
+    AcceptKey, Acceptance, MACRO_COMMAND, MacroEntry, Suggestions, macro_name_prefix,
+};
 use crate::slash_commands;
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
@@ -315,12 +318,10 @@ impl ChatView {
     }
 
     /// Reads the Macros again after the Library, where they may have changed, when the composer
-    /// still holds a Macro name being typed and the drawer was waiting for that.
+    /// holds a Macro name being typed.
     pub(crate) fn relist_macros(&mut self, cx: &mut Context<Self>) {
-        let in_macro_mode =
-            crate::command_suggestions::macro_name_prefix(&self.composer.read(cx).value())
-                .is_some();
-        if in_macro_mode && matches!(self.macro_listing, MacroListing::Idle) {
+        if macro_name_prefix(&self.composer.read(cx).value()).is_some() {
+            self.macro_listing = MacroListing::Idle;
             self.list_commands_for_draft(cx);
         }
     }
@@ -338,7 +339,7 @@ impl ChatView {
             suggestions.select(index);
         }
         window.focus(&self.composer_focus(cx), cx);
-        self.accept_suggestion(window, cx);
+        self.accept_suggestion(AcceptKey::Tab, window, cx);
     }
 
     /// Acts on an accepted suggestion that is not a command to run: Fill puts its text in the

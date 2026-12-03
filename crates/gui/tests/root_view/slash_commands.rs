@@ -194,8 +194,7 @@ async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut 
             "{{typo}} is not a valid macro placeholder.",
         ),
         (
-            // Without the space, Enter would take the Macro listed in the drawer.
-            "/macro empty ",
+            "/macro empty",
             "Macro \"empty\" expanded to an empty message.",
         ),
     ] {

@@ -17,6 +17,7 @@ use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::LIBRARY_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Background, Bounds, Entity, Hsla, Keystroke, Pixels, TestAppContext, VisualTestContext, px,
@@ -1070,4 +1071,65 @@ async fn clicking_new_macro_opens_the_library_at_a_new_draft(cx: &mut TestAppCon
 
     assert!(rendered(&mut visual, "macro-editor").is_some());
     assert!(!library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn enter_on_a_macro_typed_in_full_runs_it_and_tab_fills_it(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["ok"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    store_macro("Summary", "Summarise the chat");
+    focus_composer(&mut visual);
+
+    type_into_focus(&mut visual, "/macro SUMMARY");
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        macro_list(&view, &visual),
+        ["Summary"],
+        "the list has loaded"
+    );
+    press(&mut visual, "tab");
+    assert_eq!(composer_text(&view, &visual), "/macro Summary ");
+    assert!(stored_messages(&id).is_empty());
+
+    replace_composer_text(&mut visual, "");
+    type_into_focus(&mut visual, "/m SUMMARY");
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        macro_list(&view, &visual),
+        ["Summary"],
+        "the list has loaded"
+    );
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert!(stored_messages(&id).contains(&(Role::User, "Summarise the chat".to_owned())));
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn the_library_closing_reads_the_macros_again_for_a_list_that_was_loaded(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    allow_library_reads(&visual);
+    store_macro("first", "One");
+    focus_composer(&mut visual);
+    type_into_focus(&mut visual, "/macro ");
+    settle_stored_work(&mut visual);
+    assert_eq!(macro_list(&view, &visual), ["first"]);
+
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    assert!(dialog_open(&mut visual));
+    store_macro("second", "Two");
+    press(&mut visual, "escape");
+    settle_stored_work(&mut visual);
+
+    assert!(library_closed(&view, &visual));
+    assert_eq!(macro_list(&view, &visual), ["first", "second"]);
 }

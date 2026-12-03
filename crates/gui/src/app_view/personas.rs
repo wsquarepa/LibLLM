@@ -1,8 +1,8 @@
 //! The database work behind the Library's personas: reading a persona into the editor, and
 //! storing the draft. The picture chosen for a draft is the characters' own request.
 
-use adamantine_app::characters::{self, PersonaDuplicate, PersonaSaveError};
-use adamantine_core::persona::{PersonaFile, PersonaId};
+use adamantine_app::characters::{self, PersonaDraft, PersonaSaveError};
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Window};
 
@@ -83,11 +83,12 @@ impl AppView {
         self.request_work(
             &PERSONA_WORK,
             PersonaWork::Edit(id.clone()),
-            move |db| -> anyhow::Result<_> {
-                Ok((db.load_persona(&read)?, db.load_persona_picture(&read)?))
-            },
+            move |db| characters::persona_to_edit(db, &read),
             move |_, loaded, window, cx| match loaded {
-                Ok((persona, picture_png)) => library.update(cx, |library, cx| {
+                Ok(PersonaDraft {
+                    persona,
+                    picture_png,
+                }) => library.update(cx, |library, cx| {
                     library.open_persona_editor(id, persona, picture_png, arrival, window, cx);
                 }),
                 Err(error) => {
@@ -120,7 +121,7 @@ impl AppView {
             PersonaWork::Duplicate(id.clone()),
             move |db| characters::duplicate_persona(db, &source),
             move |_, copy, window, cx| match copy {
-                Ok(PersonaDuplicate {
+                Ok(PersonaDraft {
                     persona,
                     picture_png,
                 }) => library.update(cx, |library, cx| {
@@ -168,7 +169,7 @@ impl AppView {
             &PERSONA_WORK,
             asked,
             move |db| -> anyhow::Result<_> {
-                let stored = store_persona(db, id, &persona, picture_png.as_deref())?;
+                let stored = characters::save_persona(db, id, &persona, picture_png.as_deref())?;
                 let picture_key = match picture_png {
                     Some(_) => characters::persona_picture_key(db, &stored)?,
                     None => None,
@@ -200,21 +201,5 @@ impl AppView {
             window,
             cx,
         );
-    }
-}
-
-/// Overwrites the stored persona `id`, or stores `persona` as a new one when there is none.
-fn store_persona(
-    db: &adamantine_storage::db::Database,
-    id: Option<PersonaId>,
-    persona: &PersonaFile,
-    picture_png: Option<&[u8]>,
-) -> Result<PersonaId, PersonaSaveError> {
-    match id {
-        Some(id) => {
-            characters::update_persona(db, &id, persona, picture_png)?;
-            Ok(id)
-        }
-        None => characters::create_persona(db, persona, picture_png),
     }
 }

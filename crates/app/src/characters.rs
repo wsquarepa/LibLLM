@@ -283,6 +283,37 @@ pub fn update_character(
     })
 }
 
+/// Stores `card` over the live card `id`, or as a new card when `id` is `None`, and returns the
+/// id it is stored under. `picture_png` is as [`update_character`] and [`create_character`] take
+/// it.
+///
+/// Errors as [`update_character`] or [`create_character`] does; nothing changes then.
+pub fn save_character(
+    db: &mut Database,
+    id: Option<CharacterId>,
+    card: &CharacterCard,
+    picture_png: Option<&[u8]>,
+) -> Result<CharacterId, CharacterSaveError> {
+    match id {
+        Some(id) => {
+            update_character(db, &id, card, picture_png)?;
+            Ok(id)
+        }
+        None => create_character(db, card, picture_png),
+    }
+}
+
+/// Reads the live card `id` for the editor to open on.
+///
+/// Errors with [`SessionStoreError::CharacterNotFound`] for an unknown or deleted card, or
+/// another [`SessionStoreError`] when the database cannot be read.
+pub fn character_to_edit(
+    db: &Database,
+    id: &CharacterId,
+) -> Result<CharacterCard, SessionStoreError> {
+    require_character(db, id)
+}
+
 /// Why a persona was not stored.
 #[derive(Debug, thiserror::Error)]
 pub enum PersonaSaveError {
@@ -328,12 +359,13 @@ pub fn create_persona(
         })
 }
 
-/// An unsaved copy of a stored persona: what the editor opens on, and a save stores.
+/// A persona and its picture as the editor opens on them: a stored persona, or an unsaved copy
+/// of one that a save stores.
 #[derive(Debug, Clone)]
-pub struct PersonaDuplicate {
-    /// Every field of the source, named by [`copy_name`].
+pub struct PersonaDraft {
+    /// Every field of the persona; a copy's name is made by [`copy_name`].
     pub persona: PersonaFile,
-    /// The source's uncropped PNG picture, if it has one.
+    /// The persona's uncropped PNG picture, if it has one.
     pub picture_png: Option<Vec<u8>>,
 }
 
@@ -342,14 +374,11 @@ pub struct PersonaDuplicate {
 ///
 /// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or another
 /// [`SessionStoreError`] when the database cannot be read.
-pub fn duplicate_persona(
-    db: &Database,
-    id: &PersonaId,
-) -> Result<PersonaDuplicate, SessionStoreError> {
+pub fn duplicate_persona(db: &Database, id: &PersonaId) -> Result<PersonaDraft, SessionStoreError> {
     let source = require_persona(db, id)?;
     let stored = db.list_personas()?;
     let name = copy_name(&source.name, stored.iter().map(|(_, name)| name.as_str()));
-    Ok(PersonaDuplicate {
+    Ok(PersonaDraft {
         persona: PersonaFile { name, ..source },
         picture_png: db.load_persona_picture(id)?,
     })
@@ -377,6 +406,37 @@ pub fn update_persona(
                 source,
             },
         })
+}
+
+/// Reads the persona `id` and its picture for the editor to open on.
+///
+/// Errors with [`SessionStoreError::PersonaNotFound`] for an unknown persona, or another
+/// [`SessionStoreError`] when the database cannot be read.
+pub fn persona_to_edit(db: &Database, id: &PersonaId) -> Result<PersonaDraft, SessionStoreError> {
+    Ok(PersonaDraft {
+        persona: require_persona(db, id)?,
+        picture_png: db.load_persona_picture(id)?,
+    })
+}
+
+/// Stores `persona` over the persona `id`, or as a new persona when `id` is `None`, and returns
+/// the id it is stored under. `picture_png` is as [`update_persona`] and [`create_persona`] take
+/// it.
+///
+/// Errors as [`update_persona`] or [`create_persona`] does; nothing changes then.
+pub fn save_persona(
+    db: &Database,
+    id: Option<PersonaId>,
+    persona: &PersonaFile,
+    picture_png: Option<&[u8]>,
+) -> Result<PersonaId, PersonaSaveError> {
+    match id {
+        Some(id) => {
+            update_persona(db, &id, persona, picture_png)?;
+            Ok(id)
+        }
+        None => create_persona(db, persona, picture_png),
+    }
 }
 
 /// The authored objects the Library can browse.
@@ -1462,6 +1522,10 @@ pub(crate) mod tests {
         let picture = png_of(2, 2);
         set_persona_picture(&db, &ada, &picture).expect("the picture is stored");
 
+        let stored = persona_to_edit(&db, &ada).expect("read for the editor");
+        assert_eq!(stored.persona.name, "Ada");
+        assert_eq!(stored.picture_png.as_ref(), Some(&picture));
+
         let first = duplicate_persona(&db, &ada).expect("duplicated");
 
         assert_eq!(first.persona.name, "Ada (copy)");
@@ -1483,6 +1547,10 @@ pub(crate) mod tests {
             duplicate_persona(&db, &ghost),
             Err(SessionStoreError::PersonaNotFound { id }) if id == ghost
         ));
+        assert!(matches!(
+            persona_to_edit(&db, &ghost),
+            Err(SessionStoreError::PersonaNotFound { id }) if id == ghost
+        ));
     }
 
     #[test]
@@ -1501,6 +1569,10 @@ pub(crate) mod tests {
 
         delete_character(&mut db, &ada).expect("deleted");
 
+        assert!(matches!(
+            character_to_edit(&db, &ada),
+            Err(SessionStoreError::CharacterNotFound { id }) if id == ada
+        ));
         assert!(list_characters(&db).expect("listed").is_empty());
         assert!(list_library(&db).expect("listed").characters.is_empty());
         assert_eq!(db.find_character("ADA").expect("looked up"), None);

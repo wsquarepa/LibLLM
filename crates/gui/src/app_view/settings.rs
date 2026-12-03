@@ -1,3 +1,4 @@
+use adamantine_app::characters;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
 use adamantine_app::theme_store::Mode;
@@ -203,7 +204,14 @@ impl AppView {
         let Some(location) = self.database_location() else {
             return;
         };
-        let reading = read_database(cx, location, |db| db.list_personas());
+        let reading = read_database(cx, location, |db| {
+            characters::list_personas(db).map(|personas| {
+                personas
+                    .into_iter()
+                    .map(|persona| (persona.id, persona.name))
+                    .collect()
+            })
+        });
         let modal = modal.downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let listed = reading.await;

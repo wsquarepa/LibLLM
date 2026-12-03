@@ -142,7 +142,7 @@ impl AppView {
         self.request_work(
             &CHARACTER_WORK,
             CharacterWork::Edit(id.clone()),
-            move |db| db.load_character(&read),
+            move |db| characters::character_to_edit(db, &read),
             move |_, loaded, window, cx| match loaded {
                 Ok(card) => library.update(cx, |library, cx| {
                     library.open_character_editor(id, card, arrival, window, cx);
@@ -261,13 +261,8 @@ impl AppView {
             &CHARACTER_WORK,
             asked,
             move |db| -> anyhow::Result<_> {
-                let stored = match id {
-                    Some(id) => {
-                        characters::update_character(db, &id, &card, picture_png.as_deref())?;
-                        id
-                    }
-                    None => characters::create_character(db, &card, picture_png.as_deref())?,
-                };
+                let stored =
+                    characters::save_character(db, id, &card, picture_png.as_deref())?;
                 let picture_key = match picture_png {
                     Some(_) => characters::character_picture_key(db, &stored)?,
                     None => None,

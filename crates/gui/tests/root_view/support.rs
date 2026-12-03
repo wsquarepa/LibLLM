@@ -134,6 +134,7 @@ pub(crate) fn open_app_with(
     )
 }
 
+#[cfg(unix)]
 pub(crate) fn open_app_with_askpass(
     cx: &mut TestAppContext,
     config: Config,
@@ -1327,6 +1328,7 @@ pub(crate) fn wait_for_verify_result(
     verify_result(view, visual).expect("the result is shown")
 }
 
+#[cfg(unix)]
 pub(crate) fn operation_progress(
     view: &Entity<AppView>,
     visual: &VisualTestContext,

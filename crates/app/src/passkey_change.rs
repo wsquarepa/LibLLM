@@ -78,9 +78,9 @@ pub enum PasskeyChangeError {
     #[error("Failed to derive the encryption keys")]
     KeyDerivation(#[source] CryptoError),
     #[error("The backup taken before changing the passkey failed, so nothing was changed")]
-    Backup(#[source] BackupError),
+    Backup(#[source] Box<BackupError>),
     #[error("The backups could not be re-wrapped, so nothing was changed")]
-    BackupRewrap(#[source] BackupError),
+    BackupRewrap(#[source] Box<BackupError>),
     #[error("The database could not be re-keyed, so the old passkey still applies")]
     DatabaseRekey {
         #[source]
@@ -161,10 +161,11 @@ pub fn change_passkey(
         return Err(PasskeyChangeError::UnchangedPasskey);
     }
 
-    create_snapshot(path, Some(current), backup).map_err(PasskeyChangeError::Backup)?;
+    create_snapshot(path, Some(current), backup)
+        .map_err(|source| PasskeyChangeError::Backup(Box::new(source)))?;
     if let Err(source) = prepare_rekey(path, current, &new_keys) {
         roll_back_backups(path);
-        return Err(PasskeyChangeError::BackupRewrap(source));
+        return Err(PasskeyChangeError::BackupRewrap(Box::new(source)));
     }
     if let Err(source) = db.rekey(current.db_key(), new_keys.db_key()) {
         roll_back_backups(path);

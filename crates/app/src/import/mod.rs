@@ -414,7 +414,7 @@ pub enum ImportError {
         kind: ImportKind,
         name: String,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
 
     #[error("failed to count the sessions that use the {kind} \"{name}\"")]
@@ -422,7 +422,7 @@ pub enum ImportError {
         kind: ImportKind,
         name: String,
         #[source]
-        source: DbError,
+        source: Box<DbError>,
     },
 
     #[error("failed to look up stored {kind} items")]
@@ -774,7 +774,7 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
     .map_err(|source| ImportError::SessionCount {
         kind: stored.kind,
         name: stored.name.clone(),
-        source,
+        source: Box::new(source),
     })
 }
 
@@ -827,7 +827,7 @@ fn storage_error(item: &ImportItem, source: DbError) -> ImportError {
     ImportError::Storage {
         kind: item.kind(),
         name: item.name().to_owned(),
-        source,
+        source: Box::new(source),
     }
 }
 

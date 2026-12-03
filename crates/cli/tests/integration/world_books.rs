@@ -259,6 +259,7 @@ async fn a_global_uuid_with_no_book_is_skipped_with_a_warning_and_the_turn_still
 
 /// Runs `admc edit worldbook <name>` with `$EDITOR` running `script` on the file, with the file's
 /// path as `$1` and `capture` as `$CAPTURE`.
+#[cfg(unix)]
 fn edit_worldbook(data: &Path, name: &str, script: &str, capture: &Path) -> Output {
     let scripts = common::temp_dir();
     let editor = common::executable_script(scripts.path(), "editor", script);
@@ -271,6 +272,7 @@ fn edit_worldbook(data: &Path, name: &str, script: &str, capture: &Path) -> Outp
 }
 
 /// The JSON `admc edit worldbook <name>` hands the editor, which saves it unchanged.
+#[cfg(unix)]
 fn edited_json(data: &Path, name: &str) -> serde_json::Value {
     let capture = data.join("captured.json");
     let output = edit_worldbook(data, name, r#"cp "$1" "$CAPTURE""#, &capture);
@@ -344,6 +346,7 @@ fn a_rename_onto_a_taken_name_is_refused_and_leaves_both_books_unchanged() {
     assert_eq!(after, before);
 }
 
+#[cfg(unix)]
 fn import(data: &Path, file: &Path) -> Output {
     plaintext_run(data)
         .arg("import")
@@ -390,6 +393,7 @@ fn importing_a_book_whose_name_is_taken_in_another_case_fails() {
 }
 
 /// A book whose one entry is constant, so it is injected whenever the book applies.
+#[cfg(unix)]
 fn constant_book(content: &str) -> WorldBook {
     let mut entry = common::worldbook_entry(Vec::new(), content);
     entry.constant = true;
@@ -538,6 +542,7 @@ async fn a_session_with_a_card_fills_its_entries_with_the_names_of_the_rest_of_t
 /// A SillyTavern World book using each legacy spelling of a field once: `key` and `keys`,
 /// `keysecondary` and `secondary_keys`, `caseSensitive` and `case_sensitive`, and `enabled` and
 /// `disable` both ways.
+#[cfg(unix)]
 const LEGACY_BOOK: &str = r#"{
   "name": "Legacy",
   "scan_depth": 6,

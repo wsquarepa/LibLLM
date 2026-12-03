@@ -10,9 +10,11 @@ use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chain_passkey_dialog::{CHAIN_PASSKEY_CHECK_SELECTOR, ChainPasskeyEvent};
 use adamantine_gui::launch::{self, Target};
+#[cfg(unix)]
+use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
-    CANCEL_OPERATION_SELECTOR, FULL_CHECK_SELECTOR, SETTINGS_SELECTOR, Section, SettingsEvent,
-    VERIFY_SELECTOR, backup_point_selector, check_with_passkey_selector, retention_selector,
+    FULL_CHECK_SELECTOR, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
+    backup_point_selector, check_with_passkey_selector, retention_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};

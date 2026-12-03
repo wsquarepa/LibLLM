@@ -1,17 +1,18 @@
 //! Rebuilding the backup index from Settings.
 
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
 use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
 use adamantine_app::data_operation::DataOperation;
-use adamantine_gui::app_view::{
-    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
-};
+use adamantine_gui::app_view::{AppView, FeedbackText};
+#[cfg(unix)]
+use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
-use adamantine_gui::settings_modal::{
-    CANCEL_OPERATION_SELECTOR, REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section,
-};
+#[cfg(unix)]
+use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
+use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section};
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 

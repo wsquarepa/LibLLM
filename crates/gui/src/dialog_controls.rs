@@ -1,7 +1,9 @@
 //! The modal frame of the Library, Settings and the new-chat wizard, the 32 px controls in their
 //! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
-use gpui::{App, ElementId, Entity, FocusHandle, Hsla, Pixels, Styled, div, prelude::*, px};
+use gpui::{
+    App, ElementId, Entity, FocusHandle, Hsla, Pixels, SharedString, Styled, div, prelude::*, px,
+};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
@@ -47,7 +49,11 @@ pub(crate) fn modal_frame<V: Render>(dialog: Dialog, width: Pixels, content: Ent
 
 /// A square button that holds only `icon`, named `name` for assistive technology. The caller adds
 /// the tooltip, which says the name or why the button is disabled.
-pub(crate) fn icon_button(id: &'static str, icon: impl Into<Icon>, name: &'static str) -> Button {
+pub(crate) fn icon_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    name: impl Into<SharedString>,
+) -> Button {
     Button::new(id)
         .size(CONTROL_SIZE)
         .p_0()

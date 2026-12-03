@@ -604,6 +604,16 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         alternate_greetings(&view, &visual),
         ["Welcome back.", "Hello.", " ", "Hi."]
     );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .alternate_greeting_labels(cx)),
+        [
+            "Alternate greeting 1",
+            "Alternate greeting 2",
+            "Alternate greeting 3",
+            "Alternate greeting 4"
+        ]
+    );
     assert!(rendered(&mut visual, "Moved to position 1 of 4").is_some());
     press(&mut visual, "alt-down alt-down");
     assert_eq!(
@@ -626,6 +636,18 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         alternate_greetings(&view, &visual),
         [" ", "Welcome back.", "Hi."]
     );
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor
+            .alternate_greeting_labels(cx)),
+        [
+            "Alternate greeting 1",
+            "Alternate greeting 2",
+            "Alternate greeting 3"
+        ],
+        "every row is labelled with its position, which follows a removal"
+    );
+    assert!(rendered(&mut visual, "character-editor-alternate-greeting-2-text").is_some());
+    assert!(rendered(&mut visual, "character-editor-alternate-greeting-3-text").is_none());
     save(&mut visual);
 
     assert!(!editor_open(&view, &visual));

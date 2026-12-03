@@ -22,10 +22,8 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     save: "system-prompt-editor-save",
 };
 const USAGE: &str = "system-prompt-editor-usage";
-const BODY_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: "system-prompt-editor-body",
-    expand: "system-prompt-editor-expand",
-};
+const BODY_SELECTORS: LongTextSelectors =
+    LongTextSelectors::new("system-prompt-editor-body", "system-prompt-editor-expand");
 
 /// The source of a system prompt draft.
 #[derive(Clone, Copy)]

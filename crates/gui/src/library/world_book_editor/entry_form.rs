@@ -19,10 +19,8 @@ use crate::library::detail::marked;
 use crate::library::world_book_draft::never_activates_hint;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
-const CONTENT_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: ENTRY_CONTENT_SELECTOR,
-    expand: ENTRY_EXPAND_SELECTOR,
-};
+const CONTENT_SELECTORS: LongTextSelectors =
+    LongTextSelectors::new(ENTRY_CONTENT_SELECTOR, ENTRY_EXPAND_SELECTOR);
 
 /// Which of an entry's switches a click flips.
 #[derive(Clone, Copy)]

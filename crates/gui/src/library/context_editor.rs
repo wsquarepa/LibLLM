@@ -30,10 +30,10 @@ const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
     cancel: CONTEXT_EDITOR_CANCEL_SELECTOR,
     save: CONTEXT_EDITOR_SAVE_SELECTOR,
 };
-const STORY_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: CONTEXT_EDITOR_STORY_SELECTOR,
-    expand: CONTEXT_EDITOR_EXPAND_SELECTOR,
-};
+const STORY_SELECTORS: LongTextSelectors = LongTextSelectors::new(
+    CONTEXT_EDITOR_STORY_SELECTOR,
+    CONTEXT_EDITOR_EXPAND_SELECTOR,
+);
 const NEW_PRESET_TITLE: &str = "New preset";
 
 pub struct ContextEditor {

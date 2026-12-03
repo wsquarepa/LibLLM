@@ -6,7 +6,8 @@ use adamantine_protocol::tokenizer::HeuristicTokenizer;
 use gpui::{
     App, AppContext as _, Context, DefiniteLength, Entity, EventEmitter, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _, relative,
+    SharedString, Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
@@ -30,15 +31,24 @@ pub(crate) enum LongTextEvent {
 }
 
 /// The names headless tests find a field's parts by.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct LongTextSelectors {
-    pub(crate) field: &'static str,
-    pub(crate) expand: &'static str,
+    pub(crate) field: SharedString,
+    pub(crate) expand: SharedString,
+}
+
+impl LongTextSelectors {
+    pub(crate) const fn new(field: &'static str, expand: &'static str) -> Self {
+        Self {
+            field: SharedString::new_static(field),
+            expand: SharedString::new_static(expand),
+        }
+    }
 }
 
 pub(crate) struct LongTextField {
     text: Entity<TextareaState>,
-    label: &'static str,
+    label: SharedString,
     selectors: LongTextSelectors,
     /// How tall the field is while expanded, or `None` for as tall as its parent allows.
     expanded_height: Option<Pixels>,
@@ -52,7 +62,7 @@ impl EventEmitter<LongTextEvent> for LongTextField {}
 impl LongTextField {
     pub(crate) fn new(
         value: &str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         selectors: LongTextSelectors,
         expanded_height: Option<Pixels>,
         window: &mut Window,
@@ -73,13 +83,17 @@ impl LongTextField {
         });
         Self {
             text,
-            label,
+            label: label.into(),
             selectors,
             expanded_height,
             expanded: false,
             readonly: false,
             _subscription: subscription,
         }
+    }
+
+    pub(crate) fn label(&self) -> &SharedString {
+        &self.label
     }
 
     pub(crate) fn value(&self, cx: &App) -> String {
@@ -92,6 +106,18 @@ impl LongTextField {
 
     pub(crate) fn is_expanded(&self) -> bool {
         self.expanded
+    }
+
+    /// Gives the field another label and selectors, for a field whose place in a list changed.
+    pub(crate) fn rename(
+        &mut self,
+        label: SharedString,
+        selectors: LongTextSelectors,
+        cx: &mut Context<Self>,
+    ) {
+        self.label = label;
+        self.selectors = selectors;
+        cx.notify();
     }
 
     pub(crate) fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
@@ -141,7 +167,8 @@ impl Render for LongTextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = self.token_line(cx);
         let fills = self.expanded && self.expanded_height.is_none();
-        let selectors = self.selectors;
+        let selectors = self.selectors.clone();
+        let field = selectors.field.clone();
         v_flex()
             .id(selectors.field)
             .key_context(LONG_TEXT_CONTEXT)
@@ -156,15 +183,15 @@ impl Render for LongTextField {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().child(self.label))
+            .child(div().child(self.label.clone()))
             .child(
                 div()
-                    .debug_selector(|| selectors.field.to_owned())
+                    .debug_selector(|| field.to_string())
                     .when(fills, |field| field.flex_1().min_h_0())
                     .child(
                         Textarea::new(&self.text)
                             .readonly(self.readonly)
-                            .aria_label(self.label)
+                            .aria_label(self.label.clone())
                             .when(self.expanded, |input| {
                                 input.h(self
                                     .expanded_height
@@ -182,7 +209,7 @@ impl Render for LongTextField {
                             .child(tokens),
                     )
                     .child(
-                        div().debug_selector(|| selectors.expand.to_owned()).child(
+                        div().debug_selector(|| selectors.expand.to_string()).child(
                             Button::new(selectors.expand)
                                 .ghost()
                                 .label(if self.expanded { "Collapse" } else { "Expand" })

@@ -31,10 +31,8 @@ pub const PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR: &str = "prompt-card-note-edi
 pub const PROMPT_EACH_SPEAKER_NOTE: &str = "Each speaker's card note is added on their turn";
 const UNREADABLE_CARD_NOTE: &str = "The character's card cannot be read, so its note is unknown";
 
-const NOTE_SELECTORS: LongTextSelectors = LongTextSelectors {
-    field: PROMPT_NOTE_SELECTOR,
-    expand: PROMPT_NOTE_EXPAND_SELECTOR,
-};
+const NOTE_SELECTORS: LongTextSelectors =
+    LongTextSelectors::new(PROMPT_NOTE_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR);
 const EXPANDED_NOTE_HEIGHT: Pixels = px(280.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";

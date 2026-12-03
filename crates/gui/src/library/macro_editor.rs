@@ -18,10 +18,8 @@ const NAME_ERROR: &str = "macro-editor-name-error";
 const TEMPLATE_ERROR: &str = "macro-editor-template-error";
 const PREVIEW: &str = "macro-editor-preview";
 const PREVIEW_MAX_ROWS: usize = 12;
-const TEMPLATE: LongTextSelectors = LongTextSelectors {
-    field: "macro-editor-template",
-    expand: "macro-editor-expand",
-};
+const TEMPLATE: LongTextSelectors =
+    LongTextSelectors::new("macro-editor-template", "macro-editor-expand");
 const FOOTER: FooterSelectors = FooterSelectors {
     cancel: "macro-editor-cancel",
     save: "macro-editor-save",

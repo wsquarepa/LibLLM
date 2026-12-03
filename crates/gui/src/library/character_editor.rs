@@ -1,6 +1,7 @@
 //! The character editor's form: one scrolling page of the card's fields in four sections,
 //! Identity, Definition, Greetings and Prompt, and the draft they spell. A picture chosen here is
-//! part of the draft, which only a save stores.
+//! part of the draft, which only a save stores. The alternate greetings are an ordered list of
+//! long-text rows.
 
 use std::sync::Arc;
 
@@ -12,15 +13,17 @@ use gpui::{
     FontWeight, Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
-use crate::dialog_controls::labelled_button;
+use crate::dialog_controls::{icon_button, labelled_button};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
+use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 use crate::portrait::{MonogramText, rounded_portrait};
 
 pub const CHARACTER_EDITOR_SELECTOR: &str = "character-editor";
@@ -32,6 +35,7 @@ pub const CHARACTER_EDITOR_NAME_ERROR_SELECTOR: &str = "character-editor-name-er
 pub const CHARACTER_EDITOR_PICTURE_SELECTOR: &str = "character-editor-picture";
 pub const CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR: &str = "character-editor-picture-error";
 pub const CHARACTER_EDITOR_GREETINGS_SELECTOR: &str = "character-editor-alternate-greetings";
+pub const CHARACTER_EDITOR_ADD_GREETING_SELECTOR: &str = "character-editor-add-greeting";
 pub const CHARACTER_EDITOR_DEPTH_SELECTOR: &str = "character-editor-note-depth";
 pub const CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR: &str = "character-editor-note-depth-error";
 pub const CHARACTER_EDITOR_PIN_SELECTOR: &str = "character-editor-note-pin";
@@ -48,6 +52,31 @@ const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
 const NEW_CHARACTER_TITLE: &str = "New character";
 const NO_ALTERNATE_GREETINGS: &str = "No alternate greetings";
+const GREETING_LABEL: &str = "Alternate greeting";
+const REMOVE_GREETING: &str = "Remove greeting";
+/// Every greeting row's field has these names; tests find a row's field and Remove by position
+/// with [`alternate_greeting_selector`] and [`remove_greeting_selector`].
+const GREETING_SELECTORS: LongTextSelectors = LongTextSelectors {
+    field: "character-editor-alternate-greeting-text",
+    expand: "character-editor-alternate-greeting-expand",
+};
+
+/// Names the field of the alternate greeting at `position`, counting from 0, so headless tests
+/// can find it.
+pub fn alternate_greeting_selector(position: usize) -> String {
+    format!("character-editor-alternate-greeting-{position}")
+}
+
+/// Names the Remove of the alternate greeting at `position`, counting from 0, so headless tests
+/// can find it.
+pub fn remove_greeting_selector(position: usize) -> String {
+    format!("character-editor-remove-greeting-{position}")
+}
+
+/// What a screen reader says for the alternate greeting row at `position` of `total`.
+fn greeting_label(position: usize, total: usize) -> String {
+    format!("{GREETING_LABEL} {} of {total}", position + 1)
+}
 
 /// A multiline field of the card, each the shared long-text field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +201,30 @@ pub(crate) struct CharacterSave {
     pub(crate) picture_png: Option<Vec<u8>>,
 }
 
+/// An alternate greeting's row: the focus the ordered list moves with it, and its text.
+struct GreetingRow {
+    focus: FocusHandle,
+    text: Entity<LongTextField>,
+    _changes: Subscription,
+}
+
+impl GreetingRow {
+    fn new(text: &str, window: &mut Window, cx: &mut Context<CharacterEditor>) -> Self {
+        let text = cx.new(|cx| {
+            LongTextField::new(text, GREETING_LABEL, GREETING_SELECTORS, None, window, cx)
+        });
+        Self {
+            focus: cx.focus_handle(),
+            _changes: cx.subscribe(&text, CharacterEditor::long_text_event),
+            text,
+        }
+    }
+
+    fn focus_text(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.text.read(cx).focus_handle(cx), cx);
+    }
+}
+
 pub struct CharacterEditor {
     id: Option<CharacterId>,
     /// The card as it started, which the form is compared with to tell whether it changed.
@@ -184,6 +237,11 @@ pub struct CharacterEditor {
     picture_error: Option<SharedString>,
     name: Entity<InputState>,
     fields: [Entity<LongTextField>; CharacterField::ALL.len()],
+    greetings: Vec<GreetingRow>,
+    greeting_order: Entity<OrderedList>,
+    greeting_scroll: ScrollHandle,
+    /// The focus of "+ Add greeting", which takes it when the last greeting is removed.
+    add_greeting_focus: FocusHandle,
     depth: Entity<InputState>,
     pinned: bool,
     page: ScrollHandle,
@@ -233,12 +291,19 @@ impl CharacterEditor {
                 }
             }),
         ];
-        subscriptions.extend(fields.iter().map(|field| {
-            cx.subscribe(field, |editor, _, event: &LongTextEvent, cx| match event {
-                LongTextEvent::Changed => editor.clear_errors(cx),
-                LongTextEvent::Resized => cx.notify(),
-                LongTextEvent::Blurred => {}
-            })
+        subscriptions.extend(
+            fields
+                .iter()
+                .map(|field| cx.subscribe(field, Self::long_text_event)),
+        );
+        let greetings = card
+            .alternate_greetings
+            .iter()
+            .map(|greeting| GreetingRow::new(greeting, window, cx))
+            .collect();
+        let greeting_order = cx.new(|_| OrderedList::default());
+        subscriptions.push(cx.subscribe(&greeting_order, |editor, _, moved, cx| {
+            editor.move_greeting(*moved, cx);
         }));
         Self {
             id,
@@ -250,6 +315,10 @@ impl CharacterEditor {
             picture_error: None,
             name,
             fields,
+            greetings,
+            greeting_order,
+            greeting_scroll: ScrollHandle::new(),
+            add_greeting_focus: cx.focus_handle().tab_stop(true),
             depth,
             page: ScrollHandle::new(),
             error: None,
@@ -292,6 +361,23 @@ impl CharacterEditor {
         CharacterField::ALL
             .into_iter()
             .find(|field| self.field(*field).read(cx).is_expanded())
+    }
+
+    /// The texts of the alternate greeting rows in order, blank ones included.
+    pub fn alternate_greetings(&self, cx: &App) -> Vec<String> {
+        self.greetings
+            .iter()
+            .map(|row| row.text.read(cx).value(cx))
+            .collect()
+    }
+
+    /// The card's field or alternate greeting that fills the editor, if one does.
+    fn expanded(&self, cx: &App) -> Option<Entity<LongTextField>> {
+        self.fields
+            .iter()
+            .chain(self.greetings.iter().map(|row| &row.text))
+            .find(|field| field.read(cx).is_expanded())
+            .cloned()
     }
 
     /// The text the author's note depth field holds.
@@ -361,11 +447,12 @@ impl CharacterEditor {
                     .author_note
                     .as_ref()
                     .is_some_and(|note| note.at_top)
+            || self.alternate_greetings(cx) != self.original.alternate_greetings
             || self.chosen_picture.is_some()
     }
 
     /// What the form spells, or why its depth cannot be saved. An author's note with blank text
-    /// is no note. The alternate greetings are kept as they were.
+    /// is no note, and a blank alternate greeting is left out.
     pub(super) fn draft(&self, cx: &App) -> Result<CharacterSave, InvalidNoteDepth> {
         let depth = self.typed_depth(cx)?;
         let about = self.value(CharacterField::About, cx);
@@ -379,7 +466,11 @@ impl CharacterEditor {
             mes_example: self.value(CharacterField::ExampleMessages, cx),
             system_prompt: self.value(CharacterField::SystemPrompt, cx),
             post_history_instructions: self.value(CharacterField::PostHistoryInstructions, cx),
-            alternate_greetings: self.original.alternate_greetings.clone(),
+            alternate_greetings: self
+                .alternate_greetings(cx)
+                .into_iter()
+                .filter(|greeting| !greeting.trim().is_empty())
+                .collect(),
             author_note: AuthorNote::from_row_parts(
                 Some(self.value(CharacterField::AuthorsNote, cx)),
                 depth,
@@ -448,6 +539,53 @@ impl CharacterEditor {
         cx.notify();
     }
 
+    fn long_text_event(
+        &mut self,
+        _: Entity<LongTextField>,
+        event: &LongTextEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            LongTextEvent::Changed => self.clear_errors(cx),
+            LongTextEvent::Resized => cx.notify(),
+            LongTextEvent::Blurred => {}
+        }
+    }
+
+    /// Adds a blank alternate greeting at the end, with the focus in it.
+    fn add_greeting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = GreetingRow::new("", window, cx);
+        row.focus_text(window, cx);
+        self.greetings.push(row);
+        self.clear_errors(cx);
+        cx.notify();
+    }
+
+    /// Removes the alternate greeting at `index`. The focus moves to the greeting that takes its
+    /// place, else the one before it, else "+ Add greeting".
+    fn remove_greeting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.greetings.len() {
+            return;
+        }
+        self.greetings.remove(index);
+        match self.greetings.get(index).or(self.greetings.last()) {
+            Some(row) => row.focus_text(window, cx),
+            None => window.focus(&self.add_greeting_focus, cx),
+        }
+        self.clear_errors(cx);
+        cx.notify();
+    }
+
+    fn move_greeting(&mut self, RowMoved(from, to): RowMoved, cx: &mut Context<Self>) {
+        if from >= self.greetings.len() || to >= self.greetings.len() {
+            return;
+        }
+        let row = self.greetings.remove(from);
+        self.greetings.insert(to, row);
+        self.clear_errors(cx);
+        cx.notify();
+    }
+
     fn clear_errors(&mut self, cx: &mut Context<Self>) {
         let cleared = self.error.take().is_some() | self.name_error.take().is_some();
         if cleared {
@@ -457,11 +595,10 @@ impl CharacterEditor {
 
     /// Leaves the expanded field for the form. Returns whether one was expanded.
     pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(field) = self.expanded_field(cx) else {
+        let Some(field) = self.expanded(cx) else {
             return false;
         };
-        self.field(field)
-            .update(cx, |field, cx| field.collapse(window, cx))
+        field.update(cx, |field, cx| field.collapse(window, cx))
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {
@@ -530,36 +667,79 @@ impl CharacterEditor {
             .child(self.field(CharacterField::About).clone())
     }
 
-    fn alternate_greetings(&self, cx: &App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let greetings = &self.original.alternate_greetings;
+    /// A greeting row's content: its field and its Remove.
+    fn greeting_row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let remove = icon_button(
+            "remove-greeting",
+            Icon::new(IconName::Trash).text_color(cx.theme().danger),
+            REMOVE_GREETING,
+        )
+        .ghost()
+        .tooltip(REMOVE_GREETING)
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            editor.remove_greeting(index, window, cx);
+        }));
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_start()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(move || alternate_greeting_selector(index))
+                    .child(self.greetings[index].text.clone()),
+            )
+            .child(
+                div()
+                    .debug_selector(move || remove_greeting_selector(index))
+                    .child(remove),
+            )
+    }
+
+    fn alternate_greetings_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let total = self.greetings.len();
+        let rows: Vec<_> = self
+            .greetings
+            .iter()
+            .enumerate()
+            .map(|(index, row)| OrderedRow {
+                focus: row.focus.clone(),
+                label: greeting_label(index, total).into(),
+                selected: false,
+                content: self.greeting_row(index, cx),
+            })
+            .collect();
+        let add = Button::new(CHARACTER_EDITOR_ADD_GREETING_SELECTOR)
+            .label("+ Add greeting")
+            .track_focus(&self.add_greeting_focus)
+            .on_click(cx.listener(|editor, _, window, cx| editor.add_greeting(window, cx)));
         v_flex()
             .id(CHARACTER_EDITOR_GREETINGS_SELECTOR)
             .debug_selector(|| CHARACTER_EDITOR_GREETINGS_SELECTOR.to_owned())
-            .role(Role::List)
+            .role(Role::Group)
             .aria_label("Alternate greetings")
             .gap_1()
             .child(div().child("Alternate greetings"))
-            .when(greetings.is_empty(), |list| {
+            .when(self.greetings.is_empty(), |list| {
                 list.child(
                     div()
                         .text_sm()
-                        .text_color(muted)
+                        .text_color(cx.theme().muted_foreground)
                         .child(NO_ALTERNATE_GREETINGS),
                 )
             })
-            .children(greetings.iter().enumerate().map(|(index, greeting)| {
-                div()
-                    .id(("character-editor-alternate-greeting", index))
-                    .role(Role::ListItem)
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_sm()
-                    .text_color(muted)
-                    .child(SharedString::from(greeting.clone()))
-            }))
+            // A block, not a flex column, so the list is as tall as its rows on the scrolling page
+            // rather than shrinking to fit it.
+            .child(div().child(OrderedList::render(
+                &self.greeting_order,
+                rows,
+                Filtering::ShowsAll,
+                &self.greeting_scroll,
+                cx,
+            )))
+            .child(marked(CHARACTER_EDITOR_ADD_GREETING_SELECTOR, add))
     }
 
     fn note_placement(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -618,7 +798,7 @@ impl CharacterEditor {
             .child(field(CharacterField::ExampleMessages))
             .child(Self::section("Greetings", cx))
             .child(field(CharacterField::FirstMessage))
-            .child(self.alternate_greetings(cx))
+            .child(self.alternate_greetings_list(cx))
             .child(Self::section("Prompt", cx))
             .child(field(CharacterField::SystemPrompt))
             .child(field(CharacterField::PostHistoryInstructions))
@@ -641,19 +821,17 @@ fn alert(selector: &'static str, message: SharedString, cx: &App) -> impl IntoEl
 
 impl Render for CharacterEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.expanded_field(cx) {
-            Some(field) => v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(self.field(field).clone())
-                .into_any_element(),
+        let expanded = self.expanded(cx);
+        let is_expanded = expanded.is_some();
+        let body = match expanded {
+            Some(field) => v_flex().flex_1().min_h_0().child(field).into_any_element(),
             None => self.page(cx),
         };
         v_flex()
             .debug_selector(|| CHARACTER_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .when(self.expanded_field(cx).is_some(), |editor| {
+            .when(is_expanded, |editor| {
                 editor.capture_action(cx.listener(|editor, _: &Escape, window, cx| {
                     editor.collapse(window, cx);
                     cx.stop_propagation();

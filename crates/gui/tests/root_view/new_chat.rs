@@ -10,7 +10,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::chat_view::drawer_row_selector;
+use adamantine_gui::chat_view::{drawer_row_selector, next_selector};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::new_chat::{
@@ -891,6 +891,47 @@ async fn without_a_default_persona_the_wizard_preselects_none(cx: &mut TestAppCo
     assert_eq!(stored_roles(&created), (Some(BOB_NAME.to_owned()), None));
     assert_eq!(linked_preset(&created), DEFAULT_SAMPLING_PRESET_ID);
     assert_eq!(stored_messages(&created), Vec::new());
+}
+
+const GREETER_CARD: &str = r#"{
+    "spec": "chara_card_v2",
+    "data": {
+        "name": "Greeter",
+        "description": "",
+        "personality": "",
+        "scenario": "",
+        "first_mes": "Good day.",
+        "mes_example": "",
+        "alternate_greetings": ["Hello again.", " ", "Welcome back."]
+    }
+}"#;
+
+#[gpui::test]
+async fn a_new_chat_opens_on_the_first_message_with_the_alternate_greetings_as_its_other_branches(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    import_card(&db, GREETER_CARD);
+    sessions_store::create_session(&mut db).expect("a session is created");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+    open_wizard(&view, &mut visual);
+
+    click(&mut visual, leak(new_chat_card("Greeter")));
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+    keys(&mut visual, primary_enter());
+
+    assert!(!wizard_is_open(&view, &visual));
+    assert_eq!(shown_texts(&view, &visual), ["Good day."]);
+    assert_eq!(branch_labels(&view, &visual), [Some("1/3".to_owned())]);
+    click(&mut visual, leak(next_selector(0)));
+    assert_eq!(shown_texts(&view, &visual), ["Hello again."]);
+    assert_eq!(branch_labels(&view, &visual), [Some("2/3".to_owned())]);
 }
 
 #[gpui::test]

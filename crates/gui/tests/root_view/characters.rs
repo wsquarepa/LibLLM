@@ -8,11 +8,12 @@ use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
 };
 use adamantine_gui::library::{
-    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
-    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
-    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor,
-    CharacterField, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
+    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
+    CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor, CharacterField, EMPTY_NEW_SELECTOR, Kind,
+    NEW_SELECTOR, alternate_greeting_selector, remove_greeting_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -499,6 +500,74 @@ async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
     save(&mut visual);
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_card(&ada).author_note, None, "blank text is no note");
+}
+
+fn alternate_greetings(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    in_editor(view, visual, |editor, cx| editor.alternate_greetings(cx))
+}
+
+/// Adds an alternate greeting with "+ Add greeting", which puts the focus in it, and types `text`.
+fn add_greeting(visual: &mut VisualTestContext, text: &str) {
+    click_in_page(visual, CHARACTER_EDITOR_ADD_GREETING_SELECTOR);
+    type_into_focus(visual, text);
+}
+
+#[gpui::test]
+async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_without_blank_rows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let ada = character_id(ADA_NAME);
+
+    edit_ada(&mut visual);
+    assert!(alternate_greetings(&view, &visual).is_empty());
+    add_greeting(&mut visual, "Hello.");
+    add_greeting(&mut visual, "Welcome back.");
+    add_greeting(&mut visual, " ");
+    add_greeting(&mut visual, "Hi.");
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        ["Hello.", "Welcome back.", " ", "Hi."]
+    );
+
+    click_in_page(&mut visual, leak(alternate_greeting_selector(1)));
+    press(&mut visual, "alt-up");
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        ["Welcome back.", "Hello.", " ", "Hi."]
+    );
+    assert!(rendered(&mut visual, "Moved to position 1 of 4").is_some());
+    press(&mut visual, "alt-down alt-down");
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        ["Hello.", " ", "Welcome back.", "Hi."],
+        "the focus follows the moved greeting"
+    );
+    assert!(rendered(&mut visual, "Moved to position 3 of 4").is_some());
+
+    press(&mut visual, EXPAND_FIELD_KEYS);
+    assert!(
+        rendered(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR).is_none(),
+        "the expanded greeting fills the editor"
+    );
+    press(&mut visual, "escape");
+    assert!(rendered(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR).is_some());
+
+    click_in_page(&mut visual, leak(remove_greeting_selector(0)));
+    assert_eq!(
+        alternate_greetings(&view, &visual),
+        [" ", "Welcome back.", "Hi."]
+    );
+    save(&mut visual);
+
+    assert!(!editor_open(&view, &visual));
+    assert_eq!(
+        stored_card(&ada).alternate_greetings,
+        ["Welcome back.", "Hi."],
+        "the blank greeting is dropped"
+    );
 }
 
 fn stored_names() -> Vec<String> {

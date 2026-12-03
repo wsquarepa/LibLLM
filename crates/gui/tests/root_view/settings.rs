@@ -189,6 +189,8 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::DefaultPreset(PresetKind::Instruct),
             Row::DefaultPreset(PresetKind::Context),
             Row::DefaultPreset(PresetKind::Reasoning),
+            Row::ServerTemplateMatch,
+            Row::DismissedTemplates,
             Row::FilesEnabled,
             Row::Limit(LimitNumber::PerFileBytes),
             Row::Limit(LimitNumber::PerMessageBytes),
@@ -400,6 +402,7 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
         Section::Generation,
         &[
             "settings-heading-Default presets",
+            "settings-heading-Server template",
             "settings-heading-Attachments",
             "settings-heading-Context",
         ],

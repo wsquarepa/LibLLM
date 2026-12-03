@@ -19,6 +19,7 @@ use adamantine_app::chat::{
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, PortraitOf, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
+use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -55,6 +56,7 @@ pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
     summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
+pub use self::template_banner::TemplateBannerAction;
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -80,6 +82,7 @@ mod pending_attachments;
 mod pending_write;
 mod prompt_reads;
 mod summary_row;
+mod template_banner;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -91,6 +94,10 @@ pub const BANNER_DISMISS_SELECTOR: &str = "docked-banner-dismiss";
 pub const CONDENSE_RETRY_SELECTOR: &str = "condense-retry";
 pub const CONDENSE_DETAILS_SELECTOR: &str = "condense-details";
 pub const REVIEW_SESSION_ROLES_SELECTOR: &str = "review-session-roles";
+pub const TEMPLATE_SWITCH_SELECTOR: &str = "template-banner-switch";
+pub const TEMPLATE_COMPARE_SELECTOR: &str = "template-banner-compare";
+pub const TEMPLATE_OPEN_PRESETS_SELECTOR: &str = "template-banner-open-presets";
+pub const TEMPLATE_DISMISS_SELECTOR: &str = "template-banner-dismiss";
 pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
@@ -383,6 +390,8 @@ pub enum ChatViewEvent {
     DisplayRead,
     /// Condensing stored a Summary in the open session. The owner shows the session again.
     Condensed,
+    /// A button of the Server template banner. The owner acts on the suggestion it shows.
+    Template(TemplateBannerAction),
 }
 
 /// The header over one message row.
@@ -723,6 +732,8 @@ pub struct ChatView {
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
+    /// What the Server template banner offers, shown on whichever session is open.
+    template_suggestion: Option<TemplateSuggestion>,
     /// The commands matching the command name being typed, which the command drawer lists.
     suggestions: Option<Suggestions>,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
@@ -864,6 +875,7 @@ impl ChatView {
             awaiting_reload: false,
             note: None,
             dismissed_role_problem: None,
+            template_suggestion: None,
             suggestions: None,
             drawer_scroll: ScrollHandle::new(),
             branch_target: None,

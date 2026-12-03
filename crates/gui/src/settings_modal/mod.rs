@@ -33,7 +33,7 @@ use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
 use adamantine_app::theme_store::{Mode, same_theme_name};
-use adamantine_core::config::{AuthKind, Config, ThemeMode};
+use adamantine_core::config::{AuthKind, Config, ServerTemplateMatch, ThemeMode};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
@@ -92,6 +92,8 @@ pub const BACKUPS_ENABLED_SELECTOR: &str = "settings-backups-enabled";
 pub const FILES_ENABLED_SELECTOR: &str = "settings-files-enabled";
 pub const CONDENSING_ENABLED_SELECTOR: &str = "settings-condensing-enabled";
 pub const SUMMARY_API_URL_SELECTOR: &str = "settings-summary-api-url";
+pub const SERVER_TEMPLATE_MATCH_SELECTOR: &str = "settings-server-template-match";
+pub const FORGET_DISMISSED_TEMPLATES_SELECTOR: &str = "settings-forget-dismissed-templates";
 
 /// The modal's preferred width; the dialog shrinks it to fit the window.
 pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
@@ -244,6 +246,32 @@ pub fn prompt_reset_selector(kind: PromptKind) -> &'static str {
     }
 }
 
+/// Names a match behaviour's option in the open "Server template match" select.
+pub fn server_template_match_option_selector(mode: ServerTemplateMatch) -> &'static str {
+    match mode {
+        ServerTemplateMatch::Ask => "settings-server-template-match-ask",
+        ServerTemplateMatch::Always => "settings-server-template-match-always",
+        ServerTemplateMatch::Never => "settings-server-template-match-never",
+    }
+}
+
+fn server_template_match_label(mode: ServerTemplateMatch) -> &'static str {
+    match mode {
+        ServerTemplateMatch::Ask => "Ask",
+        ServerTemplateMatch::Always => "Always",
+        ServerTemplateMatch::Never => "Never",
+    }
+}
+
+/// The title of the dismissed templates row, with their count once it is known.
+fn dismissed_templates_title(count: Option<u64>) -> SharedString {
+    let title = Row::DismissedTemplates.title();
+    match count {
+        Some(count) => format!("{title} ({count})").into(),
+        None => title.into(),
+    }
+}
+
 /// Names a section's rail entry.
 pub fn section_selector(section: Section) -> &'static str {
     match section {
@@ -325,6 +353,8 @@ pub enum SettingsEvent {
     EditTheme(Mode),
     /// Edit… beside the select of the default preset of this kind.
     EditPreset(PresetKind),
+    /// Forget beside the dismissed template suggestions.
+    ForgetDismissedTemplates,
     TestConnection,
     ChangePasskey,
     ForgetThisDevice,
@@ -605,6 +635,9 @@ pub struct SettingsModal {
     themes: ThemeSelects,
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
+    template_match_select: ChoiceSelect<ServerTemplateMatch>,
+    /// How many templates are dismissed, once read.
+    dismissed_templates: Option<u64>,
     effective: Option<EffectiveSettings>,
     about: About,
     error: Option<SharedString>,
@@ -689,7 +722,26 @@ impl SettingsModal {
         let (auth_select, auth_subscription) =
             choice_select(modes.to_vec(), window, cx, Self::choose_auth_mode);
 
-        let mut subscriptions = vec![search_subscription, theme_subscription, auth_subscription];
+        let match_modes = ServerTemplateMatch::ALL.map(|mode| {
+            Choice::new(
+                mode,
+                server_template_match_label(mode),
+                server_template_match_option_selector(mode),
+            )
+        });
+        let (template_match_select, template_match_subscription) =
+            choice_select(match_modes.to_vec(), window, cx, |_, mode, _, cx| {
+                cx.emit(SettingsEvent::Change(SettingChange::ServerTemplateMatch(
+                    mode,
+                )));
+            });
+
+        let mut subscriptions = vec![
+            search_subscription,
+            theme_subscription,
+            auth_subscription,
+            template_match_subscription,
+        ];
         let mut preset_select = |kind: PresetKind| {
             let (select, subscription) =
                 choice_select(Vec::new(), window, cx, move |_, id, _, cx| {
@@ -735,6 +787,8 @@ impl SettingsModal {
             themes,
             auth_select,
             presets,
+            template_match_select,
+            dismissed_templates: None,
             effective: None,
             about,
             error: None,
@@ -1020,7 +1074,19 @@ impl SettingsModal {
         self.saved = config.clone();
         show_choice(&self.theme_select, &theme_mode, window, cx);
         show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
+        show_choice(
+            &self.template_match_select,
+            &config.server_template_match,
+            window,
+            cx,
+        );
         self.effective = Some(settings);
+        cx.notify();
+    }
+
+    /// Shows `count` dismissed templates in their row, which offers Forget while there are any.
+    pub(crate) fn show_dismissed_templates(&mut self, count: u64, cx: &mut Context<Self>) {
+        self.dismissed_templates = Some(count);
         cx.notify();
     }
 

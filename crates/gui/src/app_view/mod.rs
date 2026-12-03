@@ -25,6 +25,7 @@ mod restore;
 mod roles;
 mod row_operation;
 mod sampling_presets;
+mod server_template;
 mod sessions;
 mod settings;
 mod system_prompts;
@@ -82,6 +83,7 @@ use self::regex_rules::RegexWork;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
+use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening, SessionsReading};
 pub(crate) use self::settings::ReturnFocus;
 use self::world_books::WorldBookWork;
@@ -221,6 +223,8 @@ pub struct AppView {
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
     probe: Option<Task<()>>,
+    /// The Server template match.
+    server_template: ServerTemplate,
     settings_modal: Option<Entity<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
@@ -433,7 +437,10 @@ impl AppView {
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
-                ChatViewEvent::TokenizerFailed => view.reprobe_backend(cx),
+                ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
+                ChatViewEvent::Template(action) => {
+                    view.template_banner_action(action, window, cx);
+                }
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
@@ -463,6 +470,7 @@ impl AppView {
             token_counter: None,
             probed_connection: None,
             probe: None,
+            server_template: ServerTemplate::default(),
             settings_modal: None,
             passkey_dialog: None,
             remembered_device_problem: None,

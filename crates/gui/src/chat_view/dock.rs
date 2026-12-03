@@ -25,7 +25,7 @@ const SURFACE_RADIUS: Pixels = px(12.);
 const BANNER_PADDING_TOP: Pixels = px(10.);
 const BANNER_PADDING_BOTTOM: Pixels = px(12.);
 const BANNER_PADDING_X: Pixels = px(12.);
-const BANNER_GAP: Pixels = px(8.);
+pub(super) const BANNER_GAP: Pixels = px(8.);
 const BANNER_FILL_ALPHA: f32 = 0.08;
 const BANNER_BORDER_ALPHA: f32 = 0.35;
 const TITLE_GAP: Pixels = px(8.);
@@ -58,12 +58,16 @@ pub(super) fn docked_surface() -> Div {
 
 impl ChatView {
     /// What rests on the card: the open command drawer, or else a banner, the one about a failed
-    /// condensing first.
+    /// condensing first and the one about the Server template last.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.drawer_element(cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
+            .or_else(|| {
+                self.template_banner_element(cx)
+                    .map(IntoElement::into_any_element)
+            })
     }
 
     /// Why the open session's roles could not be read, unless its banner was closed.
@@ -137,7 +141,7 @@ impl ChatView {
 
 /// A docked banner reading `title` beside a warning sign, with `trailing` at the end of that
 /// line. The caller adds what goes under it.
-fn banner(title: &'static str, trailing: Option<Button>, cx: &App) -> Div {
+pub(super) fn banner(title: impl IntoElement, trailing: Option<Button>, cx: &App) -> Div {
     let theme = cx.theme();
     let title = h_flex()
         .gap(TITLE_GAP)
@@ -171,13 +175,14 @@ fn banner(title: &'static str, trailing: Option<Button>, cx: &App) -> Div {
 }
 
 /// An action button of a banner, labelled `label` and found by `selector`.
-fn banner_button(selector: &'static str, label: &'static str) -> Button {
+pub(super) fn banner_button(selector: &'static str, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
     Button::new(selector)
         .debug_selector(|| selector.to_owned())
         .h(BUTTON_HEIGHT)
         .px(BUTTON_PADDING_X)
         .rounded(BUTTON_RADIUS)
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .child(
             div()
                 .text_size(SECONDARY_SIZE)

@@ -1,0 +1,280 @@
+//! The Server template match in the window: the template-match probe after each new model the
+//! backend probe reports, the docked banner or the switch it leads to, the banner's buttons, and
+//! the dismissed templates Settings › Generation counts and forgets.
+
+use adamantine_app::presets::PresetKind;
+use adamantine_app::server_template::{
+    self, MatchSchedule, Suggestion, TemplateDecision, TemplateSuggestion,
+};
+use adamantine_app::settings::SettingChange;
+use adamantine_core::preset::InstructPreset;
+use adamantine_core::text::error_chain;
+use gpui::{Context, Task, Window};
+use uuid::Uuid;
+
+use super::global_presets::PendingEditor;
+use super::library::LibraryStart;
+use super::worker::{WorkSlot, read_database};
+use super::{AppView, feedback};
+use crate::chat_view::TemplateBannerAction;
+use crate::library::{Arrival, Kind};
+use crate::tokio_bridge;
+
+static TEMPLATE_WORK: WorkSlot<TemplateWork> = WorkSlot {
+    running: |view| &mut view.server_template.work,
+    busy: "Another change to the dismissed template suggestions is under way. Try again once \
+           it ends.",
+};
+
+/// A change to the dismissed templates under way.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum TemplateWork {
+    Dismiss,
+    Forget,
+}
+
+/// When the template-match probe runs, the one under way, and the change to the dismissed
+/// templates under way.
+#[derive(Default)]
+pub(super) struct ServerTemplate {
+    schedule: MatchSchedule,
+    /// Replacing it drops what the replaced probe would still have shown.
+    probe: Option<Task<()>>,
+    work: Option<TemplateWork>,
+}
+
+/// The toast that announces a switch made under Always.
+fn switched_message(name: &str) -> String {
+    format!("Switched instruct preset to {name} to match the loaded model.")
+}
+
+/// The preset a suggestion offers to switch to.
+fn suggested_preset(suggestion: &TemplateSuggestion) -> Option<Uuid> {
+    match suggestion.suggestion {
+        Suggestion::Confident { preset, .. } | Suggestion::BestGuess { preset, .. } => Some(preset),
+        Suggestion::NoMatch => None,
+    }
+}
+
+impl AppView {
+    /// A new connection is probed: what the former server's template led to no longer applies,
+    /// and the next model reported is matched whatever its name.
+    pub(super) fn forget_server_template(&mut self, cx: &mut Context<Self>) {
+        self.server_template.schedule.connection_changed();
+        self.server_template.probe = None;
+        self.show_template_suggestion(None, cx);
+    }
+
+    /// The backend probe reported `model`: the template-match probe runs unless the template of
+    /// that model was matched already.
+    pub(super) fn server_model_reported(
+        &mut self,
+        model: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.server_template.schedule.model_reported(model) {
+            self.match_server_template(window, cx);
+        }
+    }
+
+    /// The instruct default changed: a banner on screen may now offer the preset in use or name
+    /// the wrong one, so the template is matched again.
+    pub(super) fn instruct_default_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.read(cx).template_suggestion().is_some() {
+            self.match_server_template(window, cx);
+        }
+    }
+
+    /// Asks the server for its template on the tokio runtime, unless the settings say never,
+    /// then decides on the database what to make of it. Without an open database or a client
+    /// there is nothing to compare with or ask.
+    fn match_server_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(location)) = (self.client.clone(), self.database_location()) else {
+            return;
+        };
+        let config = self.saved_config.clone();
+        let mode = config.server_template_match;
+        let fetching =
+            tokio_bridge::spawn(
+                cx,
+                async move { server_template::probe(&client, mode).await },
+            );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let template = match fetching.await {
+                Ok(Some(template)) => template,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::error!(error = %error_chain(&error), "app_view.template_probe");
+                    return;
+                }
+            };
+            let Ok(deciding) = this.update(cx, |_, cx| {
+                read_database(cx, location, move |db| {
+                    server_template::decide(db, &config, &template)
+                })
+            }) else {
+                return;
+            };
+            let decision = deciding.await;
+            this.update_in(cx, |view, window, cx| {
+                view.apply_template_decision(decision, window, cx);
+            })
+            .ok();
+        });
+        self.server_template.probe = Some(task);
+    }
+
+    fn apply_template_decision(
+        &mut self,
+        decision: anyhow::Result<TemplateDecision>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match decision {
+            Ok(TemplateDecision::Quiet) => self.show_template_suggestion(None, cx),
+            Ok(TemplateDecision::Ask(suggestion)) => {
+                self.show_template_suggestion(Some(suggestion), cx);
+            }
+            Ok(TemplateDecision::Switch { preset, name }) => {
+                self.show_template_suggestion(None, cx);
+                let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
+                if self.apply_setting(change, window, cx) {
+                    feedback::success(switched_message(&name), window, cx);
+                }
+            }
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_decide");
+            }
+        }
+    }
+
+    fn show_template_suggestion(
+        &mut self,
+        suggestion: Option<TemplateSuggestion>,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat
+            .update(cx, |chat, cx| chat.show_template_suggestion(suggestion, cx));
+    }
+
+    /// Acts on a button of the Server template banner.
+    pub(super) fn template_banner_action(
+        &mut self,
+        action: TemplateBannerAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(suggestion) = self.chat.read(cx).template_suggestion().cloned() else {
+            return;
+        };
+        match action {
+            TemplateBannerAction::Switch => {
+                let Some(preset) = suggested_preset(&suggestion) else {
+                    return;
+                };
+                self.show_template_suggestion(None, cx);
+                let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
+                if !self.apply_setting(change, window, cx) {
+                    self.show_template_suggestion(Some(suggestion), cx);
+                }
+            }
+            TemplateBannerAction::Compare => {
+                let Some(preset) = suggested_preset(&suggestion) else {
+                    return;
+                };
+                let pending = PendingEditor::new::<InstructPreset>(preset, Arrival::Outside);
+                self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
+            }
+            TemplateBannerAction::OpenInstructPresets => {
+                self.open_library(window, cx);
+                if let Some(library) = self.library.clone() {
+                    library.update(cx, |library, cx| {
+                        library.switch_kind(Kind::InstructPreset, window, cx);
+                    });
+                }
+            }
+            TemplateBannerAction::Dismiss => self.dismiss_template(suggestion, window, cx),
+        }
+    }
+
+    /// Remembers the template `suggestion` is about, then closes its banner.
+    fn dismiss_template(
+        &mut self,
+        suggestion: TemplateSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = suggestion.clone();
+        self.request_work(
+            &TEMPLATE_WORK,
+            TemplateWork::Dismiss,
+            move |db| server_template::dismiss(db, &suggestion),
+            move |view, outcome, window, cx| match outcome {
+                Ok(()) => {
+                    if view.chat.read(cx).template_suggestion() == Some(&dismissed) {
+                        view.show_template_suggestion(None, cx);
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_dismiss");
+                    feedback::failure(
+                        "Could not dismiss the suggestion",
+                        error_chain(error.as_ref()),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the open Settings how many templates are dismissed, read off the foreground.
+    pub(super) fn read_dismissed_templates(&self, cx: &mut Context<Self>) {
+        let (Some(modal), Some(location)) = (self.settings_modal.clone(), self.database_location())
+        else {
+            return;
+        };
+        let reading = read_database(cx, location, server_template::dismissed_count);
+        let modal = modal.downgrade();
+        cx.spawn(async move |_, cx| match reading.await {
+            Ok(count) => {
+                modal
+                    .update(cx, |modal, cx| modal.show_dismissed_templates(count, cx))
+                    .ok();
+            }
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.dismissed_templates");
+            }
+        })
+        .detach();
+    }
+
+    /// Forgets every dismissed template, then shows Settings the count of none.
+    pub(super) fn forget_dismissed_templates(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_work(
+            &TEMPLATE_WORK,
+            TemplateWork::Forget,
+            |db| server_template::forget_dismissals(db),
+            |view, outcome, _, cx| match outcome {
+                Ok(_) => {
+                    if let Some(modal) = &view.settings_modal {
+                        modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");
+                    view.show_settings_error(error_chain(error.as_ref()), cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+}

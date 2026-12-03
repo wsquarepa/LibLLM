@@ -116,9 +116,13 @@ impl AppView {
                     settings::effective_settings(&file, &self.process.environment, &self.flags);
                 let client = effective.connection().build_client();
                 self.client = Some(client.clone());
-                self.probe_new_connection(effective.connection(), client, cx);
+                self.probe_new_connection(effective.connection(), client, window, cx);
                 self.effective = Some(effective);
+                let instruct_changed = self.saved_config.instruct_preset != file.instruct_preset;
                 self.adopt_chat_settings(file, cx);
+                if instruct_changed {
+                    self.instruct_default_changed(window, cx);
+                }
                 self.connect_chat(cx);
                 self.publish_settings(window, cx);
             }
@@ -220,7 +224,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
         match &self.settings_modal {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => self
@@ -231,7 +235,7 @@ impl AppView {
 
     /// Writes `change` and takes up the settings that result. Returns whether it was written; a
     /// refusal is shown in Settings.
-    fn apply_setting(
+    pub(super) fn apply_setting(
         &mut self,
         change: SettingChange,
         window: &mut Window,
@@ -328,6 +332,7 @@ impl AppView {
         self.settings_modal = Some(modal);
         self.publish_settings(window, cx);
         self.publish_backup_index(cx);
+        self.read_dismissed_templates(cx);
         self.read_os_sign_in(cx);
         self.load_backup_points(cx);
         self.show_row_operation(cx);
@@ -381,6 +386,9 @@ impl AppView {
                 }
             }
             SettingsEvent::TestConnection => self.test_connection(window, cx),
+            SettingsEvent::ForgetDismissedTemplates => {
+                self.forget_dismissed_templates(window, cx);
+            }
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),

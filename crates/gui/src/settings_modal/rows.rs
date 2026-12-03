@@ -19,10 +19,11 @@ use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONDENSING_ENABLED_SELECTOR,
     CONNECTION_RESULT_SELECTOR, ConnectionTest, FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR,
-    Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
-    SEND_WITH_ENTER_SELECTOR, SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent,
-    SettingsModal, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, limit_selector,
-    preset_edit_selector, preset_select_selector, preset_unresolved_selector,
+    FORGET_DISMISSED_TEMPLATES_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR,
+    SHOW_THINKING_SELECTOR, SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal,
+    TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title,
+    limit_selector, preset_edit_selector, preset_select_selector, preset_unresolved_selector,
     prompt_expand_selector, prompt_reset_selector, prompt_selector, retention_selector,
     settings_row_selector, theme_slot_edit_selector, theme_slot_marker_selector,
     theme_slot_selector, unresolved_warning,
@@ -49,12 +50,14 @@ const ROW_TEXT_GAP: Pixels = px(2.);
 /// A title over its description and any notes, with the control at the right and a divider
 /// below.
 fn line(
-    title: &'static str,
+    title: impl Into<SharedString>,
     description: &'static str,
     note: Option<AnyElement>,
     control: impl IntoElement,
     cx: &App,
 ) -> gpui::Div {
+    let title = title.into();
+    let title_selector = format!("settings-title-{title}");
     h_flex()
         .w_full()
         .gap(ROW_GAP)
@@ -68,7 +71,7 @@ fn line(
                 .gap(ROW_TEXT_GAP)
                 .child(
                     div()
-                        .debug_selector(move || format!("settings-title-{title}"))
+                        .debug_selector(move || title_selector)
                         .text_base()
                         .line_height(BASE_LINE_HEIGHT)
                         .font_medium()
@@ -316,6 +319,31 @@ impl SettingsModal {
                         .children(edit)
                         .into_any_element(),
                 )
+            }
+            Row::ServerTemplateMatch => (
+                None,
+                select_box(
+                    SERVER_TEMPLATE_MATCH_SELECTOR,
+                    SELECT_WIDTH,
+                    Select::new(&self.template_match_select).accessibility_label(title),
+                )
+                .into_any_element(),
+            ),
+            Row::DismissedTemplates => {
+                let shown_title = dismissed_templates_title(self.dismissed_templates);
+                let forget = button(
+                    FORGET_DISMISSED_TEMPLATES_SELECTOR,
+                    Button::new(FORGET_DISMISSED_TEMPLATES_SELECTOR)
+                        .label("Forget")
+                        .accessibility_label(format!("Forget the {title}"))
+                        .disabled(self.dismissed_templates.unwrap_or_default() == 0)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsEvent::ForgetDismissedTemplates);
+                        })),
+                );
+                return line(shown_title, description, None, forget, cx)
+                    .debug_selector(move || settings_row_selector(row))
+                    .into_any_element();
             }
             Row::FilesEnabled => (
                 locked_note,

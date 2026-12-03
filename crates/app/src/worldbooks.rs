@@ -19,8 +19,6 @@ use uuid::Uuid;
 use crate::export_file::ExportFile;
 use crate::prompt::global_worldbook_ids;
 
-pub use crate::export_file::{ExportFileError, write_export};
-
 const FALLBACK_EXPORT_STEM: &str = "world-book";
 
 /// A stored World book as the Library describes it.

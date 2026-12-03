@@ -182,8 +182,8 @@ after the card's.
 
 ## Importing
 
-Drop character cards, World books, personas, system prompts or theme files anywhere on the window
-outside the composer, and the Library opens at the **Import view**. A drop on the composer
+Drop character cards, World books, personas, system prompts, preset files or theme files anywhere
+on the window outside the composer, and the Library opens at the **Import view**. A drop on the composer
 attaches the files instead. **Import…** on the Library's Characters, Personas, World books and
 System prompts lists opens the file dialog, and the files it picks are read as that kind. **Import…**
 on the Instruct, Context and Reasoning lists reads each file as the kind its keys say, so a

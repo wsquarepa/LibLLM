@@ -90,6 +90,22 @@ pub enum DbError {
     #[error("cannot move a regex rule to index {index} of a list of {len}")]
     RegexRuleIndexOutOfRange { index: usize, len: usize },
 
+    /// No Macro has this name, ignoring case.
+    #[error("no macro named {name:?}")]
+    MacroNotFound { name: String },
+
+    /// Another Macro's name equals this one ignoring case.
+    #[error("a macro named {name:?} already exists")]
+    MacroNameInUse { name: String },
+
+    /// The name breaks the Macro name rule.
+    #[error("{name:?} cannot be a macro name")]
+    InvalidMacroName {
+        name: String,
+        #[source]
+        reason: adamantine_core::macros::MacroNameError,
+    },
+
     /// No Character card has this id, or the card is a deleted character, which can be read
     /// but not changed.
     #[error("character not found: {id}")]

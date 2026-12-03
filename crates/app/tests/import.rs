@@ -1706,3 +1706,108 @@ fn a_sampling_export_is_one_flat_object_of_its_name_and_seven_parameters() {
     );
     assert_eq!(object["name"], "Fixture Creative");
 }
+
+fn macro_item(dir: &TempDir, name: &str, template: &str) -> ImportItem {
+    let file = serde_json::json!({"kind": "macro", "name": name, "template": template});
+    let path = write(dir, &format!("{name}.json"), file.to_string().as_bytes());
+    only_item(&path, None)
+}
+
+#[test]
+fn macro_names_collide_ignoring_case_and_rename_with_a_hyphen_number() {
+    let (dir, db) = database();
+    insert(&db, &macro_item(&dir, "Greet", "Hi")).unwrap();
+    insert(&db, &macro_item(&dir, "greet-2", "Hi")).unwrap();
+    let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
+
+    let resolutions = resolve(
+        &[
+            entry(ImportKind::Macro, "GREET", CollisionChoice::Rename),
+            entry(ImportKind::Macro, "greet", CollisionChoice::Skip),
+            entry(ImportKind::Macro, "Other", CollisionChoice::Rename),
+            entry(ImportKind::Macro, "OTHER", CollisionChoice::Rename),
+        ],
+        &names,
+    );
+
+    assert_eq!(
+        resolutions,
+        [
+            renamed("GREET-3"),
+            skipped(Taken::ByStoredItem),
+            stored("Other"),
+            renamed_in_batch("OTHER-2"),
+        ]
+    );
+    assert_eq!(
+        find_by_name(&db, ImportKind::Macro, "gReEt")
+            .unwrap()
+            .unwrap()
+            .name(),
+        "Greet"
+    );
+    assert_eq!(session_count_of(&db, ImportKind::Macro, "greet"), 0);
+}
+
+fn session_count_of(db: &Database, kind: ImportKind, name: &str) -> usize {
+    let found = find_by_name(db, kind, name).unwrap().unwrap();
+    session_count(db, &found).unwrap()
+}
+
+#[test]
+fn a_commit_stores_a_macro_and_replaces_one_in_place() {
+    let (dir, mut db) = database();
+    insert(&db, &macro_item(&dir, "Greet", "old")).unwrap();
+
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        vec![
+            CommitRow {
+                item: macro_item(&dir, "GREET", "new {{1}}"),
+                replaces: true,
+            },
+            CommitRow {
+                item: macro_item(&dir, "Bye", "bye"),
+                replaces: false,
+            },
+        ],
+    );
+
+    committed.unwrap();
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    assert_eq!(list_backup_points(dir.path(), None).unwrap().len(), 1);
+    let stored: Vec<_> = adamantine_app::macros::list(&db)
+        .unwrap()
+        .into_iter()
+        .map(|stored| (stored.name, stored.template))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            ("Bye".to_owned(), "bye".to_owned()),
+            ("GREET".to_owned(), "new {{1}}".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn import_without_overwrite_stores_a_macro_file_and_refuses_a_taken_name() {
+    let (dir, db) = database();
+    let path = write(
+        &dir,
+        "m.json",
+        br#"{"kind": "macro", "name": "greet", "template": "Hi"}"#,
+    );
+
+    let first = import_without_overwrite(&db, &path, None).unwrap();
+    let second = import_without_overwrite(&db, &path, None).unwrap();
+
+    assert_eq!(first[0].kind, ImportKind::Macro);
+    assert_eq!(first[0].outcome.as_ref().unwrap().key(), "greet");
+    assert!(
+        matches!(&second[0].outcome, Err(ImportError::NameTaken { .. })),
+        "{:?}",
+        second[0].outcome
+    );
+}

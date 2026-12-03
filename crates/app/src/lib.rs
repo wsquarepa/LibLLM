@@ -23,6 +23,8 @@ pub mod display;
 pub mod export_file;
 pub mod file_summarizer;
 pub mod import;
+pub mod macro_migration;
+pub mod macros;
 pub mod message_header;
 pub mod operation_progress;
 pub mod os_reauth;

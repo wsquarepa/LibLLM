@@ -231,12 +231,12 @@ pub enum Command {
         /// Name of the character or worldbook
         name: String,
     },
-    /// Import characters, worldbooks, personas, system prompts, or presets from files
+    /// Import characters, worldbooks, personas, system prompts, presets, or macros from files
     Import {
         /// File(s) to import (.json, .png, or .txt)
         files: Vec<std::path::PathBuf>,
         /// Force content type: character, char, worldbook, wb, book, persona, prompt, system-prompt,
-        /// instruct, context, reasoning, sampling
+        /// instruct, context, reasoning, sampling, macro
         #[arg(long = "type", short = 't')]
         kind: Option<String>,
     },

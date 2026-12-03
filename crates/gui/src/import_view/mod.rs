@@ -54,6 +54,7 @@ fn kind_key(kind: ImportKind) -> &'static str {
         ImportKind::Context => "context-preset",
         ImportKind::Reasoning => "reasoning-preset",
         ImportKind::Sampling => "sampling-preset",
+        ImportKind::Macro => "macro",
     }
 }
 

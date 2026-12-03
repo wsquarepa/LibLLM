@@ -236,6 +236,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => None,
         }
     }
@@ -283,6 +284,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => {}
         }
     }
@@ -302,6 +304,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => {}
         }
     }
@@ -319,6 +322,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => false,
         }
     }
@@ -335,6 +339,7 @@ impl Library {
             | Kind::SamplingPreset
             | Kind::SystemPrompt
             | Kind::RegexRule
+            | Kind::Macro
             | Kind::Theme => {}
         }
     }

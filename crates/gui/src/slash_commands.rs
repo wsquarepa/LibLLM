@@ -25,7 +25,8 @@
 //! | `/attach` | opens the dialog that attaches files to the draft |
 //! | `/passkey` | opens the change-passkey dialog |
 //! | `/quit` | closes the window |
-//! | everything else (`/chat`, `/export`, `/macro`, `/next`, `/report`) | says it is not available yet |
+//! | `/macro` (`/m`) | expands a stored Macro and sends the result; bare, it fills `/macro ` and lists the Macros in the command drawer |
+//! | everything else (`/chat`, `/export`, `/next`, `/report`) | says it is not available yet |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -46,6 +47,7 @@ pub enum Action {
     Config,
     Library,
     RegexRules,
+    Macro,
     Sidebar,
     Composer,
     Attach,
@@ -69,6 +71,7 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/worldbook" => Some(Action::WorldBooks),
         "/library" => Some(Action::Library),
         "/regex" => Some(Action::RegexRules),
+        "/macro" => Some(Action::Macro),
         "/config" => Some(Action::Config),
         "/sidebar" => Some(Action::Sidebar),
         "/composer" => Some(Action::Composer),
@@ -180,7 +183,7 @@ mod tests {
 
     #[test]
     fn goal_spec_commands_have_no_operation() {
-        for name in ["/chat", "/export", "/macro", "/next", "/report"] {
+        for name in ["/chat", "/export", "/next", "/report"] {
             let command = find(name).expect("a listed command");
             assert_eq!(action_for(command), None, "{name}");
         }

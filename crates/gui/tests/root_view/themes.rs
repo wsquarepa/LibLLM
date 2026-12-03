@@ -1346,7 +1346,7 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
 
     keys(
         &mut visual,
-        "shift-tab down down down down down down down down down",
+        "shift-tab down down down down down down down down down down",
     );
 
     let modal = bounds_of(&mut visual, "library");

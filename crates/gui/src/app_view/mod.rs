@@ -16,6 +16,7 @@ mod hourly_backup;
 mod import;
 mod layout;
 mod library;
+mod macros;
 mod new_chat;
 mod os_sign_in;
 mod passkey_change;
@@ -49,6 +50,7 @@ use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
+use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
@@ -75,7 +77,7 @@ use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FEEDBACK_REVEAL_SELECTOR, FeedbackText, REGEX_RULES_SKIPPED_SELECTOR,
+    FEEDBACK_REVEAL_SELECTOR, FeedbackText, MACROS_MIGRATED_SELECTOR, REGEX_RULES_SKIPPED_SELECTOR,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::global_presets::GlobalPresets;
@@ -97,7 +99,7 @@ use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::{ChipEvent, ChipKind};
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library};
+use crate::library::{EditorStart, Library, MacroRequest};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -238,6 +240,9 @@ pub struct AppView {
     /// `[[regex]]` entries removed from the config unimported that the user has not been told
     /// about yet.
     unimported_regex_rules: Vec<UnimportedRegexRules>,
+    /// `[macros]` entries renamed by the import or removed from the config unimported that the
+    /// user has not been told about yet.
+    macro_migrations: Vec<MacroMigrationReport>,
     library: Option<Entity<Library>>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
@@ -299,6 +304,10 @@ pub struct AppView {
     prompt_chip_reading: Option<Task<()>>,
     /// The session whose prompts the Prompt chip was last asked to show.
     prompt_chip_session: Option<String>,
+    /// Only the latest Macro submission can still apply an expansion.
+    macro_reading: Option<Task<()>>,
+    /// Only the latest read of the Macros for the command drawer can still show them.
+    macro_list_reading: Option<Task<()>>,
     /// The editor the Library opens once its presets are listed, by whichever listing lands.
     pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
@@ -306,6 +315,12 @@ pub struct AppView {
     /// The read or change of a stored character that is under way.
     character_work: Option<CharacterWork>,
     persona_work: Option<PersonaWork>,
+    /// The save, export or deletion of a Macro that is under way. Another one asked for before
+    /// it ends is refused at once.
+    macro_work: Option<MacroRequest>,
+    /// The latest reading of the Library's Macros. Replacing it drops what it would still have
+    /// shown, and a save or deletion drops it once it shows its own listing.
+    library_macros_reading: Option<Task<()>>,
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
@@ -449,6 +464,9 @@ impl AppView {
                 ChatViewEvent::Template(action) => {
                     view.template_banner_action(action, window, cx);
                 }
+                ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, window, cx),
+                ChatViewEvent::ListMacros => view.list_macros_for_drawer(window, cx),
+                ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
@@ -484,6 +502,7 @@ impl AppView {
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
             unimported_regex_rules: Vec::new(),
+            macro_migrations: Vec::new(),
             library: None,
             _library_subscription: None,
             new_chat: None,
@@ -515,10 +534,14 @@ impl AppView {
             sampling_chip_session: None,
             prompt_chip_reading: None,
             prompt_chip_session: None,
+            macro_reading: None,
+            macro_list_reading: None,
             pending_preset_editor: None,
             world_book_work: None,
             character_work: None,
             persona_work: None,
+            macro_work: None,
+            library_macros_reading: None,
             library_world_books_reading: None,
             world_book_chip_reading: None,
             world_book_chip_session: None,
@@ -662,6 +685,9 @@ impl AppView {
             }
             Some(Action::Library) => self.open_library(window, cx),
             Some(Action::RegexRules) => self.open_regex_rules(window, cx),
+            Some(Action::Macro) => self
+                .chat
+                .update(cx, |chat, cx| chat.start_macro_entry(window, cx)),
             Some(Action::Config) => {
                 self.open_settings(Section::General, ReturnFocus::Current, window, cx);
             }

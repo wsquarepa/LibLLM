@@ -35,6 +35,8 @@ pub(super) enum LibraryStart {
     Theme(ThemeEditorStart, Arrival),
     /// The editor of a character or persona, which finishing leaves as the arrival says.
     Card(CardStart, Arrival),
+    /// A new Macro draft, which finishing it leaves for the composer.
+    NewMacro,
 }
 
 /// The character or persona editor that a Library opened from outside starts on.
@@ -259,6 +261,7 @@ impl AppView {
             self.world_book_for_chat = None;
             window.close_dialog(cx);
             self.publish_prompt_chip(cx);
+            self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
             self.end_theme_preview(window, cx);
         }
     }
@@ -345,6 +348,9 @@ impl AppView {
                 LibraryEvent::RegexRule(request) => {
                     view.library_regex_request(library, request, window, cx);
                 }
+                LibraryEvent::Macro(request) => {
+                    view.library_macro_request(library, request, window, cx);
+                }
                 LibraryEvent::WorldBook(request) => {
                     view.library_world_book_request(library, request, window, cx);
                 }
@@ -387,6 +393,7 @@ impl AppView {
                             view._library_subscription = None;
                             view.preset_for_wizard = None;
                             view.publish_prompt_chip(cx);
+                            view.chat.update(cx, |chat, cx| chat.relist_macros(cx));
                             view.world_book_for_chat = None;
                             view.end_theme_preview(window, cx);
                         })
@@ -396,6 +403,7 @@ impl AppView {
         window.focus(&library.read(cx).filter_focus(cx), cx);
         let (mut preset, mut global, mut prompt, mut theme, mut card) =
             (None, None, None, None, None);
+        let mut new_macro = false;
         match start {
             LibraryStart::Browse => {}
             LibraryStart::Preset(start) => preset = Some(start),
@@ -403,6 +411,7 @@ impl AppView {
             LibraryStart::Prompt(start, on_saved) => prompt = Some((start, on_saved)),
             LibraryStart::Theme(start, arrival) => theme = Some((start, arrival)),
             LibraryStart::Card(start, arrival) => card = Some((start, arrival)),
+            LibraryStart::NewMacro => new_macro = true,
         }
         self.show_library_presets(&library, preset, window, cx);
         self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
@@ -410,6 +419,12 @@ impl AppView {
         self.show_library_global_presets::<ReasoningPreset>(&library, &mut global, window, cx);
         self.show_library_system_prompts(&library, prompt, window, cx);
         self.show_library_regex_rules(&library, window, cx);
+        self.show_library_macros(&library, window, cx);
+        if new_macro {
+            library.update(cx, |library, cx| {
+                library.new_macro(Arrival::Outside, window, cx);
+            });
+        }
         self.show_library_world_books(&library, window, cx);
         self.show_library_themes(&library, cx);
         if let Some((start, arrival)) = theme {

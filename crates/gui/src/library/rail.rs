@@ -41,7 +41,7 @@ const GROUPS: [(&str, &[Kind]); 4] = [
             Kind::ReasoningPreset,
         ],
     ),
-    ("TEXT", &[Kind::RegexRule]),
+    ("TEXT", &[Kind::RegexRule, Kind::Macro]),
     ("APPEARANCE", &[Kind::Theme]),
 ];
 

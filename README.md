@@ -48,7 +48,7 @@ admc db sql "SELECT id, name FROM personas;"
 - [Installation](docs/install.md): install script, release assets, source builds, and update channels.
 - [Usage Guide](docs/usage.md): one-off prompts, saved sessions, characters, files, and search.
 - [CLI Reference](docs/cli.md): verified command-line flags, subcommands, authentication options, and database commands.
-- [Configuration](docs/configuration.md): data directories, encryption, API/auth settings, sampling, backups, file attachments, summaries, themes, and macros.
+- [Configuration](docs/configuration.md): data directories, encryption, API/auth settings, sampling, backups, file attachments, summaries, and themes.
 - [Troubleshooting](docs/troubleshooting.md): connection problems, passkeys, TLS issues, stuck data, updates, and recovery.
 
 ## Highlights

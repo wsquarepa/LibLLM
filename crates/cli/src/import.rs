@@ -18,9 +18,10 @@ pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
         "context" => Ok(ImportKind::Context),
         "reasoning" => Ok(ImportKind::Reasoning),
         "sampling" => Ok(ImportKind::Sampling),
+        "macro" => Ok(ImportKind::Macro),
         _ => anyhow::bail!(
             "Unknown import type: {kind}. Use: character, char, worldbook, wb, book, persona, \
-             prompt, system-prompt, instruct, context, reasoning, sampling"
+             prompt, system-prompt, instruct, context, reasoning, sampling, macro"
         ),
     }
 }
@@ -36,6 +37,7 @@ fn type_name(kind: ImportKind) -> Option<&'static str> {
         ImportKind::Context => Some("context"),
         ImportKind::Reasoning => Some("reasoning"),
         ImportKind::Sampling => Some("sampling"),
+        ImportKind::Macro => Some("macro"),
         ImportKind::Theme => None,
     }
 }
@@ -50,6 +52,7 @@ fn success_label(kind: ImportKind) -> &'static str {
         ImportKind::Context => "context preset",
         ImportKind::Reasoning => "reasoning preset",
         ImportKind::Sampling => "sampling preset",
+        ImportKind::Macro => "macro",
         ImportKind::Theme => "theme",
     }
 }
@@ -153,6 +156,7 @@ mod tests {
             ("context", ImportKind::Context),
             ("reasoning", ImportKind::Reasoning),
             ("sampling", ImportKind::Sampling),
+            ("macro", ImportKind::Macro),
         ];
         for (alias, kind) in aliases {
             assert_eq!(parse_import_kind(alias).unwrap(), kind, "{alias}");

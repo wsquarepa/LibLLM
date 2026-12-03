@@ -45,6 +45,7 @@ fn json_kinds() -> Vec<ImportKind> {
         ImportKind::Context,
         ImportKind::Reasoning,
         ImportKind::Sampling,
+        ImportKind::Macro,
     ]
 }
 

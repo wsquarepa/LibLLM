@@ -14,6 +14,7 @@ mod character_card;
 mod commit;
 mod context;
 mod instruct;
+mod macro_file;
 mod persona;
 mod preset;
 mod preset_export;
@@ -29,6 +30,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use adamantine_core::character::{CharacterCard, CharacterError};
+use adamantine_core::macros::{Macro, MacroError, MacroNameError};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
@@ -57,6 +59,7 @@ pub enum ImportKind {
     Context,
     Reasoning,
     Sampling,
+    Macro,
 }
 
 /// What a signature can say a file is: one kind of item, or a SillyTavern master export, which
@@ -72,7 +75,8 @@ enum Format {
 /// then Character card. A new signature-keyed kind registers by taking its place here. Persona
 /// and System prompt have no signature, so a file of theirs is never detected and needs its kind
 /// chosen.
-const DETECTION_ORDER: [Format; 8] = [
+const DETECTION_ORDER: [Format; 9] = [
+    Format::Kind(ImportKind::Macro),
     Format::MasterExport,
     Format::Kind(ImportKind::Instruct),
     Format::Kind(ImportKind::Context),
@@ -83,7 +87,7 @@ const DETECTION_ORDER: [Format; 8] = [
     Format::Kind(ImportKind::CharacterCard),
 ];
 
-const ALL_KINDS: [ImportKind; 9] = [
+const ALL_KINDS: [ImportKind; 10] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
@@ -93,10 +97,11 @@ const ALL_KINDS: [ImportKind; 9] = [
     ImportKind::Context,
     ImportKind::Reasoning,
     ImportKind::Sampling,
+    ImportKind::Macro,
 ];
 
 /// The kinds stored in the database.
-const DATABASE_KINDS: [ImportKind; 8] = [
+const DATABASE_KINDS: [ImportKind; 9] = [
     ImportKind::CharacterCard,
     ImportKind::WorldBook,
     ImportKind::Persona,
@@ -105,6 +110,7 @@ const DATABASE_KINDS: [ImportKind; 8] = [
     ImportKind::Context,
     ImportKind::Reasoning,
     ImportKind::Sampling,
+    ImportKind::Macro,
 ];
 
 /// Where an import runs, which decides the kinds it offers: those it lists, detects and names
@@ -139,6 +145,7 @@ impl ImportKind {
             Self::Context => context::EXTENSIONS,
             Self::Reasoning => reasoning::EXTENSIONS,
             Self::Sampling => sampling::EXTENSIONS,
+            Self::Macro => macro_file::EXTENSIONS,
         }
     }
 
@@ -154,6 +161,7 @@ impl ImportKind {
             Self::Context => context::SIZE_CAP,
             Self::Reasoning => reasoning::SIZE_CAP,
             Self::Sampling => sampling::SIZE_CAP,
+            Self::Macro => macro_file::SIZE_CAP,
         }
     }
 
@@ -170,6 +178,7 @@ impl ImportKind {
             Self::Context => context::signature_matches(file),
             Self::Reasoning => reasoning::signature_matches(file),
             Self::Sampling => sampling::signature_matches(file),
+            Self::Macro => macro_file::signature_matches(file),
             Self::Persona | Self::SystemPrompt => false,
         }
     }
@@ -184,6 +193,24 @@ impl ImportKind {
             Self::Theme => theme::name_key(name),
             Self::Instruct | Self::Context | Self::Reasoning => preset::name_key(name),
             Self::Sampling => sampling::name_key(name),
+            Self::Macro => macro_file::name_key(name),
+        }
+    }
+
+    /// `name` made unique by `number`, as Rename numbers it: `name (2)`, except `name-2` for a
+    /// Macro, whose name cannot hold whitespace.
+    fn numbered_name(self, name: &str, number: u64) -> String {
+        match self {
+            Self::CharacterCard
+            | Self::WorldBook
+            | Self::Persona
+            | Self::SystemPrompt
+            | Self::Theme
+            | Self::Instruct
+            | Self::Context
+            | Self::Reasoning
+            | Self::Sampling => format!("{name} ({number})"),
+            Self::Macro => macro_file::numbered_name(name, number),
         }
     }
 
@@ -198,6 +225,7 @@ impl ImportKind {
             Self::Context => context::parse(file).map(|preset| vec![preset]),
             Self::Reasoning => reasoning::parse(file).map(|preset| vec![preset]),
             Self::Sampling => sampling::parse(file).map(|preset| vec![preset]),
+            Self::Macro => macro_file::parse(file).map(|stored| vec![stored]),
         }
     }
 }
@@ -262,6 +290,7 @@ impl fmt::Display for ImportKind {
             Self::Context => "Context preset",
             Self::Reasoning => "Reasoning preset",
             Self::Sampling => "Sampling preset",
+            Self::Macro => "Macro",
         })
     }
 }
@@ -298,6 +327,7 @@ pub enum ImportItem {
     /// The `sysprompt` object of a master export. It is a System prompt in every way but its
     /// preview, which gives its size: nothing of it was a file's text to show a first line of.
     ExportedSystemPrompt(SystemPromptFile),
+    Macro(Macro),
 }
 
 impl ImportItem {
@@ -313,6 +343,7 @@ impl ImportItem {
             Self::Reasoning(_) => ImportKind::Reasoning,
             Self::Sampling(_) => ImportKind::Sampling,
             Self::ExportedSystemPrompt(_) => ImportKind::SystemPrompt,
+            Self::Macro(_) => ImportKind::Macro,
         }
     }
 
@@ -328,6 +359,7 @@ impl ImportItem {
             Self::Context(preset) => &preset.name,
             Self::Reasoning(preset) => &preset.name,
             Self::Sampling(preset) => &preset.name,
+            Self::Macro(stored) => &stored.name,
         }
     }
 
@@ -343,6 +375,7 @@ impl ImportItem {
             Self::Context(preset) => preset.name = name,
             Self::Reasoning(preset) => preset.name = name,
             Self::Sampling(preset) => preset.name = name,
+            Self::Macro(stored) => stored.name = name,
         }
     }
 
@@ -366,6 +399,7 @@ impl ImportItem {
                 "System prompt \u{b7} {}",
                 counted(prompt.content.chars().count(), "character")
             ),
+            Self::Macro(stored) => first_line(&stored.template),
         }
     }
 }
@@ -553,6 +587,32 @@ pub enum ImportError {
         kind: ImportKind,
         #[source]
         source: adamantine_core::redact::JsonError,
+    },
+
+    #[error("{path}: not a Macro file: {source}")]
+    MacroFileShape {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("{path}: not a Macro file: its kind is \"{kind}\", not \"macro\"")]
+    NotMacroFile { path: PathBuf, kind: String },
+
+    #[error("{path}: the macro name \"{name}\" is not valid: {source}")]
+    InvalidMacroName {
+        path: PathBuf,
+        name: String,
+        #[source]
+        source: MacroNameError,
+    },
+
+    #[error("{path}: the template of the macro \"{name}\" is not valid: {source}")]
+    InvalidMacroTemplate {
+        path: PathBuf,
+        name: String,
+        #[source]
+        source: MacroError,
     },
 
     #[error("{path}: not a theme set: it has no `themes` list")]
@@ -745,8 +805,9 @@ fn candidate_kinds(
 }
 
 /// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
-/// card, World book, Persona, System prompt, Theme, Instruct, Context, Reasoning, Sampling.
-/// Empty when no such kind reads it. A master export is not among them: it is only detected.
+/// card, World book, Persona, System prompt, Theme, Instruct, Context, Reasoning, Sampling,
+/// Macro. Empty when no such kind reads it. A master export is not among them: it is only
+/// detected.
 pub fn kinds_reading_file(path: &Path, surface: ImportSurface) -> Vec<ImportKind> {
     kinds_reading(&lowercase_extension(path), surface)
 }
@@ -900,6 +961,7 @@ pub fn find_by_name(
         ImportKind::Context => context::find(db, name),
         ImportKind::Reasoning => reasoning::find(db, name),
         ImportKind::Sampling => sampling::find(db, name),
+        ImportKind::Macro => macro_file::find(db, name),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -919,6 +981,7 @@ pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, Import
         ImportKind::Context => context::names(db),
         ImportKind::Reasoning => reasoning::names(db),
         ImportKind::Sampling => sampling::names(db),
+        ImportKind::Macro => macro_file::names(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -939,6 +1002,7 @@ fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, Impor
         ImportKind::Context => context::keys(db),
         ImportKind::Reasoning => reasoning::keys(db),
         ImportKind::Sampling => sampling::keys(db),
+        ImportKind::Macro => macro_file::keys(db),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
     }
     .map_err(|source| ImportError::Lookup { kind, source })
@@ -957,6 +1021,8 @@ pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, Import
         // Instruct, context and reasoning presets are global (ADR-0029): no session links one.
         ImportKind::Instruct | ImportKind::Context | ImportKind::Reasoning => Ok(0),
         ImportKind::Sampling => sampling::session_count(db, stored),
+        // Nothing stores a reference to a Macro, so no session reads a replaced one differently.
+        ImportKind::Macro => Ok(0),
         ImportKind::Theme => return Err(ImportError::NotInDatabase { kind: stored.kind }),
     }
     .map_err(|source| ImportError::SessionCount {
@@ -984,6 +1050,7 @@ pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportErro
         ImportItem::Context(preset) => context::insert(db, preset),
         ImportItem::Reasoning(preset) => reasoning::insert(db, preset),
         ImportItem::Sampling(preset) => sampling::insert(db, preset),
+        ImportItem::Macro(stored) => macro_file::insert(db, stored),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))
@@ -1018,6 +1085,7 @@ pub fn replace(
         ImportItem::Context(preset) => context::replace(db, stored, preset),
         ImportItem::Reasoning(preset) => reasoning::replace(db, stored, preset),
         ImportItem::Sampling(preset) => sampling::replace(db, stored, preset),
+        ImportItem::Macro(item) => macro_file::replace(db, stored, item),
         ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
     }
     .map_err(|source| storage_error(item, source))

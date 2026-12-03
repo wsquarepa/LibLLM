@@ -15,6 +15,7 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
+use adamantine_app::macros;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::regex_rules;
@@ -31,6 +32,7 @@ use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
 };
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
+use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
@@ -2071,8 +2073,8 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
-/// Waits for the sampling preset, regex rule and World book reads and writes, the wizard's new
-/// chat, and the session reads and writes, that opening the app or an input started on the GUI's
+/// Waits for Macro, sampling preset, regex rule and World book database work, new chats started
+/// by the wizard, and session reads and writes on the GUI's
 /// tokio runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
@@ -2088,6 +2090,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                         view.sampling_presets_busy()
                             || view.prompt_chip_busy()
                             || view.regex_rules_busy()
+                            || view.macros_busy()
                             || view.world_books_busy()
                             || view.characters_busy()
                             || view.personas_busy()
@@ -2404,6 +2407,14 @@ pub(crate) fn drawer_commands(
     chat_value(view, visual, |chat, _| chat.drawer_commands())
 }
 
+/// The Macros the drawer lists as (name, first line of the template), in the order shown.
+pub(crate) fn drawer_macros(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<(String, String)> {
+    chat_value(view, visual, |chat, _| chat.drawer_macros())
+}
+
 pub(crate) fn open_drawer_with_keys(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.run_until_parked();
@@ -2700,6 +2711,17 @@ pub(crate) fn startup_after(prepare: impl FnOnce(&mut Database)) -> Startup {
     prepare(&mut db);
     drop(db);
     launch::acquire(&Target::explicit(&dir))
+}
+
+pub(crate) fn store_macro(name: &str, template: &str) {
+    macros::create(
+        &stored_database(),
+        &Macro {
+            name: name.to_owned(),
+            template: template.to_owned(),
+        },
+    )
+    .expect("the macro is stored");
 }
 
 pub(crate) fn stored_database() -> Database {

@@ -43,7 +43,10 @@ impl OpenImport {
 impl Kind {
     /// Whether this kind's view has an Import… button.
     pub(super) fn has_import(self) -> bool {
-        !matches!(self, Self::SamplingPreset | Self::RegexRule | Self::Theme)
+        !matches!(
+            self,
+            Self::SamplingPreset | Self::RegexRule | Self::Macro | Self::Theme
+        )
     }
 
     /// The kind an Import… button of this kind's view forces. `None` for the instruct, context
@@ -60,6 +63,7 @@ impl Kind {
             | Self::ContextPreset
             | Self::ReasoningPreset
             | Self::RegexRule
+            | Self::Macro
             | Self::Theme => None,
         }
     }

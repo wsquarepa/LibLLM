@@ -19,6 +19,9 @@ mod global_preset_list;
 mod grid;
 mod importing;
 mod instruct_editor;
+mod macro_detail;
+mod macro_editor;
+mod macro_list;
 mod persona_editing;
 mod persona_editor;
 mod preset_detail;
@@ -111,6 +114,9 @@ pub use self::instruct_editor::{
     INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor, InstructField, instruct_field_selector,
     instruct_stop_remove_selector, instruct_stop_selector,
 };
+pub(crate) use self::macro_editor::MacroDraft;
+use self::macro_list::MacroList;
+pub(crate) use self::macro_list::MacroRequest;
 pub(crate) use self::persona_editor::PersonaSave;
 pub use self::persona_editor::{
     PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
@@ -277,6 +283,7 @@ pub enum Kind {
     ReasoningPreset,
     SystemPrompt,
     RegexRule,
+    Macro,
     Theme,
 }
 
@@ -299,6 +306,7 @@ impl Kind {
             Self::ReasoningPreset => "Reasoning presets",
             Self::SystemPrompt => "System prompts",
             Self::RegexRule => "Regex rules",
+            Self::Macro => "Macros",
             Self::Theme => "Themes",
         }
     }
@@ -314,6 +322,7 @@ impl Kind {
             Self::ReasoningPreset => "reasoning-preset",
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
+            Self::Macro => "macro",
             Self::Theme => "themes",
         }
     }
@@ -329,6 +338,7 @@ impl Kind {
             Self::ReasoningPreset => "No reasoning presets",
             Self::SystemPrompt => "No system prompts",
             Self::RegexRule => "No regex rules",
+            Self::Macro => "No macros",
             Self::Theme => "No themes",
         }
     }
@@ -344,6 +354,7 @@ impl Kind {
             Self::ReasoningPreset => "Filter reasoning presets",
             Self::SystemPrompt => "Filter system prompts",
             Self::RegexRule => "Filter regex rules",
+            Self::Macro => "Filter macros",
             Self::Theme => "Filter themes",
         }
     }
@@ -359,6 +370,7 @@ impl Kind {
             | Self::ReasoningPreset
             | Self::SystemPrompt
             | Self::RegexRule
+            | Self::Macro
             | Self::Theme => None,
         }
     }
@@ -448,6 +460,7 @@ pub(crate) enum LibraryEvent {
     ReasoningPreset(GlobalPresetChange<ReasoningPreset>),
     SystemPrompt(SystemPromptRequest),
     RegexRule(RegexRequest),
+    Macro(MacroRequest),
     Theme(ThemeRequest),
     ThemeDraft(ThemeDraftRequest),
     WorldBook(WorldBookRequest),
@@ -637,6 +650,7 @@ pub struct Library {
     reasoning: PresetShelf<ReasoningPreset>,
     system_prompts: SystemPromptList,
     regex: RegexList,
+    macros: MacroList,
     themes: ThemeList,
     /// The bytes of each theme file as the themes were last listed.
     theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
@@ -686,6 +700,7 @@ impl Library {
             library.reasoning.rows.close_orphaned_menu(window, cx);
             library.system_prompts.rows.close_orphaned_menu(window, cx);
             library.regex.rows.close_orphaned_menu(window, cx);
+            library.macros.rows.close_orphaned_menu(window, cx);
             library.themes.close_orphaned_menu(window, cx);
             library.world_books.rows.close_orphaned_menu(window, cx);
             library.preview_selected_preset(cx);
@@ -716,6 +731,7 @@ impl Library {
             reasoning: PresetShelf::new(cx),
             system_prompts: SystemPromptList::new(cx),
             regex: RegexList::new(cx),
+            macros: MacroList::new(cx),
             themes: ThemeList::new(cx),
             theme_contents: Rc::default(),
             world_books: WorldBookList::new(cx),
@@ -777,6 +793,7 @@ impl Library {
             Kind::ReasoningPreset => self.reasoning.rows.count(),
             Kind::SystemPrompt => self.system_prompts.rows.count(),
             Kind::RegexRule => self.regex.rows.count(),
+            Kind::Macro => self.macros.rows.count(),
             Kind::Theme => self.themes.count(),
             Kind::WorldBook => self.world_books.rows.count(),
         }
@@ -903,6 +920,7 @@ impl Library {
             }
             Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
             Kind::RegexRule => return self.filter_regex_rules(query, cx),
+            Kind::Macro => return self.filter_macros(query, cx),
             Kind::Theme => return self.filter_themes(query, cx),
             Kind::WorldBook => return self.filter_world_books(query, cx),
             Kind::Character | Kind::Persona => {}
@@ -927,6 +945,7 @@ impl Library {
         self.reasoning.settle(cx);
         self.system_prompts.rows.close_menu(cx);
         self.regex.settle(cx);
+        self.macros.rows.close_menu(cx);
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
         self.close_card_menu(cx);
@@ -971,6 +990,7 @@ impl Library {
             Kind::ReasoningPreset => &self.reasoning.rows.focus,
             Kind::SystemPrompt => &self.system_prompts.rows.focus,
             Kind::RegexRule => self.regex.focus(),
+            Kind::Macro => &self.macros.rows.focus,
             Kind::Theme => &self.themes.focus,
         }
     }
@@ -1115,6 +1135,7 @@ impl Library {
                 }
                 Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
                 Kind::RegexRule => items.child(self.regex_list(layout, cx)),
+                Kind::Macro => items.child(self.macro_list(width, layout, cx)),
                 Kind::Theme => items.child(self.theme_list(width, layout, cx)),
             })
             .into_any_element()
@@ -1137,6 +1158,7 @@ impl Library {
                 .map(Vec::from),
             Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
             Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
+            Kind::Macro => self.macro_detail(layout, window, cx).map(Vec::from),
             Kind::Theme => self.theme_detail(layout, cx).map(Vec::from),
         };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
@@ -1176,6 +1198,7 @@ impl CardGridHost for Library {
                 | Kind::ReasoningPreset
                 | Kind::SystemPrompt
                 | Kind::RegexRule
+                | Kind::Macro
                 | Kind::Theme => &[],
             }),
             Err(error) => Err(error.as_str()),
@@ -1301,6 +1324,7 @@ impl Render for Library {
             .child(self.reasoning.rows.row_menu.clone())
             .child(self.system_prompts.rows.row_menu.clone())
             .child(self.regex.rows.row_menu.clone())
+            .child(self.macros.rows.row_menu.clone())
             .child(self.themes.row_menu.clone())
             .child(self.world_books.rows.row_menu.clone())
             .child(self.card_menu.clone())

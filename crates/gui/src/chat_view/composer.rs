@@ -3,6 +3,7 @@
 
 use adamantine_app::condensing::CONDENSING_STATUS;
 use adamantine_core::session::Role;
+use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
@@ -211,6 +212,23 @@ impl ChatView {
                 })
                 .ok();
         });
+    }
+
+    /// Applies a Macro result while its invocation is still the draft for a new user message.
+    pub(crate) fn complete_macro(
+        &mut self,
+        invocation: &str,
+        expansion: anyhow::Result<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_edit.is_some() || self.composer.read(cx).value().as_str() != invocation {
+            return;
+        }
+        match expansion {
+            Ok(text) => self.send_message(text, window, cx),
+            Err(error) => self.show_note(error_chain(error.as_ref()), cx),
+        }
     }
 
     /// Why Send is disabled, which is its accessible description, or `None` while it sends.

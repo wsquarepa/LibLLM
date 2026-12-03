@@ -256,6 +256,7 @@ mod tests {
             ("context presets", 0),
             ("reasoning presets", 0),
             ("regex rules", 0),
+            ("macros", 0),
         ]
     }
 
@@ -316,7 +317,7 @@ mod tests {
             matches!(
                 error,
                 RestoreError::LiveDataUnreadable { ref labels, .. }
-                    if labels == &["instruct presets", "context presets", "reasoning presets", "regex rules"]
+                    if labels == &["instruct presets", "context presets", "reasoning presets", "regex rules", "macros"]
             ),
             "{error:?}"
         );
@@ -382,7 +383,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "this backup predates data in the database that restoring it would discard \
-             (regex rules: 2)"
+             (regex rules: 2, macros: 0)"
         );
         let untouched = Database::open_current(&dir.path().join("data.db"), None).unwrap();
         assert_eq!(regex_rules::list(&untouched).unwrap().len(), 2);
@@ -486,6 +487,7 @@ mod tests {
                 ("context presets", 1),
                 ("reasoning presets", 1),
                 ("regex rules", 0),
+                ("macros", 0),
             ]
         );
         assert_eq!(std::fs::read(&database).unwrap(), before);

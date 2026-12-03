@@ -3,6 +3,7 @@
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -73,6 +74,16 @@ pub enum ConfigError {
         /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
         parse_error: Box<toml::de::Error>,
     },
+    /// The 3.x `[macros]` table is not a table of names to template strings.
+    #[error(
+        "the [macros] table of {path} is not a table of 3.x macros: {message}",
+        message = adamantine_core::redact::serde_message(.parse_error.message())
+    )]
+    LegacyMacros {
+        path: PathBuf,
+        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
+        parse_error: Box<toml::de::Error>,
+    },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config")]
     Serialize(#[source] toml::ser::Error),
@@ -87,6 +98,9 @@ pub enum ConfigError {
 
 /// The key of the 3.x regex rule table, which 4.0 moved into the database.
 pub const LEGACY_REGEX_KEY: &str = "regex";
+
+/// The key of the 3.x macro table, which 4.0 moved into the database.
+pub const LEGACY_MACROS_KEY: &str = "macros";
 
 /// Top-level keys that 4.0 removed, replaced by `[appearance] theme_mode`.
 const REMOVED_KEYS: [&str; 2] = ["theme", "theme_colors"];
@@ -453,6 +467,26 @@ pub fn legacy_regex_rules(
     )
 }
 
+/// The 3.x `[macros]` table of `document`, the config at `path`, name to template, or `None`
+/// when it has none. Only the config rewrite after the macro import reads it, to remove it.
+/// Errors with [`ConfigError::LegacyMacros`] when it is not a table of strings.
+pub fn legacy_macro_table(
+    path: &Path,
+    document: &DocumentMut,
+) -> Option<Result<HashMap<String, String>, ConfigError>> {
+    let table = document.get(LEGACY_MACROS_KEY)?;
+    let mut alone = DocumentMut::new();
+    alone.insert(LEGACY_MACROS_KEY, table.clone());
+    Some(
+        toml::from_str::<Config>(&alone.to_string())
+            .map(|config| config.macros)
+            .map_err(|source| ConfigError::LegacyMacros {
+                path: path.to_path_buf(),
+                parse_error: Box::new(source),
+            }),
+    )
+}
+
 /// The text of the 3.x `[[regex]]` entries of `document` whose zero-based position in the table
 /// `keep` accepts, each as the user wrote it, comments and formatting included. `None` when the
 /// document has no such table.
@@ -591,6 +625,25 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             original.replace("= false", "= true")
+        );
+    }
+
+    #[test]
+    fn save_keeps_the_macro_table_the_database_has_yet_to_import_even_from_a_default_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "[macros]\ntr = \"Translate {{1}}\"\n";
+        std::fs::write(&path, original).unwrap();
+        let config = Config {
+            tls_skip_verify: true,
+            ..Config::default()
+        };
+
+        save_at(&path, &config).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("tls_skip_verify = true\n{original}")
         );
     }
 

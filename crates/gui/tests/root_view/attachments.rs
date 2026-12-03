@@ -1926,16 +1926,14 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    let slow = file_summary_reply(FIRST_SUMMARY).set_delay(Duration::from_secs(4));
-    file_summaries(&runtime, &server, slow, None);
-    summaries(&runtime, &server, summary_reply(), None);
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
     let (view, mut visual, id) = open_chat_configured(
         cx,
-        condensing(),
+        condensing_at(&held),
         &mock_backend_url(&server),
         &[
             (Role::System, &snapshot),
@@ -1948,9 +1946,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
-    wait_until(&mut visual, |_| {
-        file_summary_requests(&runtime, &server) == 1
-    });
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
     press(&mut visual, "escape");
 
     send(&mut visual, "Go on");
@@ -1962,18 +1958,19 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
-    // The slow reply can finish before the stop is observed on a loaded runner, so the row is
-    // either still pending or already done; a discarded summary would have no row.
-    let status = stored_summary_status(&id).map(|(status, _)| status);
-    assert!(
-        matches!(
-            status,
-            Some(FileSummaryStatus::Pending | FileSummaryStatus::Done)
-        ),
-        "the summary the viewer asked for is not discarded with the condensing: {status:?}"
+    assert_eq!(
+        stored_summary_status(&id).map(|(status, _)| status),
+        Some(FileSummaryStatus::Pending),
+        "the summary the viewer asked for is not discarded with the condensing"
     );
+    held.release();
     wait_until(&mut visual, |_| {
-        stored_summary_status(&id) == Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+        stored_summary_status(&id) == Some((FileSummaryStatus::Done, SUMMARY.to_owned()))
     });
-    assert_eq!(file_summary_requests(&runtime, &server), 1);
+    let file_requests = held
+        .prompts()
+        .iter()
+        .filter(|prompt| prompt.starts_with(FILE_REQUEST_START))
+        .count();
+    assert_eq!(file_requests, 1);
 }

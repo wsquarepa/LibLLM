@@ -41,13 +41,6 @@ fn status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> 
     })
 }
 
-/// [`condensing`] with its summary requests sent to `held`.
-fn condensing_at(held: &HeldSummaries) -> adamantine_core::config::Config {
-    let mut config = condensing();
-    config.summarization.api_url = Some(held.api_url.clone());
-    config
-}
-
 fn condense_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| {
         chat.condense_failure().map(str::to_owned)

@@ -2925,6 +2925,13 @@ pub(crate) fn condensing() -> Config {
     }
 }
 
+/// [`condensing`] with its summary requests sent to `held`.
+pub(crate) fn condensing_at(held: &HeldSummaries) -> Config {
+    let mut config = condensing();
+    config.summarization.api_url = Some(held.api_url.clone());
+    config
+}
+
 /// A backend that streams `reply` to every chat request and has no summary endpoint yet.
 pub(crate) fn streaming_backend(runtime: &Runtime, reply: &str) -> MockServer {
     let server = start_mock_backend(runtime);

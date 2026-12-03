@@ -618,9 +618,7 @@ async fn forget_clears_the_dismissed_templates_and_the_count_follows(cx: &mut Te
 }
 
 #[gpui::test]
-async fn forget_brings_back_the_suggestion_dismissed_for_the_loaded_model(
-    cx: &mut TestAppContext,
-) {
+async fn forget_brings_back_the_suggestion_dismissed_for_the_loaded_model(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let runtime = Runtime::new().expect("runtime starts");
     let (view, mut visual, _server) = open_chat_against(

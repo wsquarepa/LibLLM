@@ -681,6 +681,41 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
 }
 
 #[test]
+fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it() {
+    let data = DataDir::new();
+    let before = preset_store::list::<ContextPreset>(&data.db, &Config::default())
+        .unwrap()
+        .len();
+
+    let refused = preset_store::create_checked(&data.db, &story("Broken", "{{/if}}"));
+
+    assert!(
+        matches!(
+            &refused,
+            Err(PresetSaveError::Blocked {
+                kind: "context",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        preset_store::list::<ContextPreset>(&data.db, &Config::default())
+            .unwrap()
+            .len(),
+        before
+    );
+    let id = preset_store::create_checked(&data.db, &story("Mine", "{{bogus}}")).unwrap();
+    assert_eq!(
+        preset_store::get::<ContextPreset>(&data.db, id)
+            .unwrap()
+            .preset,
+        story("Mine", "{{bogus}}")
+    );
+    preset_store::create(&data.db, &story("Broken", "{{/if}}")).unwrap();
+}
+
+#[test]
 fn an_unknown_story_string_variable_warns_without_blocking_and_known_ones_do_not() {
     let known = "{{system}}{{description}}{{personality}}{{scenario}}{{persona}}{{wiBefore}}\
         {{wi_before}}{{wiAfter}}{{wi_after}}{{mesExamples}}{{mes_examples}}{{mesExamplesRaw}}\

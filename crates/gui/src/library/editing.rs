@@ -1017,4 +1017,3 @@ mod tests {
         assert_eq!(diagnostic_role(Severity::Warning), Role::Status);
     }
 }
-

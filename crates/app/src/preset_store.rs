@@ -196,11 +196,22 @@ pub fn create<T: GlobalPreset>(db: &Database, preset: &T) -> Result<Uuid> {
     Ok(id)
 }
 
-/// Refuses `preset` when its diagnostics include one that blocks saving. [`save`] applies it, and
-/// a caller that stores a new preset from an editor applies it before [`create`], which allows
-/// such content so that an import can keep what it was given. Errors with
+/// Stores `preset`, written in an editor, under a new UUID as [`create`] does, and returns the
+/// UUID. Unlike [`create`], which keeps what an import was given, it refuses content whose
+/// diagnostics block saving. Errors with [`PresetSaveError::Blocked`], or
+/// [`PresetSaveError::Database`] holding [`DbError::BlankPresetName`] or
+/// [`DbError::PresetNameInUse`].
+pub fn create_checked<T: GlobalPreset>(
+    db: &Database,
+    preset: &T,
+) -> std::result::Result<Uuid, PresetSaveError> {
+    ensure_savable(preset)?;
+    Ok(create(db, preset)?)
+}
+
+/// Refuses `preset` when its diagnostics include one that blocks saving. Errors with
 /// [`PresetSaveError::Blocked`].
-pub fn ensure_savable<T: GlobalPreset>(preset: &T) -> std::result::Result<(), PresetSaveError> {
+fn ensure_savable<T: GlobalPreset>(preset: &T) -> std::result::Result<(), PresetSaveError> {
     let diagnostics = preset.diagnostics();
     if !blocks_save(&diagnostics) {
         return Ok(());
@@ -217,7 +228,7 @@ pub fn ensure_savable<T: GlobalPreset>(preset: &T) -> std::result::Result<(), Pr
 }
 
 /// Replaces the name and content of preset `id` together, or neither. Errors with
-/// [`PresetSaveError::Blocked`] as [`ensure_savable`] does, or [`PresetSaveError::Database`]
+/// [`PresetSaveError::Blocked`] as [`create_checked`] does, or [`PresetSaveError::Database`]
 /// holding [`DbError::LockedPreset`], [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`]
 /// or [`DbError::PresetNotFound`].
 pub fn save<T: GlobalPreset>(

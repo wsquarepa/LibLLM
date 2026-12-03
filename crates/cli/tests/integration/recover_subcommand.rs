@@ -903,6 +903,39 @@ fn restore(data_dir: &Path, arguments: &[&str]) -> Output {
         .expect("spawn client")
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when the database cannot be read"
+)]
+fn schema_version(db_path: &Path) -> i64 {
+    rusqlite::Connection::open(db_path)
+        .expect("database opens")
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .expect("the schema version is read")
+}
+
+/// The number of safety copies a restore left in `pre_restore`: its `.db` files, since a copy
+/// keeps the live database's `-wal` and `-shm` sidecars beside it.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when the safety copies cannot be listed"
+)]
+fn safety_copy_count(data_dir: &Path) -> usize {
+    std::fs::read_dir(data_dir.join("pre_restore"))
+        .expect("the pre_restore directory is listed")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .expect("a pre_restore entry is read")
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "db")
+        })
+        .count()
+}
+
 #[test]
 fn restoring_a_backup_from_before_the_preset_import_is_refused() {
     let dir = common::temp_dir();
@@ -989,20 +1022,8 @@ fn discard_newer_data_and_its_old_name_restore_a_backup_from_before_the_preset_i
             "{flag} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let version: i64 = rusqlite::Connection::open(data_dir.join("data.db"))
-            .unwrap()
-            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(version, 15, "{flag}");
-        assert_eq!(
-            std::fs::read_dir(data_dir.join("pre_restore"))
-                .unwrap()
-                .count(),
-            1,
-            "{flag}"
-        );
+        assert_eq!(schema_version(&data_dir.join("data.db")), 15, "{flag}");
+        assert_eq!(safety_copy_count(data_dir), 1, "{flag}");
     }
 }
 
@@ -1063,13 +1084,8 @@ fn restoring_a_backup_from_before_macros_requires_discard_newer_data() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let connection = rusqlite::Connection::open(&db_path).unwrap();
-    let version: i64 = connection
-        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(schema_version(&db_path), 24);
+    assert_eq!(safety_copy_count(data_dir), 1);
 }
 
 #[test]

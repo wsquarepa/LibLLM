@@ -157,7 +157,7 @@ impl AppView {
     ) {
         match request {
             WorldBookRequest::Edit(id) => {
-                self.edit_world_book(library, *id, None, Arrival::FromList, window, cx);
+                self.edit_world_book(library, *id, None, Arrival::List, window, cx);
             }
             WorldBookRequest::Save(draft) => self.save_world_book(library, draft, window, cx),
             WorldBookRequest::Rename { id, name } => {

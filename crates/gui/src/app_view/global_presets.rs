@@ -397,7 +397,7 @@ impl AppView {
         let pending = PendingEditor {
             open: Library::edit_global_from_outside::<T>,
             id,
-            arrival: Arrival::FromSettings(Section::Generation),
+            arrival: Arrival::Settings(Section::Generation),
         };
         self.close_settings(window, cx);
         self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);

@@ -46,20 +46,20 @@ pub(crate) enum Leave {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
     /// From the Library's list, which finishing returns to.
-    FromList,
+    List,
     /// From outside the Library, which finishing closes.
-    FromOutside,
+    Outside,
     /// From this section of Settings, which finishing opens again.
-    FromSettings(Section),
+    Settings(Section),
 }
 
 impl Arrival {
     /// Where Save, Cancel and Escape lead; Back always leads to the list.
     pub(super) fn finished(self) -> Leave {
         match self {
-            Self::FromList => Leave::ToList,
-            Self::FromOutside => Leave::CloseLibrary,
-            Self::FromSettings(section) => Leave::OpenSettings(section, ReturnFocus::Gear),
+            Self::List => Leave::ToList,
+            Self::Outside => Leave::CloseLibrary,
+            Self::Settings(section) => Leave::OpenSettings(section, ReturnFocus::Gear),
         }
     }
 }
@@ -344,12 +344,12 @@ impl Library {
     }
 
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_preset_draft(PresetDraft::default(), Arrival::FromList, window, cx);
+        self.open_preset_draft(PresetDraft::default(), Arrival::List, window, cx);
     }
 
     pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preset) = self.presets.rows.get(id).cloned() {
-            self.open_preset_draft(preset.into(), Arrival::FromList, window, cx);
+            self.open_preset_draft(preset.into(), Arrival::List, window, cx);
         }
     }
 
@@ -362,7 +362,7 @@ impl Library {
             id: None,
             preset: T::default(),
         };
-        self.open_global_draft(draft, Arrival::FromList, window, cx);
+        self.open_global_draft(draft, Arrival::List, window, cx);
     }
 
     pub(super) fn edit_global_preset<T: LibraryPreset>(
@@ -376,7 +376,7 @@ impl Library {
                 id: Some(id),
                 preset: entry.preset.clone(),
             };
-            self.open_global_draft(draft, Arrival::FromList, window, cx);
+            self.open_global_draft(draft, Arrival::List, window, cx);
         }
     }
 
@@ -462,7 +462,7 @@ impl Library {
             }
             EditorStart::Unsaved(draft) => draft,
         };
-        self.open_preset_draft(draft, Arrival::FromOutside, window, cx);
+        self.open_preset_draft(draft, Arrival::Outside, window, cx);
     }
 
     fn open_preset_draft(
@@ -497,7 +497,7 @@ impl Library {
         let subscription = self.subscribe_to_form(&form, window, cx);
         self.open_editor(
             EditorForm::Regex(form),
-            Arrival::FromList,
+            Arrival::List,
             None,
             subscription,
             window,
@@ -516,7 +516,7 @@ impl Library {
             return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
-        self.open_system_prompt_draft(start, Arrival::FromOutside, Some(on_saved), window, cx)
+        self.open_system_prompt_draft(start, Arrival::Outside, Some(on_saved), window, cx)
     }
 
     pub(super) fn open_system_prompt_draft(

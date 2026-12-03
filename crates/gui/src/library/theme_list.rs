@@ -369,8 +369,7 @@ impl Library {
             },
             open: Self::open_theme_row,
             rename: |library, id, window, cx| match id {
-                ThemeRowId::Name(name)
-                    if library.edit_theme(&name, Arrival::FromList, window, cx) => {}
+                ThemeRowId::Name(name) if library.edit_theme(&name, Arrival::List, window, cx) => {}
                 _ => cx.propagate(),
             },
             delete: |library, id, _, cx| {
@@ -393,7 +392,7 @@ impl Library {
                 .and_then(ListedTheme::preview)
                 .map(|preview| preview.name.clone());
             match name {
-                Some(name) if library.duplicate_theme(&name, Arrival::FromList, window, cx) => {}
+                Some(name) if library.duplicate_theme(&name, Arrival::List, window, cx) => {}
                 _ => cx.propagate(),
             }
         }))
@@ -433,7 +432,7 @@ impl Library {
             theme: Rc::default(),
             taken: self.taken_theme_names(None),
         };
-        self.open_theme_draft(start, Arrival::FromList, window, cx);
+        self.open_theme_draft(start, Arrival::List, window, cx);
     }
 
     /// Opens an editor on the custom theme called `name`. Returns whether it opened: a built-in
@@ -504,9 +503,9 @@ impl Library {
         let (ThemeEditorStart::Edit(name) | ThemeEditorStart::Duplicate(name)) = &start;
         self.themes.select_id(ThemeRowId::Name(name.clone()));
         match &start {
-            ThemeEditorStart::Edit(name) => self.edit_theme(name, Arrival::FromOutside, window, cx),
+            ThemeEditorStart::Edit(name) => self.edit_theme(name, Arrival::Outside, window, cx),
             ThemeEditorStart::Duplicate(name) => {
-                self.duplicate_theme(name, Arrival::FromOutside, window, cx)
+                self.duplicate_theme(name, Arrival::Outside, window, cx)
             }
         }
     }
@@ -585,7 +584,7 @@ impl Library {
             PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
                 library
                     .update(cx, |library, cx| {
-                        library.edit_theme(&name, Arrival::FromList, window, cx);
+                        library.edit_theme(&name, Arrival::List, window, cx);
                     })
                     .ok();
             })
@@ -595,7 +594,7 @@ impl Library {
             PopupMenuItem::new("Duplicate").on_click(move |_, window, cx| {
                 library
                     .update(cx, |library, cx| {
-                        library.duplicate_theme(&name, Arrival::FromList, window, cx);
+                        library.duplicate_theme(&name, Arrival::List, window, cx);
                     })
                     .ok();
             })

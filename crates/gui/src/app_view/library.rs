@@ -226,7 +226,7 @@ impl AppView {
                     view.open_settings(*section, *return_focus, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
-                    view.import_files(paths.clone(), None, Arrival::FromList, window, cx);
+                    view.import_files(paths.clone(), None, Arrival::List, window, cx);
                 }
                 LibraryEvent::ChooseImportFiles(kind) => {
                     view.choose_import_files(*kind, window, cx);

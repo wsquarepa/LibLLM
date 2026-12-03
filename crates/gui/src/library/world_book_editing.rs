@@ -23,7 +23,7 @@ impl Library {
                 .iter()
                 .map(|book| book.name.as_str()),
         );
-        self.open_world_book_editor(draft, Arrival::FromList, None, window, cx);
+        self.open_world_book_editor(draft, Arrival::List, None, window, cx);
     }
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,

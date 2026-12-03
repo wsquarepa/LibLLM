@@ -24,7 +24,7 @@ use gpui::{
 use serde_json::json;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{body_string_contains, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use crate::support::*;
 
@@ -131,27 +131,74 @@ fn slow_tokenizer(
     );
 }
 
+/// A tokenizer's answer that waits until the sender is dropped.
+struct HeldAnswer {
+    answer: ResponseTemplate,
+    released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Respond for HeldAnswer {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        // Nothing is ever sent: the wait ends once the sender is gone, so a failing test does not
+        // leave the server's thread waiting.
+        let _dropped = self
+            .released
+            .lock()
+            .expect("the release channel is not poisoned")
+            .recv();
+        self.answer.clone()
+    }
+}
+
+/// Makes the server tokenizer answer any text holding `marker` with `answer` once the returned
+/// sender is dropped. Until then the server answers no other request either.
+fn hold_tokenizer(
+    runtime: &Runtime,
+    server: &MockServer,
+    marker: &str,
+    answer: ResponseTemplate,
+) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel();
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .and(body_string_contains(marker))
+            .respond_with(HeldAnswer {
+                answer,
+                released: std::sync::Mutex::new(released),
+            })
+            .with_priority(1)
+            .mount(server),
+    );
+    release
+}
+
 #[gpui::test]
 async fn a_file_read_after_attachments_are_turned_off_is_refused(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
-    slow_tokenizer(&runtime, &server, "slow", 9, Duration::from_millis(1500));
+    let counted = ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; 9] }));
+    let held_count = hold_tokenizer(&runtime, &server, "slow", counted);
     let (_files, paths) = files_on_disk(&[("slow.md", "slow words")]);
-    attach(&mut visual, &paths);
+    let mut config = saved_config();
+    config.files.enabled = false;
+    adamantine_config::save(&config).expect("config is saved");
+    click(&mut visual, ATTACH_SELECTOR);
+    // Settings opens before the dialog answers, so that only the click that takes up the saved
+    // settings falls within the time a held count may take.
+    open_settings(&mut visual);
+    visual.simulate_path_prompt_response(|_| Some(paths));
     visual.run_until_parked();
     assert_eq!(
         thumbnails(&view, &visual),
         ["slow.md \u{b7} Reading\u{2026}"]
     );
 
-    let mut config = saved_config();
-    config.files.enabled = false;
-    adamantine_config::save(&config).expect("config is saved");
-    open_settings(&mut visual);
     click(&mut visual, SHOW_THINKING_SELECTOR);
     keys(&mut visual, "escape");
     assert_eq!(rendered(&mut visual, ATTACH_SELECTOR), None);
+    drop(held_count);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
@@ -814,18 +861,9 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, server) = open_chat_with_stored_file(cx, &runtime, "zebra zebra");
-    runtime.block_on(
-        Mock::given(method("POST"))
-            .and(path("/tokenize"))
-            .respond_with(
-                ResponseTemplate::new(500)
-                    .set_body_string("tokenizer down")
-                    .set_delay(Duration::from_millis(600)),
-            )
-            .with_priority(1)
-            .mount(&server),
-    );
+    let (view, mut visual, server) = open_chat_with_stored_file(cx, &runtime, STORED_TEXT);
+    let failed = ResponseTemplate::new(500).set_body_string("tokenizer down");
+    let held_failure = hold_tokenizer(&runtime, &server, STORED_TEXT, failed);
 
     open_stored_viewer(&view, &mut visual);
 
@@ -835,6 +873,7 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
             .as_deref(),
         Some("11 B \u{b7} Counting tokens\u{2026}")
     );
+    drop(held_failure);
     wait_until(&mut visual, |visual| {
         viewed(&view, visual).is_some_and(|viewed| viewed.details.contains("Tokens not counted"))
     });
@@ -867,11 +906,15 @@ async fn copy_puts_the_whole_extracted_text_on_the_clipboard(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn a_four_mebibyte_attachment_lays_out_only_the_rows_in_view(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let line = "the quick brown fox jumps over the lazy dog\n";
     let text = line.repeat(4 * 1024 * 1024 / line.len());
-    let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, &text);
+    let snapshot = build_snapshot_body("notes.md", &text);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::System, &snapshot), (Role::User, "About notes")],
+    );
 
     click(&mut visual, leak(attachment_chip_selector(0, 0)));
     visual.run_until_parked();
@@ -1883,16 +1926,14 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    let slow = file_summary_reply(FIRST_SUMMARY).set_delay(Duration::from_secs(4));
-    file_summaries(&runtime, &server, slow, None);
-    summaries(&runtime, &server, summary_reply(), None);
+    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
     let (view, mut visual, id) = open_chat_configured(
         cx,
-        condensing(),
+        condensing_at(&held),
         &mock_backend_url(&server),
         &[
             (Role::System, &snapshot),
@@ -1905,9 +1946,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
-    wait_until(&mut visual, |_| {
-        file_summary_requests(&runtime, &server) == 1
-    });
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
     press(&mut visual, "escape");
 
     send(&mut visual, "Go on");
@@ -1919,18 +1958,19 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
-    // The slow reply can finish before the stop is observed on a loaded runner, so the row is
-    // either still pending or already done; a discarded summary would have no row.
-    let status = stored_summary_status(&id).map(|(status, _)| status);
-    assert!(
-        matches!(
-            status,
-            Some(FileSummaryStatus::Pending | FileSummaryStatus::Done)
-        ),
-        "the summary the viewer asked for is not discarded with the condensing: {status:?}"
+    assert_eq!(
+        stored_summary_status(&id).map(|(status, _)| status),
+        Some(FileSummaryStatus::Pending),
+        "the summary the viewer asked for is not discarded with the condensing"
     );
+    held.release();
     wait_until(&mut visual, |_| {
-        stored_summary_status(&id) == Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+        stored_summary_status(&id) == Some((FileSummaryStatus::Done, SUMMARY.to_owned()))
     });
-    assert_eq!(file_summary_requests(&runtime, &server), 1);
+    let file_requests = held
+        .prompts()
+        .iter()
+        .filter(|prompt| prompt.starts_with(FILE_REQUEST_START))
+        .count();
+    assert_eq!(file_requests, 1);
 }

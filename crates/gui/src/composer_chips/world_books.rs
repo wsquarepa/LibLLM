@@ -19,7 +19,7 @@ use super::menu::{
     Check, MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action,
     section_heading,
 };
-use super::{ChipEvent, ComposerChips, row_text};
+use super::{ChipEvent, ComposerChips, WorldBooksState, row_text};
 use crate::library::entry_name;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -228,13 +228,17 @@ fn active_row(
 }
 
 impl ComposerChips {
-    /// Shows none of the books as attached by the open session itself, for while the books of
-    /// another session are read.
-    pub(crate) fn forget_attached_world_books(&mut self, cx: &mut gpui::Context<Self>) {
-        for book in self.world_books.iter_mut().flatten() {
-            book.attached = false;
-        }
+    /// Shows the World books chip as loading, for while the books of another session are read,
+    /// and closes its menu.
+    pub(crate) fn forget_world_books(&mut self, cx: &mut gpui::Context<Self>) {
+        self.world_books = WorldBooksState::Loading;
+        self.close_disabled_menu(cx);
         cx.notify();
+    }
+
+    /// Whether the open session's books are still being read.
+    pub(super) fn world_books_loading(&self) -> bool {
+        self.chosen.is_some() && matches!(self.world_books, WorldBooksState::Loading)
     }
 
     /// Shows `active` as the open session's Active entries, in injection order.
@@ -254,9 +258,9 @@ impl ComposerChips {
 
     /// How many of the books apply to the open session.
     pub(super) fn applying_world_books(&self) -> usize {
-        self.world_books
+        self.world_books()
+            .unwrap_or_default()
             .iter()
-            .flatten()
             .filter(|book| book.applies())
             .count()
     }
@@ -264,7 +268,7 @@ impl ComposerChips {
     /// The event that picking the book in row `row` reports. A book attached to every chat
     /// stays checked, so picking it changes nothing.
     pub(super) fn toggled_world_book(&self, row: usize) -> Option<ChipEvent> {
-        let book = self.world_books.as_ref()?.get(row)?;
+        let book = self.world_books()?.get(row)?;
         (!book.global).then_some(ChipEvent::WorldBook {
             id: book.id,
             attached: !book.attached,
@@ -278,7 +282,7 @@ impl ComposerChips {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        if let Some(book) = self.world_books.as_ref().and_then(|books| books.get(row)) {
+        if let Some(book) = self.world_books().and_then(|books| books.get(row)) {
             let event = ChipEvent::EditWorldBook(book.id);
             self.leave_menu_for(event, window, cx);
         }

@@ -13,7 +13,7 @@ use crate::library::{Arrival, WorldBookDraft};
 impl AppView {
     /// Gives the World books chip the stored books and what the open session attaches, read off
     /// the foreground. A reading that a later one overtakes is dropped. Until the reading for
-    /// another session lands, the chip shows none of the books as that session's own.
+    /// another session lands, the chip shows it is loading.
     pub(super) fn publish_world_book_chip(&mut self, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             return;
@@ -24,7 +24,7 @@ impl AppView {
         if self.world_book_chip_session.as_ref() != Some(&session) {
             self.world_book_chip_session = Some(session.clone());
             self.composer_chips(cx)
-                .update(cx, |chips, cx| chips.forget_attached_world_books(cx));
+                .update(cx, |chips, cx| chips.forget_world_books(cx));
         }
         let config_path = adamantine_config::config_path();
         let reading = read_database(cx, location, move |db| {

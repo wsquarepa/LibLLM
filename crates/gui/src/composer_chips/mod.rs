@@ -78,6 +78,7 @@ const PROMPTS_LOADING: &str = "The system prompts are loading";
 const NO_SYSTEM_PROMPT: &str = "No system prompt";
 const NO_SAMPLING_PRESET: &str = "No sampling preset";
 const WORLD_BOOKS_UNLISTED: &str = "The World books cannot be listed";
+const WORLD_BOOKS_LOADING: &str = "The World books are loading";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
 /// The toolkit's popover keeps this far inside the window, moving over its trigger if it must.
@@ -320,6 +321,16 @@ enum PromptState {
     Failed,
 }
 
+/// The World books as the open session sees them, as far as they are read.
+enum WorldBooksState {
+    /// The open session's books are being read, or no session was opened yet.
+    Loading,
+    /// Every stored book.
+    Loaded(Vec<SessionBook>),
+    /// They could not be read, which the chips' error says.
+    Failed,
+}
+
 /// A note handed over to be stored that the Prompt chip's listing may not show yet, which a
 /// Prompt menu opened for its session starts from.
 struct PendingNote {
@@ -371,9 +382,7 @@ pub struct ComposerChips {
     unavailable: bool,
     /// `None` when the presets could not be listed, which disables the Sampling preset chip.
     sampling: Option<SamplingChoices>,
-    /// Every stored World book as the open session sees it, or `None` when they could not be
-    /// listed, which disables the World books chip.
-    world_books: Option<Vec<SessionBook>>,
+    world_books: WorldBooksState,
     /// The open session's Active entries, in injection order.
     active: Vec<Activation>,
     prompt: PromptState,
@@ -401,7 +410,7 @@ impl ComposerChips {
             chosen: None,
             unavailable: false,
             sampling: Some(SamplingChoices::default()),
-            world_books: Some(Vec::new()),
+            world_books: WorldBooksState::Loading,
             active: Vec::new(),
             prompt: PromptState::Loading,
             pending_note: None,
@@ -444,9 +453,12 @@ impl ComposerChips {
         self.sampling.as_ref()
     }
 
-    /// The World books on offer, or `None` when they could not be listed.
+    /// The World books on offer, or `None` while they are read or when they could not be listed.
     pub fn world_books(&self) -> Option<&[SessionBook]> {
-        self.world_books.as_deref()
+        match &self.world_books {
+            WorldBooksState::Loaded(books) => Some(books),
+            WorldBooksState::Loading | WorldBooksState::Failed => None,
+        }
     }
 
     /// The character and persona shown as chosen, or `None` when no session is open.
@@ -484,6 +496,9 @@ impl ComposerChips {
             return CHOOSE_CHARACTER_FIRST.into();
         }
         if kind == ChipKind::WorldBooks {
+            if self.world_books_loading() {
+                return WORLD_BOOKS_LOADING.into();
+            }
             return world_books::label(self.applying_world_books(), self.active.len()).into();
         }
         let Some(role) = kind.role() else {
@@ -604,16 +619,19 @@ impl ComposerChips {
 
     /// Whether the chip shows its icon alone: the Prompt chip does while the session links its
     /// type's built-in and has no author's note, and shows the prompt's name and the note's
-    /// position otherwise.
+    /// position otherwise. The Prompt and World books chips also do while they load.
     pub fn icon_only(&self, kind: ChipKind) -> bool {
-        kind == ChipKind::Prompt
-            && match &self.prompt {
+        match kind {
+            ChipKind::WorldBooks => self.world_books_loading(),
+            ChipKind::Prompt => match &self.prompt {
                 PromptState::Loading => true,
                 PromptState::Failed => false,
                 PromptState::Loaded { choices, .. } => {
                     choices.linked == choices.built_in && choices.note.is_blank()
                 }
-            }
+            },
+            ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => false,
+        }
     }
 
     /// Replaces the World books on offer, or shows why they could not be listed.
@@ -624,11 +642,11 @@ impl ComposerChips {
     ) {
         match listed {
             Ok(books) => {
-                self.world_books = Some(books);
+                self.world_books = WorldBooksState::Loaded(books);
                 self.clear_error_from(&[ErrorSource::WorldBooks]);
             }
             Err(error) => {
-                self.world_books = None;
+                self.world_books = WorldBooksState::Failed;
                 self.set_error(ErrorSource::WorldBooks, format!("{error:#}"));
             }
         }
@@ -818,7 +836,11 @@ impl ComposerChips {
         } else if kind == ChipKind::Sampling {
             self.sampling.is_none().then_some(PRESETS_UNLISTED)
         } else if kind == ChipKind::WorldBooks {
-            self.world_books.is_none().then_some(WORLD_BOOKS_UNLISTED)
+            match self.world_books {
+                WorldBooksState::Loading => Some(WORLD_BOOKS_LOADING),
+                WorldBooksState::Failed => Some(WORLD_BOOKS_UNLISTED),
+                WorldBooksState::Loaded(_) => None,
+            }
         } else if kind == ChipKind::Prompt {
             match self.prompt {
                 PromptState::Loading => Some(PROMPTS_LOADING),
@@ -894,9 +916,9 @@ impl ComposerChips {
         match kind.role() {
             Some(role) => self.choices(role).iter().map(Choice::info).collect(),
             None if kind == ChipKind::WorldBooks => self
-                .world_books
+                .world_books()
+                .unwrap_or_default()
                 .iter()
-                .flatten()
                 .map(world_books::info)
                 .collect(),
             None if kind == ChipKind::Prompt => self
@@ -928,7 +950,7 @@ impl ComposerChips {
                     .map(str::to_owned),
             },
             None if kind == ChipKind::WorldBooks => MenuRows::WorldBooks {
-                books: self.world_books.clone().unwrap_or_default(),
+                books: self.world_books().unwrap_or_default().to_vec(),
                 active: self.active.clone(),
             },
             None if kind == ChipKind::Prompt => {

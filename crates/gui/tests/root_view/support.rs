@@ -426,6 +426,7 @@ pub(crate) fn set_theme_mode(
             view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx));
         })
         .expect("window is open");
+    settle_config_writes(cx);
 }
 
 /// Writes `theme` into the data directory's themes folder as a theme set holding only it, under
@@ -1135,7 +1136,7 @@ pub(crate) fn type_into(visual: &mut VisualTestContext, selector: &'static str, 
     visual.simulate_keystrokes(SELECT_ALL_KEYS);
     visual.simulate_input(text);
     visual.simulate_keystrokes("enter");
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 pub(crate) fn in_memory_store() -> Arc<InMemoryCredentialStore> {
@@ -2073,8 +2074,32 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
+/// Waits for the `config.toml` writes of every window on the GUI's tokio runtime, for a test
+/// without a visual context.
+pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
+    let busy = |cx: &mut TestAppContext| {
+        cx.windows().into_iter().any(|window| {
+            cx.update_window(window, |_, window, cx| {
+                let root = window.root::<Root>().flatten()?;
+                let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
+                Some(view.read(cx).config_writes_busy())
+            })
+            .is_ok_and(|busy| busy == Some(true))
+        })
+    };
+    cx.executor().allow_parking();
+    for _ in 0..WAIT_STEPS {
+        cx.run_until_parked();
+        if !busy(cx) {
+            return;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("the config writes did not settle within {WAIT_STEPS} polls");
+}
+
 /// Waits for Macro, sampling preset, regex rule and World book database work, new chats started
-/// by the wizard, and session reads and writes on the GUI's
+/// by the wizard, session reads and writes, and `config.toml` writes on the GUI's
 /// tokio runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
@@ -2096,7 +2121,8 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                             || view.personas_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy()
-                            || view.themes_busy(),
+                            || view.themes_busy()
+                            || view.config_writes_busy(),
                     )
                 })
                 .is_ok_and(|busy| busy == Some(true))

@@ -542,7 +542,7 @@ async fn slash_sidebar_hides_and_shows_the_sidebar(cx: &mut TestAppContext) {
 
     paste_into_composer(&mut visual, "/sidebar");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_config_writes(&mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
@@ -550,7 +550,7 @@ async fn slash_sidebar_hides_and_shows_the_sidebar(cx: &mut TestAppContext) {
 
     paste_into_composer(&mut visual, "/sidebar");
     press_enter(&mut visual);
-    visual.run_until_parked();
+    settle_config_writes(&mut visual);
 
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
     assert!(!saved_config().window.sidebar_collapsed);

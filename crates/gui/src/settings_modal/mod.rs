@@ -441,12 +441,20 @@ struct PersonaSelect {
 /// The select of one kind of default preset, with the names it lists.
 struct PresetSelect {
     select: ChoiceSelect<Uuid>,
+    /// The preset the saved config uses, or `None` until the presets are read.
+    saved: Option<Uuid>,
     names: Vec<String>,
     /// The name of the kind's default in use because the config names no stored preset.
     unresolved: Option<String>,
     /// Whether the preset in use is the kind's locked one, which has no editor.
     locked: bool,
 }
+
+const PRESET_KINDS: [PresetKind; 3] = [
+    PresetKind::Instruct,
+    PresetKind::Context,
+    PresetKind::Reasoning,
+];
 
 struct PresetSelects {
     instruct: PresetSelect,
@@ -779,6 +787,7 @@ impl SettingsModal {
             subscriptions.push(subscription);
             PresetSelect {
                 select,
+                saved: None,
                 names: Vec::new(),
                 unresolved: None,
                 locked: false,
@@ -1116,10 +1125,16 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows the saved default persona, authentication and server template match in their
-    /// selects again, for a choice whose write was refused.
+    /// Shows the saved default persona, presets, authentication and server template match in
+    /// their selects again, for a choice whose write was refused.
     pub(crate) fn show_saved_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_chosen_persona(window, cx);
+        for kind in PRESET_KINDS {
+            let preset = self.presets.get(kind);
+            if let Some(saved) = preset.saved {
+                show_choice(&preset.select, &saved, window, cx);
+            }
+        }
         if let Some(settings) = &self.effective {
             show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
         }
@@ -1227,11 +1242,7 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for kind in [
-            PresetKind::Instruct,
-            PresetKind::Context,
-            PresetKind::Reasoning,
-        ] {
+        for kind in PRESET_KINDS {
             let options = library.options(kind);
             let chosen = library.chosen_id(kind, config);
             let unresolved = library
@@ -1240,6 +1251,7 @@ impl SettingsModal {
                 .find(|choice| choice.setting == kind.setting())
                 .map(|choice| choice.used);
             let preset = self.presets.get_mut(kind);
+            preset.saved = Some(chosen);
             preset.unresolved = unresolved;
             preset.locked = kind.locked_id() == Some(chosen);
             preset.names = options.iter().map(|option| option.name.clone()).collect();

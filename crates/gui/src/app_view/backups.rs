@@ -118,7 +118,8 @@ impl AppView {
     }
 
     /// Runs `backup` on the background executor against `directory`, with the session's keys
-    /// and the `[backup]` settings `config.toml` holds now, as the data operation `operation`
+    /// and the `[backup]` settings `config.toml` holds once the settings changes asked for so
+    /// far are written, as the data operation `operation`
     /// holds. The operation ends as soon as `backup` returns, before `finish` runs and whether
     /// or not anything still waits for the outcome, so work that must hold the operation
     /// (the operation a guarding backup guards) belongs inside `backup`. `finish` gets the
@@ -134,6 +135,34 @@ impl AppView {
     /// shutdown, and GPUI can quit with a backup still running, so the worker keeps the writer
     /// lock for as long as it can write to the directory.
     pub(super) fn back_up_in_background<T, E>(
+        &mut self,
+        (directory, keys): (Arc<OpenedDataDir>, Option<KeySet>),
+        operation: DataOperationGuard,
+        backup: impl FnOnce(&Path, Option<&KeySet>, &BackupConfig) -> Result<T, E> + Send + 'static,
+        finish: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: Into<anyhow::Error>,
+    {
+        self.after_settings_writes(
+            move |view, window, cx| {
+                view.back_up_with_saved_settings(
+                    (directory, keys),
+                    operation,
+                    backup,
+                    finish,
+                    window,
+                    cx,
+                );
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn back_up_with_saved_settings<T, E>(
         &mut self,
         (directory, keys): (Arc<OpenedDataDir>, Option<KeySet>),
         operation: DataOperationGuard,

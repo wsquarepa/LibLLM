@@ -382,6 +382,7 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
 
     fn set_default(&self, id: Uuid) -> anyhow::Result<()> {
         Ok(settings::write_settings(
+            &adamantine_config::config_path(),
             &Environment::from_process(),
             &CliOverrides::default(),
             &[SettingChange::DefaultPreset(T::PRESET_KIND, id)],

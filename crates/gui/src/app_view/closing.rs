@@ -114,7 +114,7 @@ impl AppView {
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_note(cx);
-                if self.session_writes == 0 {
+                if self.writes_under_way() == 0 {
                     return true;
                 }
                 self.finish_after_session_writes(request, window, cx);
@@ -154,7 +154,7 @@ impl AppView {
     /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
     /// backup here needs a GPUI that can.
     pub(super) fn app_quitting(&mut self) {
-        self.settings.flush();
+        self.save_settings_now();
         let backup_unfinished = match self.close_progress {
             CloseProgress::NotStarted => self.unlocked(),
             CloseProgress::BackingUp => true,
@@ -192,10 +192,24 @@ impl AppView {
         }
     }
 
-    /// Resolves once no session write is under way: every write asked for so far is stored and
-    /// its result handled, so the write count is zero.
+    /// How many session writes and `config.toml` writes are under way.
+    fn writes_under_way(&self) -> usize {
+        self.session_writes + self.config_writes
+    }
+
+    /// Tells those waiting in [`Self::session_writes_over`] once no write is under way.
+    pub(super) fn report_writes_settled(&mut self) {
+        if self.writes_under_way() == 0 {
+            for settled in self.writes_settled.drain(..) {
+                settled.send(()).ok();
+            }
+        }
+    }
+
+    /// Resolves once no session write and no `config.toml` write is under way: every write asked
+    /// for so far is stored and its result handled, so both write counts are zero.
     fn session_writes_over(&mut self) -> impl Future<Output = ()> + use<> {
-        let settled = (self.session_writes > 0).then(|| {
+        let settled = (self.writes_under_way() > 0).then(|| {
             let (sender, settled) = oneshot::channel();
             self.writes_settled.push(sender);
             settled
@@ -236,7 +250,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match after_session_writes(self.session_writes, self.input_blocked()) {
+        match after_session_writes(self.writes_under_way(), self.input_blocked()) {
             AfterSessionWrites::Finish => {
                 self.close_progress = CloseProgress::BackupAttempted;
                 self.finish_close(request, window, cx);

@@ -283,8 +283,15 @@ pub struct AppView {
     deleted_row: Option<String>,
     /// How many changes to the sessions are being stored.
     session_writes: usize,
-    /// Told when `session_writes` next falls to zero.
+    /// Told when `session_writes` and `config_writes` next are both zero.
     writes_settled: Vec<oneshot::Sender<()>>,
+    /// How many writes of `config.toml` are under way: settings changes and saves of the
+    /// window and appearance settings.
+    config_writes: usize,
+    /// How many of `config_writes` write settings changes.
+    setting_writes: usize,
+    /// The latest settings change written, which the next one waits for.
+    settings_writing: Option<Task<()>>,
     /// The latest change to the sessions, which the next one and every request wait for.
     last_session_write: Option<PendingWrite>,
     /// Whether a fork is being stored.
@@ -486,7 +493,7 @@ impl AppView {
             backend: BackendState::default(),
             saved_config: config.clone(),
             display,
-            settings: Settings::new(config),
+            settings: Settings::new(config, adamantine_config::config_path()),
             theme_store,
             themes,
             theme_watch: None,
@@ -531,6 +538,9 @@ impl AppView {
             deleted_row: None,
             session_writes: 0,
             writes_settled: Vec::new(),
+            config_writes: 0,
+            setting_writes: 0,
+            settings_writing: None,
             last_session_write: None,
             forking: false,
             creating_chat: false,
@@ -748,7 +758,7 @@ impl AppView {
                 self.settings.edit_window(|settings| {
                     settings.dismissed_release = Some(version);
                 });
-                self.settings.flush();
+                self.save_settings(cx);
             }
             SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),

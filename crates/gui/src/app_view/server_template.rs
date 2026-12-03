@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::backend::ModelStatus;
 use super::global_presets::PendingEditor;
 use super::library::LibraryStart;
+use super::settings::SettingsWrite;
 use super::worker::{WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
@@ -227,9 +228,13 @@ impl AppView {
             Ok(TemplateDecision::Switch { preset, name }) => {
                 self.show_template_suggestion(None, cx);
                 let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
-                if self.apply_setting(change, window, cx) {
-                    feedback::success(switched_message(&name), window, cx);
-                }
+                let switched =
+                    move |_: &mut Self, written, window: &mut Window, cx: &mut Context<Self>| {
+                        if written == SettingsWrite::Saved {
+                            feedback::success(switched_message(&name), window, cx);
+                        }
+                    };
+                self.apply_settings(vec![change], switched, window, cx);
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_decide");
@@ -264,9 +269,13 @@ impl AppView {
                 };
                 self.show_template_suggestion(None, cx);
                 let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
-                if !self.apply_setting(change, window, cx) {
-                    self.show_template_suggestion(Some(suggestion), cx);
-                }
+                let refused =
+                    move |view: &mut Self, written, _: &mut Window, cx: &mut Context<Self>| {
+                        if written == SettingsWrite::Refused {
+                            view.show_template_suggestion(Some(suggestion), cx);
+                        }
+                    };
+                self.apply_settings(vec![change], refused, window, cx);
             }
             TemplateBannerAction::Compare => {
                 let Some(preset) = suggested_preset(&suggestion) else {

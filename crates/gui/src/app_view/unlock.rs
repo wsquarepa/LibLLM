@@ -241,7 +241,7 @@ impl AppView {
         });
         self.session.library = Some(library);
         self.settings.allow_writes();
-        self.settings.flush();
+        self.save_settings(cx);
         // Opening the database may have rewritten the preset names `config.toml` held into
         // identities, so the file is read again before anything resolves them.
         self.refresh_effective_settings(window, cx);

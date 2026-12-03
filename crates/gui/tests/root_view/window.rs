@@ -169,7 +169,7 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
     let chat_before = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
 
     visual.dispatch_action(ToggleSidebar);
-    visual.run_until_parked();
+    settle_config_writes(&mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
@@ -178,7 +178,7 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
     assert!(saved_config().window.sidebar_collapsed);
 
     visual.dispatch_action(ToggleSidebar);
-    visual.run_until_parked();
+    settle_config_writes(&mut visual);
 
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
@@ -220,7 +220,7 @@ async fn resizing_the_window_saves_the_geometry_once_it_settles(cx: &mut TestApp
     );
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
+    settle_config_writes(cx);
 
     let saved = saved_config().window;
     assert_eq!((saved.width, saved.height), (1100.0, 720.0));
@@ -241,7 +241,7 @@ async fn dragging_a_divider_saves_the_pane_width(cx: &mut TestAppContext) {
         MouseButton::Left,
         Modifiers::none(),
     );
-    cx.run_until_parked();
+    settle_config_writes(&mut cx);
 
     assert_eq!(saved_config().window.sidebar_width, 330.0);
 }
@@ -307,6 +307,7 @@ async fn saving_a_pane_toggle_keeps_edits_made_to_other_sections_while_running(
     hand_edit_api_url();
 
     cx.dispatch_action(window.into(), ToggleSidebar);
+    settle_config_writes(cx);
 
     let saved = saved_config();
     assert!(saved.window.sidebar_collapsed);
@@ -322,7 +323,7 @@ async fn saving_geometry_keeps_edits_made_to_other_sections_while_running(cx: &m
     cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
+    settle_config_writes(cx);
 
     let saved = saved_config();
     assert_eq!(saved.window.width, 1000.0);
@@ -337,6 +338,7 @@ async fn a_config_file_broken_while_running_is_not_overwritten(cx: &mut TestAppC
     std::fs::write(adamantine_config::config_path(), broken).expect("config.toml is writable");
 
     cx.dispatch_action(window.into(), ToggleSidebar);
+    settle_config_writes(cx);
 
     assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
     assert_eq!(

@@ -78,8 +78,6 @@ pub fn render_system_block(
         personality: from_card(|card| &card.personality),
         scenario: from_card(|card| &card.scenario),
         persona: inputs.persona.unwrap_or("").to_owned(),
-        wi_before: String::new(),
-        wi_after: String::new(),
         mes_examples: from_card(|card| &card.mes_example),
         characters_block: String::new(),
         roster_block: String::new(),

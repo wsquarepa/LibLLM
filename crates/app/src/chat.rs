@@ -1464,6 +1464,114 @@ pub(crate) mod tests {
         assert!(prompt.contains("How are you?"), "prompt: {prompt}");
     }
 
+    /// The prompt the server receives for one message sent in `session_id` under `ctx`, whose
+    /// API URL is replaced by a fresh mock server's.
+    async fn sent_prompt(ctx: ChatContext, session_id: &str) -> String {
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
+        let ctx = ChatContext {
+            client: ApiClient::new(&api_url(&server), false, Auth::None),
+            ..ctx
+        };
+        let mut generation =
+            send(&ctx, session_id, "Hello.", &[], StopHandle::default()).expect("send starts");
+        all_events(&mut generation).await;
+        let requests = server
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("request body is JSON");
+        body["prompt"].as_str().expect("prompt is text").to_owned()
+    }
+
+    fn insert_persona(store: &Store, slug: &str, name: &str, description: &str) {
+        store
+            .reader
+            .insert_persona(
+                slug,
+                &PersonaFile {
+                    name: name.to_owned(),
+                    persona: description.to_owned(),
+                },
+            )
+            .expect("persona is stored");
+    }
+
+    #[tokio::test]
+    async fn the_persona_reaches_the_prompt_exactly_once_with_and_without_a_character() {
+        let mut store = store();
+        insert_persona(&store, "charles", "Charles", "An inventor of engines.");
+        store
+            .reader
+            .insert_character("ada-lovelace", &ada())
+            .expect("card is stored");
+        let with_character = sessions_store::create_chat(
+            &mut store.reader,
+            &NewChat {
+                character: "ada-lovelace",
+                persona: Some("charles"),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("character session is created");
+        let without_character =
+            sessions_store::create_session_with(&mut store.reader, Some("charles"))
+                .expect("plain session is created");
+
+        for session_id in [with_character, without_character] {
+            let prompt = sent_prompt(context(&store, "http://unused"), &session_id).await;
+            assert_eq!(
+                prompt.matches("An inventor of engines.").count(),
+                1,
+                "prompt: {prompt}"
+            );
+            assert!(!prompt.contains("Charles"), "prompt: {prompt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_persona_with_an_empty_description_adds_nothing_to_the_prompt() {
+        let mut store = store();
+        insert_persona(&store, "charles", "Charles", "");
+        let with_persona = sessions_store::create_session_with(&mut store.reader, Some("charles"))
+            .expect("session with a persona is created");
+        let without_persona = sessions_store::create_session_with(&mut store.reader, None)
+            .expect("session without a persona is created");
+
+        let ctx = context(&store, "http://unused");
+        assert_eq!(
+            sent_prompt(ctx.clone(), &with_persona).await,
+            sent_prompt(ctx, &without_persona).await
+        );
+    }
+
+    #[tokio::test]
+    async fn the_story_string_accepts_the_snake_case_variable_spellings() {
+        let mut store = store();
+        let card = CharacterCard {
+            mes_example: "<START>\n{{char}}: Good day.".to_owned(),
+            ..ada()
+        };
+        let session_id = character_session(&mut store, &card);
+        let ctx = ChatContext {
+            context_preset: ContextPreset {
+                story_string:
+                    "[{{wi_before}}][{{wi_after}}][{{mes_examples}}][{{wiBefore}}][{{wiAfter}}]"
+                        .to_owned(),
+                ..ContextPreset::default()
+            },
+            ..context(&store, "http://unused")
+        };
+
+        let prompt = sent_prompt(ctx, &session_id).await;
+
+        assert!(
+            prompt.contains("[][][<START>\nAda Lovelace: Good day.][][]"),
+            "prompt: {prompt}"
+        );
+    }
+
     #[tokio::test]
     async fn the_prompt_greeting_follows_a_persona_chosen_after_the_chat_was_created() {
         let mut store = store();

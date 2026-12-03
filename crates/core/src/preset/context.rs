@@ -16,8 +16,6 @@ pub struct ContextVars {
     pub personality: String,
     pub scenario: String,
     pub persona: String,
-    pub wi_before: String,
-    pub wi_after: String,
     pub mes_examples: String,
     pub characters_block: String,
     pub roster_block: String,
@@ -101,9 +99,12 @@ fn lookup_var(vars: &ContextVars, name: &str) -> String {
         "personality" => vars.personality.clone(),
         "scenario" => vars.scenario.clone(),
         "persona" => vars.persona.clone(),
-        "wiBefore" => vars.wi_before.clone(),
-        "wiAfter" => vars.wi_after.clone(),
-        "mesExamples" | "mesExamplesRaw" | "dialogueExamples" => vars.mes_examples.clone(),
+        // World book entries inject only by depth (ADR-0027); these exist for SillyTavern
+        // compatibility.
+        "wiBefore" | "wi_before" | "wiAfter" | "wi_after" => String::new(),
+        "mesExamples" | "mes_examples" | "mesExamplesRaw" | "dialogueExamples" => {
+            vars.mes_examples.clone()
+        }
         "characters_block" | "charactersBlock" => vars.characters_block.clone(),
         "roster_block" | "rosterBlock" => vars.roster_block.clone(),
         "active_speaker" | "activeSpeaker" => vars.active_speaker.clone(),
@@ -136,8 +137,6 @@ mod tests {
             personality: "PersonText".to_string(),
             scenario: "ScenarioText".to_string(),
             persona: "PersonaText".to_string(),
-            wi_before: "WiBeforeText".to_string(),
-            wi_after: "WiAfterText".to_string(),
             mes_examples: "ExampleText".to_string(),
             characters_block: String::new(),
             roster_block: String::new(),
@@ -152,8 +151,7 @@ mod tests {
             ("personality", "PersonText"),
             ("scenario", "ScenarioText"),
             ("persona", "PersonaText"),
-            ("wi_before", "WiBeforeText"),
-            ("wi_after", "WiAfterText"),
+            ("mes_examples", "ExampleText"),
         ];
         for (label, text) in &expected_vars {
             assert!(
@@ -172,8 +170,6 @@ mod tests {
             personality: String::new(),
             scenario: String::new(),
             persona: String::new(),
-            wi_before: String::new(),
-            wi_after: String::new(),
             mes_examples: String::new(),
             characters_block: String::new(),
             roster_block: String::new(),
@@ -202,8 +198,6 @@ mod tests {
             personality: String::new(),
             scenario: String::new(),
             persona: String::new(),
-            wi_before: String::new(),
-            wi_after: String::new(),
             mes_examples: String::new(),
             characters_block: "<characters>...</characters>".to_owned(),
             roster_block: "<roster>...</roster>".to_owned(),

@@ -6,7 +6,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{body_selector, copy_selector, edit_selector};
+use adamantine_gui::chat_view::{CODE_BLOCK_GONE, body_selector, copy_selector, edit_selector};
 use adamantine_gui::copy_feedback::{
     COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
 };
@@ -16,7 +16,8 @@ use adamantine_gui::library::{
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
 };
 use gpui::{
-    Bounds, Entity, Modifiers, MouseExitEvent, Pixels, TestAppContext, VisualTestContext, point, px,
+    Bounds, ClipboardItem, Entity, Modifiers, MouseExitEvent, Pixels, TestAppContext,
+    VisualTestContext, point, px,
 };
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -194,6 +195,29 @@ async fn the_menus_copy_code_copies_what_its_block_has_grown_to_since_the_menu_o
     );
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn choosing_the_copy_code_of_a_block_the_message_lost_says_so_and_copies_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (_data_dir, view, mut visual) = open_reply(cx, ONE_BLOCK);
+    cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+
+    // The row is replaced under the open menu by one without the block.
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let mut replaced = chat.read_with(&visual, |chat, _| chat.shown().cloned().expect("a session"));
+    replaced.messages[1].text = "No code here".to_owned();
+    visual.update(|window, cx| chat.update(cx, |chat, cx| chat.show(Some(replaced), window, cx)));
+    assert!(menu_is_open(&mut visual));
+    // Retry, Copy, then Copy code.
+    choose_from_menu(&mut visual, 3);
+
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(CODE_BLOCK_GONE));
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("before"));
+    assert_eq!(copied_bounds(&mut visual), None);
 }
 
 #[gpui::test]

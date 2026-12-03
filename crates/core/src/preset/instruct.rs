@@ -9,7 +9,8 @@ enum RenderMode {
 }
 
 /// One or more stop sequences that terminate generation, accepting both single and array JSON forms.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Two are equal when they stand for the same sequences, whichever form each was written in.
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StopSequence {
     Single(String),
@@ -19,6 +20,12 @@ pub enum StopSequence {
 impl Default for StopSequence {
     fn default() -> Self {
         Self::Multiple(Vec::new())
+    }
+}
+
+impl PartialEq for StopSequence {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_vec() == other.as_vec()
     }
 }
 

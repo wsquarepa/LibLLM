@@ -28,6 +28,7 @@ pub mod os_reauth;
 pub mod passkey_change;
 pub mod passkey_sources;
 mod pictures;
+pub mod preset_store;
 pub mod presets;
 pub mod probes;
 pub mod prompt;

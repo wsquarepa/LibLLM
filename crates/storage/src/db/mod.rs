@@ -23,6 +23,7 @@ mod instruct_presets;
 mod library;
 pub mod migrations;
 mod personas;
+mod presets;
 mod prompts;
 mod reasoning_presets;
 mod regex_rules;
@@ -40,6 +41,7 @@ pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, MigrationInputs, PRESET_IMPORT_VERSION,
 };
+pub use presets::PresetRow;
 pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};
 

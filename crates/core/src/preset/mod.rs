@@ -69,19 +69,28 @@ pub struct Stored<T> {
     pub preset: T,
 }
 
-/// The free-text name every kind of preset carries, unique within its kind.
-pub trait NamedPreset {
+/// A kind of instruct, context or reasoning preset: the free-text name each preset carries,
+/// unique within its kind, and the rows every library of the kind starts with.
+pub trait NamedPreset: Sized {
     /// The kind a preset file of this type was imported as: `instruct`, `context` or `reasoning`.
     const KIND: &'static str;
+    /// The preset that stands in for every choice naming none, which can never be deleted.
+    const DEFAULT_ID: Uuid;
+    /// The preset whose whole meaning is that it is empty: not editable, renamable or deletable.
+    const LOCKED_ID: Option<Uuid>;
 
     fn name(&self) -> &str;
     fn set_name(&mut self, name: String);
+    /// The bundled presets of the kind, the default first: the seed and the restore source.
+    fn built_ins() -> Vec<Stored<Self>>;
 }
 
 macro_rules! named_preset {
-    ($($preset:ty => $kind:literal),+) => {$(
+    ($($preset:ty => $kind:literal, $default:expr, $locked:expr, $built_ins:path);+ $(;)?) => {$(
         impl NamedPreset for $preset {
             const KIND: &'static str = $kind;
+            const DEFAULT_ID: Uuid = $default;
+            const LOCKED_ID: Option<Uuid> = $locked;
 
             fn name(&self) -> &str {
                 &self.name
@@ -90,14 +99,20 @@ macro_rules! named_preset {
             fn set_name(&mut self, name: String) {
                 self.name = name;
             }
+
+            fn built_ins() -> Vec<Stored<Self>> {
+                $built_ins()
+            }
         }
     )+};
 }
 
 named_preset!(
-    InstructPreset => "instruct",
-    ContextPreset => "context",
-    ReasoningPreset => "reasoning"
+    InstructPreset => "instruct", DEFAULT_INSTRUCT_PRESET_ID, Some(RAW_INSTRUCT_PRESET_ID),
+        builtin_instruct_presets;
+    ContextPreset => "context", DEFAULT_CONTEXT_PRESET_ID, None, builtin_context_presets;
+    ReasoningPreset => "reasoning", OFF_REASONING_PRESET_ID, Some(OFF_REASONING_PRESET_ID),
+        builtin_reasoning_presets;
 );
 
 /// The preset called exactly `name`, matched case-sensitively.

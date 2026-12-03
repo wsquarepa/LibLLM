@@ -189,7 +189,7 @@ mod tests {
         let db = Database::open(&dir.path().join("data.db"), None).unwrap();
 
         assert_eq!(
-            db.list_instruct_presets().unwrap(),
+            db.list_presets::<InstructPreset>().unwrap(),
             sorted_by_name(builtin_instruct_presets())
         );
         assert_eq!(
@@ -232,7 +232,7 @@ mod tests {
 
         let db = Database::open_with_inputs(&dir.path().join("data.db"), None, &inputs).unwrap();
 
-        let instruct = db.list_instruct_presets().unwrap();
+        let instruct = db.list_presets::<InstructPreset>().unwrap();
         assert_eq!(instruct.len(), builtin_instruct_presets().len() + 1);
         let built_in_id = find_by_name(&builtin_instruct_presets(), "ChatML")
             .unwrap()

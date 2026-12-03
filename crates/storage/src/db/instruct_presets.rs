@@ -1,18 +1,12 @@
 //! Instruct preset rows.
 
-use adamantine_core::preset::{InstructPreset, StopSequence, Stored};
-use rusqlite::{Row, types::Type};
+use adamantine_core::preset::{InstructPreset, StopSequence};
+use rusqlite::Row;
+use rusqlite::types::{Type, Value};
+use uuid::Uuid;
 
-use super::{Database, read_uuid};
-use crate::error::Result;
-
-const SELECT_PRESET: &str = "SELECT id, name, input_sequence, output_sequence, system_sequence,
-                                   input_suffix, output_suffix, system_suffix,
-                                   first_input_sequence, last_input_sequence,
-                                   first_output_sequence, last_output_sequence,
-                                   separator_sequence, stop_sequence, system_same_as_user,
-                                   sequences_as_stop_strings
-                            FROM instruct_presets";
+use super::presets::PresetRow;
+use crate::error::{DbError, Result};
 
 /// `stop_sequence` holds the JSON form of one string or a list of them.
 fn read_stop_sequence(row: &Row<'_>, index: usize) -> rusqlite::Result<StopSequence> {
@@ -26,10 +20,27 @@ fn read_stop_sequence(row: &Row<'_>, index: usize) -> rusqlite::Result<StopSeque
     })
 }
 
-fn read_preset(row: &Row<'_>) -> rusqlite::Result<Stored<InstructPreset>> {
-    Ok(Stored {
-        id: read_uuid(row, 0)?,
-        preset: InstructPreset {
+impl PresetRow for InstructPreset {
+    const TABLE: &'static str = "instruct_presets";
+    const CONTENT_COLUMNS: &'static [&'static str] = &[
+        "input_sequence",
+        "output_sequence",
+        "system_sequence",
+        "input_suffix",
+        "output_suffix",
+        "system_suffix",
+        "first_input_sequence",
+        "last_input_sequence",
+        "first_output_sequence",
+        "last_output_sequence",
+        "separator_sequence",
+        "stop_sequence",
+        "system_same_as_user",
+        "sequences_as_stop_strings",
+    ];
+
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
             name: row.get(1)?,
             input_sequence: row.get(2)?,
             output_sequence: row.get(3)?,
@@ -45,18 +56,30 @@ fn read_preset(row: &Row<'_>) -> rusqlite::Result<Stored<InstructPreset>> {
             stop_sequence: read_stop_sequence(row, 13)?,
             system_same_as_user: row.get(14)?,
             sequences_as_stop_strings: row.get(15)?,
-        },
-    })
-}
+        })
+    }
 
-impl Database {
-    /// The instruct presets ordered by name.
-    pub fn list_instruct_presets(&self) -> Result<Vec<Stored<InstructPreset>>> {
-        let mut statement = self
-            .conn
-            .prepare(&format!("{SELECT_PRESET} ORDER BY name"))?;
-        Ok(statement
-            .query_map([], read_preset)?
-            .collect::<rusqlite::Result<_>>()?)
+    fn content(&self, id: Uuid) -> Result<Vec<Value>> {
+        let stop_sequence =
+            serde_json::to_string(&self.stop_sequence).map_err(|source| DbError::Json {
+                context: format!("failed to encode the stop sequence of instruct preset {id}"),
+                source: source.into(),
+            })?;
+        Ok(vec![
+            Value::from(self.input_sequence.clone()),
+            Value::from(self.output_sequence.clone()),
+            Value::from(self.system_sequence.clone()),
+            Value::from(self.input_suffix.clone()),
+            Value::from(self.output_suffix.clone()),
+            Value::from(self.system_suffix.clone()),
+            Value::from(self.first_input_sequence.clone()),
+            Value::from(self.last_input_sequence.clone()),
+            Value::from(self.first_output_sequence.clone()),
+            Value::from(self.last_output_sequence.clone()),
+            Value::from(self.separator_sequence.clone()),
+            Value::from(stop_sequence),
+            Value::from(self.system_same_as_user),
+            Value::from(self.sequences_as_stop_strings),
+        ])
     }
 }

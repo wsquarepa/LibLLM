@@ -72,6 +72,15 @@ impl PresetKind {
             Self::Reasoning => REASONING_SETTING,
         }
     }
+
+    /// What `config` holds for the kind: a preset's UUID once the config has been upgraded.
+    pub fn choice(self, config: &Config) -> Option<&str> {
+        match self {
+            Self::Instruct => config.instruct_preset.as_deref(),
+            Self::Context => config.template_preset.as_deref(),
+            Self::Reasoning => config.reasoning_preset.as_deref(),
+        }
+    }
 }
 
 /// A preset a choice can name.
@@ -209,7 +218,7 @@ impl PresetLibrary {
         Ok(Self {
             instruct: Shelf::new(
                 "instruct",
-                db.list_instruct_presets()?,
+                db.list_presets::<InstructPreset>()?,
                 DEFAULT_INSTRUCT_PRESET_ID,
             )?,
             context: Shelf::new(

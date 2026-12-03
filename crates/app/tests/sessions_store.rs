@@ -20,8 +20,8 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, DEFAULT_CONTEXT_PRESET_ID, DEFAULT_INSTRUCT_PRESET_ID,
-    NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, Stored, builtin_context_presets,
-    builtin_instruct_presets,
+    InstructPreset, NamedPreset, OFF_REASONING_PRESET_ID, RAW_INSTRUCT_PRESET_ID, Stored,
+    builtin_context_presets, builtin_instruct_presets,
 };
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
@@ -706,7 +706,7 @@ fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them(
     }
 
     let db = opened.database;
-    let instruct = db.list_instruct_presets().unwrap();
+    let instruct = db.list_presets::<InstructPreset>().unwrap();
     assert_eq!(instruct.len(), builtin_instruct_presets().len() + 1);
     let chatml = instruct
         .iter()
@@ -1019,7 +1019,7 @@ fn an_upgrade_renames_preset_names_that_differ_only_in_case_in_name_order() {
         .unwrap()
         .database;
 
-    let instruct = db.list_instruct_presets().unwrap();
+    let instruct = db.list_presets::<InstructPreset>().unwrap();
     assert_eq!(id_named(&instruct, "ChatML"), chatml);
     assert!(
         preset_names(&instruct).contains(&"chatml (2)"),
@@ -1081,7 +1081,7 @@ fn an_upgrade_drops_the_preset_fields_no_prompt_used_and_files_that_set_them_sti
 
     assert!(opened.rejected_presets.is_empty());
     let db = opened.database;
-    let instruct = db.list_instruct_presets().unwrap();
+    let instruct = db.list_presets::<InstructPreset>().unwrap();
     let wrapped = instruct
         .iter()
         .find(|row| row.preset.name == "Wrapped")
@@ -1178,7 +1178,7 @@ fn an_upgrade_drops_the_instruct_preset_name_sessions_stored_and_keeps_the_sessi
 /// Every preset's kind, name and UUID, in order.
 fn preset_identities(db: &Database) -> Vec<(&'static str, String, uuid::Uuid)> {
     let mut identities = Vec::new();
-    for row in db.list_instruct_presets().unwrap() {
+    for row in db.list_presets::<InstructPreset>().unwrap() {
         identities.push(("instruct", row.preset.name, row.id));
     }
     for row in db.list_context_presets().unwrap() {
@@ -1289,7 +1289,7 @@ fn the_config_rewrite_keeps_the_preset_a_3x_name_meant_after_the_upgrade_renames
         .unwrap()
         .database;
 
-    let instruct = db.list_instruct_presets().unwrap();
+    let instruct = db.list_presets::<InstructPreset>().unwrap();
     assert!(preset_names(&instruct).contains(&"Foo"));
     let renamed_twin = id_named(&instruct, "foo (2)");
     assert!(
@@ -1344,7 +1344,7 @@ fn an_upgrade_leaves_built_in_names_alone_and_renames_the_other_preset() {
         .unwrap()
         .database;
 
-    let instruct = db.list_instruct_presets().unwrap();
+    let instruct = db.list_presets::<InstructPreset>().unwrap();
     assert_eq!(
         id_named(&instruct, "Mistral V3-Tekken"),
         DEFAULT_INSTRUCT_PRESET_ID

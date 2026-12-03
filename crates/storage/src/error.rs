@@ -56,6 +56,26 @@ pub enum DbError {
         value: f64,
     },
 
+    /// No instruct, context or reasoning preset of this kind has this UUID.
+    #[error("{kind} preset not found: {id}")]
+    PresetNotFound { kind: &'static str, id: Uuid },
+
+    /// Another preset of the kind has this name, ignoring case.
+    #[error("another {kind} preset is named {name:?}")]
+    PresetNameInUse { kind: &'static str, name: String },
+
+    /// The name is empty or holds only whitespace.
+    #[error("the {kind} preset needs a name")]
+    BlankPresetName { kind: &'static str },
+
+    /// Raw and Off mean "nothing", so they are never changed (ADR-0029).
+    #[error("the {kind} preset {name} is locked and cannot be changed")]
+    LockedPreset { kind: &'static str, name: String },
+
+    /// A kind's default, and its locked preset, are what every choice falls back on.
+    #[error("the {kind} preset {name} cannot be deleted")]
+    KeptPreset { kind: &'static str, name: String },
+
     /// A preset table is missing the row every other choice falls back on.
     #[error("the {kind} presets are missing their default {id}")]
     DefaultPresetMissing { kind: &'static str, id: Uuid },

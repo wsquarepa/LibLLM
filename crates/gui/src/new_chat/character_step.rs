@@ -193,6 +193,7 @@ impl NewChatWizard {
         };
         let picture = self.picture(&entry.slug).cloned();
         let text = &self.character.detail_text;
+        let code_copy = self.code_copy(cx);
         let mut contents = vec![
             detail_panel::identity(DETAIL_IDENTITY, &entry.name, picture.clone(), Vec::new())
                 .into_any_element(),
@@ -206,14 +207,14 @@ impl NewChatWizard {
         }));
         contents.push(section_label("DESCRIPTION", cx).into_any_element());
         contents.push(
-            detail_panel::body_text(text.about.as_ref(), NO_DESCRIPTION, window, cx)
+            detail_panel::body_text(text.about.as_ref(), NO_DESCRIPTION, &code_copy, window, cx)
                 .into_any_element(),
         );
         if let Some(message) = &text.first_message {
             contents.push(detail_panel::divider(cx).into_any_element());
             contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
             contents.push(
-                detail_panel::first_message(&entry.name, picture, message, window, cx)
+                detail_panel::first_message(&entry.name, picture, message, &code_copy, window, cx)
                     .debug_selector(|| WIZARD_FIRST_MESSAGE_SELECTOR.to_owned())
                     .into_any_element(),
             );

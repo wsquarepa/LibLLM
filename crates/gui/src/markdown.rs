@@ -5,8 +5,9 @@ use std::panic::catch_unwind;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, Empty, Entity, IntoElement as _, ParentElement as _, Pixels, SharedString,
-    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, DispatchPhase, Empty, Entity, HitboxBehavior, InteractiveElement as _,
+    IntoElement, MouseMoveEvent, ParentElement as _, Pixels, SharedString, StyleRefinement,
+    Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{
@@ -16,7 +17,7 @@ use gpui_component::text::{
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 use markdown::{ParseOptions, to_mdast};
 
-use crate::copy_feedback::{copied_status, copy_icon};
+use crate::copy_feedback::{SHOWN_CODE_COPY_SELECTOR, copied_status, copy_icon};
 use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
@@ -105,11 +106,12 @@ const COPY_LABEL: &str = "Copy";
 /// markdown and its code.
 pub(crate) type CopyCodeFn = dyn Fn(usize, SharedString, &mut Window, &mut App) + Send + Sync;
 
-/// The header over each code block: the language on its fence, then its Copy button. What
-/// shows the button, and what a copy does, are the owner's.
+/// The header over each code block: the language on its fence, then its Copy button. A Copy
+/// shows while its block is hovered or has focus inside it, and whenever the owner shows them
+/// all. What a copy does is the owner's.
 pub(crate) struct CodeBlockHeader {
-    /// Whether the Copy buttons are visible. A hidden one stays a Tab stop, transparent rather
-    /// than invisible, so the focus reaching it can be what shows it.
+    /// Whether the owner shows every Copy button. A hidden one stays a Tab stop, transparent
+    /// rather than invisible, so the focus reaching it can be what shows it.
     pub(crate) shown: bool,
     /// Where the block whose Copy shows a check starts in the rendered markdown.
     pub(crate) copied: Option<usize>,
@@ -124,7 +126,8 @@ impl CodeBlockHeader {
         start: Option<usize>,
         lang: Option<SharedString>,
         code: SharedString,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let Some(start) = start else {
             return Empty.into_any_element();
@@ -132,9 +135,16 @@ impl CodeBlockHeader {
         let lang = lang.filter(|lang| !lang.is_empty());
         let copied = self.copied == Some(start);
         let on_copy = self.on_copy.clone();
+        let hovered = window.use_keyed_state(("code-block-hovered", start), cx, |_, _| false);
+        let focus = window
+            .use_keyed_state(("code-block-copy", start), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let shown = self.shown || *hovered.read(cx) || focus.is_focused(window);
         let copy = Button::new("copy-code")
             .ghost()
             .xsmall()
+            .track_focus(&focus)
             .icon(copy_icon(copied))
             .label(COPY_LABEL)
             .accessibility_label(code_block_copy_label(lang.as_deref()))
@@ -146,15 +156,46 @@ impl CodeBlockHeader {
             .font_family(theme.font_family.clone())
             .text_size(SECONDARY_SIZE)
             .text_color(theme.muted_foreground)
+            .child(block_hover(hovered))
             .children(lang)
             .child(
                 div()
-                    .when(!self.shown, |button| button.opacity(0.))
+                    .map(|button| {
+                        if shown {
+                            button.debug_selector(|| SHOWN_CODE_COPY_SELECTOR.to_owned())
+                        } else {
+                            button.opacity(0.)
+                        }
+                    })
                     .child(copy),
             )
             .when(copied, |header| header.child(copied_status()))
             .into_any_element()
     }
+}
+
+/// Keeps `hovered` up to date with whether the pointer is over the code block this is drawn in,
+/// which [`below_the_header`] clips to its bounds. It takes no room in the header.
+// gpui-base 0.11 tells the header nothing of its block's bounds; they are known here only
+// because it draws the header inside the block. Ceiling: a toolkit that drew the header
+// elsewhere would make this the hover of that other area. A block-hover hook or the block's
+// bounds in `CodeBlock` would replace this.
+fn block_hover(hovered: Entity<bool>) -> impl IntoElement {
+    canvas(
+        |_, window, _| window.insert_hitbox(window.content_mask().bounds, HitboxBehavior::Normal),
+        move |_, block, window, _| {
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                let over = block.is_hovered(window);
+                if phase == DispatchPhase::Capture && *hovered.read(cx) != over {
+                    hovered.update(cx, |hovered, cx| {
+                        *hovered = over;
+                        cx.notify();
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 /// What the Copy button of a code block whose fence names `lang` is called.
@@ -166,10 +207,13 @@ pub(crate) fn code_block_copy_label(lang: Option<&str>) -> String {
 }
 
 /// The code block style that keeps the first line of code below the header, which the toolkit
-/// draws over the block.
+/// draws over the block. The block clips what it holds, which leaves its code alone, since long
+/// lines wrap and the block grows to their height, and which tells [`block_hover`] the block's
+/// bounds.
 fn below_the_header() -> StyleRefinement {
     StyleRefinement::default()
         .pt(TOOLKIT_ACTIONS_INSET + CODE_BLOCK_HEADER_HEIGHT + CODE_BLOCK_HEADER_CLEARANCE)
+        .overflow_hidden()
 }
 
 /// Draws `state`, whose text [`prepare`] made, as read-only Markdown, with `header` over each
@@ -184,11 +228,12 @@ pub(crate) fn read_only_markdown(
     let view = match header {
         Some(header) => view
             .style(TextViewStyle::default().code_block(below_the_header()))
-            .code_block_actions(move |block, _, cx| {
+            .code_block_actions(move |block, window, cx| {
                 header.render(
                     block.span.map(|span| span.start),
                     block.lang(),
                     block.code(),
+                    window,
                     cx,
                 )
             }),

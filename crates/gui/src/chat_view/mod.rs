@@ -59,6 +59,7 @@ pub use self::summary_row::{
 };
 use crate::command_suggestions::{Acceptance, Suggestions};
 use crate::composer_chips::{ChipKind, ComposerChips};
+use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
@@ -696,7 +697,7 @@ pub struct ChatView {
     /// The row the pointer is over.
     hovered_row: Option<usize>,
     /// The Copy button that confirms the last copy, while it does.
-    copy_feedback: Option<CopyFeedback>,
+    copy_feedback: Option<Confirmation<CopyFeedback>>,
     row_menu: Entity<RowMenu>,
     shown: Option<ShownSession>,
     /// Where replies are requested from. Each turn and each count reads `config.toml` again

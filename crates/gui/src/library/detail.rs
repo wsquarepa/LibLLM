@@ -14,7 +14,7 @@ use super::{
     BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Layout, Library,
     PICTURE_ERROR_SELECTOR, chat_count_label,
 };
-use crate::detail_panel::{self, IdentityShape, section_label};
+use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::markdown::prepare;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
@@ -72,6 +72,15 @@ impl Library {
         })
     }
 
+    /// The Copy over the code blocks of the detail panel.
+    pub(super) fn code_copy(&self, cx: &Context<Self>) -> CodeCopy {
+        CodeCopy::new(
+            self.code_copied.as_ref(),
+            |library| &mut library.code_copied,
+            cx,
+        )
+    }
+
     /// The way out of the details shown as a view of their own.
     pub(super) fn detail_back(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         // The row keeps the button at its own width in a panel that stretches what it stacks.
@@ -114,15 +123,22 @@ impl Library {
                     .into_any_element(),
             );
         }
+        let code_copy = self.code_copy(cx);
         contents.push(section_label("ABOUT", cx).into_any_element());
         contents.push(
-            detail_panel::body_text(self.detail_text.about.as_ref(), NO_DESCRIPTION, window, cx)
-                .into_any_element(),
+            detail_panel::body_text(
+                self.detail_text.about.as_ref(),
+                NO_DESCRIPTION,
+                &code_copy,
+                window,
+                cx,
+            )
+            .into_any_element(),
         );
         if let Some(message) = &self.detail_text.first_message {
             contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
             contents.push(
-                detail_panel::markdown_text(message, window, cx)
+                detail_panel::markdown_text(message, &code_copy, window, cx)
                     .debug_selector(|| FIRST_MESSAGE_SELECTOR.to_owned())
                     .text_color(cx.theme().muted_foreground)
                     .into_any_element(),

@@ -1,13 +1,19 @@
-//! Code blocks in a message: the header's Copy, the message menu's Copy code, and the Copied
-//! feedback after a copy.
+//! Code blocks: the header's Copy in a message and in a Library detail panel, the message
+//! menu's Copy code, and the Copied feedback after a copy.
 
 use std::time::Duration;
 
+use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{CodeCopy, body_selector, copy_selector};
-use adamantine_gui::copy_feedback::COPIED_SELECTOR;
-use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
+use adamantine_gui::copy_feedback::{COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR};
+use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::{
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
+};
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
 use tempfile::TempDir;
 
 use crate::support::*;
@@ -18,6 +24,8 @@ const THREE_BLOCKS: &str = "Top:\n\n```python\nprint(\"top\")\n```\n\n- In a lis
 const ONE_BLOCK: &str = "Run:\n\n```sh\nls -la\n```";
 /// How long the check stays on a Copy button.
 const FEEDBACK: Duration = Duration::from_secs(2);
+/// More Tab presses than the Library has stops before its detail panel's text.
+const LIBRARY_TAB_STOPS: usize = 12;
 
 /// Opens a chat whose reply is `reply`, in a data directory that lasts as long as the
 /// returned guard.
@@ -32,6 +40,22 @@ fn open_reply(
         &[(Role::User, "Show me"), (Role::Assistant, reply)],
     );
     (data_dir, view, visual)
+}
+
+/// A plaintext start-up whose only card has `first_message`.
+fn library_with_first_message(first_message: &str) -> Startup {
+    let dir = adamantine_config::data_dir();
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let card = serde_json::json!({"name": "Coder", "description": "d", "first_mes": first_message});
+    import_card(&db, &card.to_string());
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+fn code_copy_shown(visual: &mut VisualTestContext) -> bool {
+    rendered(visual, SHOWN_CODE_COPY_SELECTOR).is_some()
 }
 
 fn clipboard_text(visual: &mut VisualTestContext) -> Option<String> {
@@ -161,5 +185,56 @@ async fn copied_shows_after_a_block_copy_and_after_a_message_copy(cx: &mut TestA
     assert!(
         copied_bounds(&mut visual).is_some_and(|copied| copied.top() >= body.bottom()),
         "the C key shows the check on message Copy"
+    );
+}
+
+#[gpui::test]
+async fn a_detail_panel_blocks_copy_shows_on_focus_or_hover_and_copies_exactly_its_code(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = library_with_first_message(ONE_BLOCK);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    assert!(
+        !code_copy_shown(&mut visual),
+        "Copy is hidden until its block is hovered or focused"
+    );
+
+    let mut tabs = 0;
+    while !code_copy_shown(&mut visual) {
+        assert!(
+            tabs < LIBRARY_TAB_STOPS,
+            "Tab never reached the block's Copy"
+        );
+        keys(&mut visual, "tab");
+        tabs += 1;
+    }
+    activate_focused(&mut visual);
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("ls -la"));
+    let panel = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
+    let copied = copied_bounds(&mut visual).expect("block Copy shows a check");
+    assert!(panel.contains(&copied.center()), "{copied:?} in {panel:?}");
+    wait_out_feedback(&mut visual);
+    assert_eq!(copied_bounds(&mut visual), None);
+
+    keys(&mut visual, "shift-tab");
+    assert!(!code_copy_shown(&mut visual), "focus left the block");
+    let message =
+        rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).expect("the first message shows");
+    // The code block ends the message, so its last pixels are the block's.
+    let in_block = point(message.center().x, message.bottom() - px(8.));
+    visual.simulate_mouse_move(in_block, None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        code_copy_shown(&mut visual),
+        "hovering the block shows Copy"
+    );
+    // "Run:" starts the message, above the block.
+    let above_block = point(message.center().x, message.top() + px(4.));
+    visual.simulate_mouse_move(above_block, None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !code_copy_shown(&mut visual),
+        "the text around the block is not the block"
     );
 }

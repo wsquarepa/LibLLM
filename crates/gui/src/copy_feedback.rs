@@ -3,16 +3,54 @@
 
 use std::time::Duration;
 
-use gpui::{Div, InteractiveElement as _, Role, Stateful, StatefulInteractiveElement as _, div};
+use gpui::{
+    Context, Div, InteractiveElement as _, Role, Stateful, StatefulInteractiveElement as _, Task,
+    div,
+};
 use gpui_kit_assets::IconName;
 
 /// Names the "Copied" announcement, drawn only while a Copy button shows its check.
 pub const COPIED_SELECTOR: &str = "copied";
 
+/// Names a code block's Copy button while it shows.
+pub const SHOWN_CODE_COPY_SELECTOR: &str = "shown-code-copy";
+
 /// How long a Copy button shows its check after a copy.
-pub(crate) const COPIED_FOR: Duration = Duration::from_secs(2);
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 const COPIED: &str = "Copied";
+
+/// A copy a Copy button is confirming: `copy` names the button, which shows its check until the
+/// timer this holds runs out.
+pub(crate) struct Confirmation<K> {
+    pub(crate) copy: K,
+    _clears: Task<()>,
+}
+
+/// Shows the check on the Copy that `copy` names for [`COPIED_FOR`], keeping the confirmation in
+/// the slot of `view` that `slot` picks. A newer copy replaces the one there and cancels its
+/// timer.
+pub(crate) fn confirm<V: 'static, K: 'static>(
+    view: &mut V,
+    slot: fn(&mut V) -> &mut Option<Confirmation<K>>,
+    copy: K,
+    cx: &mut Context<V>,
+) {
+    let clears = cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(COPIED_FOR).await;
+        // A view that is gone shows no check.
+        view.update(cx, |view, cx| {
+            *slot(view) = None;
+            cx.notify();
+        })
+        .ok();
+    });
+    *slot(view) = Some(Confirmation {
+        copy,
+        _clears: clears,
+    });
+    cx.notify();
+}
 
 /// The icon of a Copy button, a check while it confirms a copy.
 pub(crate) fn copy_icon(copied: bool) -> IconName {

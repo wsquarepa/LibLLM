@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use adamantine_core::session::Role;
-use gpui::{App, ClipboardItem, Context, SharedString, Task, WeakEntity, Window};
+use gpui::{App, ClipboardItem, Context, SharedString, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::ChatView;
-use crate::copy_feedback::COPIED_FOR;
+use crate::copy_feedback::confirm;
 use crate::markdown::{CodeBlockHeader, CodeBlockSource, code_block_copy_label, code_blocks};
 
 /// The context menu entry that copies a message's code, alone or over a submenu of its blocks.
@@ -32,11 +32,10 @@ pub(super) enum Copied {
     Block { start: usize },
 }
 
-/// The Copy button that shows a check, until the task clears it.
+/// The Copy of a row that last copied.
 pub(super) struct CopyFeedback {
     row: usize,
     copied: Copied,
-    _clears: Task<()>,
 }
 
 /// The label of the submenu entry for block `number` (from 1) of a message.
@@ -147,6 +146,7 @@ impl ChatView {
             copied: self
                 .copy_feedback
                 .as_ref()
+                .map(|confirmation| &confirmation.copy)
                 .filter(|feedback| feedback.row == index)
                 .and_then(|feedback| match feedback.copied {
                     Copied::Block { start } => Some(start),
@@ -172,30 +172,21 @@ impl ChatView {
         self.confirm_copy(index, Copied::Block { start }, cx);
     }
 
-    /// Shows the check on the Copy of row `index` that `copied` names, for [`COPIED_FOR`].
+    /// Shows the check on the Copy of row `row` that `copied` names.
     pub(super) fn confirm_copy(&mut self, row: usize, copied: Copied, cx: &mut Context<Self>) {
-        let clears = cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(COPIED_FOR).await;
-            // A chat view that is gone shows no check.
-            view.update(cx, |view, cx| {
-                view.copy_feedback = None;
-                cx.notify();
-            })
-            .ok();
-        });
-        self.copy_feedback = Some(CopyFeedback {
-            row,
-            copied,
-            _clears: clears,
-        });
-        cx.notify();
+        confirm(
+            self,
+            |view| &mut view.copy_feedback,
+            CopyFeedback { row, copied },
+            cx,
+        );
     }
 
     /// Whether the message Copy of row `index` shows its check.
     pub(super) fn message_copy_confirmed(&self, index: usize) -> bool {
-        self.copy_feedback
-            .as_ref()
-            .is_some_and(|feedback| feedback.row == index && feedback.copied == Copied::Message)
+        self.copy_feedback.as_ref().is_some_and(|confirmation| {
+            confirmation.copy.row == index && confirmation.copy.copied == Copied::Message
+        })
     }
 }
 

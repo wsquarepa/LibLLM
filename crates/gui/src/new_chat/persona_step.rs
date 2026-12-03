@@ -492,8 +492,14 @@ impl NewChatWizard {
         };
         contents.push(section_label("PERSONA", cx).into_any_element());
         contents.push(
-            detail_panel::body_text(self.persona.detail_text.about.as_ref(), missing, window, cx)
-                .into_any_element(),
+            detail_panel::body_text(
+                self.persona.detail_text.about.as_ref(),
+                missing,
+                &self.code_copy(cx),
+                window,
+                cx,
+            )
+            .into_any_element(),
         );
         side_panel(
             format!(

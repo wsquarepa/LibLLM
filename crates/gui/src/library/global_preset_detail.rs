@@ -89,7 +89,7 @@ impl Library {
                     .into_any_element(),
             );
         }
-        if let Some(reason) = kept {
+        if let Some(reason) = kept.clone() {
             contents.push(detail_panel::hint(reason, cx).into_any_element());
         }
         contents.push(self.detail_preview.clone().into_any_element());

@@ -124,11 +124,11 @@ pub(crate) fn footer() -> Div {
 }
 
 /// The panel's line when there is nothing to describe.
-pub(crate) fn hint(text: &'static str, cx: &App) -> Div {
+pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(SUPPORTING_SIZE)
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
 }
 
 /// A label heading a section. `text` is written as it is shown, in capitals.

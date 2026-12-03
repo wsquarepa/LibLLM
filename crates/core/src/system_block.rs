@@ -81,8 +81,6 @@ pub fn render_system_block(
         scenario: from_card(|card| &card.scenario),
         persona: inputs.persona.unwrap_or("").to_owned(),
         mes_examples: from_card(|card| &card.mes_example),
-        characters_block: String::new(),
-        roster_block: String::new(),
         active_speaker: String::new(),
         other_speakers: String::new(),
     };

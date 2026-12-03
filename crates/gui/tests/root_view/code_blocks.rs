@@ -7,7 +7,9 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{body_selector, copy_selector, edit_selector};
-use adamantine_gui::copy_feedback::{COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR};
+use adamantine_gui::copy_feedback::{
+    COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
+};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
@@ -146,14 +148,17 @@ async fn only_a_fenced_block_has_a_header_and_a_copy_code_entry(cx: &mut TestApp
         ["Copy code"]
     );
     focus_message(&mut visual, 1);
-    let body = bounds_of(&mut visual, leak(body_selector(1)));
-    // Of several shown Copy buttons the last drawn is found, which would be the math's.
-    let copy =
-        rendered(&mut visual, SHOWN_CODE_COPY_SELECTOR).expect("the fenced block's Copy shows");
-    assert!(
-        copy.bottom() < body.center().y,
-        "{copy:?} over the fenced block at the top of {body:?}"
+    // Rendered markdown is the message with only line breaks added, so no block starts past
+    // this bound.
+    let headers: Vec<usize> = (0..FENCED_INDENTED_AND_MATH.len() * 2)
+        .filter(|&start| rendered(&mut visual, leak(code_block_header_selector(start))).is_some())
+        .collect();
+    assert_eq!(
+        headers,
+        [0],
+        "only the fenced block at the start has a header"
     );
+    assert!(code_copy_shown(&mut visual));
     keys(&mut visual, "shift-f10");
     // Retry, Copy, then Copy code.
     choose_from_menu(&mut visual, 3);

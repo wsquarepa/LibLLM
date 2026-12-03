@@ -15,6 +15,11 @@ pub const COPIED_SELECTOR: &str = "copied";
 /// Names a code block's Copy button while it shows.
 pub const SHOWN_CODE_COPY_SELECTOR: &str = "shown-code-copy";
 
+/// Names the header of the code block that starts at byte `start` of the rendered markdown.
+pub fn code_block_header_selector(start: usize) -> String {
+    format!("code-block-header-{start}")
+}
+
 /// How long a Copy button shows its check after a copy.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 

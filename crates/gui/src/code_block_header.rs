@@ -11,7 +11,9 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
-use crate::copy_feedback::{CopyState, SHOWN_CODE_COPY_SELECTOR, copied_status};
+use crate::copy_feedback::{
+    CopyState, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector, copied_status,
+};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// Where gpui-base 0.11 draws a code block's actions: this far in from its top right corner,
@@ -75,6 +77,7 @@ impl CodeBlockHeader {
             .on_click(move |_, window, cx| on_copy(start, code.clone(), window, cx));
         let theme = cx.theme();
         h_flex()
+            .debug_selector(|| code_block_header_selector(start))
             .h(CODE_BLOCK_HEADER_HEIGHT)
             .gap(CODE_BLOCK_HEADER_GAP)
             .font_family(theme.font_family.clone())

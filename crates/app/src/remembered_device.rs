@@ -467,9 +467,9 @@ pub fn unlock(
 /// calling thread, so call it from the thread that set it, after the session is open. Errors when
 /// the file cannot be loaded or written, without touching it.
 pub fn set_enabled(enabled: bool) -> Result<(), ConfigError> {
-    let mut config = adamantine_config::load()?;
+    let mut config = adamantine_config::edit()?;
     config.unlock.remember_device = enabled;
-    adamantine_config::save(&config)
+    config.save()
 }
 
 fn os_error(operation: &str, error: &keyring::Error) -> CredentialStoreError {

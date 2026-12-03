@@ -691,12 +691,12 @@ pub fn delete_persona(
 /// Stops the config at `config_path` naming `id` the default persona, writing it only when it
 /// does. Whether it did.
 fn clear_default_persona(config_path: &Path, id: &PersonaId) -> Result<bool, ConfigError> {
-    let mut config = adamantine_config::load_at(config_path)?;
+    let mut config = adamantine_config::edit_at(config_path)?;
     if config.default_persona.as_ref() != Some(id) {
         return Ok(false);
     }
     config.default_persona = None;
-    adamantine_config::save_at(config_path, &config)?;
+    config.save()?;
     Ok(true)
 }
 

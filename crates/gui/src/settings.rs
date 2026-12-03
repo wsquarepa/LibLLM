@@ -131,9 +131,9 @@ impl Settings {
     /// Fails without writing when the file on disk cannot be loaded (for example the user broke
     /// it while the app ran): saving then would replace their file with defaults.
     fn write(&self, appearance: &AppearanceConfig) -> Result<(), ConfigError> {
-        let mut config = adamantine_config::load()?;
+        let mut config = adamantine_config::edit()?;
         config.window = self.window.clone();
         config.appearance = appearance.clone();
-        adamantine_config::save(&config)
+        config.save()
     }
 }

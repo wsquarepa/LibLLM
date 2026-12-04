@@ -13,7 +13,7 @@ use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, StyledExt as _,
     h_flex, v_flex,
 };
 use gpui_kit_assets::IconName;
@@ -23,19 +23,23 @@ use super::file_rows::FILE_ROW_LABEL;
 use super::summary_row::UNSENT_OPACITY;
 use super::{
     CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
-    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDIT_SAVE_SELECTOR, EDITOR_SELECTOR,
-    MessageHeader, RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR,
-    author_selector, body_selector, display_rules_badge_selector, header_portrait_selector,
-    message_selector, raw_selector, reasoning_body_selector, reasoning_toggle_selector,
-    thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, Editing, MessageHeader,
+    RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector,
+    body_selector, display_rules_badge_selector, header_portrait_selector, message_selector,
+    raw_selector, reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
 use crate::panes::CHAT_MIN_WIDTH;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
-use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
+use crate::theme::type_scale::{
+    MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE, THOUGHT_SIZE,
+};
 use crate::tooltip::tooltipped;
 
+/// The size whose input padding is least: none above and below the text.
+const EDITOR_SIZE: Size = Size::XSmall;
 const PORTRAIT_WIDTH: Pixels = px(64.);
 const PORTRAIT_GAP: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
@@ -272,11 +276,35 @@ fn text_box() -> Div {
     div()
         .m(-theme::FOCUS_RING_WIDTH)
         .text_size(MESSAGE_BODY_SIZE)
+        .line_height(MESSAGE_LINE_HEIGHT)
 }
 
 /// Sets a message's rendered `markdown` in its column. `selector` names the box around it.
 fn message_text(placement: TextPlacement, selector: String, markdown: impl IntoElement) -> Div {
     text_slot(placement).child(text_box().debug_selector(|| selector).child(markdown))
+}
+
+/// The editor of a Summary, Assistant or System row, set where the row's text was and in its
+/// size and line height, so that opening it moves nothing. The editor's own padding is
+/// cancelled by a margin on the same sides, and it has no border or background.
+fn row_editor(editing: &Editing, role: Role) -> AnyElement {
+    let label = if role == Role::Summary {
+        "Edit summary"
+    } else {
+        "Edit message"
+    };
+    text_field_area()
+        .mx(-EDITOR_SIZE.input_px())
+        .debug_selector(|| EDITOR_SELECTOR.to_owned())
+        .child(
+            Textarea::new(&editing.state)
+                .appearance(false)
+                .with_size(EDITOR_SIZE)
+                .text_size(MESSAGE_BODY_SIZE)
+                .line_height(MESSAGE_LINE_HEIGHT)
+                .aria_label(label),
+        )
+        .into_any_element()
 }
 
 /// What a screen reader announces for a row of `role` whose header is `header`.
@@ -443,45 +471,7 @@ impl ChatView {
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
         let shown: Vec<AnyElement> = match editing_here {
-            Some(editing) => vec![
-                text_field_area()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().debug_selector(|| EDITOR_SELECTOR.to_owned()).child(
-                        Textarea::new(&editing.state).aria_label(
-                            if message.role == Role::Summary {
-                                "Edit summary"
-                            } else {
-                                "Edit message"
-                            },
-                        ),
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .debug_selector(|| EDIT_SAVE_SELECTOR.to_owned())
-                                    .child(
-                                        Button::new(("chat-edit-save", index))
-                                            .label("Save")
-                                            .xsmall()
-                                            .disabled(
-                                                message.role == Role::Summary
-                                                    && !self.can_condense(),
-                                            )
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.commit_edit(window, cx);
-                                            })),
-                                    ),
-                            )
-                            .when(message.role == Role::Summary, |buttons| {
-                                buttons.child(Self::summary_cancel_button(index, cx))
-                            }),
-                    )
-                    .into_any_element(),
-            ],
+            Some(editing) => vec![row_editor(editing, message.role)],
             None => match self.raw_state(index) {
                 Some(raw) => vec![
                     text_field_area()

@@ -16,9 +16,9 @@ use gpui_kit_assets::IconName;
 use super::message_row;
 use super::summary_row::summary_regenerate_selector;
 use super::{
-    ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, fork_selector,
-    next_selector, previous_selector, raw_toggle_selector, retry_row_selector,
-    shown_actions_selector,
+    ChatMessage, ChatView, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, branch_indicator_selector,
+    copy_selector, edit_selector, fork_selector, next_selector, previous_selector,
+    raw_toggle_selector, retry_row_selector, shown_actions_selector,
 };
 use crate::copy_feedback::{CopyState, copied_status};
 use crate::keyboard::{
@@ -202,11 +202,7 @@ impl ChatView {
             connected: self.connection.is_some(),
             can_condense: self.can_condense(),
             regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
-            editing: node_id.is_some_and(|node_id| {
-                self.editing
-                    .as_ref()
-                    .is_some_and(|edit| edit.node_id == node_id)
-            }),
+            editing: self.is_editing_row(index),
         };
         let row = match self.messages().get(index) {
             Some(message) => RowKind::Message(message),
@@ -257,27 +253,21 @@ impl ChatView {
         self.hovered_row == Some(index) || self.row_has_focus(index, window, cx)
     }
 
-    /// The action pill of row `index`: its buttons in a rounded container, with the "i/n"
-    /// indicator between the two branch buttons. `None` for a row with no action.
-    pub(super) fn action_pill(
-        &self,
-        index: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let actions = self.message_actions(index);
-        if actions.is_empty() {
-            return None;
-        }
-        let shown = self.shows_actions(index, window, cx);
-        let branch_label = self
-            .messages()
-            .get(index)
-            .and_then(ChatMessage::branch_label);
+    /// Whether row `index` is open in the row editor.
+    fn is_editing_row(&self, index: usize) -> bool {
+        self.message_node(index).is_some_and(|node_id| {
+            self.editing
+                .as_ref()
+                .is_some_and(|edit| edit.node_id == node_id)
+        })
+    }
+
+    /// The rounded container of the action pill. Transparent when not `shown`, not invisible: an
+    /// invisible button is no tab stop and is left out of the accessibility tree, and its row
+    /// would change height as it appears.
+    fn pill_frame(index: usize, shown: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        // Transparent, not invisible: an invisible button is no tab stop and is left out of the
-        // accessibility tree, and its row would change height as it appears.
-        let mut pill = h_flex()
+        h_flex()
             .flex_shrink_0()
             .gap_0p5()
             .px_1()
@@ -291,7 +281,35 @@ impl ChatView {
                 } else {
                     pill.opacity(0.)
                 }
-            });
+            })
+    }
+
+    /// The action pill of row `index`: its buttons in a rounded container, with the "i/n"
+    /// indicator between the two branch buttons. While the row is edited it holds Save and
+    /// Cancel instead, shown for as long as the edit lasts. `None` for a row with no action.
+    pub(super) fn action_pill(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let actions = self.message_actions(index);
+        if actions.is_empty() {
+            return None;
+        }
+        if self.is_editing_row(index) {
+            return Some(
+                Self::pill_frame(index, true, cx)
+                    .child(self.edit_save_button(index, cx))
+                    .child(Self::edit_cancel_button(index, cx)),
+            );
+        }
+        let shown = self.shows_actions(index, window, cx);
+        let branch_label = self
+            .messages()
+            .get(index)
+            .and_then(ChatMessage::branch_label);
+        let mut pill = Self::pill_frame(index, shown, cx);
         for offered in actions {
             if offered.action == MessageAction::NextBranch
                 && let Some(label) = branch_label.clone()
@@ -306,6 +324,35 @@ impl ChatView {
             pill = pill.child(self.action_button(index, offered, cx));
         }
         Some(pill)
+    }
+
+    /// Saves the edit of row `index`. A Summary cannot be saved while a reply or condensing
+    /// stores messages.
+    fn edit_save_button(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let waits = self
+            .messages()
+            .get(index)
+            .is_some_and(|message| message.role == Role::Summary && !self.can_condense());
+        let label = SharedString::from("Save");
+        let button = Button::new(("chat-edit-save", index))
+            .icon(IconName::Check)
+            .ghost()
+            .xsmall()
+            .disabled(waits)
+            .accessibility_label(label.clone())
+            .on_click(cx.listener(|view, _, window, cx| view.commit_edit(window, cx)));
+        tooltipped(EDIT_SAVE_SELECTOR, Some(label), button).into_any_element()
+    }
+
+    fn edit_cancel_button(index: usize, cx: &Context<Self>) -> AnyElement {
+        let label = SharedString::from("Cancel");
+        let button = Button::new(("chat-edit-cancel", index))
+            .icon(IconName::Close)
+            .ghost()
+            .xsmall()
+            .accessibility_label(label.clone())
+            .on_click(cx.listener(|view, _, window, cx| view.cancel_edit(window, cx)));
+        tooltipped(EDIT_CANCEL_SELECTOR, Some(label), button).into_any_element()
     }
 
     fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {

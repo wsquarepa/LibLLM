@@ -305,6 +305,10 @@ pub(crate) mod type_scale {
     use gpui::{Pixels, px};
 
     pub(crate) const MESSAGE_BODY_SIZE: Pixels = px(15.);
+    /// The line height of [`MESSAGE_BODY_SIZE`] text: Noto Sans's own 1.362 times the size,
+    /// 20.43px, rounded to the whole pixel that a text field rounds its line height to, so that a
+    /// message and its editor break into lines of the same height.
+    pub(crate) const MESSAGE_LINE_HEIGHT: Pixels = px(20.);
     pub(crate) const THOUGHT_SIZE: Pixels = px(13.);
     pub(crate) const SECONDARY_SIZE: Pixels = px(12.);
     /// Card names, the explanatory text of the wizard and its detail panel, a Settings row's

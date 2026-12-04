@@ -1402,3 +1402,31 @@ async fn keyboard_message_cursor_keeps_its_row_in_view(cx: &mut TestAppContext) 
     let last = rendered(&mut visual, leak(message_selector(39))).expect("last message is drawn");
     assert!(last.top() >= viewport.top() && last.bottom() <= viewport.bottom());
 }
+
+#[gpui::test]
+async fn keyboard_message_cursor_keeps_its_row_in_view_under_the_not_sent_divider(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let tall = "A line of a long message\n".repeat(12);
+    let mut messages = vec![(Role::User, "Before"), (Role::Summary, "Earlier.")];
+    messages.extend(vec![(Role::User, tall.as_str()); 6]);
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.unsent_count()),
+        1,
+        "the divider is drawn over the first row"
+    );
+    let viewport = rendered(&mut visual, MESSAGE_LIST_SELECTOR).expect("messages are visible");
+
+    focus_message(&mut visual, 2);
+    for index in 3..messages.len() {
+        keys(&mut visual, "down");
+        draw_again(&mut visual);
+        let row = rendered(&mut visual, leak(message_selector(index))).expect("the row is drawn");
+        assert!(
+            row.top() >= viewport.top() && row.top() < viewport.bottom(),
+            "the row {index} the cursor moved to starts in view: row {row:?}, viewport {viewport:?}"
+        );
+    }
+}

@@ -2447,7 +2447,7 @@ impl ChatView {
         };
         window.focus(&self.message_focus[index], cx);
         self.follow.following = false;
-        self.scroll.scroll_to_item(index);
+        self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
     }
 
@@ -2515,7 +2515,8 @@ impl Render for ChatView {
                 message_row::in_column(row, self.chat_width)
             })
             .collect();
-        let divider = (self.unsent_count() > 0)
+        let divider = self
+            .shows_not_sent_divider()
             .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
         let list = v_flex()
             .id("chat-message-list")

@@ -9,11 +9,10 @@ use adamantine_gui::chat_view::{
     NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR,
     drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
 };
-use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR};
+use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::LIBRARY_SELECTOR;
-use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
-use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
+use adamantine_gui::panes::CHAT_SELECTOR;
+use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, Section};
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
@@ -85,13 +84,13 @@ async fn the_drawer_opens_from_every_pane_and_again_on_the_command_being_typed(
         visual.simulate_keystrokes(pane);
         visual.run_until_parked();
         open_drawer_with_keys(&view, &mut visual);
-        type_into_focus(&mut visual, "lib");
+        type_into_focus(&mut visual, "ret");
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         assert!(!drawer_open(&view, &visual), "{pane}");
         open_drawer_with_keys(&view, &mut visual);
-        assert_eq!(composer_text(&view, &visual), "/lib", "{pane}");
-        assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/library"));
+        assert_eq!(composer_text(&view, &visual), "/ret", "{pane}");
+        assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/retry"));
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         assert!(!drawer_open(&view, &visual), "{pane}");
@@ -108,15 +107,21 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     allow_library_reads(&visual);
 
-    for command in ["library", "config"] {
-        run_from_drawer(&view, &mut visual, command);
-        assert!(dialog_open(&mut visual), "{command} opens a modal");
+    for (name, open) in [
+        (
+            "the Library",
+            press_library_button as fn(&mut VisualTestContext),
+        ),
+        ("Settings", open_settings),
+    ] {
+        open(&mut visual);
+        assert!(dialog_open(&mut visual), "{name} is a modal");
 
         assert_drawer_stays_closed(&view, &mut visual);
 
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
-        assert!(!dialog_open(&mut visual), "{command} is closed again");
+        assert!(!dialog_open(&mut visual), "{name} is closed again");
     }
 }
 
@@ -157,7 +162,8 @@ async fn the_drawer_shortcut_does_nothing_while_the_passkey_dialog_is_open(
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    run_from_drawer(&view, &mut visual, "passkey");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_some()));
 
     assert_drawer_stays_closed(&view, &mut visual);
@@ -170,10 +176,8 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     open_drawer_with_keys(&view, &mut visual);
 
     for (text, expected, matched_through) in [
-        ("/qui", "/quit", "a name"),
-        ("/lorebook", "/worldbook", "an alias"),
-        ("/exit", "/quit", "an alias"),
-        ("/system", "/prompt", "an alias"),
+        ("/ret", "/retry", "a name"),
+        ("/cont", "/continue", "an alias"),
         ("/EMPTY", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
@@ -219,11 +223,11 @@ async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) 
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
-    run_from_drawer(&view, &mut visual, "chat");
+    run_from_drawer(&view, &mut visual, "retry");
 
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("/chat is not available yet")
+        Some("There is no reply to retry.")
     );
     assert_eq!(composer_text(&view, &visual), "");
     assert!(completion_prompts(&runtime, &server).is_empty());
@@ -237,15 +241,15 @@ async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut 
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "re");
     assert_eq!(
-        drawer_commands(&view, &visual)[..3],
-        ["/retry", "/regex", "/report"]
+        drawer_commands(&view, &visual)[..2],
+        ["/retry", "/continue"]
     );
 
     visual.simulate_keystrokes("down");
     visual.run_until_parked();
     press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(composer_text(&view, &visual), "/regex");
+    assert_eq!(composer_text(&view, &visual), "/continue");
     assert_eq!(
         chat_note(&view, &visual),
         None,
@@ -254,8 +258,10 @@ async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut 
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
 
-    assert!(!library_closed(&view, &visual), "/regex opens the Library");
-    assert_eq!(chat_note(&view, &visual), None);
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("There is no assistant reply to continue.")
+    );
     assert!(!drawer_open(&view, &visual));
 }
 
@@ -266,11 +272,11 @@ async fn clicking_a_drawer_row_runs_its_command(cx: &mut TestAppContext) {
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "re");
 
-    click(&mut visual, leak(drawer_row_selector("/report")));
+    click(&mut visual, leak(drawer_row_selector("/continue")));
 
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("/report is not available yet")
+        Some("There is no assistant reply to continue.")
     );
     assert!(!drawer_open(&view, &visual));
     assert_eq!(composer_text(&view, &visual), "");
@@ -282,7 +288,7 @@ async fn one_escape_closes_the_drawer_and_returns_to_the_composer(cx: &mut TestA
     let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
     open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "new");
+    type_into_focus(&mut visual, "cle");
 
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
@@ -292,7 +298,7 @@ async fn one_escape_closes_the_drawer_and_returns_to_the_composer(cx: &mut TestA
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(
         composer_text(&view, &visual),
-        "/new",
+        "/cle",
         "Escape keeps the text"
     );
     assert_eq!(open_id(&view, &visual), Some(id));
@@ -415,21 +421,25 @@ async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
 async fn the_drawer_scrolls_to_keep_the_highlighted_row_in_view(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let names: Vec<String> = (0..40).map(|number| format!("macro{number:02}")).collect();
+    for name in &names {
+        store_macro(name, "Hello");
+    }
     open_drawer_with_keys(&view, &mut visual);
-    let last = *drawer_commands(&view, &visual)
-        .last()
-        .expect("the drawer lists commands");
+    type_into_focus(&mut visual, "macro ");
+    settle_stored_work(&mut visual);
+    let last = names.last().expect("macros are stored");
     let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
     assert!(
-        bounds_of(&mut visual, leak(drawer_row_selector(last))).bottom() > drawer.bottom(),
+        rendered(&mut visual, leak(drawer_macro_row_selector(last)))
+            .is_none_or(|row| row.bottom() > drawer.bottom()),
         "the last row starts out of view"
     );
 
     visual.simulate_keystrokes("up");
     visual.run_until_parked();
 
-    assert_eq!(highlighted_command(&view, &visual), Some(last));
-    let row = bounds_of(&mut visual, leak(drawer_row_selector(last)));
+    let row = bounds_of(&mut visual, leak(drawer_macro_row_selector(last)));
     assert!(
         row.top() >= drawer.top() && row.bottom() <= drawer.bottom(),
         "{row:?} {drawer:?}"
@@ -446,15 +456,14 @@ async fn the_drawer_highlights_the_current_row(cx: &mut TestAppContext) {
 
     for (keys, current) in [
         (None, "/retry"),
-        (Some("down"), "/regex"),
-        (Some("down"), "/report"),
-        (Some("up"), "/regex"),
+        (Some("down"), "/continue"),
+        (Some("up"), "/retry"),
     ] {
         if let Some(keys) = keys {
             visual.simulate_keystrokes(keys);
             visual.run_until_parked();
         }
-        for name in ["/retry", "/regex", "/report"] {
+        for name in ["/retry", "/continue"] {
             let row = bounds_of(&mut visual, leak(drawer_row_selector(name)));
             assert_eq!(
                 painted_over(&mut visual, row, accent),
@@ -652,15 +661,15 @@ async fn a_slash_in_an_empty_composer_opens_the_drawer(cx: &mut TestAppContext) 
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(drawer_commands(&view, &visual).len(), COMMANDS.len());
 
-    type_into_focus(&mut visual, "lib");
-    assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/library"));
-    assert_eq!(composer_text(&view, &visual), "/lib");
+    type_into_focus(&mut visual, "ret");
+    assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/retry"));
+    assert_eq!(composer_text(&view, &visual), "/ret");
 
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     assert!(!drawer_open(&view, &visual));
     assert!(composer_focused(&view, &mut visual));
-    assert_eq!(composer_text(&view, &visual), "/lib");
+    assert_eq!(composer_text(&view, &visual), "/ret");
 
     visual.simulate_keystrokes("backspace");
     visual.run_until_parked();
@@ -718,109 +727,6 @@ async fn a_slash_after_the_shortcut_starts_a_message_that_begins_with_one(cx: &m
 
     assert!(!drawer_open(&view, &visual));
     assert_eq!(composer_text(&view, &visual), "//");
-}
-
-#[gpui::test]
-async fn slash_sidebar_from_the_drawer_toggles_the_sidebar(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    run_from_drawer(&view, &mut visual, "sidebar");
-    settle_config_writes(&mut visual);
-    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
-    assert!(saved_config().window.sidebar_collapsed);
-
-    run_from_drawer(&view, &mut visual, "sidebar");
-    settle_config_writes(&mut visual);
-    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
-    assert!(!saved_config().window.sidebar_collapsed);
-    assert_eq!(composer_text(&view, &visual), "");
-}
-
-#[gpui::test]
-async fn slash_config_from_the_drawer_opens_settings(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    run_from_drawer(&view, &mut visual, "settings");
-
-    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(composer_focused(&view, &mut visual));
-}
-
-#[gpui::test]
-async fn slash_library_from_the_drawer_opens_the_library(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
-
-    run_from_drawer(&view, &mut visual, "library");
-
-    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(composer_focused(&view, &mut visual));
-}
-
-#[gpui::test]
-async fn slash_prompt_from_the_drawer_opens_the_prompt_chip_menu(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    run_from_drawer(&view, &mut visual, "prompt");
-
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
-    assert_eq!(composer_text(&view, &visual), "");
-}
-
-#[gpui::test]
-async fn slash_preset_from_the_drawer_opens_the_sampling_chip_menu(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    run_from_drawer(&view, &mut visual, "preset");
-
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
-    assert_eq!(composer_text(&view, &visual), "");
-
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert_eq!(open_menu(&view, &visual), None);
-    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
-}
-
-#[gpui::test]
-async fn slash_character_from_the_drawer_puts_the_focus_in_the_character_menu(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-
-    run_from_drawer(&view, &mut visual, "character");
-
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
-    type_into_focus(&mut visual, "bob");
-    activate_focused(&mut visual);
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
-    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
-    assert_eq!(composer_text(&view, &visual), "");
-}
-
-#[gpui::test]
-async fn slash_composer_from_the_drawer_focuses_the_composer(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
-
-    run_from_drawer(&view, &mut visual, "composer");
-
-    assert!(composer_focused(&view, &mut visual));
-    // Only closing the drawer would keep the focus too, but would leave the typed command.
-    assert_eq!(composer_text(&view, &visual), "", "the command ran");
-    assert_eq!(chat_note(&view, &visual), None);
 }
 
 fn macro_list(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {

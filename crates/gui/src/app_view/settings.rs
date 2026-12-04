@@ -28,15 +28,6 @@ pub(super) enum SettingsWrite {
     Refused,
 }
 
-/// Where the focus goes when Settings closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReturnFocus {
-    /// The sidebar's Settings button, or what is focused now while the sidebar is collapsed.
-    Gear,
-    /// What is focused now.
-    Current,
-}
-
 impl AppView {
     /// Settings, while it is open.
     pub fn settings_modal(&self) -> Option<&Entity<SettingsModal>> {
@@ -428,7 +419,6 @@ impl AppView {
     pub(super) fn open_settings(
         &mut self,
         section: Section,
-        return_focus: ReturnFocus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -437,11 +427,6 @@ impl AppView {
         }
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
-            return;
-        }
-        // A passkey change running in its own dialog has to finish there.
-        let changing_passkey = self.passkey_dialog.as_ref();
-        if changing_passkey.is_some_and(|form| form.read(cx).is_busy()) {
             return;
         }
         if self.effective.is_none() {
@@ -456,14 +441,14 @@ impl AppView {
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
-                library.request_leave(Leave::OpenSettings(section, return_focus), window, cx);
+                library.request_leave(Leave::OpenSettings(section), window, cx);
             });
             return;
         }
         if window.has_active_dialog(cx) {
             self.close_every_dialog(window, cx);
         }
-        if matches!(return_focus, ReturnFocus::Gear) && !self.sidebar_collapsed() {
+        if !self.sidebar_collapsed() {
             // The dialog hands the focus back to whatever holds it as it opens.
             let gear = self.sidebar.read(cx).settings_button_focus().clone();
             window.focus(&gear, cx);

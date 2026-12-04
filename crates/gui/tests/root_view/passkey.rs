@@ -319,7 +319,7 @@ fn passkey_dialog_error(view: &Entity<AppView>, visual: &VisualTestContext) -> O
     passkey_form(view, visual).read_with(visual, |form, _| form.error().map(str::to_owned))
 }
 
-/// Opens the dialog with `/passkey` and types the three entries into it, without submitting.
+/// Opens the form from Settings and types the three entries into it, without submitting.
 fn fill_passkey_dialog(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
@@ -327,7 +327,8 @@ fn fill_passkey_dialog(
     new: &str,
     confirmation: &str,
 ) {
-    submit(visual, "/passkey");
+    open_settings_at(visual, Section::DataSecurity);
+    click(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     assert!(dialog_open(visual), "the dialog is open");
     assert!(rendered(visual, PASSKEY_DIALOG_SELECTOR).is_some());
     type_passkey_entries(view, visual, current, new, confirmation);
@@ -448,8 +449,9 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
 
-    assert!(!dialog_open(&mut visual), "the dialog closes");
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual), "Settings closes");
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     close_app(window, view, visual, cx);
 
@@ -564,6 +566,7 @@ async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    keys(&mut visual, "escape");
 
     send_message(&view, &mut visual, "After the change");
 
@@ -638,7 +641,9 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     click(&mut visual, CANCEL_PASSKEY_SELECTOR);
-    assert!(!dialog_open(&mut visual), "cancel closes the dialog");
+    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    keys(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual), "Settings closes");
     drop(visual);
     drop(view);
     cx.update(|_| ());
@@ -698,21 +703,6 @@ async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppCont
         "The passkey is changed. Use the new one to unlock next time.",
     );
     assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
-}
-
-#[gpui::test]
-async fn a_directory_without_a_passkey_says_it_is_not_encrypted(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    submit(&mut visual, "/passkey");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("This data directory is not encrypted, so there is no passkey to change.")
-    );
-    assert!(!dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
 }
 
 /// A credential store that is never reachable and counts how often it is asked.

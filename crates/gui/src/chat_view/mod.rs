@@ -767,9 +767,6 @@ pub struct ChatView {
     macro_listing: MacroListing,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
-    /// Whose branch controls a slash command asked to focus: the message at this index.
-    branch_target: Option<usize>,
-    branch_focus: FocusHandle,
     editing: Option<Editing>,
     held_edit: Option<HeldEdit>,
     /// The user message the composer holds for editing, and the draft it set aside.
@@ -909,8 +906,6 @@ impl ChatView {
             suggestions: None,
             macro_listing: MacroListing::default(),
             drawer_scroll: ScrollHandle::new(),
-            branch_target: None,
-            branch_focus: cx.focus_handle(),
             editing: None,
             held_edit: None,
             composer_edit: None,
@@ -961,17 +956,6 @@ impl ChatView {
         let opened = self
             .chips
             .update(cx, |chips, cx| chips.open_menu(kind, window, cx));
-        if let Err(reason) = opened {
-            self.show_note(reason, cx);
-        }
-    }
-
-    /// Opens the Prompt chip's menu with the keyboard focus in the author's note, or shows why it
-    /// cannot be opened.
-    pub fn open_note_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = self
-            .chips
-            .update(cx, |chips, cx| chips.open_note(window, cx));
         if let Err(reason) = opened {
             self.show_note(reason, cx);
         }
@@ -1118,11 +1102,6 @@ impl ChatView {
     /// What the last slash command told the user, as shown under the messages.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
-    }
-
-    /// Whether the branch controls that a slash command pointed at have the keyboard focus.
-    pub fn branch_controls_focused(&self, window: &Window) -> bool {
-        self.branch_focus.is_focused(window)
     }
 
     /// Whether message row `index` itself has the keyboard focus.
@@ -1320,7 +1299,6 @@ impl ChatView {
             self.error = None;
             self.retry = None;
             self.note = None;
-            self.branch_target = None;
             self.message_focus.clear();
             self.chip_focus.clear();
             self.editing = None;
@@ -1423,10 +1401,7 @@ impl ChatView {
         }
         match commands::parse_input(&text) {
             Input::Message(body) => self.send_message(body.to_owned(), window, cx),
-            Input::Command { command, .. }
-                if self.composer_edit.is_some()
-                    && !matches!(slash_commands::action_for(command), Some(Action::Attach)) =>
-            {
+            Input::Command { .. } if self.composer_edit.is_some() => {
                 self.forget_command_listing();
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
             }
@@ -1547,26 +1522,6 @@ impl ChatView {
         } else {
             self.begin(Request::Continue, window, cx);
         }
-    }
-
-    /// Puts the keyboard focus on the branch controls of the last message that has siblings (the
-    /// /branch command), or says there are none.
-    pub fn focus_branch_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() {
-            self.show_note("Branches can be browsed once the reply has finished.", cx);
-            return;
-        }
-        let Some(index) = self
-            .messages()
-            .iter()
-            .rposition(|message| message.sibling_count > 1)
-        else {
-            self.show_note("There are no branches here.", cx);
-            return;
-        };
-        self.branch_target = Some(index);
-        window.focus(&self.branch_focus, cx);
-        cx.notify();
     }
 
     /// Asks again for the reply that failed, without sending its message twice.
@@ -2233,12 +2188,6 @@ impl ChatView {
         self.recount_prompt(cx);
     }
 
-    /// Whether the command drawer lists `command`: every command but `/attach` while attaching
-    /// is turned off.
-    fn offers(&self, command: &CommandInfo) -> bool {
-        self.files.enabled || !matches!(slash_commands::action_for(command), Some(Action::Attach))
-    }
-
     /// Opens the command drawer on the commands matching the composer's text, or on the Macros
     /// when it holds a Macro name being typed, or closes it when it holds neither.
     fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
@@ -2247,7 +2196,7 @@ impl ChatView {
             self.macro_suggestions(&text, cx)
         } else {
             self.macro_listing = MacroListing::Idle;
-            Suggestions::for_text(&text, |command| self.offers(command))
+            Suggestions::for_text(&text)
         };
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();

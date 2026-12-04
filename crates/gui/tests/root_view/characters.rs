@@ -404,7 +404,7 @@ async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppC
         assert_eq!(stored_card(&ada).personality, "", "{route:?}");
         if matches!(route, Route::CloseButton) {
             assert!(library_closed(&view, &visual));
-            submit(&mut visual, "/library");
+            press_library_button(&mut visual);
             wait_until(&mut visual, |visual| {
                 library(&view, visual).read_with(visual, |library, _| library.is_loaded())
             });
@@ -1136,7 +1136,7 @@ async fn settings_shows_no_default_persona_once_the_default_is_deleted(cx: &mut 
     );
     press(&mut visual, "escape");
 
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     let shown = library(&view, &visual);
     wait_until(&mut visual, |visual| {
         shown.read_with(visual, |library, _| library.is_loaded())
@@ -1170,7 +1170,7 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     assert_eq!(chip_label(&view, &visual, ChipKind::Character), ADA_NAME);
     assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     click(&mut visual, ada_card());
     click(&mut visual, CHARACTER_DELETE_SELECTOR);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -1320,7 +1320,7 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
     let (startup, _) = library_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     click(&mut visual, ada_card());
     click(&mut visual, CHARACTER_DELETE_SELECTOR);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);

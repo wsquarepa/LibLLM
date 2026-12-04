@@ -285,7 +285,7 @@ async fn every_way_out_of_a_changed_persona_draft_asks_first(cx: &mut TestAppCon
         assert_eq!(stored_persona(&charles).name, CHARLES_NAME, "{route:?}");
         if matches!(route, Route::CloseButton) {
             assert!(library_closed(&view, &visual));
-            submit(&mut visual, "/library");
+            press_library_button(&mut visual);
             wait_until(&mut visual, |visual| {
                 library(&view, visual).read_with(visual, |library, _| library.is_loaded())
             });

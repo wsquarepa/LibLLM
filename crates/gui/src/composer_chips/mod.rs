@@ -816,21 +816,6 @@ impl ComposerChips {
         Ok(())
     }
 
-    /// Opens the Prompt chip's menu with the keyboard focus in the author's note.
-    pub fn open_note(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), &'static str> {
-        self.open_menu(ChipKind::Prompt, window, cx)?;
-        if let Some(menu) = self.menu.as_mut()
-            && let Some(editor) = menu.note.as_ref()
-        {
-            menu.state.focus_on(editor.text_focus(cx));
-        }
-        Ok(())
-    }
-
     fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
         let note = match (kind, &self.prompt) {
             (

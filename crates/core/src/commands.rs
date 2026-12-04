@@ -16,11 +16,6 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Start a new, empty session",
     },
     CommandInfo {
-        name: "/prompt",
-        aliases: &["/system"],
-        description: "Select or edit system prompt",
-    },
-    CommandInfo {
         name: "/retry",
         aliases: &[],
         description: "Regenerate last response (new branch)",
@@ -31,104 +26,9 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Continue the last assistant response",
     },
     CommandInfo {
-        name: "/branch",
-        aliases: &[],
-        description: "Browse branches at current position",
-    },
-    CommandInfo {
-        name: "/character",
-        aliases: &[],
-        description: "Select a character",
-    },
-    CommandInfo {
-        name: "/chat",
-        aliases: &[],
-        description: "Open chat settings (talkativeness, policy)",
-    },
-    CommandInfo {
-        name: "/persona",
-        aliases: &["/self", "/user", "/me"],
-        description: "Manage user personas",
-    },
-    CommandInfo {
-        name: "/preset",
-        aliases: &[],
-        description: "Select a sampling preset",
-    },
-    CommandInfo {
-        name: "/library",
-        aliases: &[],
-        description: "Open the Library",
-    },
-    CommandInfo {
-        name: "/new",
-        aliases: &[],
-        description: "Start a new session",
-    },
-    CommandInfo {
-        name: "/note",
-        aliases: &["/an", "/authornote"],
-        description: "View or edit author's note (sticky per-session text)",
-    },
-    CommandInfo {
-        name: "/worldbook",
-        aliases: &["/lore", "/world", "/lorebook"],
-        description: "Toggle worldbooks for this session",
-    },
-    CommandInfo {
-        name: "/passkey",
-        aliases: &["/password", "/pass", "/auth"],
-        description: "Set or change encryption passkey",
-    },
-    CommandInfo {
-        name: "/config",
-        aliases: &["/settings"],
-        description: "Open Settings",
-    },
-    CommandInfo {
-        name: "/sidebar",
-        aliases: &[],
-        description: "Show or hide the sidebar",
-    },
-    CommandInfo {
-        name: "/composer",
-        aliases: &[],
-        description: "Focus the composer",
-    },
-    CommandInfo {
-        name: "/attach",
-        aliases: &[],
-        description: "Attach files to the message",
-    },
-    CommandInfo {
-        name: "/export",
-        aliases: &[],
-        description: "Export current branch to file",
-    },
-    CommandInfo {
         name: "/macro",
         aliases: &["/m"],
         description: "Run a user-defined macro",
-    },
-    CommandInfo {
-        name: "/next",
-        aliases: &[],
-        description: "Force the next assistant turn (optional speaker)",
-    },
-    CommandInfo {
-        name: "/regex",
-        aliases: &[],
-        description: "Manage regex find/replace rules",
-    },
-    CommandInfo {
-        name: "/report",
-        aliases: &[],
-        description: "Copy current debug log to ./debug.log",
-    },
-    CommandInfo {
-        name: "/quit",
-        aliases: &["/exit"],
-        description: "Quit Adamantine Chat",
     },
 ];
 
@@ -224,42 +124,46 @@ mod tests {
     #[test]
     fn find_resolves_a_name_and_its_aliases() {
         assert_eq!(find("/clear").map(|c| c.name), Some("/clear"));
-        assert_eq!(find("/exit").map(|c| c.name), Some("/quit"));
-        assert_eq!(find("/me").map(|c| c.name), Some("/persona"));
+        assert_eq!(find("/cont").map(|c| c.name), Some("/continue"));
+        assert_eq!(find("/m").map(|c| c.name), Some("/macro"));
     }
 
     #[test]
-    fn new_is_a_command_of_its_own_and_no_alias_of_clear() {
-        let new = find("/new").expect("/new is a command");
-        assert_eq!((new.name, new.description), ("/new", "Start a new session"));
-        assert_eq!(find("/clear").map(|c| c.aliases), Some(&[][..]));
+    fn the_list_is_the_four_commands_the_chat_runs() {
+        let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        assert_eq!(names, ["/clear", "/retry", "/continue", "/macro"]);
     }
 
     #[test]
     fn find_knows_nothing_else() {
         assert_eq!(find("/nonexistent"), None);
         assert_eq!(find("clear"), None);
-    }
-
-    #[test]
-    fn the_theme_command_is_gone() {
-        assert_eq!(find("/theme"), None);
+        for removed in [
+            "/new",
+            "/branch",
+            "/character",
+            "/persona",
+            "/me",
+            "/quit",
+            "/exit",
+        ] {
+            assert_eq!(find(removed), None, "{removed}");
+        }
     }
 
     #[test]
     fn matching_commands_prefix() {
-        let matches = matching_commands("/b");
+        let matches = matching_commands("/ret");
         assert!(
-            matches.iter().any(|c| c.name == "/branch"),
-            "expected /branch to match /b prefix"
+            matches.iter().any(|c| c.name == "/retry"),
+            "expected /retry to match /ret prefix"
         );
     }
 
     #[test]
     fn matching_commands_matches_through_an_alias() {
-        let matches = matching_commands("/lor");
-        let names: Vec<&str> = matches.iter().map(|c| c.name).collect();
-        assert_eq!(names, ["/worldbook"]);
+        let names: Vec<&str> = matching_commands("/con").iter().map(|c| c.name).collect();
+        assert_eq!(names, ["/continue"]);
     }
 
     #[test]
@@ -270,14 +174,11 @@ mod tests {
 
     #[test]
     fn matching_commands_shorter_first() {
-        let matches = matching_commands("/m");
-        assert!(
-            matches.len() >= 2,
-            "expected at least /macro and /persona (via /me)"
-        );
+        let matches = matching_commands("/c");
         assert_eq!(
-            matches[0].name, "/macro",
-            "/macro (via /m alias) should rank before /persona (via /me)"
+            matches.iter().map(|c| c.name).collect::<Vec<_>>(),
+            ["/continue", "/clear"],
+            "/cont (the alias) is shorter than /clear, so /continue ranks first"
         );
     }
 
@@ -287,9 +188,9 @@ mod tests {
 
     #[test]
     fn a_bare_word_matches_a_name_or_an_alias_as_its_slash_form_does() {
-        assert_eq!(matched_names("lorebook"), matched_names("/lorebook"));
-        assert_eq!(matched_names("lorebook"), ["/worldbook"]);
-        assert_eq!(matched_names("qui"), ["/quit"]);
+        assert_eq!(matched_names("cont"), matched_names("/cont"));
+        assert_eq!(matched_names("cont"), ["/continue"]);
+        assert_eq!(matched_names("mac"), ["/macro"]);
     }
 
     #[test]
@@ -304,24 +205,7 @@ mod tests {
 
     #[test]
     fn name_matches_rank_before_description_matches() {
-        assert_eq!(
-            matched_names("re"),
-            [
-                "/retry",
-                "/regex",
-                "/report",
-                "/continue",
-                "/branch",
-                "/preset",
-                "/export"
-            ]
-        );
-    }
-
-    #[test]
-    fn an_exact_alias_outranks_a_description_match() {
-        assert_eq!(find("/settings").map(|c| c.name), Some("/config"));
-        assert_eq!(matched_names("settings"), ["/config", "/chat"]);
+        assert_eq!(matched_names("re"), ["/retry", "/continue"]);
     }
 
     #[test]
@@ -363,21 +247,21 @@ mod tests {
     #[test]
     fn plain_text_is_a_message() {
         assert_eq!(parse_input("hello"), Input::Message("hello"));
-        assert_eq!(parse_input(" /new"), Input::Message(" /new"));
+        assert_eq!(parse_input(" /clear"), Input::Message(" /clear"));
         assert_eq!(parse_input(""), Input::Message(""));
     }
 
     #[test]
     fn a_known_command_or_alias_is_a_command_with_its_arguments() {
-        let Input::Command { command, args } = parse_input("/exit") else {
-            panic!("/exit is a command");
+        let Input::Command { command, args } = parse_input("/cont") else {
+            panic!("/cont is a command");
         };
-        assert_eq!((command.name, args), ("/quit", ""));
+        assert_eq!((command.name, args), ("/continue", ""));
 
-        let Input::Command { command, args } = parse_input("/export   md  ") else {
-            panic!("/export is a command");
+        let Input::Command { command, args } = parse_input("/macro   greet  now  ") else {
+            panic!("/macro is a command");
         };
-        assert_eq!((command.name, args), ("/export", "md"));
+        assert_eq!((command.name, args), ("/macro", "greet  now"));
     }
 
     #[test]
@@ -389,7 +273,8 @@ mod tests {
             }
         );
         assert_eq!(parse_input("/"), Input::Unknown { name: "/" });
-        assert_eq!(parse_input("/NEW"), Input::Unknown { name: "/NEW" });
+        assert_eq!(parse_input("/CLEAR"), Input::Unknown { name: "/CLEAR" });
+        assert_eq!(parse_input("/new"), Input::Unknown { name: "/new" });
     }
 
     #[test]

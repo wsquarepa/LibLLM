@@ -195,7 +195,6 @@ pub use self::world_book_editor::{
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
-use crate::app_view::ReturnFocus;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
@@ -474,8 +473,8 @@ pub(crate) enum LibraryEvent {
     Close,
     /// A window close that was held back for a draft may go ahead.
     CloseWindow,
-    /// Settings that were held back for a draft may open, handing the focus back as first asked.
-    OpenSettings(Section, ReturnFocus),
+    /// Settings that were held back for a draft may open.
+    OpenSettings(Section),
     /// Import these dropped files into a new Import view, shown in place of the list.
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind, or as the kind

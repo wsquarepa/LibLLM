@@ -669,7 +669,7 @@ async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_ne
 }
 
 #[gpui::test]
-async fn during_an_edit_attach_is_the_only_command_that_runs(cx: &mut TestAppContext) {
+async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -683,18 +683,11 @@ async fn during_an_edit_attach_is_the_only_command_that_runs(cx: &mut TestAppCon
 
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("Commands other than /attach are unavailable while editing a message.")
+        Some("Commands are unavailable while editing a message.")
     );
     assert_eq!(composer_text(&view, &visual), "/retry", "the text is kept");
     assert!(editing_in_composer(&view, &visual));
     assert_eq!(stored_messages(&id).len(), 2);
-
-    select_all_and_clear(&mut visual);
-    submit(&mut visual, "/attach");
-
-    assert!(visual.did_prompt_for_paths(), "/attach opens the dialog");
-    visual.simulate_path_prompt_response(|_| None);
-    assert!(editing_in_composer(&view, &visual));
 }
 
 #[gpui::test]

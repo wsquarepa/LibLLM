@@ -77,7 +77,7 @@ use adamantine_gui::settings_modal::{
     SettingsModal, auth_mode_selector, backup_point_selector, retention_selector, section_selector,
     settings_row_selector, theme_option_selector, theme_slot_selector,
 };
-use adamantine_gui::sidebar::row_selector;
+use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_selector};
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
@@ -620,6 +620,18 @@ pub(crate) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     settle_stored_work(visual);
+}
+
+/// Presses the sidebar's Library button with the composer focused.
+pub(crate) fn press_library_button(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    click(visual, LIBRARY_BUTTON_SELECTOR);
+}
+
+/// Presses the sidebar's New session button with the composer focused.
+pub(crate) fn press_new_chat_button(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    click(visual, NEW_CHAT_SELECTOR);
 }
 
 pub(crate) fn click_row(visual: &mut VisualTestContext, id: &str) {
@@ -2635,7 +2647,7 @@ pub(crate) fn open_library(
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     allow_library_reads(&visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     let library = library(&view, &visual);
     wait_until(&mut visual, |visual| {
         library.read_with(visual, |library, _| library.is_loaded())
@@ -2876,12 +2888,12 @@ pub(crate) fn wizard_value<T>(
     wizard(view, visual).read_with(visual, |wizard, _| read(wizard))
 }
 
-/// Runs `/new` from the composer and waits for the wizard to load its choices.
+/// Presses the sidebar's New session button and waits for the wizard to load its choices.
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
     allow_library_reads(visual);
-    submit(visual, "/new");
+    press_new_chat_button(visual);
     wait_until(visual, |visual| wizard_is_open(view, visual));
     let wizard = wizard(view, visual);
     wait_until(visual, |visual| {

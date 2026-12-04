@@ -28,7 +28,6 @@ use super::{
     CharacterRequest, Kind, Library, LibraryEvent, MacroRequest, PersonaRequest, PresetRequest,
     RegexRequest, SaveDraft, SystemPromptRequest, ThemeDraftRequest, WorldBookRequest,
 };
-use crate::app_view::ReturnFocus;
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -42,8 +41,8 @@ pub(crate) enum Leave {
     ToList,
     CloseLibrary,
     CloseWindow,
-    /// Settings, which replaces every other dialog, handing the focus back as its caller asked.
-    OpenSettings(Section, ReturnFocus),
+    /// Settings, which replaces every other dialog.
+    OpenSettings(Section),
     /// The Import view, for files dropped on the Library or a finished commit's result.
     Import,
 }
@@ -66,7 +65,7 @@ impl Arrival {
         match self {
             Self::List => Leave::ToList,
             Self::Outside => Leave::CloseLibrary,
-            Self::Settings(section) => Leave::OpenSettings(section, ReturnFocus::Gear),
+            Self::Settings(section) => Leave::OpenSettings(section),
         }
     }
 }
@@ -1066,9 +1065,9 @@ impl Library {
                 window.focus(self.items_focus(), cx);
                 cx.emit(LibraryEvent::CloseWindow);
             }
-            Leave::OpenSettings(section, return_focus) => {
+            Leave::OpenSettings(section) => {
                 window.focus(self.items_focus(), cx);
-                cx.emit(LibraryEvent::OpenSettings(section, return_focus));
+                cx.emit(LibraryEvent::OpenSettings(section));
             }
             Leave::Import => self.import_held(window, cx),
         }

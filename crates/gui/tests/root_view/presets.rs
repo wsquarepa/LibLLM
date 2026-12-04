@@ -160,7 +160,7 @@ async fn an_edit_saved_in_the_library_is_used_by_the_next_request(cx: &mut TestA
         SAMPLING_CHIP_SELECTOR,
         sampling_option_selector(creative),
     );
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
     click(&mut visual, PRESET_EDIT_SELECTOR);
@@ -369,7 +369,7 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     press(&mut visual, NEW_ITEM_KEYS);
     type_into_focus(&mut visual, "Terse");
@@ -388,7 +388,7 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     preset_names(&view, &visual)
 }
@@ -1953,7 +1953,7 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
         &[(adamantine_core::session::Role::User, "Hello")],
     );
     allow_library_reads(&visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(&mut visual, instruct_row(chatml_id()));
     click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);

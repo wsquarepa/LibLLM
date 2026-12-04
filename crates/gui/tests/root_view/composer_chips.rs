@@ -315,12 +315,6 @@ async fn without_a_character_the_persona_chip_is_disabled_and_says_why(cx: &mut 
     click(&mut visual, PERSONA_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), None);
     assert!(rendered(&mut visual, leak(persona_option(None))).is_none());
-    submit(&mut visual, "/persona");
-    assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Choose a character first")
-    );
 
     pick(
         &mut visual,
@@ -901,7 +895,7 @@ async fn escape_closes_a_chip_menu_without_stopping_the_reply(cx: &mut TestAppCo
     type_message(&mut visual, "Tell me a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once");
-    submit(&mut visual, "/character");
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
 
     press(&mut visual, "escape");
@@ -926,7 +920,7 @@ async fn choosing_a_sampling_preset_relinks_the_session_from_the_next_request(
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     send_message(&view, &mut visual, "first");
 
-    submit(&mut visual, "/preset");
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
     click(&mut visual, sampling_option(creative));
 
     assert_eq!(linked_preset(&id), creative);
@@ -945,7 +939,7 @@ async fn a_retry_asked_for_right_after_choosing_a_preset_is_asked_with_it(cx: &m
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     send_message(&view, &mut visual, "first");
-    submit(&mut visual, "/preset");
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
 
     let option = rendered(&mut visual, sampling_option(creative)).expect("the option renders");
     visual.simulate_click(option.center(), Modifiers::none());
@@ -1587,25 +1581,6 @@ async fn a_group_chat_says_each_speakers_card_may_override_the_prompt(cx: &mut T
 }
 
 #[gpui::test]
-async fn slash_prompt_and_its_alias_open_the_prompt_chip_menu(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _, _) = startup_with_prompts();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-
-    for command in ["/prompt", "/system"] {
-        submit(&mut visual, command);
-        assert_eq!(
-            open_menu(&view, &visual),
-            Some(ChipKind::Prompt),
-            "{command}"
-        );
-        press(&mut visual, "escape");
-        assert_eq!(open_menu(&view, &visual), None);
-        assert!(chip_focused(&view, &mut visual, ChipKind::Prompt));
-    }
-}
-
-#[gpui::test]
 async fn the_prompt_chip_follows_the_world_books_chip_in_tab_order(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, muse) = startup_with_prompts();
@@ -1954,30 +1929,6 @@ async fn a_group_chat_says_each_speakers_card_note_is_added_on_their_turn(cx: &m
 
     assert!(rendered(&mut visual, leak(PROMPT_EACH_SPEAKER_NOTE.to_owned())).is_some());
     assert!(rendered(&mut visual, PROMPT_CARD_NOTE_SELECTOR).is_none());
-}
-
-#[gpui::test]
-async fn slash_note_and_its_aliases_open_the_prompt_menu_with_the_keyboard_in_the_note(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_prompts();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-
-    for command in ["/note", "/an", "/authornote"] {
-        submit(&mut visual, command);
-        assert_eq!(
-            open_menu(&view, &visual),
-            Some(ChipKind::Prompt),
-            "{command}"
-        );
-        assert!(note_has_focus(&view, &mut visual), "{command}");
-        press(&mut visual, select_all());
-        paste_into_focus(&mut visual, command);
-        press(&mut visual, "escape");
-        assert_eq!(open_menu(&view, &visual), None);
-        assert_eq!(stored_note(&id).text, command);
-    }
 }
 
 #[gpui::test]

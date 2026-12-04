@@ -250,9 +250,8 @@ colour takes any colour the toolkit reads, kept exactly as typed; an empty field
 the base colours, and its resolved value shows as the placeholder. The whole window previews the
 draft as you edit, and leaving without saving puts the configured theme back. Save (Ctrl/Cmd+S)
 keeps every key the form does not show, such as fonts, radii, the shadow, the `highlight` block
-and keys added by hand. Renaming a theme in use updates the Appearance settings that name it.
-**Delete** asks first, naming the settings that will fall back to the built-in of the theme's
-mode.
+and keys added by hand. Renaming the theme in use updates the Appearance setting that names it.
+**Delete** asks first, and says when the setting will reset to Default.
 
 Each custom theme is a file in the data directory's `themes/` folder, which **Show in folder**
 opens. Edit it by hand and the window reloads it at once; a file added or removed by hand

@@ -52,7 +52,7 @@ tls_skip_verify = false
 type = "none"
 
 [appearance]
-theme_mode = "system"
+theme = "default"
 
 [summarization]
 enabled = true
@@ -368,14 +368,12 @@ Use `admc recover` to list, verify, and restore backup points.
 
 ```toml
 [appearance]
-theme_mode = "system"   # "system" follows the operating system and changes live; or "light" / "dark"
-light_theme = "Light"   # the theme shown in light mode
-dark_theme = "Dark"     # the theme shown in dark mode
+theme = "default"   # "default" follows the operating system and changes live; or "light" / "dark" / a custom theme's name
 ```
 
-`theme_mode` defaults to `"system"`. `light_theme` and `dark_theme` name the theme shown in each mode, whether the mode is set or follows the operating system; names match without regard to case, and default to the built-in Light and Dark. The desktop app sets the mode under Settings › General › Theme and the two themes under Settings › Appearance.
+`theme` defaults to `"default"`, which shows the built-in Light or Dark to match the operating system's light/dark preference and follows it live. `"light"` and `"dark"` always show that built-in. Any other value names a custom theme, matched without regard to case, which is always shown; its declared mode decides whether the window renders light or dark. A value that matches `default`, `light` or `dark` in any letter case is the keyword, which is why no custom theme may be called Default, Light or Dark. The desktop app sets it under Settings › Appearance, which lists Default, Light, Dark and then every custom theme of either mode in name order.
 
-A custom theme is a gpui-component theme file in the data directory's `themes/` folder: a `.json` theme set whose `themes` array holds one theme with a `name` and a `mode` of `"light"` or `"dark"`. It is offered for the mode it declares. Fonts, radii, the window radius, the shadow and the syntax highlighting it leaves out come from the built-in of its mode, and its `highlight` block is merged over that built-in's key by key. Colours it leaves out are derived from its own base colours, such as `background` and `primary.background`. Theme names are unique without regard to case, and no custom theme may be called Light or Dark. A file that is not a valid theme, such as one that does not parse, holds more than one theme, has no mode, shares its name with another file or has a colour the toolkit cannot read, is not offered: the Library lists it with the file, key and value at fault, and a notification that stays until dismissed says how many themes could not be loaded. When `light_theme` or `dark_theme` names a theme that is missing or invalid, the window shows the built-in of that mode, and a notification names the theme and the built-in shown in its place; the config is never rewritten, so fixing the file brings the theme back. A theme that turns invalid while it is shown stays on screen as its last valid version. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme_mode`.
+A custom theme is a gpui-component theme file in the data directory's `themes/` folder: a `.json` theme set whose `themes` array holds one theme with a `name` and a `mode` of `"light"` or `"dark"`. Fonts, radii, the window radius, the shadow and the syntax highlighting it leaves out come from the built-in of its mode, and its `highlight` block is merged over that built-in's key by key. Colours it leaves out are derived from its own base colours, such as `background` and `primary.background`. Theme names are unique without regard to case, and no custom theme may be called Default, Light or Dark. A file that is not a valid theme, such as one that does not parse, holds more than one theme, has no mode, shares its name with another file or has a colour the toolkit cannot read, is not offered: the Library lists it with the file, key and value at fault, and a notification that stays until dismissed says how many themes could not be loaded. When `theme` names a custom theme that is missing or invalid, the window shows the built-in that matches the operating system's appearance, and a notification names the theme and the built-in shown in its place; the config is never rewritten, so fixing the file brings the theme back. A theme that turns invalid while it is shown stays on screen as its last valid version. The `theme` and `[theme_colors]` settings from earlier versions were removed in 4.0: a config file that still contains either one fails to load with an error naming the key. Delete them and use `theme`.
 
 ## Composer
 

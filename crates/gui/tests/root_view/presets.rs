@@ -1043,6 +1043,38 @@ async fn enter_on_new_preset_reached_by_tab_opens_the_editor_without_choosing_a_
 }
 
 #[gpui::test]
+async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_without_showing_another_section(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+
+    let states = watch_library(&view, &mut visual, |library| {
+        library.sampling_editor().is_some()
+    });
+    click(&mut visual, leak(sampling_edit_selector(creative)));
+    wait_until(&mut visual, |visual| {
+        !view.read_with(visual, |view, _| view.sampling_presets_busy())
+    });
+    let frames = states.seen();
+
+    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| *frame == (Kind::SamplingPreset, true)),
+        "{frames:?}"
+    );
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / Creative")
+    );
+}
+
+#[gpui::test]
 async fn the_row_actions_of_the_sampling_menu_have_tooltips(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();

@@ -1990,6 +1990,40 @@ async fn a_default_persona_that_is_not_stored_is_marked_and_has_nothing_to_edit(
 }
 
 #[gpui::test]
+async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without_showing_another_section(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    let dana = persona_id("Dana");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::General);
+    pick(
+        &mut visual,
+        DEFAULT_PERSONA_SELECTOR,
+        default_persona_option_selector(Some(&dana)),
+    );
+
+    let states = watch_library(&view, &mut visual, |library| {
+        library.persona_editor().is_some()
+    });
+    click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        !view.read_with(visual, |view, _| view.personas_busy())
+    });
+    let frames = states.seen();
+
+    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| *frame == (adamantine_gui::library::Kind::Persona, true)),
+        "{frames:?}"
+    );
+}
+
+#[gpui::test]
 async fn edit_beside_the_default_persona_opens_its_editor_and_finishing_returns_to_settings(
     cx: &mut TestAppContext,
 ) {

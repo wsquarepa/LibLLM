@@ -737,7 +737,7 @@ impl Library {
 
     /// Whether an editor or the Import view is open, which a request from outside the Library to
     /// show another list or editor must not replace.
-    pub(super) fn holds_editor_or_import(&self) -> bool {
+    pub(crate) fn holds_editor_or_import(&self) -> bool {
         self.editor.is_some() || self.import.is_some()
     }
 

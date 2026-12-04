@@ -141,15 +141,17 @@ impl AppView {
             return;
         };
         let listing = read_database(cx, location, system_prompts::list);
-        let library = library.downgrade();
-        cx.spawn_in(window, async move |_, cx| {
+        let waited = start.is_some();
+        let library = library.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let listed = listing.await;
-            cx.update(|window, cx| {
-                library
-                    .update(cx, |library, cx| {
-                        show_listed(library, listed, start, window, cx)
-                    })
-                    .ok();
+            this.update_in(cx, |view, window, cx| {
+                library.update(cx, |library, cx| {
+                    show_listed(library, listed, start, window, cx)
+                });
+                if waited {
+                    view.reveal_library(&library, window, cx);
+                }
             })
             .ok();
         })

@@ -157,12 +157,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let edit = self.pending_preset_editor.take();
+        let waited = edit.is_some();
         library.update(cx, |library, cx| {
             library.show_presets(listed, cx);
             if let Some(start) = edit {
                 library.edit_preset_from_outside(start, window, cx);
             }
         });
+        if waited {
+            self.reveal_library(library, window, cx);
+        }
     }
 
     /// Whether the sampling presets are still being read or changed.

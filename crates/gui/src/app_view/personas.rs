@@ -70,13 +70,16 @@ impl AppView {
             &PERSONA_WORK,
             PersonaWork::Edit(id.clone()),
             move |db| characters::persona_to_edit(db, &read),
-            move |_, loaded, window, cx| match loaded {
+            move |view, loaded, window, cx| match loaded {
                 Ok(PersonaDraft {
                     persona,
                     picture_png,
-                }) => library.update(cx, |library, cx| {
-                    library.open_persona_editor(id, persona, picture_png, arrival, window, cx);
-                }),
+                }) => {
+                    library.update(cx, |library, cx| {
+                        library.open_persona_editor(id, persona, picture_png, arrival, window, cx);
+                    });
+                    view.reveal_library(&library, window, cx);
+                }
                 Err(error) => {
                     tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.persona_edit");
                     feedback::failure(
@@ -85,6 +88,7 @@ impl AppView {
                         window,
                         cx,
                     );
+                    view.abandon_hidden_library(&library);
                 }
             },
             window,

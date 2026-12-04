@@ -161,10 +161,13 @@ impl AppView {
             &CHARACTER_WORK,
             CharacterWork::Edit(id.clone()),
             move |db| characters::character_to_edit(db, &read),
-            move |_, loaded, window, cx| match loaded {
-                Ok(card) => library.update(cx, |library, cx| {
-                    library.open_character_editor(id, card, arrival, window, cx);
-                }),
+            move |view, loaded, window, cx| match loaded {
+                Ok(card) => {
+                    library.update(cx, |library, cx| {
+                        library.open_character_editor(id, card, arrival, window, cx);
+                    });
+                    view.reveal_library(&library, window, cx);
+                }
                 Err(error) => {
                     tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_edit");
                     feedback::failure(
@@ -173,6 +176,7 @@ impl AppView {
                         window,
                         cx,
                     );
+                    view.abandon_hidden_library(&library);
                 }
             },
             window,

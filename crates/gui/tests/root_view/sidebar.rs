@@ -441,10 +441,10 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
     allow_library_reads(&visual);
-    // From the sidebar, Tab passes the collapse button, the search field and its two buttons.
+    // From the sidebar, Tab passes the search field and its two buttons.
     keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "tab tab tab tab tab");
-    // The fifth stop is the list's New session.
+    keys(&mut visual, "tab tab tab tab");
+    // The fourth stop is the list's New session.
     activate_focused(&mut visual);
     wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     wait_until(&mut visual, |visual| {

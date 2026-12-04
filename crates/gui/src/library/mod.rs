@@ -67,7 +67,7 @@ use gpui::{
     Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex, window_paddings};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 pub(crate) use self::character_editor::CharacterSave;
@@ -198,7 +198,9 @@ pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row
 use crate::app_view::ReturnFocus;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
-use crate::dialog_controls::{DIALOG_BORDER, close_button, inner_corner, tab_stop_focus};
+use crate::dialog_controls::{
+    DIALOG_BORDER, close_button, dialog_size, inner_corner, tab_stop_focus,
+};
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 pub use crate::ordered_list::{
@@ -235,9 +237,8 @@ pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
 pub const IMPORT_SELECTOR: &str = "library-import";
 pub const FILTER_SELECTOR: &str = "library-filter";
 
-/// The modal's preferred width; the dialog shrinks it to fit the window.
-pub(crate) const DIALOG_WIDTH: Pixels = px(1000.);
-const DIALOG_MAX_HEIGHT: Pixels = px(640.);
+/// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
+pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(1000.), px(640.));
 /// A modal narrower than this shows the detail panel as a view of its own.
 const NARROW_BELOW: Pixels = px(820.);
 const PADDING: Pixels = px(16.);
@@ -390,22 +391,6 @@ impl CardKind {
 /// Names an object's grid card so headless tests can find it.
 pub fn card_selector(kind: Kind, id: Uuid) -> String {
     format!("library-{}-{id}", kind.key())
-}
-
-/// The width and height a modal's surface takes: the preferred ones, less a margin around it in
-/// a window too small for them.
-pub(crate) fn dialog_size(preferred: Size<Pixels>, window: &Window, cx: &App) -> Size<Pixels> {
-    let viewport = window.viewport_size();
-    let padding = window_paddings(window);
-    let margins = cx.theme().spacing_tokens().lg * 2.;
-    size(
-        preferred
-            .width
-            .min(viewport.width - padding.left - padding.right - margins),
-        preferred
-            .height
-            .min(viewport.height - padding.top - padding.bottom - margins),
-    )
 }
 
 /// Names a kind's rail entry so headless tests can find it.
@@ -1265,7 +1250,7 @@ impl CardGridHost for Library {
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Size { width, height } = dialog_size(size(DIALOG_WIDTH, DIALOG_MAX_HEIGHT), window, cx);
+        let Size { width, height } = dialog_size(DIALOG_MINIMUM_SIZE, window, cx);
         let layout = if width < NARROW_BELOW {
             Layout::Narrow
         } else {

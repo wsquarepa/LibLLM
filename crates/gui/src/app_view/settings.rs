@@ -16,7 +16,7 @@ use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
 use crate::settings_modal::{
-    About, DIALOG_WIDTH, Section, SettingsEvent, SettingsModal, ThemeSlot,
+    About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal, ThemeSlot,
 };
 use crate::{theme, tokio_bridge};
 
@@ -484,10 +484,10 @@ impl AppView {
         ));
         let content = modal.clone();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let changing = content.clone();
             let closed = this.clone();
-            modal_frame(dialog, DIALOG_WIDTH, content.clone())
+            modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
                 .bg(cx.theme().popover)
                 .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
                 .on_close(move |_, window, cx| {

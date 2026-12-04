@@ -33,11 +33,11 @@ use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
-use crate::dialog_controls::{DIALOG_BORDER, close_button, labelled_button, search_field};
-use crate::keyboard::NEW_CHAT_CONTEXT;
-use crate::library::{
-    FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, dialog_size, written,
+use crate::dialog_controls::{
+    DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
 };
+use crate::keyboard::NEW_CHAT_CONTEXT;
+use crate::library::{FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, written};
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
 pub const NEW_CHAT_WIZARD_SELECTOR: &str = "new-chat-wizard";
@@ -64,9 +64,8 @@ const DETAIL_IDENTITY: IdentityShape = IdentityShape {
     gap: px(10.),
     line_gap: px(0.),
 };
-/// The modal's preferred size; it shrinks to fit the window.
-pub(crate) const DIALOG_WIDTH: Pixels = px(780.);
-const DIALOG_HEIGHT: Pixels = px(540.);
+/// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
+pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(780.), px(540.));
 /// Inside the header and footer, left and right.
 const BAR_PADDING_X: Pixels = px(16.);
 /// Inside the header and footer, above and below.
@@ -571,7 +570,7 @@ fn filter_field(
 
 impl Render for NewChatWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Size { width, height } = dialog_size(size(DIALOG_WIDTH, DIALOG_HEIGHT), window, cx);
+        let Size { width, height } = dialog_size(DIALOG_MINIMUM_SIZE, window, cx);
         let content_width = width - DIALOG_BORDER * 2.;
         let step = self.step;
         v_flex()

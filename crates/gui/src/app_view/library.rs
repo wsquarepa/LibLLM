@@ -20,7 +20,7 @@ use super::worker::{DatabaseLocation, read_database, run_blocking};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
-    Arrival, CardGridHost, DIALOG_WIDTH, EditorStart, Library, LibraryEvent, PictureRequest,
+    Arrival, CardGridHost, DIALOG_MINIMUM_SIZE, EditorStart, Library, LibraryEvent, PictureRequest,
     SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
 use crate::portrait::PortraitId;
@@ -425,10 +425,10 @@ impl AppView {
         let content = library.clone();
         let leaving = library.downgrade();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let closed = this.clone();
             let leaving = leaving.clone();
-            modal_frame(dialog, DIALOG_WIDTH, content.clone())
+            modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
                 .on_cancel(move |_, window, cx| {
                     leaving
                         .update(cx, |library, cx| library.dismissed(window, cx))

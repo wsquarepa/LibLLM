@@ -102,12 +102,6 @@ fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, Sessio
     })
 }
 
-/// A new character or persona for the open session, or none.
-enum RoleChange {
-    Character(Option<CharacterId>),
-    Persona(Option<PersonaId>),
-}
-
 impl AppView {
     /// Stores what the user picked for the open session, or an author's note for the session it
     /// was written in, and shows the result, or opens the Library at what they asked to manage.
@@ -125,12 +119,7 @@ impl AppView {
             },
         };
         match event {
-            ChipEvent::Character(character) => {
-                self.set_session_role(&id, RoleChange::Character(character), cx);
-            }
-            ChipEvent::Persona(persona) => {
-                self.set_session_role(&id, RoleChange::Persona(persona), cx);
-            }
+            ChipEvent::Character(character) => self.replace_deleted_character(&id, character, cx),
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
                 self.open_preset_editor(EditorStart::Stored(preset), window, cx);
@@ -176,23 +165,18 @@ impl AppView {
         }
     }
 
-    /// Stores the open session's new character or persona off the foreground, then shows the
-    /// session again.
-    fn set_session_role(&mut self, id: &str, change: RoleChange, cx: &mut Context<Self>) {
+    /// Binds a live character to the open session whose own was deleted, off the foreground,
+    /// then shows the session again.
+    fn replace_deleted_character(
+        &mut self,
+        id: &str,
+        character: CharacterId,
+        cx: &mut Context<Self>,
+    ) {
         let id = id.to_owned();
         self.write_sessions(
-            "set_role",
-            move |db| -> anyhow::Result<()> {
-                match change {
-                    RoleChange::Character(character) => {
-                        characters::set_session_character(db, &id, character.as_ref())?;
-                    }
-                    RoleChange::Persona(persona) => {
-                        characters::set_session_persona(db, &id, persona.as_ref())?;
-                    }
-                }
-                Ok(())
-            },
+            "replace_deleted_character",
+            move |db| characters::replace_deleted_character(db, &id, &character),
             |view, (), cx| view.refresh_open_session(cx),
             Self::report_chip_failure,
             cx,

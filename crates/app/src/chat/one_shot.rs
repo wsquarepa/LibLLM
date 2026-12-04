@@ -1,5 +1,6 @@
 //! A single turn whose messages are saved together after a successful reply.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
 use adamantine_core::system_prompt::built_in_for;
+use adamantine_core::text::folded_name;
 use adamantine_protocol::ApiError;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::redact::redact_error_text;
@@ -37,6 +39,7 @@ use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_cloc
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
+use crate::sessions_store::ChatRole;
 use crate::settings::{Environment, effective_settings};
 use crate::{regex_rules, sampling_presets};
 use adamantine_core::system_block::SystemBlockInputs;
@@ -85,6 +88,18 @@ pub enum OneShotError {
         .0.deletion()
     )]
     CharacterDeleted(DeletedCast),
+    /// The run's `-c` or `-p` names a role other than the one the continued session has.
+    #[error(
+        "session {id} keeps its {role}, {kept}: a chat's character and persona are chosen when it \
+         is created, so {requested} cannot replace it; leave out -c/--character and \
+         -p/--persona, name the same one, or start a new session"
+    )]
+    RoleLocked {
+        id: String,
+        role: ChatRole,
+        kept: String,
+        requested: String,
+    },
     #[error("persona not found: {name}")]
     PersonaNotFound { name: String },
     #[error(
@@ -124,7 +139,12 @@ pub enum OneShotError {
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
 /// The turn is saved in one transaction. A continued session whose every character is a deleted
 /// character is refused with [`OneShotError::CharacterDeleted`] unless the run attaches
-/// characters of its own. Invalid inputs, a refused attachment, request and writer
+/// characters of its own, which then start a new session.
+///
+/// A continued session keeps the character and persona it was created with. `-c` and `-p` are
+/// accepted when they name those (by name, in any case, and they change nothing), and refused
+/// with [`OneShotError::RoleLocked`] when they name anything else, or a session that has none.
+/// The one exception is the characters of a session whose characters were all deleted. Invalid inputs, a refused attachment, request and writer
 /// failures, empty replies, and database errors store none of the turn's messages; a Summary that
 /// condensing stored before such a failure stays stored.
 ///
@@ -159,6 +179,7 @@ pub async fn send_one_shot(
         mut save_mode,
         database_key,
     } = request;
+    let mut overrides = overrides;
     let stdin = stdin.filter(|_| config.files.enabled);
     let text = match stdin {
         Some(_) => format!("{text} @{STDIN_NAME}"),
@@ -179,6 +200,9 @@ pub async fn send_one_shot(
         && let Some(cast) = deleted_cast(&session, db)?
     {
         return Err(OneShotError::CharacterDeleted(cast));
+    }
+    if let (Some(id), Some(db)) = (continue_session, db.as_deref()) {
+        keep_continued_roles(id, &session, db, &mut overrides)?;
     }
     let instruct = match overrides.template.as_deref() {
         Some(name) => presets.instruct_named(name)?,
@@ -410,6 +434,79 @@ async fn read_attachments(
 
 fn total_bytes(attachments: &[Attachment]) -> usize {
     attachments.iter().map(Attachment::byte_size).sum()
+}
+
+/// Checks the run's `-c` and `-p` against the roles of the continued session `id`. A flag that
+/// names the session's own role is dropped from `overrides`, since there is nothing to change,
+/// and one that names another is refused. The characters of a session whose characters were all
+/// deleted are the exception: new ones start a new session, and so does a persona given with
+/// them. Errors with [`OneShotError::PersonaNotFound`] when the persona is not stored.
+fn keep_continued_roles(
+    id: &str,
+    session: &Session,
+    db: &Database,
+    overrides: &mut CliOverrides,
+) -> Result<(), OneShotError> {
+    if !overrides.characters.is_empty() && deleted_cast(session, db)?.is_some() {
+        return Ok(());
+    }
+    if !overrides.characters.is_empty() {
+        let kept = cast_names(session, db)?;
+        let requested = folded_names(&overrides.characters);
+        if folded_names(&kept) != requested {
+            return Err(OneShotError::RoleLocked {
+                id: id.to_owned(),
+                role: ChatRole::Character,
+                kept: quoted_or_none(&kept),
+                requested: quoted_or_none(&overrides.characters),
+            });
+        }
+        overrides.characters.clear();
+    }
+    if let Some(name) = &overrides.persona {
+        let (requested, _) = db
+            .find_persona(name)?
+            .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
+        if session.persona.as_ref() != Some(&requested) {
+            let kept = match &session.persona {
+                Some(kept) => vec![db.load_persona(kept)?.name],
+                None => Vec::new(),
+            };
+            return Err(OneShotError::RoleLocked {
+                id: id.to_owned(),
+                role: ChatRole::Persona,
+                kept: quoted_or_none(&kept),
+                requested: quoted_or_none(std::slice::from_ref(name)),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The names of the characters of `session`, in attaching order, as stored.
+fn cast_names(session: &Session, db: &Database) -> Result<Vec<String>, DbError> {
+    let mut attached: Vec<&CharacterId> = session.characters.iter().map(|c| &c.id).collect();
+    if attached.is_empty() {
+        attached.extend(session.character.as_ref());
+    }
+    attached
+        .into_iter()
+        .map(|id| Ok(db.resolve_character(id)?.name))
+        .collect()
+}
+
+/// `names` compared the way a name flag matches a stored one: ignoring case, and neither order
+/// nor repeats.
+fn folded_names(names: &[String]) -> BTreeSet<String> {
+    names.iter().map(|name| folded_name(name)).collect()
+}
+
+fn quoted_or_none(names: &[String]) -> String {
+    if names.is_empty() {
+        return "none".to_owned();
+    }
+    let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
+    quoted.join(", ")
 }
 
 /// Gives `session` the persona `overrides` names, matched by name in any case, or else the

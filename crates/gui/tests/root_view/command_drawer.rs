@@ -1,6 +1,8 @@
 //! The command drawer and the banner docked on the composer card.
 
+use adamantine_app::sampling_presets;
 use adamantine_core::commands::COMMANDS;
+use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
@@ -9,7 +11,7 @@ use adamantine_gui::chat_view::{
     NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR,
     drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
 };
-use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, PERSONA_CHIP_SELECTOR};
+use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, Section};
@@ -502,23 +504,18 @@ async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAp
     }
 }
 
-/// Opens a chat whose persona can no longer be read, which docks the banner about its roles.
-/// Returns the ids of that chat and of one without the problem.
+/// The sampling preset the chat with the unreadable persona can be switched to.
+const PRECISE_PRESET: &str = "Precise";
+
+/// Opens a chat whose persona can no longer be read, which docks the banner about its roles, with
+/// the preset [`PRECISE_PRESET`] stored. Returns the ids of that chat and of one without the
+/// problem.
 fn open_chat_with_unreadable_persona(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext, String, String) {
-    let (startup, first) = startup_with_roles(&[]);
+    let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
+    store_preset(&stored_database(), PRECISE_PRESET, 0.3);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(ADA_NAME)),
-    );
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option(Some(CHARLES_NAME)),
-    );
     new_blank_chat(&mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     corrupt_stored_persona(CHARLES_NAME);
@@ -539,6 +536,18 @@ async fn the_banner_is_a_neutral_card_resting_on_the_composer_card(cx: &mut Test
     let review = bounds_of(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
     assert!(dismiss.bottom() <= review.top(), "{dismiss:?} {review:?}");
     assert!(dismiss.left() > review.right(), "{dismiss:?} {review:?}");
+}
+
+#[gpui::test]
+async fn review_roles_opens_the_library_because_a_chat_keeps_its_roles(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
+    allow_library_reads(&visual);
+
+    click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
+
+    assert!(!library_closed(&view, &visual));
+    assert_eq!(open_menu(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -569,17 +578,21 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     let (view, mut visual, first, _second) = open_chat_with_unreadable_persona(cx);
     click(&mut visual, BANNER_DISMISS_SELECTOR);
 
-    // Choosing a character reads the session again.
+    let precise = sampling_presets::list(&stored_database())
+        .expect("presets are listed")
+        .into_iter()
+        .find(|preset| preset.name == PRECISE_PRESET)
+        .expect("the preset is stored")
+        .id;
+
+    // Choosing a sampling preset reads the session again.
     pick(
         &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(BOB_NAME)),
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option(precise).to_owned(),
     );
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
-    assert_eq!(
-        chosen_roles(&view, &visual).and_then(|chosen| chosen.character.id),
-        Some(character_id(BOB_NAME))
-    );
+    assert_eq!(linked_preset(&first), precise);
     assert_eq!(
         rendered(&mut visual, DOCKED_BANNER_SELECTOR),
         None,
@@ -595,8 +608,8 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
         .expect("the persona is corrupted differently");
     pick(
         &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(ADA_NAME)),
+        SAMPLING_CHIP_SELECTOR,
+        sampling_option(DEFAULT_SAMPLING_PRESET_ID).to_owned(),
     );
 
     assert_eq!(open_id(&view, &visual), Some(first));

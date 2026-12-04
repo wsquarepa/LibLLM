@@ -2,22 +2,17 @@
 
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::composer_chips::{
-    CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR, PERSONA_NEW_SELECTOR,
-    persona_edit_selector,
-};
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
     EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
     PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_SELECTOR,
-    PERSONA_EDITOR_SAVE_SELECTOR, PersonaEditor, rail_selector,
+    PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
+    rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use gpui::{App, Entity, TestAppContext, VisualTestContext};
-use tokio::runtime::Runtime;
 
 use crate::support::*;
 
@@ -537,75 +532,4 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     }
     press(&mut visual, "escape");
     assert!(!editor_open(&view, &visual), "Dana's draft is unchanged");
-}
-
-fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    library_closed(view, visual)
-        && !dialog_open(visual)
-        && chip_focused(view, visual, ChipKind::Persona)
-}
-
-#[gpui::test]
-async fn new_from_the_persona_chip_opens_an_unsaved_draft_and_save_returns_to_the_chat(
-    cx: &mut TestAppContext,
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat_with_ada(cx, &server);
-
-    click(&mut visual, PERSONA_CHIP_SELECTOR);
-    let new = rendered(&mut visual, PERSONA_NEW_SELECTOR).expect("New renders");
-    let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
-    assert!(menu.contains(&new.bottom_right()), "{new:?} in {menu:?}");
-    click(&mut visual, PERSONA_NEW_SELECTOR);
-
-    assert_eq!(
-        editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Personas / New persona")
-    );
-    assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(stored_names(), [CHARLES_NAME], "nothing is stored yet");
-    type_into_focus(&mut visual, "Grace Hopper");
-    press(&mut visual, "tab");
-    type_into_focus(&mut visual, "Admiral of the compiler.");
-    save(&mut visual);
-
-    assert!(back_in_the_chat(&view, &mut visual));
-    let grace = stored_named("Grace Hopper").expect("Save stores the persona");
-    assert_eq!(stored_persona(&grace).persona, "Admiral of the compiler.");
-    assert_eq!(stored_roles(&id).1, None, "New does not choose the persona");
-    click(&mut visual, PERSONA_CHIP_SELECTOR);
-    assert!(rendered(&mut visual, leak(persona_option(Some("Grace Hopper")))).is_some());
-}
-
-#[gpui::test]
-async fn editing_from_the_persona_chip_and_cancelling_returns_to_the_chat(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat_with_ada(cx, &server);
-    let charles = persona_id(CHARLES_NAME);
-
-    click(&mut visual, PERSONA_CHIP_SELECTOR);
-    // The row for no persona has nothing to edit, and Edit sits on the stored one.
-    assert!(rendered(&mut visual, leak(persona_option(None))).is_some());
-    click(&mut visual, leak(persona_edit_selector(charles.uuid())));
-
-    assert_eq!(
-        editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Personas / Charles")
-    );
-    press(&mut visual, SELECT_ALL_KEYS);
-    type_into_focus(&mut visual, "Charles Babbage");
-    click(&mut visual, PERSONA_EDITOR_SAVE_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
-    assert_eq!(stored_persona(&charles).name, "Charles Babbage");
-
-    click(&mut visual, PERSONA_CHIP_SELECTOR);
-    click(&mut visual, leak(persona_edit_selector(charles.uuid())));
-    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual), "Cancel returns too");
 }

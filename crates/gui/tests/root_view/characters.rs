@@ -1216,30 +1216,31 @@ fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> b
 }
 
 #[gpui::test]
-async fn editing_from_the_character_chip_returns_to_the_chat_and_applies_from_the_next_turn(
+async fn a_character_edited_in_the_library_applies_to_the_open_chat_from_the_next_turn(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat_with_ada(cx, &server);
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA_NAME), None);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let ada = character_id(ADA_NAME);
     send_message(&view, &mut visual, "Hello");
 
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    click(&mut visual, leak(character_edit_selector(ada.uuid())));
-
+    allow_library_reads(&visual);
+    press_library_button(&mut visual);
+    edit_ada(&mut visual);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Characters / Ada Lovelace")
     );
-    assert_eq!(open_menu(&view, &visual), None);
     press(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "Ada King");
     save(&mut visual);
+    click(&mut visual, CLOSE_SELECTOR);
 
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(library_closed(&view, &visual));
     assert_eq!(stored_card(&ada).name, "Ada King");
     assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Ada King");
     assert_eq!(
@@ -1258,12 +1259,6 @@ async fn editing_from_the_character_chip_returns_to_the_chat_and_applies_from_th
         "the saved card is read for the next turn: {}",
         prompts[1]
     );
-
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    click(&mut visual, leak(character_edit_selector(ada.uuid())));
-    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual), "Cancel returns too");
-    assert_eq!(stored_card(&ada).name, "Ada King");
 }
 
 #[gpui::test]
@@ -1274,20 +1269,19 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat_with_ada(cx, &server);
-    let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
+    let (startup, _) = startup_with_deleted_character(&[], None);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    allow_library_reads(&visual);
+    let bob = character_id(BOB_NAME);
 
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    assert!(rendered(&mut visual, leak(character_edit_selector(ada.uuid()))).is_some());
     assert!(rendered(&mut visual, leak(character_edit_selector(bob.uuid()))).is_some());
-    // The row for no character has nothing to edit.
-    assert!(rendered(&mut visual, leak(character_option(None))).is_some());
     let new = rendered(&mut visual, CHARACTER_NEW_SELECTOR).expect("New renders");
     let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
     assert!(menu.contains(&new.bottom_right()), "{new:?} in {menu:?}");
 
-    // Past Edit of Ada and of Bob, the filter having the focus first.
-    press(&mut visual, "tab tab tab");
+    // Past Edit of Bob, the filter having the focus first.
+    press(&mut visual, "tab tab");
     activate_focused(&mut visual);
 
     assert_eq!(
@@ -1301,8 +1295,8 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     let grace = stored_named("Grace Hopper").expect("Save stores the character");
     assert_eq!(stored_card(&grace).name, "Grace Hopper");
     assert_eq!(
-        stored_roles(&id).0.as_deref(),
-        Some(ADA_NAME),
+        chip_label(&view, &visual, ChipKind::Character),
+        "Deleted character",
         "New leaves the chat's character as it was"
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
@@ -1343,10 +1337,8 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
         )
         .is_none()
     );
-    press(&mut visual, "down f2");
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
     assert!(
-        library_closed(&view, &visual),
-        "F2 on the None row does nothing"
+        rendered(&mut visual, leak(character_option(None))).is_none(),
+        "no row leaves the chat without a character"
     );
 }

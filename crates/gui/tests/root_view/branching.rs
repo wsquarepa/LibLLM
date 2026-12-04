@@ -10,7 +10,6 @@ use adamantine_gui::chat_view::{
     branch_indicator_selector, copy_selector, edit_selector, next_selector, previous_selector,
     retry_row_selector,
 };
-use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -597,15 +596,13 @@ async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
+    let (startup, _) = startup_with_chosen_roles(
+        &[(Role::Assistant, "Good day, {{user}}. Shall we compute?")],
+        Some(ADA_NAME),
+        Some("Charles"),
+    );
     save_chat_config(&server, None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_chat_with(&view, &mut visual, ADA_NAME);
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option(Some("Charles")),
-    );
     assert_eq!(
         shown_texts(&view, &visual),
         ["Good day, Charles. Shall we compute?"]

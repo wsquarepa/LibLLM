@@ -480,6 +480,7 @@ impl AppView {
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, window, cx),
                 ChatViewEvent::ListMacros => view.list_macros_for_drawer(window, cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
+                ChatViewEvent::ReviewRoles => view.open_library(window, cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));

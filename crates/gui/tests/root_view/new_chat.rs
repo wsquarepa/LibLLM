@@ -11,7 +11,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::chat_view::next_selector;
-use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
+use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::new_chat::{
@@ -1089,20 +1089,16 @@ async fn the_default_persona_chosen_in_settings_is_preselected_and_no_other_choi
         "the wizard's choice leaves the setting alone"
     );
 
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option(Some(DANA_NAME)),
-    );
-    pick(&mut visual, PERSONA_CHIP_SELECTOR, persona_option(None));
+    click(&mut visual, PERSONA_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(
-        stored_roles(&created),
-        (Some(BOB_NAME.to_owned()), None),
-        "the chip changed the chat's persona"
+        chip_label(&view, &visual, ChipKind::Persona),
+        CHARLES_NAME,
+        "the chat keeps the persona it was created with"
     );
     assert_eq!(
         saved_config().default_persona,
         Some(dana),
-        "the chip's choice leaves the setting alone"
+        "the chip leaves the setting alone"
     );
 }

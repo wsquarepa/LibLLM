@@ -413,6 +413,9 @@ pub enum ChatViewEvent {
     /// What sending would build may have changed: the composer, the shown session or the
     /// connection, and with it the presets. The owner renders the turn prompt previews again.
     PromptChanged,
+    /// The Review button of the role banner was pressed. A chat keeps its character and persona,
+    /// so the owner opens the Library, where a role that cannot be read is repaired.
+    ReviewRoles,
 }
 
 /// The header over one message row.

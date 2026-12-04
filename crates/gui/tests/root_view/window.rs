@@ -475,3 +475,25 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
 }
+
+#[gpui::test]
+async fn the_window_draws_no_ring_around_itself_while_nothing_inside_has_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    // At startup the focus rests on the app's root.
+    let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+
+    let rings_around_the_window = visual.update(|window, _| {
+        let viewport = gpui::Bounds::new(gpui::Point::default(), window.viewport_size())
+            .scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring && quad.bounds == viewport)
+            .count()
+    });
+
+    assert_eq!(rings_around_the_window, 0);
+}

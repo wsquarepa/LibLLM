@@ -64,7 +64,7 @@ use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
 use gpui::{
     AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
-    Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*,
 };
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
@@ -740,20 +740,6 @@ impl Render for AppView {
                 .into_any_element(),
             Screen::Main => self.render_layout(window, cx),
         };
-        let root_focus = self.focus_handle.clone();
-        let ring = cx.theme().ring;
-        let focus_outline = gpui::canvas(
-            |bounds, _, _| bounds,
-            move |bounds, _, window, _| {
-                if root_focus.is_focused(window) {
-                    let mut outline = gpui::outline(bounds, ring, gpui::BorderStyle::default());
-                    outline.border_widths = gpui::Edges::all(px(2.));
-                    window.paint_quad(outline);
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
         div()
             .id("app-view")
             .role(gpui::Role::Group)
@@ -814,7 +800,6 @@ impl Render for AppView {
                     .child(div().flex_1().min_h_0().child(content))
                     .children(self.close_backup_progress(cx)),
             )
-            .child(focus_outline)
             .children(drop_overlay)
     }
 }

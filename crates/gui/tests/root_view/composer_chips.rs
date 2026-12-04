@@ -273,21 +273,18 @@ async fn the_chips_follow_the_attach_button_in_tab_order_and_a_deleted_character
 
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Grace Hopper"));
     assert_eq!(open_menu(&view, &visual), None);
-    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
     assert!(!chevron_rendered(&mut visual, ChipKind::Character, false));
-
-    press(&mut visual, "tab");
     assert!(
-        chip_focused(&view, &mut visual, ChipKind::Persona),
-        "a chip that only shows its choice is still a stop"
+        chip_focused(&view, &mut visual, ChipKind::Sampling),
+        "the focus passes over the chips that only show their choice"
     );
-    activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), None);
-
     press(&mut visual, "shift-tab");
-    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
-    press(&mut visual, "shift-tab shift-tab");
-    assert!(composer_focused(&view, &mut visual));
+    assert!(
+        !chip_focused(&view, &mut visual, ChipKind::Character)
+            && !chip_focused(&view, &mut visual, ChipKind::Persona),
+        "a chip that only shows its choice is no stop"
+    );
 }
 
 /// Clicks the chip and asks for its menu, and checks that the chip only shows its choice.
@@ -870,8 +867,11 @@ async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     focus_composer(&mut visual);
 
-    press(&mut visual, "tab tab tab tab");
-    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+    press(&mut visual, "tab tab");
+    assert!(
+        chip_focused(&view, &mut visual, ChipKind::Sampling),
+        "the character and persona chips, which only show their choice, are no stops"
+    );
     activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));
     press(&mut visual, "escape");
@@ -897,7 +897,8 @@ async fn the_sampling_chip_follows_the_persona_chip_and_chooses_by_keyboard(
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
     press(&mut visual, "shift-tab");
-    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
+    assert!(!chip_focused(&view, &mut visual, ChipKind::Persona));
+    assert!(!chip_focused(&view, &mut visual, ChipKind::Character));
 }
 
 #[gpui::test]
@@ -1421,7 +1422,7 @@ async fn the_prompt_chip_follows_the_world_books_chip_in_tab_order(cx: &mut Test
     let (view, mut visual) = open_visual_app_with(cx, startup);
     focus_composer(&mut visual);
 
-    press(&mut visual, "tab tab tab tab tab tab");
+    press(&mut visual, "tab tab tab tab");
     assert!(chip_focused(&view, &mut visual, ChipKind::Prompt));
     activate_focused(&mut visual);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
@@ -2083,4 +2084,25 @@ async fn f2_edits_the_highlighted_row_and_new_item_keys_start_a_new_one_in_the_c
     );
     click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn a_chip_that_only_shows_its_choice_has_no_hover_background_unlike_one_that_opens_a_menu(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), Some("Charles"));
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let hovered_fill = |visual: &mut VisualTestContext, selector: &'static str| {
+        hover(visual, selector);
+        let area = rendered(visual, selector).expect("the chip is drawn");
+        fill_of(visual, area)
+    };
+
+    assert_eq!(hovered_fill(&mut visual, CHARACTER_CHIP_SELECTOR), None);
+    assert_eq!(hovered_fill(&mut visual, PERSONA_CHIP_SELECTOR), None);
+    assert!(
+        hovered_fill(&mut visual, SAMPLING_CHIP_SELECTOR).is_some(),
+        "a chip that opens a menu is filled under the pointer"
+    );
 }

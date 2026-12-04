@@ -26,8 +26,9 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -774,12 +775,12 @@ impl ComposerChips {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        // Focus moves into the menu once the popover opens, and the popover returns it to what
-        // holds it now when it closes.
-        window.focus(self.focus(kind), cx);
         if let Some(reason) = self.disabled_reason(kind) {
             return Err(reason);
         }
+        // Focus moves into the menu once the popover opens, and the popover returns it to what
+        // holds it now when it closes.
+        window.focus(self.focus(kind), cx);
         self.drop_menu(cx);
         self.menu = Some(self.new_menu(kind, window, cx));
         cx.notify();
@@ -883,6 +884,24 @@ impl ComposerChips {
             ChipKind::Character => (!chosen.deleted).then_some(CHARACTER_LOCKED),
             ChipKind::Persona => Some(PERSONA_LOCKED),
             ChipKind::Sampling | ChipKind::WorldBooks | ChipKind::Prompt => None,
+        }
+    }
+
+    /// Moves the keyboard focus on to the next chip that is a stop when it rests on a chip that
+    /// has just become locked, as the character chip does once a deleted character is replaced,
+    /// because a locked chip is no longer in the tab order.
+    fn leave_locked_chips(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(locked) = ChipKind::ALL.into_iter().find(|&kind| {
+            self.locked_reason(kind).is_some() && self.focus(kind).is_focused(window)
+        }) else {
+            return;
+        };
+        let next = ChipKind::ALL
+            .into_iter()
+            .skip_while(|&kind| kind != locked)
+            .find(|&kind| self.locked_reason(kind).is_none());
+        if let Some(next) = next {
+            window.focus(self.focus(next), cx);
         }
     }
 
@@ -1033,6 +1052,18 @@ impl ComposerChips {
         let disabled = !locked && self.disabled_reason(kind).is_some();
         let label = self.label(kind);
         let shown_label = (!self.icon_only(kind)).then(|| label.clone());
+        let face = chip_face(kind, shown_label, open, disabled, locked, cx);
+        let top = self.chip_tops[kind as usize].clone();
+        let chip = div()
+            .debug_selector(move || kind.selector().to_owned())
+            .on_children_prepainted(move |bounds, _, _| {
+                top.set(bounds.first().map(|bounds| bounds.top()));
+            });
+        if locked {
+            return chip
+                .child(locked_chip(kind, &label, face))
+                .into_any_element();
+        }
         let button = Button::new(kind.selector())
             .track_focus(self.focus(kind))
             .ghost()
@@ -1043,15 +1074,9 @@ impl ComposerChips {
             .accessibility_label(format!("{}: {label}", kind.title()))
             .aria_expanded(open)
             .disabled(disabled)
-            .child(chip_face(kind, shown_label, open, disabled, locked, cx));
-        let top = self.chip_tops[kind as usize].clone();
-        let chip = div()
-            .debug_selector(move || kind.selector().to_owned())
-            .on_children_prepainted(move |bounds, _, _| {
-                top.set(bounds.first().map(|bounds| bounds.top()));
-            });
-        // A popover opens on any press of its trigger, so a disabled or locked chip has none.
-        if disabled || locked {
+            .child(face);
+        // A popover opens on any press of its trigger, so a disabled chip has none.
+        if disabled {
             return chip.child(button).into_any_element();
         }
 
@@ -1087,6 +1112,23 @@ impl ComposerChips {
         }))
         .into_any_element()
     }
+}
+
+/// The chip of a choice that is not changed, which is not a control: it takes no hover, press
+/// or focus, and a screen reader reads it as the label "Character: <name>".
+fn locked_chip(kind: ChipKind, label: &SharedString, face: Div) -> Stateful<Div> {
+    div()
+        .id(("composer-chip-locked", kind as usize))
+        .role(gpui::Role::Label)
+        .aria_label(format!("{}: {label}", kind.title()))
+        .cursor_default()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(CHIP_HEIGHT)
+        .px(CHIP_PADDING_X)
+        .rounded(CHIP_RADIUS)
+        .child(face)
 }
 
 /// What a chip shows: the icon of its kind, the current choice, and a chevron that points up
@@ -1303,7 +1345,8 @@ fn role_row(
 }
 
 impl Render for ComposerChips {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.leave_locked_chips(window, cx);
         let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
         v_flex()
             .items_end()

@@ -128,6 +128,13 @@ character's greeting. Tab moves from the search field into the grid, where the a
 between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
 the one before, and Escape or the close button closes the wizard without creating anything.
 
+The character and persona picked here are the session's for good: the prompt is built from the
+current card at every turn and the messages do not record who spoke, so changing either later
+would rewrite the conversation. The Character and Persona chips under the composer show them
+without a menu. The one exception is a deleted character, which the chip's menu or the banner's
+**Choose a character** button replaces. A session started without a character stays without
+one. Start a new session to use another character or persona.
+
 `/clear` starts an empty session.
 
 ## Sampling Presets
@@ -329,7 +336,7 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
-When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A run that attaches characters with `-c` saves its turn as a new session, so `-c` with `--continue` never condenses.
+When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A session keeps the persona and characters it was created with, so `--continue` with `-p` or `-c` is accepted only when it names the session's own, and otherwise exits with status 2 and an error naming both. A session whose characters were all deleted instead takes `-c` and saves its turn as a new session with them, which is never condensed.
 
 For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
 

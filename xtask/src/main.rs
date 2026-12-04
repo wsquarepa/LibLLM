@@ -1,8 +1,9 @@
 //! Repository automation. Run via the `cargo xtask` alias.
 //!
 //! Commands:
-//! - `cargo xtask ci` — the full verification suite (fmt, clippy, test, doc),
+//! - `cargo xtask ci` — the full verification suite (repository lint, fmt, clippy, test, doc),
 //!   teed to a single timestamped log under the temp dir.
+//! - `cargo xtask lint` — only the repository rules in [`lint`].
 //! - `cargo xtask release X.Y.Z` — bump the workspace version in `Cargo.toml`.
 
 use std::env;
@@ -16,13 +17,16 @@ use std::thread;
 use chrono::Utc;
 use rand::Rng;
 
+mod lint;
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("ci") => ci(),
+        Some("lint") => lint::lint(&workspace_root()),
         Some("release") => release(args.get(1).map(String::as_str)),
         _ => {
-            eprintln!("usage: cargo xtask <ci|release X.Y.Z>");
+            eprintln!("usage: cargo xtask <ci|lint|release X.Y.Z>");
             return ExitCode::FAILURE;
         }
     };
@@ -56,6 +60,15 @@ fn ci() -> Result<(), String> {
     let file = create_ci_log(&log_path)?;
     let log = Arc::new(Mutex::new(file));
     println!("xtask ci: logging to {}", log_path.display());
+
+    let lint_result = lint::lint(&workspace_root());
+    let lint_report = match &lint_result {
+        Ok(()) => "\n===== xtask lint =====\nrepository rules hold\n".to_owned(),
+        Err(findings) => format!("\n===== xtask lint =====\n{findings}\n"),
+    };
+    print!("{lint_report}");
+    write_log(&log, lint_report.as_bytes())?;
+    lint_result.map_err(|_| format!("repository rules failed; see {}", log_path.display()))?;
 
     run_step(&log, &log_path, &["fmt", "--all", "--check"])?;
     run_step(

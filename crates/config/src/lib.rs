@@ -3,6 +3,8 @@
 //! `test-support` feature (thread-local vs. `OnceLock` toggle) can be activated
 //! by consumers' dev-dependencies without affecting the pure domain crate.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -171,6 +173,12 @@ thread_local! {
     static DATA_DIR_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Overrides [`data_dir`] for the rest of the process.
+///
+/// # Errors
+///
+/// [`ConfigError::DataDirAlreadySet`] on a second call: the override is set once per process.
+/// Under the `test-support` feature the override is per thread and may be set again.
 #[cfg(not(feature = "test-support"))]
 pub fn set_data_dir(path: PathBuf) -> Result<(), ConfigError> {
     DATA_DIR_OVERRIDE

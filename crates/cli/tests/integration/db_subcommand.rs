@@ -1467,3 +1467,47 @@ fn sql_with_null_stdin_does_not_wait_on_the_controlling_terminal() {
 
     assert_refused_without_a_prompt(&output);
 }
+
+#[test]
+fn dump_skips_an_uncommitted_write_and_reports_only_on_stderr() {
+    let dir = common::temp_dir();
+    let db_path = dir.path().join("data.db");
+    common::seed_persona_db(&db_path);
+    let writer = rusqlite::Connection::open(&db_path).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; CREATE TABLE pending (x INTEGER);")
+        .unwrap();
+    let out = common::temp_dir();
+    let dump_path = out.path().join("copy.db");
+    let output = Command::new(client_bin())
+        .args([
+            "-d",
+            dir.path().to_str().unwrap(),
+            "--no-encrypt",
+            "db",
+            "dump",
+            dump_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    writer.execute_batch("ROLLBACK;").unwrap();
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "dump wrote to stdout");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("Wrote decrypted database to {}", dump_path.display())
+    );
+    let copy = rusqlite::Connection::open(&dump_path).unwrap();
+    let pending: i64 = copy
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 0);
+}

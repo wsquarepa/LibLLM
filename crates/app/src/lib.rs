@@ -2,6 +2,8 @@
 //!
 //! Depends on domain and infrastructure crates; UI and terminal dependencies belong in callers.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 pub mod askpass;
 pub mod attachments;
 pub mod backup_points;

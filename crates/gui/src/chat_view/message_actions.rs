@@ -13,6 +13,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit_assets::IconName;
 
+use super::message_row;
 use super::summary_row::summary_regenerate_selector;
 use super::{
     ChatMessage, ChatView, branch_indicator_selector, copy_selector, edit_selector, fork_selector,
@@ -424,8 +425,12 @@ impl ChatView {
     /// it that is not scrolled out above the list.
     fn row_menu_position(&self, index: usize) -> Option<Point<Pixels>> {
         // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
-        let row = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
-        Some(point(row.x, row.y.max(self.scroll.bounds().top())))
+        // A child is the row's wrapper in the message column, which pads the row from its edge.
+        let wrapper = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
+        Some(point(
+            wrapper.x + message_row::column_padding(),
+            wrapper.y.max(self.scroll.bounds().top()),
+        ))
     }
 
     /// Whether the keyboard focus is on row `index` or on something in it.

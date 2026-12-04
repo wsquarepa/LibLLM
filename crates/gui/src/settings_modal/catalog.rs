@@ -1,7 +1,6 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
 use adamantine_app::settings::{LimitNumber, PromptKind, RetentionNumber};
-use adamantine_app::theme_store::Mode;
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
 
@@ -86,10 +85,11 @@ const OS_SIGN_IN_DESCRIPTION: &str = "Asks polkit before using the remembered ke
 pub enum Row {
     SendWithEnter,
     ShowThinking,
-    Theme,
     DefaultPersona,
-    /// The theme shown in a mode.
-    ThemeSlot(Mode),
+    /// The theme the window shows.
+    Theme,
+    /// How much of the chat pane the messages and the composer take.
+    ChatWidth,
     ApiUrl,
     Authentication,
     AuthField(Field),
@@ -122,10 +122,9 @@ impl Row {
         match self {
             Row::SendWithEnter => "Send with Enter",
             Row::ShowThinking => "Show thinking by default",
-            Row::Theme => "Theme",
             Row::DefaultPersona => "Default persona",
-            Row::ThemeSlot(Mode::Light) => "Light theme",
-            Row::ThemeSlot(Mode::Dark) => "Dark theme",
+            Row::Theme => "Theme",
+            Row::ChatWidth => "Chat width",
             Row::ApiUrl => Field::ApiUrl.label(),
             Row::Authentication => "Authentication",
             Row::AuthField(field) => field.label(),
@@ -169,8 +168,9 @@ impl Row {
     /// in their section.
     pub(super) fn heading(self) -> &'static str {
         match self {
-            Row::SendWithEnter | Row::ShowThinking | Row::Theme | Row::DefaultPersona => "Sessions",
-            Row::ThemeSlot(_) => "Themes",
+            Row::SendWithEnter | Row::ShowThinking | Row::DefaultPersona => "Sessions",
+            Row::Theme => "Themes",
+            Row::ChatWidth => "Layout",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
@@ -205,10 +205,9 @@ impl Row {
                 SendKey::ShiftEnter => "Shift+Enter sends, and Enter inserts a new line",
             },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
-            Row::Theme => "Follows the OS unless set",
             Row::DefaultPersona => "The persona new chats start with",
-            Row::ThemeSlot(Mode::Light) => "Used whenever the window is light",
-            Row::ThemeSlot(Mode::Dark) => "Used whenever the window is dark",
+            Row::Theme => "Default follows the OS appearance",
+            Row::ChatWidth => "How much of the chat pane the messages and composer take",
             Row::ApiUrl => Field::ApiUrl.description(),
             Row::Authentication => "How requests sign in to the server",
             Row::AuthField(field) => field.description(),
@@ -290,10 +289,9 @@ impl Row {
         match self {
             Row::SendWithEnter => "send-with-enter",
             Row::ShowThinking => "show-thinking",
-            Row::Theme => "theme",
             Row::DefaultPersona => "default-persona",
-            Row::ThemeSlot(Mode::Light) => "light-theme",
-            Row::ThemeSlot(Mode::Dark) => "dark-theme",
+            Row::Theme => "theme",
+            Row::ChatWidth => "chat-width",
             Row::ApiUrl => "api-url",
             Row::Authentication => "authentication",
             Row::AuthField(field) => field.selector(),
@@ -350,12 +348,7 @@ pub(super) struct Conditions {
 /// The rows of `section`, top to bottom.
 pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row> {
     match section {
-        Section::General => vec![
-            Row::SendWithEnter,
-            Row::ShowThinking,
-            Row::Theme,
-            Row::DefaultPersona,
-        ],
+        Section::General => vec![Row::SendWithEnter, Row::ShowThinking, Row::DefaultPersona],
         Section::Connection => {
             let fields = Field::AUTH
                 .into_iter()
@@ -367,7 +360,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 .chain([Row::TlsSkipVerify, Row::TestConnection])
                 .collect()
         }
-        Section::Appearance => vec![Row::ThemeSlot(Mode::Light), Row::ThemeSlot(Mode::Dark)],
+        Section::Appearance => vec![Row::Theme, Row::ChatWidth],
         Section::Generation => [
             PresetKind::Instruct,
             PresetKind::Context,

@@ -7,8 +7,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::preset_store;
 use adamantine_app::sessions_store::{self, NewChat};
-use adamantine_app::theme_store::Mode;
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
@@ -1336,10 +1335,9 @@ async fn a_two_theme_set_shows_a_row_per_theme_and_commits_each_as_its_own_file(
     );
     click(&mut visual, LIBRARY_CLOSE_SELECTOR);
     open_settings_at(&mut visual, Section::Appearance);
-    let listed = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
-        [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec())
-    });
-    assert_eq!(listed, [vec!["Light", "Paper"], vec!["Dark", "Ocean"]]);
+    let listed = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.theme_names().to_vec());
+    assert_eq!(listed, ["Ocean", "Paper"]);
 }
 
 #[gpui::test]
@@ -1486,8 +1484,7 @@ async fn replace_overwrites_a_custom_themes_file_keeping_its_name_and_shows_it_a
     let (startup, _) = library_startup();
     write_theme_file("my-ocean.json", OCEAN_THEME);
     let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Dark;
-    config.appearance.dark_theme = "Ocean".to_owned();
+    config.appearance.theme = custom("Ocean");
     adamantine_config::save(&config).expect("config.toml is saved");
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
     allow_library_reads(&visual);
@@ -1543,11 +1540,8 @@ async fn replace_overwrites_a_custom_themes_file_keeping_its_name_and_shows_it_a
         .expect("config.toml is readable")
         .appearance;
     assert_eq!(
-        (
-            appearance.light_theme.as_str(),
-            appearance.dark_theme.as_str()
-        ),
-        ("Light", "Ocean"),
+        appearance.theme,
+        custom("Ocean"),
         "the config still names the theme"
     );
 }

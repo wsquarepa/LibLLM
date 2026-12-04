@@ -17,7 +17,7 @@ use gpui_component::{Theme, WindowExt as _};
 use super::AppView;
 use super::settings::ReturnFocus;
 use crate::settings_modal::Section;
-use crate::theme::{Fallback, FallbackCause, InvalidTheme, mode_label};
+use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
@@ -369,9 +369,8 @@ pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut 
         cause,
     } = fallback;
     let reason = match cause {
-        FallbackCause::Missing => "is missing".into(),
-        FallbackCause::Invalid => "could not be loaded".into(),
-        FallbackCause::WrongMode(mode) => format!("is a {} theme", mode_label(*mode)),
+        FallbackCause::Missing => "is missing",
+        FallbackCause::Invalid => "could not be loaded",
     };
     let message = SharedString::from(format!(
         "The theme \"{configured}\" {reason}, so {built_in} is shown"

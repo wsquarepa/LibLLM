@@ -16,8 +16,8 @@ use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM
 use adamantine_gui::app_view::{AppView, ModelStatus, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DRAFT_SELECTOR,
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR,
-    message_selector, previous_selector,
+    MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    UNAVAILABLE_SELECTOR, message_selector, previous_selector,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -274,11 +274,11 @@ async fn a_failed_send_wraps_its_whole_reason_beside_a_standard_size_retry(
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
     visual.run_until_parked();
 
-    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
     let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
     let retry = bounds_of(&mut visual, RETRY_SELECTOR);
     assert_near(
-        reason.left() - chat.left(),
+        reason.left() - column.left(),
         20.,
         "the reason keeps the lane's padding",
     );
@@ -293,12 +293,12 @@ async fn a_failed_send_wraps_its_whole_reason_beside_a_standard_size_retry(
     );
     assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
     assert!(
-        retry.right() <= chat.right() - px(20.),
-        "{retry:?} {chat:?}"
+        retry.right() <= column.right() - px(20.),
+        "{retry:?} {column:?}"
     );
     assert!(
-        retry.size.width < chat.size.width / 4.,
-        "{retry:?} {chat:?}"
+        retry.size.width < column.size.width / 4.,
+        "{retry:?} {column:?}"
     );
     // The toolkit's standard button is two rems high, and its rem is the theme's 14 px.
     assert_near(retry.size.height, 28., "a standard-size button");

@@ -29,12 +29,11 @@ use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
 use adamantine_app::settings::{Environment, RetentionNumber};
-use adamantine_app::theme_store::Mode;
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
 use adamantine_core::character::CharacterId;
 use adamantine_core::config::{
-    AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeMode,
+    AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeChoice,
 };
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
 use adamantine_core::macros::Macro;
@@ -74,8 +73,8 @@ use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent,
-    SettingsModal, auth_mode_selector, backup_point_selector, retention_selector, section_selector,
-    settings_row_selector, theme_option_selector, theme_slot_selector,
+    SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, retention_selector,
+    section_selector, settings_row_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
@@ -420,18 +419,23 @@ pub(crate) fn advance_feedback_clock(visual: &VisualTestContext, duration: Durat
     visual.run_until_parked();
 }
 
-pub(crate) fn set_theme_mode(
+pub(crate) fn set_theme(
     cx: &mut TestAppContext,
     window: WindowHandle<Root>,
     view: &Entity<AppView>,
-    mode: ThemeMode,
+    choice: ThemeChoice,
 ) {
     window
         .update(cx, |_, window, cx| {
-            view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx));
+            view.update(cx, |view, cx| view.set_theme(choice, window, cx));
         })
         .expect("window is open");
     settle_config_writes(cx);
+}
+
+/// The theme choice that names the custom theme `name`.
+pub(crate) fn custom(name: &str) -> ThemeChoice {
+    ThemeChoice::try_from(name.to_owned()).expect("the test theme name is a valid choice")
 }
 
 /// Writes `theme` into the data directory's themes folder as a theme set holding only it, under
@@ -458,13 +462,9 @@ pub(crate) fn open_with_themes(
     open_visual_app_with_config(cx, config, startup)
 }
 
-/// Picks the theme called `name` in Settings › Appearance as the theme shown in `mode`.
-pub(crate) fn pick_theme(visual: &mut VisualTestContext, mode: Mode, name: &str) {
-    pick(
-        visual,
-        theme_slot_selector(mode),
-        theme_option_selector(mode, name),
-    );
+/// Picks `choice` in the Appearance theme select of the open Settings.
+pub(crate) fn pick_theme(visual: &mut VisualTestContext, choice: &ThemeChoice) {
+    pick(visual, THEME_SELECTOR, theme_option_selector(choice));
 }
 
 pub(crate) const PASSKEY: &str = "correct horse battery staple";

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Session;
@@ -396,8 +396,8 @@ async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_them
     let (startup, _) = library_startup();
     let (window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    for mode in [ThemeMode::Light, ThemeMode::Dark] {
-        set_theme_mode(cx, window, &view, mode);
+    for mode in [ThemeChoice::Light, ThemeChoice::Dark] {
+        set_theme(cx, window, &view, mode.clone());
         draw_again(&mut visual);
         let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
         let button = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);

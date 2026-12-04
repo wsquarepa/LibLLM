@@ -11,7 +11,10 @@ mod server_template_match;
 mod unlock;
 mod window;
 
-pub use appearance::{AppearanceConfig, ThemeMode};
+pub use appearance::{
+    AppearanceConfig, ChatWidth, CustomThemeName, RESERVED_THEME_NAMES, ThemeChoice,
+    ThemeChoiceError,
+};
 pub use auth::{Auth, AuthKind, AuthOverrides, resolve_auth};
 pub use composer::ComposerConfig;
 pub use messages::MessagesConfig;

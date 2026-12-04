@@ -17,24 +17,23 @@ use gpui_component::{
 
 use super::catalog::SendKey;
 use super::{
-    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONDENSING_ENABLED_SELECTOR,
-    CONNECTION_RESULT_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
-    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, FILES_ENABLED_SELECTOR,
-    FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
+    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
+    CONDENSING_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest,
+    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
+    FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
     OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
     SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
     SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title, limit_selector, preset_edit_selector,
-    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
-    prompt_reset_selector, prompt_selector, retention_selector, settings_row_selector,
-    theme_slot_edit_selector, theme_slot_marker_selector, theme_slot_selector, unresolved_warning,
+    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    dismissed_templates_title, limit_selector, preset_edit_selector, preset_select_selector,
+    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
+    retention_selector, settings_row_selector, unresolved_warning,
 };
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
 
-const THEME_SELECT_WIDTH: Pixels = px(140.);
 /// The error marker of a theme select whose configured theme is missing or invalid.
 const THEME_NOT_LOADED: &str = "Could not be loaded";
 /// The error marker of the default persona select whose configured persona is not stored.
@@ -189,15 +188,6 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::Theme => (
-                None,
-                select_box(
-                    THEME_SELECTOR,
-                    THEME_SELECT_WIDTH,
-                    Select::new(&self.theme_select).accessibility_label(title),
-                )
-                .into_any_element(),
-            ),
             Row::DefaultPersona => {
                 let marker = self
                     .default_persona_missing()
@@ -227,38 +217,41 @@ impl SettingsModal {
                         .into_any_element(),
                 )
             }
-            Row::ThemeSlot(mode) => {
-                let theme = self.themes.get(mode);
-                let select = Select::new(&theme.select).accessibility_label(title);
-                let (marker, select) = match &theme.unavailable {
+            Row::Theme => {
+                let select = Select::new(&self.theme.select).accessibility_label(title);
+                let (marker, select) = match &self.theme.unavailable {
                     Some(name) => (
-                        Some(error_marker(
-                            theme_slot_marker_selector(mode),
-                            THEME_NOT_LOADED,
-                            cx,
-                        )),
+                        Some(error_marker(THEME_MARKER_SELECTOR, THEME_NOT_LOADED, cx)),
                         select.placeholder(name.clone()),
                     ),
                     None => (None, select),
                 };
-                let edit = theme_slot_edit_selector(mode);
                 (
                     marker,
                     h_flex()
                         .gap(ROW_TEXT_GAP)
-                        .child(select_box(theme_slot_selector(mode), SELECT_WIDTH, select))
+                        .child(select_box(THEME_SELECTOR, SELECT_WIDTH, select))
                         .child(button(
-                            edit,
-                            Button::new(edit)
+                            THEME_SELECT_EDIT_SELECTOR,
+                            Button::new(THEME_SELECT_EDIT_SELECTOR)
                                 .label("Edit…")
                                 .accessibility_label(format!("Edit the {title}"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(SettingsEvent::EditTheme(mode));
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsEvent::EditTheme);
                                 })),
                         ))
                         .into_any_element(),
                 )
             }
+            Row::ChatWidth => (
+                None,
+                select_box(
+                    CHAT_WIDTH_SELECTOR,
+                    SELECT_WIDTH,
+                    Select::new(&self.chat_width_select).accessibility_label(title),
+                )
+                .into_any_element(),
+            ),
             Row::Authentication => (
                 locked_note,
                 select_box(

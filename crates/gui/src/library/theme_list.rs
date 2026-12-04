@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::theme_store::{Mode, copy_name, same_theme_name};
-use adamantine_core::config::AppearanceConfig;
+use adamantine_core::config::{AppearanceConfig, ThemeChoice};
 use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div,
@@ -253,12 +253,15 @@ impl Library {
         appearance: &AppearanceConfig,
         cx: &mut Context<Self>,
     ) {
-        let configured = |name: &str| {
-            [&appearance.light_theme, &appearance.dark_theme]
-                .into_iter()
-                .any(|slot| same_theme_name(slot, name))
-        };
         let built_ins = built_in_names(cx);
+        let [light, dark] = built_ins;
+        let chosen = match &appearance.theme {
+            ThemeChoice::Default => None,
+            ThemeChoice::Light => Some(light),
+            ThemeChoice::Dark => Some(dark),
+            ThemeChoice::Custom(name) => Some(name.as_str()),
+        };
+        let configured = |name: &str| chosen.is_some_and(|chosen| same_theme_name(chosen, name));
         let mut rows: Vec<_> = previews
             .into_iter()
             .map(|preview| ListedTheme::Valid {

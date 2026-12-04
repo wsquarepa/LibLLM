@@ -1,8 +1,7 @@
 use adamantine_app::characters;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
-use adamantine_app::theme_store::Mode;
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::{ChatWidth, Config, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
@@ -16,7 +15,7 @@ use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
 use crate::settings_modal::{
-    About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal, ThemeSlot,
+    About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal, ThemeOptions,
 };
 use crate::{theme, tokio_bridge};
 
@@ -49,31 +48,33 @@ impl AppView {
         self.client.as_ref()
     }
 
-    pub fn theme_mode(&self) -> ThemeMode {
-        self.settings.theme_mode()
+    pub fn theme_choice(&self) -> &ThemeChoice {
+        &self.settings.appearance().theme
     }
 
-    /// Switches the theme mode and saves the choice.
-    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.set_theme_mode(mode);
+    /// Chooses the theme shown, saves the choice and shows it.
+    pub fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.set_theme(choice);
         self.save_settings(cx);
         self.apply_theme(window, cx);
     }
 
-    /// Names `name` as the theme shown in `mode`, saves it and shows it if `mode` applies.
-    fn set_theme(&mut self, mode: Mode, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.set_theme(mode, name);
+    /// Chooses how much of the chat pane the message column and the composer take, saves the
+    /// choice and shows it.
+    pub fn set_chat_width(&mut self, width: ChatWidth, cx: &mut Context<Self>) {
+        self.settings.set_chat_width(width);
         self.save_settings(cx);
-        self.apply_theme(window, cx);
+        self.chat
+            .update(cx, |chat, cx| chat.set_chat_width(width, cx));
     }
 
-    /// The operating system's light/dark preference changed. Only `System` mode follows it.
+    /// The operating system's light/dark preference changed. Only the Default theme follows it.
     pub(super) fn system_appearance_changed(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.theme_mode() == ThemeMode::System {
+        if self.theme_choice() == &ThemeChoice::Default {
             self.apply_theme(window, cx);
         }
     }
@@ -178,34 +179,28 @@ impl AppView {
         let Some(modal) = self.settings_modal.clone() else {
             return;
         };
-        let mode = self.settings.theme_mode();
         let config = &self.saved_config;
-        modal.update(cx, |modal, cx| {
-            modal.show(effective, mode, config, window, cx)
-        });
-        self.publish_theme_slots(&modal, window, cx);
+        modal.update(cx, |modal, cx| modal.show(effective, config, window, cx));
+        self.publish_themes(&modal, window, cx);
+        let width = self.settings.appearance().chat_width;
+        modal.update(cx, |modal, cx| modal.show_chat_width(width, window, cx));
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);
     }
 
-    /// Offers the valid themes of each mode in the Appearance selects of `modal`, showing the
-    /// configured ones.
-    pub(super) fn publish_theme_slots(
+    /// Offers the custom themes in the Appearance theme select of `modal`, showing the chosen
+    /// theme.
+    pub(super) fn publish_themes(
         &self,
         modal: &Entity<SettingsModal>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let themes = [Mode::Light, Mode::Dark].map(|mode| ThemeSlot {
-            mode,
-            names: self.themes.names(mode, cx),
-            configured: self.settings.theme(mode).to_owned(),
-        });
-        modal.update(cx, |modal, cx| {
-            for slot in themes {
-                modal.show_themes(slot, window, cx);
-            }
-        });
+        let themes = ThemeOptions {
+            names: self.themes.names(),
+            chosen: self.theme_choice().clone(),
+        };
+        modal.update(cx, |modal, cx| modal.show_themes(themes, window, cx));
     }
 
     /// Reads the stored personas off the foreground and offers them in the default persona
@@ -541,15 +536,15 @@ impl AppView {
             SettingsEvent::Change(change) => {
                 self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
             }
-            SettingsEvent::ThemeMode(mode) => {
-                self.set_theme_mode(mode, window, cx);
+            SettingsEvent::Theme(choice) => {
+                self.set_theme(choice, window, cx);
                 self.publish_settings(window, cx);
             }
-            SettingsEvent::Theme { mode, name } => {
-                self.set_theme(mode, name, window, cx);
+            SettingsEvent::ChatWidth(width) => {
+                self.set_chat_width(width, cx);
                 self.publish_settings(window, cx);
             }
-            SettingsEvent::EditTheme(mode) => self.edit_theme_from_settings(mode, window, cx),
+            SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),
             SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
             SettingsEvent::TestConnection => self.test_connection(window, cx),

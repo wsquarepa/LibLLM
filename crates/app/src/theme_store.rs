@@ -166,7 +166,7 @@ pub enum ThemeFileError {
     },
     #[error("the theme in {path} has `{NAME_KEY}` {}, not a non-empty string", shown(.value.as_ref()))]
     Name { path: PathBuf, value: Option<Value> },
-    #[error("the theme in {} has `{NAME_KEY}` {:?}, the name of a built-in theme", .theme.path.display(), .theme.name)]
+    #[error("the theme in {} has `{NAME_KEY}` {:?}, a name reserved for the built-in themes and the Default setting", .theme.path.display(), .theme.name)]
     BuiltInName { theme: Box<StoredTheme> },
     #[error("the theme in {} has `{NAME_KEY}` {:?}, as does the theme in {with}", .theme.path.display(), .theme.name)]
     NameClash {
@@ -267,13 +267,14 @@ pub struct ThemeListing {
 #[derive(Clone, Debug)]
 pub struct ThemeStore {
     dir: PathBuf,
-    /// The names of the built-in themes, which no custom theme may take.
+    /// The names reserved for the built-in themes and the Default setting, which no custom theme
+    /// may take.
     built_ins: Vec<String>,
 }
 
 impl ThemeStore {
-    /// The store of the data directory at `data_dir`, beside the built-in themes named
-    /// `built_ins`.
+    /// The store of the data directory at `data_dir`, whose themes may not take the reserved
+    /// names `built_ins`.
     pub fn new(data_dir: &Path, built_ins: &[&str]) -> Self {
         Self {
             dir: data_dir.join(THEMES_DIR),
@@ -363,7 +364,8 @@ impl ThemeStore {
         }
     }
 
-    /// The names of the built-in themes, which no custom theme may take.
+    /// The names reserved for the built-in themes and the Default setting, which no custom theme
+    /// may take.
     pub fn built_in_names(&self) -> &[String] {
         &self.built_ins
     }

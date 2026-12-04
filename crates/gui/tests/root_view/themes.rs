@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::theme_store::Mode;
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
 use adamantine_gui::confirm::{
@@ -24,7 +24,7 @@ use adamantine_gui::library::{
     THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR, colour_derived_selector,
     colour_error_selector, colour_field_selector, theme_mode_selector,
 };
-use adamantine_gui::settings_modal::{Section, theme_slot_edit_selector};
+use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext,
@@ -114,7 +114,7 @@ fn bundled_light_highlight() -> HighlightThemeStyle {
 
 fn dark_mode() -> Config {
     let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Dark;
+    config.appearance.theme = ThemeChoice::Dark;
     config
 }
 
@@ -138,10 +138,10 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
     let (window, view) = open_app(cx, Config::default());
 
     for (setting, mode, name) in [
-        (ThemeMode::Light, ToolkitThemeMode::Light, "Light"),
-        (ThemeMode::Dark, ToolkitThemeMode::Dark, "Dark"),
+        (ThemeChoice::Light, ToolkitThemeMode::Light, "Light"),
+        (ThemeChoice::Dark, ToolkitThemeMode::Dark, "Dark"),
     ] {
-        set_theme_mode(cx, window, &view, setting);
+        set_theme(cx, window, &view, setting);
 
         let look = active_look(cx);
         assert_eq!(look.name.as_ref(), name);
@@ -164,12 +164,12 @@ async fn switching_light_to_dark_and_back_gives_the_same_themes_each_time(cx: &m
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
     let light = active_look(cx);
-    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    set_theme(cx, window, &view, ThemeChoice::Dark);
     let dark = active_look(cx);
 
-    set_theme_mode(cx, window, &view, ThemeMode::Light);
+    set_theme(cx, window, &view, ThemeChoice::Light);
     assert_eq!(active_look(cx), light);
-    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    set_theme(cx, window, &view, ThemeChoice::Dark);
     assert_eq!(active_look(cx), dark);
 }
 
@@ -196,35 +196,34 @@ async fn a_built_in_keeps_nothing_of_the_theme_shown_before_it(cx: &mut TestAppC
     );
     let light = active_look(&mut visual);
     open_settings_at(&mut visual, Section::Appearance);
-    pick_theme(&mut visual, Mode::Light, "Everything Set");
+    pick_theme(&mut visual, &custom("Everything Set"));
     assert_eq!(active_look(&mut visual).radius, gpui::px(0.));
 
-    pick_theme(&mut visual, Mode::Light, "Light");
+    pick_theme(&mut visual, &ThemeChoice::Light);
 
     assert_eq!(active_look(&mut visual), light);
 }
 
 #[gpui::test]
-async fn system_mode_installs_the_built_in_of_the_window_appearance(cx: &mut TestAppContext) {
+async fn the_default_theme_installs_the_built_in_of_the_window_appearance(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
     let light = active_look(cx);
-    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    set_theme(cx, window, &view, ThemeChoice::Dark);
 
-    set_theme_mode(cx, window, &view, ThemeMode::System);
+    set_theme(cx, window, &view, ThemeChoice::Default);
 
     // The headless platform's windows report a light appearance.
     assert_eq!(active_look(cx), light);
 }
 
 #[gpui::test]
-async fn system_mode_shows_the_light_theme_the_config_names_under_a_light_appearance(
+async fn a_custom_theme_chosen_matches_its_name_whatever_the_case_and_shows_in_its_own_mode(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "paper".to_owned();
-    config.appearance.dark_theme = "Night".to_owned();
+    config.appearance.theme = custom("night");
 
     let (_view, mut visual) = open_with_themes(
         cx,
@@ -235,28 +234,11 @@ async fn system_mode_shows_the_light_theme_the_config_names_under_a_light_appear
         ],
     );
 
-    // The headless platform's windows report a light appearance, and the slot's name matches
-    // the theme's whatever its case.
+    // The headless platform's windows report a light appearance, which a chosen custom theme
+    // overrides with its declared mode.
     let look = active_look(&mut visual);
-    assert_eq!(look.name.as_ref(), "Paper");
-    assert_eq!(look.mode, ToolkitThemeMode::Light);
-}
-
-#[gpui::test]
-async fn under_system_a_dark_pick_waits_for_a_dark_appearance(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (_view, mut visual) = open_with_themes(
-        cx,
-        Config::default(),
-        [json!({ "name": "Night", "mode": "dark", "colors": { "background": "#002b36" } })],
-    );
-    let light = active_look(&mut visual);
-    open_settings_at(&mut visual, Section::Appearance);
-
-    pick_theme(&mut visual, Mode::Dark, "Night");
-
-    assert_eq!(active_look(&mut visual), light);
-    assert_eq!(saved_config().appearance.dark_theme, "Night");
+    assert_eq!(look.name.as_ref(), "Night");
+    assert_eq!(look.mode, ToolkitThemeMode::Dark);
 }
 
 #[gpui::test]
@@ -276,7 +258,7 @@ async fn a_theme_that_sets_background_and_primary_derives_the_colours_it_omits(
     let built_in = active_look(&mut visual).colors;
     open_settings_at(&mut visual, Section::Appearance);
 
-    pick_theme(&mut visual, Mode::Dark, "Two Colours");
+    pick_theme(&mut visual, &custom("Two Colours"));
 
     let colors = active_look(&mut visual).colors;
     assert_eq!(colors.background, rgb(0x123456).into());
@@ -302,7 +284,7 @@ async fn a_theme_takes_the_settings_that_are_not_colours_it_omits_from_the_built
     );
     open_settings_at(&mut visual, Section::Appearance);
 
-    pick_theme(&mut visual, Mode::Dark, "Bare");
+    pick_theme(&mut visual, &custom("Bare"));
     let bare = active_look(&mut visual);
     assert_eq!(bare.name.as_ref(), "Bare");
     assert_eq!(
@@ -316,7 +298,7 @@ async fn a_theme_takes_the_settings_that_are_not_colours_it_omits_from_the_built
         "the design's typography and radii come from Dark"
     );
 
-    pick_theme(&mut visual, Mode::Dark, "Square");
+    pick_theme(&mut visual, &custom("Square"));
     let square = active_look(&mut visual);
     assert_eq!(
         square.radius,
@@ -344,7 +326,7 @@ async fn a_highlight_block_overrides_only_the_keys_it_names(cx: &mut TestAppCont
     );
     open_settings_at(&mut visual, Section::Appearance);
 
-    pick_theme(&mut visual, Mode::Dark, "Brighter Links");
+    pick_theme(&mut visual, &custom("Brighter Links"));
 
     let mut expected = toolkit_default_highlight(ToolkitThemeMode::Dark);
     let link_text = expected
@@ -376,9 +358,9 @@ async fn a_null_highlight_block_shows_the_built_in_highlight(cx: &mut TestAppCon
         ],
     );
     open_settings_at(&mut visual, Section::Appearance);
-    pick_theme(&mut visual, Mode::Light, "Brighter Keywords");
+    pick_theme(&mut visual, &custom("Brighter Keywords"));
 
-    pick_theme(&mut visual, Mode::Light, "Null Highlight");
+    pick_theme(&mut visual, &custom("Null Highlight"));
 
     assert_eq!(
         active_look(&mut visual).highlight,
@@ -400,7 +382,7 @@ async fn a_null_highlight_key_keeps_its_default(cx: &mut TestAppContext) {
     );
     open_settings_at(&mut visual, Section::Appearance);
 
-    pick_theme(&mut visual, Mode::Dark, "Null Link Colour");
+    pick_theme(&mut visual, &custom("Null Link Colour"));
 
     assert_eq!(
         active_look(&mut visual).highlight,
@@ -471,16 +453,14 @@ fn config_text() -> String {
     fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable")
 }
 
-/// The names each Appearance select lists, light first.
-fn listed_themes(view: &Entity<AppView>, visual: &mut VisualTestContext) -> [Vec<String>; 2] {
+/// The custom theme names the Appearance select lists after Default, Light and Dark.
+fn listed_themes(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
     open_settings_at(visual, Section::Appearance);
-    settings_modal(view, visual).read_with(visual, |settings, _| {
-        [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec())
-    })
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.theme_names().to_vec())
 }
 
 /// Asserts that, beside a valid light theme called Readable, the theme files `broken` are each
-/// counted in the one "could not be loaded" toast and left out of the Appearance selects.
+/// counted in the one "could not be loaded" toast and left out of the Appearance select.
 fn assert_not_loaded(cx: &mut TestAppContext, broken: &[(&str, Vec<u8>)]) {
     let mut files = broken.to_vec();
     files.push((
@@ -500,10 +480,7 @@ fn assert_not_loaded(cx: &mut TestAppContext, broken: &[(&str, Vec<u8>)]) {
         toasts(&shown),
         [format!("{count} {noun} could not be loaded")]
     );
-    assert_eq!(
-        listed_themes(&view, &mut visual),
-        [vec!["Light", "Readable"], vec!["Dark"]]
-    );
+    assert_eq!(listed_themes(&view, &mut visual), ["Readable"]);
 }
 
 #[gpui::test]
@@ -541,10 +518,7 @@ async fn no_toast_is_shown_when_every_theme_file_loads_and_unknown_keys_are_kept
 
     assert_eq!(toasts(&shown), Vec::<String>::new());
     assert_eq!(toast_count(&mut visual), 0);
-    assert_eq!(
-        listed_themes(&view, &mut visual),
-        [vec!["Light", "Annotated"], vec!["Dark", "Night"]]
-    );
+    assert_eq!(listed_themes(&view, &mut visual), ["Annotated", "Night"]);
     assert_eq!(
         fs::read(adamantine_config::data_dir().join("themes/annotated.json"))
             .expect("the theme file is readable"),
@@ -801,10 +775,7 @@ async fn colours_in_every_form_the_toolkit_reads_load(cx: &mut TestAppContext) {
     } = open_with_theme_files(cx, Config::default(), &[("forms.json", theme_file(forms))]);
 
     assert_eq!(toasts(&shown), Vec::<String>::new());
-    assert_eq!(
-        listed_themes(&view, &mut visual),
-        [vec!["Light", "Forms"], vec!["Dark"]]
-    );
+    assert_eq!(listed_themes(&view, &mut visual), ["Forms"]);
 }
 
 /// The theme the window shows.
@@ -813,12 +784,12 @@ fn shown_theme(visual: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
-async fn a_missing_light_theme_falls_back_to_light_under_system_with_a_sticky_toast(
+async fn a_missing_custom_theme_falls_back_to_the_system_built_in_with_a_sticky_toast(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let Opened {
         mut visual,
         shown,
@@ -846,10 +817,12 @@ async fn a_missing_light_theme_falls_back_to_light_under_system_with_a_sticky_to
 }
 
 #[gpui::test]
-async fn an_invalid_dark_theme_falls_back_to_dark_and_both_toasts_stay(cx: &mut TestAppContext) {
+async fn an_invalid_custom_theme_falls_back_to_the_system_built_in_and_both_toasts_stay(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let mut config = dark_mode();
-    config.appearance.dark_theme = "night".to_owned();
+    let mut config = Config::default();
+    config.appearance.theme = custom("night");
     let night = json!({
         "name": "Night",
         "mode": "dark",
@@ -862,12 +835,13 @@ async fn an_invalid_dark_theme_falls_back_to_dark_and_both_toasts_stay(cx: &mut 
         ..
     } = open_with_theme_files(cx, config, &[("night.json", theme_file(night))]);
 
-    assert_eq!(shown_theme(&mut visual), "Dark");
+    // The headless platform's windows report a light appearance.
+    assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
         [
             "1 theme could not be loaded",
-            r#"The theme "night" could not be loaded, so Dark is shown"#
+            r#"The theme "night" could not be loaded, so Light is shown"#
         ]
     );
     advance_feedback_clock(&visual, Duration::from_secs(6));
@@ -884,35 +858,31 @@ async fn an_invalid_dark_theme_falls_back_to_dark_and_both_toasts_stay(cx: &mut 
 }
 
 #[gpui::test]
-async fn switching_to_a_mode_whose_theme_is_missing_raises_the_fallback_toast_and_leaving_withdraws_it(
+async fn choosing_a_missing_theme_raises_the_fallback_toast_and_leaving_it_withdraws_it(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Light;
-    config.appearance.dark_theme = "Night".to_owned();
     let Opened {
         view,
         mut visual,
         shown,
         ..
-    } = open_with_theme_files(cx, config, &[]);
+    } = open_with_theme_files(cx, Config::default(), &[]);
     assert_eq!(toasts(&shown), Vec::<String>::new());
-    let switch_to = |visual: &mut VisualTestContext, mode| {
-        visual
-            .update(|window, cx| view.update(cx, |view, cx| view.set_theme_mode(mode, window, cx)));
+    let switch_to = |visual: &mut VisualTestContext, choice| {
+        visual.update(|window, cx| view.update(cx, |view, cx| view.set_theme(choice, window, cx)));
         visual.run_until_parked();
     };
 
-    switch_to(&mut visual, ThemeMode::Dark);
-    assert_eq!(shown_theme(&mut visual), "Dark");
+    switch_to(&mut visual, custom("Night"));
+    assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
-        [r#"The theme "Night" is missing, so Dark is shown"#]
+        [r#"The theme "Night" is missing, so Light is shown"#]
     );
-    assert_eq!(saved_config().appearance.dark_theme, "Night");
+    assert_eq!(saved_config().appearance.theme, custom("Night"));
 
-    switch_to(&mut visual, ThemeMode::Light);
+    switch_to(&mut visual, ThemeChoice::Dark);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_eq!(
         toast_count(&mut visual),
@@ -927,7 +897,7 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let Opened {
         view,
         mut visual,
@@ -937,11 +907,10 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
     assert_eq!(toast_count(&mut visual), 1);
     visual.update(|window, cx| window.clear_notifications(cx));
 
-    // The headless platform's windows report a light appearance, so Light and System both show
-    // the light slot, which falls back the same way.
+    // Choosing the missing theme again falls back the same way.
     visual.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.set_theme_mode(ThemeMode::Light, window, cx);
+            view.set_theme(custom("Paper"), window, cx);
         });
     });
     visual.run_until_parked();
@@ -972,7 +941,7 @@ fn show_themes(visual: &mut VisualTestContext) {
 async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "paper".to_owned();
+    config.appearance.theme = custom("paper");
     let paper = json!({
         "name": "Paper",
         "mode": "light",
@@ -988,7 +957,7 @@ async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppCo
     let paper = bounds_of(&mut visual, "library-theme-row-Paper");
     assert!(dark.top() < light.top() && light.top() < paper.top());
     assert!(rendered(&mut visual, "library-theme-in-use-Paper").is_some());
-    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_some());
+    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_none());
     assert!(rendered(&mut visual, "library-theme-in-use-Light").is_none());
     assert!(rendered(&mut visual, "library-theme-row-Paper-background").is_some());
 }
@@ -999,7 +968,7 @@ async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "ink".to_owned();
+    config.appearance.theme = custom("ink");
     let Opened {
         view, mut visual, ..
     } = open_with_theme_files(
@@ -1085,10 +1054,10 @@ async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault
 }
 
 #[gpui::test]
-async fn a_theme_of_the_other_mode_falls_back_and_its_toast_opens_themes(cx: &mut TestAppContext) {
+async fn an_invalid_chosen_theme_falls_back_and_its_toast_opens_themes(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut config = dark_mode();
-    config.appearance.dark_theme = "Paper".to_owned();
+    let mut config = Config::default();
+    config.appearance.theme = custom("Paper");
     let Opened {
         mut visual,
         shown,
@@ -1099,20 +1068,25 @@ async fn a_theme_of_the_other_mode_falls_back_and_its_toast_opens_themes(cx: &mu
         config,
         &[(
             "paper.json",
-            theme_file(json!({"name": "Paper", "mode": "light"})),
+            theme_file(json!({
+                "name": "Paper", "mode": "light", "colors": {"foreground": "midnight"}
+            })),
         )],
     );
 
-    assert_eq!(shown_theme(&mut visual), "Dark");
+    assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
-        [r#"The theme "Paper" is a Light theme, so Dark is shown"#]
+        [
+            "1 theme could not be loaded",
+            r#"The theme "Paper" could not be loaded, so Light is shown"#
+        ]
     );
     assert_eq!(config_text(), written);
     allow_library_reads(&visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "theme-fallback-open-themes");
-    assert!(rendered(&mut visual, "library-theme-row-Paper").is_some());
+    assert!(rendered(&mut visual, "library-theme-invalid-paper.json").is_some());
 }
 
 #[gpui::test]
@@ -1120,8 +1094,8 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let mut config = dark_mode();
-    config.appearance.dark_theme = "Missing".to_owned();
+    let mut config = Config::default();
+    config.appearance.theme = custom("Missing");
     let Opened {
         view,
         mut visual,
@@ -1172,13 +1146,12 @@ async fn the_invalid_themes_toast_opens_the_list_of_themes(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn deleting_the_focused_theme_confirms_each_slot_resets_config_and_reapplies(
+async fn deleting_the_chosen_theme_confirms_that_the_setting_resets_and_reapplies(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let mut config = dark_mode();
-    config.appearance.light_theme = "NIGHT".to_owned();
-    config.appearance.dark_theme = "night".to_owned();
+    let mut config = Config::default();
+    config.appearance.theme = custom("NIGHT");
     let file = adamantine_config::data_dir().join("themes/night.json");
     let Opened {
         mut visual, shown, ..
@@ -1200,7 +1173,7 @@ async fn deleting_the_focused_theme_confirms_each_slot_resets_config_and_reappli
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete theme",
-            body: "Delete the theme \"Night\"? The Light theme slot will reset to Light. The Dark theme slot will reset to Dark. This cannot be undone.".into(),
+            body: "Delete the theme \"Night\"? The theme setting will reset to Default. This cannot be undone.".into(),
         }),
     );
     activate_focused(&mut visual);
@@ -1216,10 +1189,8 @@ async fn deleting_the_focused_theme_confirms_each_slot_resets_config_and_reappli
     assert!(!file.exists());
     assert!(rendered(&mut visual, "library-theme-row-Night").is_none());
     let appearance = saved_config().appearance;
-    assert_eq!(appearance.light_theme, "Light");
-    assert_eq!(appearance.dark_theme, "Dark");
-    assert_eq!(appearance.theme_mode, ThemeMode::Dark);
-    assert_eq!(shown_theme(&mut visual), "Dark");
+    assert_eq!(appearance.theme, ThemeChoice::Default);
+    assert_eq!(shown_theme(&mut visual), "Light");
 }
 
 #[gpui::test]
@@ -1228,7 +1199,7 @@ async fn a_config_write_failure_keeps_the_theme_file_and_reports_in_the_confirma
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let file = adamantine_config::data_dir().join("themes/paper.json");
     let Opened { mut visual, .. } = open_with_theme_files(
         cx,
@@ -1412,9 +1383,8 @@ async fn a_themes_folder_created_after_launch_is_watched_by_the_open_appearance_
     );
 
     wait_for_reload(&mut visual, |visual| {
-        settings_modal(&view, visual).read_with(visual, |settings, _| {
-            settings.theme_names(Mode::Dark) == ["Dark", "Night"]
-        })
+        settings_modal(&view, visual)
+            .read_with(visual, |settings, _| settings.theme_names() == ["Night"])
     });
 
     save_theme_file(
@@ -1424,7 +1394,7 @@ async fn a_themes_folder_created_after_launch_is_watched_by_the_open_appearance_
 
     wait_for_reload(&mut visual, |visual| {
         settings_modal(&view, visual).read_with(visual, |settings, _| {
-            settings.theme_names(Mode::Light) == ["Light", "Dusk"]
+            settings.theme_names() == ["Dusk", "Night"]
         })
     });
 }
@@ -1438,11 +1408,10 @@ fn paper(background: &str) -> Vec<u8> {
     }))
 }
 
-/// Opens the window showing Paper, light with the background #123456, from `paper.json`.
+/// Opens the window showing Paper, a light theme with the background #123456, from `paper.json`.
 fn open_showing_paper(cx: &mut TestAppContext) -> Opened {
     let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Light;
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let mut opened = open_with_theme_files(cx, config, &[("paper.json", paper("#123456"))]);
     assert_eq!(shown_theme(&mut opened.visual), "Paper");
     assert_eq!(
@@ -1705,7 +1674,7 @@ async fn saving_writes_the_changed_colour_and_keeps_every_key_the_form_does_not_
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let paper = json!({
         "name": "Paper",
         "mode": "light",
@@ -1815,12 +1784,12 @@ async fn an_unreadable_colour_is_refused_when_its_field_loses_focus_and_save_is_
 }
 
 #[gpui::test]
-async fn renaming_a_theme_in_use_rewrites_its_file_under_the_new_name_and_updates_its_slot(
+async fn renaming_a_theme_in_use_rewrites_its_file_under_the_new_name_and_updates_the_setting(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "paper".to_owned();
+    config.appearance.theme = custom("paper");
     let Opened {
         view, mut visual, ..
     } = open_with_theme_files(cx, config, &[("paper.json", paper("#123456"))]);
@@ -1837,8 +1806,7 @@ async fn renaming_a_theme_in_use_rewrites_its_file_under_the_new_name_and_update
         json!({ "name": "Parchment Two", "mode": "light", "colors": { "background": "#123456" } })
     );
     let appearance = saved_config().appearance;
-    assert_eq!(appearance.light_theme, "Parchment Two");
-    assert_eq!(appearance.dark_theme, "Dark");
+    assert_eq!(appearance.theme, custom("Parchment Two"));
     assert_eq!(shown_theme(&mut visual), "Parchment Two");
     assert!(rendered(&mut visual, "library-theme-row-Parchment Two").is_some());
 }
@@ -1941,7 +1909,7 @@ async fn duplicating_a_built_in_copies_the_colours_it_shows_under_the_next_free_
     keys(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
     open_settings_at(&mut visual, Section::Appearance);
-    pick_theme(&mut visual, Mode::Light, "Light (copy 2)");
+    pick_theme(&mut visual, &custom("Light (copy 2)"));
 
     let copy = active_look(&mut visual);
     assert_eq!(copy.colors, light.colors);
@@ -2014,7 +1982,7 @@ async fn leaving_a_changed_theme_draft_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_and_returns_to_settings(
+async fn edit_beside_the_appearance_select_opens_the_chosen_theme_or_a_duplicate_and_returns_to_settings(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -2024,7 +1992,7 @@ async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_and_ret
     allow_library_reads(&visual);
 
     open_settings_at(&mut visual, Section::Appearance);
-    click(&mut visual, theme_slot_edit_selector(Mode::Light));
+    click(&mut visual, THEME_SELECT_EDIT_SELECTOR);
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -2034,7 +2002,8 @@ async fn edit_beside_an_appearance_select_opens_its_theme_or_a_duplicate_and_ret
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Appearance");
 
-    click(&mut visual, theme_slot_edit_selector(Mode::Dark));
+    pick_theme(&mut visual, &ThemeChoice::Dark);
+    click(&mut visual, THEME_SELECT_EDIT_SELECTOR);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / Dark (copy)")
@@ -2163,7 +2132,7 @@ async fn saving_a_reset_removes_base_and_other_colours_and_keeps_non_colour_keys
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let paper = json!({
         "name": "Paper",
         "mode": "light",
@@ -2505,7 +2474,7 @@ async fn save_after_keep_editing_writes_every_colour_the_form_shows_including_al
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let paper = |colors: Value| {
         theme_file(json!({ "name": "Paper", "mode": "light", "radius": 3, "colors": colors }))
     };
@@ -2562,7 +2531,7 @@ async fn saving_writes_the_edited_file_and_never_another_that_takes_its_name(
 ) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
+    config.appearance.theme = custom("Paper");
     let Opened {
         view, mut visual, ..
     } = open_with_theme_files(cx, config, &[("zz-paper.json", paper("#123456"))]);

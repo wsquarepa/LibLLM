@@ -106,7 +106,7 @@ pub const LEGACY_REGEX_KEY: &str = "regex";
 /// The key of the 3.x macro table, which 4.0 moved into the database.
 pub const LEGACY_MACROS_KEY: &str = "macros";
 
-/// Top-level keys that 4.0 removed, replaced by `[appearance] theme_mode`.
+/// Top-level keys that 4.0 removed, replaced by `[appearance] theme`.
 const REMOVED_KEYS: [&str; 2] = ["theme", "theme_colors"];
 
 /// Settings 4.0 removed without a replacement, as `(table, key)`: an existing value is ignored
@@ -123,7 +123,7 @@ fn removed_keys_message(path: &Path, keys: &[&str]) -> String {
         ),
     };
     format!(
-        "{}: the {subject} {verb} removed in 4.0; delete {pronoun} and use [appearance] theme_mode = \"system\" | \"light\" | \"dark\"",
+        "{}: the {subject} {verb} removed in 4.0; delete {pronoun} and use [appearance] theme = \"default\" | \"light\" | \"dark\"",
         path.display()
     )
 }
@@ -875,7 +875,7 @@ mod tests {
     fn load_rejects_removed_theme_keys_naming_each() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let migration = "and use [appearance] theme_mode = \"system\" | \"light\" | \"dark\"";
+        let migration = "and use [appearance] theme = \"default\" | \"light\" | \"dark\"";
         for (contents, keys, expected_keys) in [
             (
                 "theme = \"dark\"\n",
@@ -933,15 +933,19 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "[appearance]\ntheme_mode = \"dark\"\n[window]\nwidth = 900.0\nsidebar_collapsed = true\n",
+            "[appearance]\ntheme = \"dark\"\nchat_width = \"wide\"\n[window]\nwidth = 900.0\nsidebar_collapsed = true\n",
         )
         .unwrap();
 
         let config = load_at(&path).unwrap();
 
         assert_eq!(
-            config.appearance.theme_mode,
-            adamantine_core::config::ThemeMode::Dark
+            config.appearance.theme,
+            adamantine_core::config::ThemeChoice::Dark
+        );
+        assert_eq!(
+            config.appearance.chat_width,
+            adamantine_core::config::ChatWidth::Wide
         );
         assert_eq!(config.window.width, 900.0);
         assert!(config.window.sidebar_collapsed);

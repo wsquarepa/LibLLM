@@ -1,4 +1,4 @@
-//! Configured light/dark themes and shared focus styling.
+//! The configured theme and shared focus styling.
 
 mod install;
 
@@ -10,9 +10,9 @@ use std::sync::Arc;
 use adamantine_app::theme_store::{
     self, Mode, ThemeFileError, ThemeListing, ThemeStoreError, same_theme_name,
 };
-use adamantine_core::config::{AppearanceConfig, ThemeMode};
+use adamantine_core::config::{AppearanceConfig, ThemeChoice};
 use adamantine_core::text::error_chain;
-use gpui::{App, Global, Pixels, Styled, Window, WindowAppearance, px};
+use gpui::{App, Global, Pixels, Styled, Window, px};
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeToken};
 use serde_json::{Map, Value};
 
@@ -192,80 +192,55 @@ impl CustomThemes {
         })
     }
 
-    /// The names a select of `mode`'s theme lists: the built-in of `mode` first, then the custom
-    /// themes of `mode` in name order.
-    pub(crate) fn names(&self, mode: Mode, cx: &App) -> Vec<String> {
-        let built_in = cx.global::<BuiltInThemes>().get(mode).name.clone();
-        std::iter::once(built_in)
-            .chain(
-                self.themes
-                    .iter()
-                    .filter(|theme| theme.mode == mode)
-                    .map(|theme| theme.name.clone()),
-            )
-            .collect()
+    /// The names the theme select lists after Default, Light and Dark: every custom theme, of
+    /// either mode, in name order.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names
     }
 
-    /// Keeps the last valid version of the theme that `appearance` shows in `window`, from
+    /// Keeps the last valid version of the custom theme that `appearance` chooses, from
     /// `previous`, the themes read before these, when its file is now invalid: a mistake saved
     /// into the applied theme's file leaves the theme on screen, and the file is counted among
     /// those that could not be loaded. A theme whose file is gone, or that is no longer
-    /// configured, is not kept.
+    /// chosen, is not kept.
     pub(crate) fn keep_last_valid(
         &mut self,
         previous: CustomThemes,
         appearance: &AppearanceConfig,
-        window: &Window,
     ) {
-        let mode = shown_mode(appearance, window);
-        let name = configured_theme(appearance, mode);
-        self.kept = previous
-            .themes
-            .into_iter()
-            .chain(previous.kept)
-            .find(|theme| theme.mode == mode && same_theme_name(&theme.name, name))
-            .filter(|theme| self.invalid.iter().any(|error| error.path() == theme.path));
+        self.kept = appearance.theme.custom_name().and_then(|name| {
+            previous
+                .themes
+                .into_iter()
+                .chain(previous.kept)
+                .find(|theme| same_theme_name(&theme.name, name))
+                .filter(|theme| self.invalid.iter().any(|error| error.path() == theme.path))
+        });
     }
 
-    /// The theme to show in `mode` when the config names `name` for it: the custom theme of
-    /// `mode` called `name`, its kept last valid version, or the built-in of `mode`. The built-in
-    /// stands in for `name`, with the [`Fallback`] that says so, when `name` is neither that
-    /// built-in's name nor a valid or kept custom theme of `mode`.
-    fn resolve(&self, mode: Mode, name: &str, cx: &App) -> (BuiltTheme, Option<Fallback>) {
-        let built_in = cx.global::<BuiltInThemes>().get(mode);
-        if same_theme_name(&built_in.name, name) {
-            return (built_in.built.clone(), None);
-        }
-        let custom = self
+    /// The theme to show for the custom theme `name`: the valid theme of that name or its kept
+    /// last valid version. Otherwise the built-in of `system`, the operating system's
+    /// appearance, stands in for it, with the [`Fallback`] that says so.
+    fn resolve_custom(&self, name: &str, system: Mode, cx: &App) -> (BuiltTheme, Option<Fallback>) {
+        let found = self
             .themes
             .iter()
+            .chain(&self.kept)
             .find(|theme| same_theme_name(&theme.name, name));
-        if custom.is_none()
-            && let Some(kept) = &self.kept
-            && kept.mode == mode
-            && same_theme_name(&kept.name, name)
-        {
-            return (kept.built.clone(), None);
+        if let Some(theme) = found {
+            return (theme.built.clone(), None);
         }
-        let other_mode = match mode {
-            Mode::Light => Mode::Dark,
-            Mode::Dark => Mode::Light,
-        };
-        let cause = match custom {
-            Some(theme) if theme.mode == mode => return (theme.built.clone(), None),
-            Some(theme) => FallbackCause::WrongMode(theme.mode),
-            None if same_theme_name(&cx.global::<BuiltInThemes>().get(other_mode).name, name) => {
-                FallbackCause::WrongMode(other_mode)
-            }
-            None if self.invalid.iter().any(|error| {
-                error
-                    .name()
-                    .is_some_and(|invalid| same_theme_name(invalid, name))
-            }) =>
-            {
-                FallbackCause::Invalid
-            }
-            None => FallbackCause::Missing,
+        let built_in = cx.global::<BuiltInThemes>().get(system);
+        let cause = if self.invalid.iter().any(|error| {
+            error
+                .name()
+                .is_some_and(|invalid| same_theme_name(invalid, name))
+        }) {
+            FallbackCause::Invalid
+        } else {
+            FallbackCause::Missing
         };
         (
             built_in.built.clone(),
@@ -291,7 +266,6 @@ pub(crate) struct Fallback {
 pub(crate) enum FallbackCause {
     Missing,
     Invalid,
-    WrongMode(Mode),
 }
 
 pub(crate) fn mode_label(mode: Mode) -> &'static str {
@@ -519,47 +493,49 @@ pub(crate) fn install_draft(draft: &Map<String, Value>, cx: &mut App) -> Result<
     Ok(())
 }
 
-/// The toolkit mode for `mode`. `System` follows `system`, the window's current appearance;
-/// the vibrant macOS variants count as their plain light or dark counterpart.
-fn resolve(mode: ThemeMode, system: WindowAppearance) -> ToolkitThemeMode {
-    match mode {
-        ThemeMode::System => system.into(),
-        ThemeMode::Light => ToolkitThemeMode::Light,
-        ThemeMode::Dark => ToolkitThemeMode::Dark,
-    }
-}
-
-/// The mode whose theme `appearance` shows in `window`, reading the system appearance from
-/// `window` under System.
-fn shown_mode(appearance: &AppearanceConfig, window: &Window) -> Mode {
-    match resolve(appearance.theme_mode, window.appearance()) {
+/// The mode of the operating system's appearance, as `window` reports it; the vibrant macOS
+/// variants count as their plain light or dark counterpart.
+fn system_mode(window: &Window) -> Mode {
+    match ToolkitThemeMode::from(window.appearance()) {
         ToolkitThemeMode::Light => Mode::Light,
         ToolkitThemeMode::Dark => Mode::Dark,
     }
 }
 
-/// The name `appearance` configures for `mode`.
-fn configured_theme(appearance: &AppearanceConfig, mode: Mode) -> &str {
-    match mode {
-        Mode::Light => &appearance.light_theme,
-        Mode::Dark => &appearance.dark_theme,
-    }
-}
-
-/// Installs the theme `appearance` names for the mode it applies, reading the system appearance
-/// from `window` under System. A name that is no valid theme of that mode in `custom` shows the
-/// built-in of the mode, and the returned [`Fallback`] says so; the config is left as it is.
-/// Call after [`crate::startup::init`].
+/// Installs the theme `appearance` chooses, reading the system appearance from `window` for
+/// Default. A custom theme that is missing or invalid shows the built-in of the system
+/// appearance, and the returned [`Fallback`] says so; the config is left as it is. Call after
+/// [`crate::startup::init`].
 pub(crate) fn apply(
     appearance: &AppearanceConfig,
     custom: &CustomThemes,
     window: &Window,
     cx: &mut App,
 ) -> Option<Fallback> {
-    let mode = shown_mode(appearance, window);
-    let (theme, fallback) = custom.resolve(mode, configured_theme(appearance, mode), cx);
+    let (theme, fallback) = match &appearance.theme {
+        ThemeChoice::Default => (built_in_for(system_mode(window), cx), None),
+        ThemeChoice::Light => (built_in_for(Mode::Light, cx), None),
+        ThemeChoice::Dark => (built_in_for(Mode::Dark, cx), None),
+        ThemeChoice::Custom(name) => custom.resolve_custom(name.as_str(), system_mode(window), cx),
+    };
     install(&theme, cx);
     fallback
+}
+
+/// The name of the built-in `choice` shows, or stands in for when it is a custom theme with no
+/// valid file: Light and Dark show themselves, anything else the built-in of the system
+/// appearance `window` reports.
+pub(crate) fn built_in_name_for(choice: &ThemeChoice, window: &Window, cx: &App) -> String {
+    let mode = match choice {
+        ThemeChoice::Light => Mode::Light,
+        ThemeChoice::Dark => Mode::Dark,
+        ThemeChoice::Default | ThemeChoice::Custom(_) => system_mode(window),
+    };
+    cx.global::<BuiltInThemes>().get(mode).name.clone()
+}
+
+fn built_in_for(mode: Mode, cx: &App) -> BuiltTheme {
+    cx.global::<BuiltInThemes>().get(mode).built.clone()
 }
 
 pub(crate) const FOCUS_RING_WIDTH: Pixels = px(2.);

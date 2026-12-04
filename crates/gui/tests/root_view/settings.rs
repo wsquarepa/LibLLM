@@ -4,9 +4,8 @@
 use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
-use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{
-    Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeMode,
+    Auth, AuthKind, ChatWidth, Config, FilesConfig, SummarizationConfig, ThemeChoice,
 };
 use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{
@@ -16,25 +15,26 @@ use adamantine_core::preset::{
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::ATTACH_SELECTOR;
+use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::library::{
     CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
     INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, REASONING_EDITOR_CANCEL_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
-    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
-    EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    default_persona_option_selector, limit_selector, option_title_selector, preset_edit_selector,
-    preset_option_selector, preset_select_selector, preset_unresolved_selector,
-    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, theme_mode_selector, theme_option_selector, theme_slot_marker_selector,
-    theme_slot_selector,
+    BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,
+    ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
+    DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
+    Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
+    SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
+    THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
+    limit_selector, option_title_selector, preset_edit_selector, preset_option_selector,
+    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
+    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
+    theme_option_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_protocol::client::ApiClient;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
@@ -166,7 +166,7 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
     (
         Section::General,
         "Settings / General",
-        &[Row::SendWithEnter, Row::ShowThinking, Row::Theme],
+        &[Row::SendWithEnter, Row::ShowThinking],
     ),
     (
         Section::Connection,
@@ -178,11 +178,7 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::TestConnection,
         ],
     ),
-    (
-        Section::Appearance,
-        "Settings / Appearance",
-        &[Row::ThemeSlot(Mode::Light), Row::ThemeSlot(Mode::Dark)],
-    ),
+    (Section::Appearance, "Settings / Appearance", &[Row::Theme]),
     (
         Section::Generation,
         "Settings / Generation",
@@ -330,9 +326,6 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(thinking.top(), enter.bottom() + px(4.));
 
     assert_eq!(shown(SEND_WITH_ENTER_SELECTOR).right(), enter.right());
-    let theme = shown(THEME_SELECTOR);
-    assert_eq!(theme.size, size(px(140.), px(32.)));
-    assert_eq!(theme.right(), enter.right());
 }
 
 #[gpui::test]
@@ -357,19 +350,29 @@ async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut T
 }
 
 #[gpui::test]
-async fn the_theme_select_lists_the_modes_in_the_frames_order_and_row_height(
+async fn the_theme_select_lists_default_light_dark_then_the_custom_themes_at_the_row_height(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
+    let (_, mut visual) = open_with_themes(cx, Config::default(), [paper(), night()]);
+    open_settings_at(&mut visual, Section::Appearance);
 
     click(&mut visual, THEME_SELECTOR);
 
-    let [light, dark, system] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System]
-        .map(|mode| rendered(&mut visual, theme_mode_selector(mode)).expect("the mode is listed"));
+    let [default, light, dark, night, paper] = [
+        ThemeChoice::Default,
+        ThemeChoice::Light,
+        ThemeChoice::Dark,
+        custom("Night"),
+        custom("Paper"),
+    ]
+    .map(|choice| {
+        rendered(&mut visual, leak(theme_option_selector(&choice))).expect("the choice is listed")
+    });
+    assert_eq!(light.top() - default.top(), px(31.));
     assert_eq!(dark.top() - light.top(), px(31.));
-    assert_eq!(system.top() - dark.top(), px(31.));
+    assert_eq!(night.top() - dark.top(), px(31.));
+    assert_eq!(paper.top() - night.top(), px(31.));
 }
 
 #[gpui::test]
@@ -398,7 +401,10 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
             "settings-heading-Verification",
         ],
     ),
-    (Section::Appearance, &["settings-heading-Themes"]),
+    (
+        Section::Appearance,
+        &["settings-heading-Themes", "settings-heading-Layout"],
+    ),
     (
         Section::Generation,
         &[
@@ -1097,26 +1103,77 @@ async fn skipping_tls_verification_is_saved_when_ticked(cx: &mut TestAppContext)
     assert!(saved_config().tls_skip_verify);
 }
 
+/// The share of the chat pane's width the composer's column takes, in percent.
+fn dock_share(visual: &mut VisualTestContext) -> f32 {
+    let chat = rendered(visual, CHAT_SELECTOR).expect("the chat renders");
+    let dock = rendered(visual, DOCK_SELECTOR).expect("the dock renders");
+    let centered = (dock.left() - chat.left() - (chat.right() - dock.right())).abs() <= px(1.);
+    assert!(centered, "the dock is centered: {dock:?} in {chat:?}");
+    dock.size.width / chat.size.width * 100.
+}
+
 #[gpui::test]
-async fn the_theme_mode_chosen_in_settings_applies_live_and_is_saved(cx: &mut TestAppContext) {
+async fn the_chat_width_chosen_in_settings_resizes_the_column_live_and_is_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // Wide enough for every share to be above the narrowest column.
+    visual.simulate_resize(size(px(1600.), px(800.)));
+    visual.run_until_parked();
+    assert!(
+        (dock_share(&mut visual) - 60.).abs() < 0.5,
+        "Medium is the default"
+    );
+    open_settings_at(&mut visual, Section::Appearance);
+
+    for (width, percent) in [
+        (ChatWidth::Thin, 40.),
+        (ChatWidth::Wide, 80.),
+        (ChatWidth::Medium, 60.),
+    ] {
+        pick(
+            &mut visual,
+            CHAT_WIDTH_SELECTOR,
+            chat_width_option_selector(width).to_owned(),
+        );
+
+        let share = dock_share(&mut visual);
+        assert!((share - percent).abs() < 0.5, "{width:?} shows {share}%");
+        assert_eq!(saved_config().appearance.chat_width, width);
+    }
+}
+
+#[gpui::test]
+async fn the_column_never_narrows_below_the_narrowest_chat_pane(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.chat_width = ChatWidth::Thin;
+    let (_view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let dock = rendered(&mut visual, DOCK_SELECTOR).expect("the dock renders");
+    assert_eq!(dock.size.width, chat.size.width - px(4.));
+}
+
+#[gpui::test]
+async fn the_theme_chosen_in_settings_applies_live_and_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings(&mut visual);
+    open_settings_at(&mut visual, Section::Appearance);
 
-    pick(
-        &mut visual,
-        THEME_SELECTOR,
-        theme_mode_selector(ThemeMode::Dark).to_owned(),
-    );
+    pick_theme(&mut visual, &ThemeChoice::Dark);
 
     assert_eq!(
         visual.update(|_, cx| Theme::global(cx).mode),
         ToolkitThemeMode::Dark
     );
-    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Dark);
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
     assert_eq!(
-        view.read_with(&visual, |v, _| v.theme_mode()),
-        ThemeMode::Dark
+        view.read_with(&visual, |v, _| v.theme_choice().clone()),
+        ThemeChoice::Dark
     );
 }
 
@@ -1133,145 +1190,108 @@ fn active_theme_name(visual: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
-async fn a_general_theme_pick_saves_the_mode_and_leaves_both_theme_slots(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
-    config.appearance.dark_theme = "Night".to_owned();
-    let (_view, mut visual) = open_with_themes(cx, config, [paper(), night()]);
-    open_settings(&mut visual);
-
-    pick(
-        &mut visual,
-        THEME_SELECTOR,
-        theme_mode_selector(ThemeMode::Dark).to_owned(),
-    );
-
-    assert_eq!(active_theme_name(&mut visual), "Night");
-    let saved = saved_config().appearance;
-    assert_eq!(saved.theme_mode, ThemeMode::Dark);
-    assert_eq!(saved.light_theme, "Paper");
-    assert_eq!(saved.dark_theme, "Night");
-}
-
-#[gpui::test]
-async fn each_appearance_select_lists_the_themes_of_its_mode_and_shows_the_configured_one(
+async fn the_select_lists_every_custom_theme_in_name_order_and_shows_the_chosen_one(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let ash = json!({ "name": "Ash", "mode": "light" });
-    let (view, mut visual) = open_with_themes(cx, Config::default(), [paper(), night(), ash]);
+    let mut config = Config::default();
+    config.appearance.theme = custom("night");
+    let (view, mut visual) = open_with_themes(cx, config, [paper(), night(), ash]);
 
     open_settings_at(&mut visual, Section::Appearance);
 
     let settings = settings_modal(&view, &visual);
     let (names, chosen) = settings.read_with(&visual, |settings, cx| {
-        (
-            [Mode::Light, Mode::Dark].map(|mode| settings.theme_names(mode).to_vec()),
-            [Mode::Light, Mode::Dark].map(|mode| settings.chosen_theme(mode, cx)),
-        )
+        (settings.theme_names().to_vec(), settings.chosen_theme(cx))
     });
+    assert_eq!(names, ["Ash", "Night", "Paper"]);
     assert_eq!(
-        names,
-        [vec!["Light", "Ash", "Paper"], vec!["Dark", "Night"]]
+        chosen,
+        Some(custom("Night")),
+        "the option shown carries the theme's own spelling"
     );
-    assert_eq!(chosen, [Some("Light".to_owned()), Some("Dark".to_owned())]);
-    click(&mut visual, theme_slot_selector(Mode::Light));
-    let listed = |visual: &mut VisualTestContext, mode, name| {
-        rendered(visual, leak(theme_option_selector(mode, name))).is_some()
-    };
-    assert!(listed(&mut visual, Mode::Light, "Paper"));
-    assert!(!listed(&mut visual, Mode::Light, "Night"));
+    click(&mut visual, THEME_SELECTOR);
+    for choice in [custom("Paper"), custom("Night"), ThemeChoice::Light] {
+        assert!(rendered(&mut visual, leak(theme_option_selector(&choice))).is_some());
+    }
 }
 
 #[gpui::test]
-async fn an_appearance_pick_saves_only_its_slot_and_shows_the_theme_when_its_mode_applies(
-    cx: &mut TestAppContext,
-) {
+async fn an_appearance_pick_saves_the_choice_and_shows_the_theme(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Light;
-    let (view, mut visual) = open_with_themes(cx, config, [paper(), night()]);
+    let (view, mut visual) = open_with_themes(cx, Config::default(), [paper(), night()]);
     open_settings_at(&mut visual, Section::Appearance);
 
-    pick_theme(&mut visual, Mode::Light, "Paper");
+    pick_theme(&mut visual, &custom("Paper"));
 
     assert_eq!(active_theme_name(&mut visual), "Paper");
-    let saved = saved_config().appearance;
-    assert_eq!(
-        (
-            saved.theme_mode,
-            saved.light_theme.as_str(),
-            saved.dark_theme.as_str()
-        ),
-        (ThemeMode::Light, "Paper", "Dark")
-    );
+    assert_eq!(saved_config().appearance.theme, custom("Paper"));
 
-    pick_theme(&mut visual, Mode::Dark, "Night");
+    pick_theme(&mut visual, &custom("Night"));
 
-    assert_eq!(active_theme_name(&mut visual), "Paper");
-    let saved = saved_config().appearance;
-    assert_eq!(
-        (saved.light_theme.as_str(), saved.dark_theme.as_str()),
-        ("Paper", "Night")
-    );
-    let chosen = settings_modal(&view, &visual).read_with(&visual, |settings, cx| {
-        settings.chosen_theme(Mode::Dark, cx)
-    });
-    assert_eq!(chosen.as_deref(), Some("Night"));
+    assert_eq!(active_theme_name(&mut visual), "Night");
+    assert_eq!(saved_config().appearance.theme, custom("Night"));
+    let chosen =
+        settings_modal(&view, &visual).read_with(&visual, |settings, cx| settings.chosen_theme(cx));
+    assert_eq!(chosen, Some(custom("Night")));
+
+    pick_theme(&mut visual, &ThemeChoice::Default);
+
+    assert_eq!(active_theme_name(&mut visual), "Light");
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Default);
 }
 
-#[gpui::test]
-async fn a_configured_theme_that_is_missing_or_invalid_shows_in_its_select_with_an_error_marker(
-    cx: &mut TestAppContext,
-) {
+/// Opens Settings with `name` chosen over a themes folder whose only file, Night, does not build.
+fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
     let _data_dir = isolated_data_dir();
-    let mut config = Config::default();
-    config.appearance.light_theme = "Paper".to_owned();
-    config.appearance.dark_theme = "Night".to_owned();
     let broken_night = json!({
         "name": "Night",
         "mode": "dark",
         "colors": { "background": "midnight" }
     });
+    let mut config = Config::default();
+    config.appearance.theme = custom(name);
     let (view, mut visual) = open_with_themes(cx, config, [broken_night]);
     open_settings_at(&mut visual, Section::Appearance);
-
-    let shown = |view: &Entity<AppView>, visual: &mut VisualTestContext| {
-        settings_modal(view, visual).read_with(visual, |settings, cx| {
-            [Mode::Light, Mode::Dark].map(|mode| {
-                (
-                    settings.theme_names(mode).to_vec(),
-                    settings.chosen_theme(mode, cx),
-                    settings.unavailable_theme(mode).map(str::to_owned),
-                )
-            })
+    let shown = |visual: &mut VisualTestContext| {
+        settings_modal(&view, visual).read_with(visual, |settings, cx| {
+            (
+                settings.theme_names().to_vec(),
+                settings.chosen_theme(cx),
+                settings.unavailable_theme().map(str::to_owned),
+            )
         })
     };
-    let marked = |visual: &mut VisualTestContext, mode| {
-        rendered(visual, theme_slot_marker_selector(mode)).is_some()
-    };
-    assert_eq!(
-        shown(&view, &mut visual),
-        [
-            (vec!["Light".to_owned()], None, Some("Paper".to_owned())),
-            (vec!["Dark".to_owned()], None, Some("Night".to_owned())),
-        ],
-        "the configured names are shown, never replaced by the built-in that stands in"
-    );
-    assert!(marked(&mut visual, Mode::Light));
-    assert!(marked(&mut visual, Mode::Dark));
 
-    pick_theme(&mut visual, Mode::Light, "Light");
-
-    let [light, dark] = shown(&view, &mut visual);
     assert_eq!(
-        light,
-        (vec!["Light".to_owned()], Some("Light".to_owned()), None)
+        shown(&mut visual),
+        (Vec::new(), None, Some(name.to_owned())),
+        "the chosen name is shown, never replaced by the built-in that stands in"
     );
-    assert_eq!(dark.2.as_deref(), Some("Night"));
-    assert!(!marked(&mut visual, Mode::Light));
-    assert!(marked(&mut visual, Mode::Dark));
+    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_some());
+
+    pick_theme(&mut visual, &ThemeChoice::Light);
+
+    assert_eq!(
+        shown(&mut visual),
+        (Vec::new(), Some(ThemeChoice::Light), None)
+    );
+    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_none());
+}
+
+#[gpui::test]
+async fn a_chosen_theme_that_is_missing_shows_in_the_select_with_an_error_marker(
+    cx: &mut TestAppContext,
+) {
+    assert_unavailable_choice_is_marked(cx, "Paper");
+}
+
+#[gpui::test]
+async fn a_chosen_theme_that_is_invalid_shows_in_the_select_with_an_error_marker(
+    cx: &mut TestAppContext,
+) {
+    assert_unavailable_choice_is_marked(cx, "Night");
 }
 
 fn open_with_saved_auth(

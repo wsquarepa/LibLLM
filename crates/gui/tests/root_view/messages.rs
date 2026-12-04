@@ -7,9 +7,10 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector,
-    copy_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    raw_toggle_selector, reasoning_body_selector, retry_row_selector, shown_actions_selector,
+    PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR,
+    UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
+    retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -474,7 +475,7 @@ async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut Test
     let [portrait, name, time] = header_bounds(&mut visual, 2);
     let text = body_text_bounds(&mut visual, 2);
 
-    assert_eq!(portrait.size, size(px(40.), px(60.)));
+    assert_eq!(portrait.size, size(px(64.), px(96.)));
     assert_near(
         portrait.left() - chat.left(),
         20.,
@@ -726,6 +727,50 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
     click_row(&mut visual, &id);
 
     assert!(header_of(&view, &visual, 1).picture.is_some());
+}
+
+#[gpui::test]
+async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(
+        &["Ada Lovelace"],
+        Some("Charles"),
+        &[(Role::Assistant, None), (Role::User, None)],
+    );
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+    adamantine_app::characters::set_character_picture(&db, &character_id("Ada Lovelace"), picture)
+        .expect("the character picture is stored");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, leak(header_portrait_selector(1)));
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+
+    click(&mut visual, leak(header_portrait_selector(0)));
+    let shown = bounds_of(&mut visual, PORTRAIT_VIEWER_SELECTOR);
+    let window = visual.update(|window, _| window.viewport_size());
+    assert!(
+        shown.size.width > px(64.),
+        "{shown:?} is bigger than the tile"
+    );
+    assert!(
+        shown.size.width <= window.width * 0.85 && shown.size.height <= window.height * 0.85,
+        "{shown:?} fits in the window {window:?}"
+    );
+
+    keys(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    assert!(
+        visual.update(|window, cx| chat.read(cx).portrait_focused(0, window)),
+        "the portrait takes the focus back"
+    );
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR).is_some());
 }
 
 #[gpui::test]

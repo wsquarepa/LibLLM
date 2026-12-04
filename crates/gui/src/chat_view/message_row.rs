@@ -33,7 +33,7 @@ use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
 use crate::tooltip::tooltipped;
 
-const PORTRAIT_WIDTH: Pixels = px(40.);
+const PORTRAIT_WIDTH: Pixels = px(64.);
 const PORTRAIT_GAP: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
 const COLUMN_GAP: Pixels = px(4.);
@@ -80,8 +80,16 @@ fn text_field_area() -> Div {
     div().on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
-fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
-    div()
+/// The portrait of an author, which opens their whole picture when there is one: a button with
+/// a tab stop of its own. Its focus ring lies in a margin that cancels it, so that the tile
+/// takes the same room with and without a picture.
+fn portrait_tile(
+    index: usize,
+    header: &MessageHeader,
+    view: &ChatView,
+    cx: &Context<ChatView>,
+) -> AnyElement {
+    let portrait = div()
         .flex_shrink_0()
         .debug_selector(|| header_portrait_selector(index))
         .child(rounded_portrait(
@@ -90,7 +98,26 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
             PORTRAIT_WIDTH,
             cx.theme().radius_lg,
             MonogramText::scaled(PORTRAIT_WIDTH),
-        ))
+        ));
+    let Some(focus) = header.picture.as_ref().and(view.portrait_focus.get(index)) else {
+        return portrait.into_any_element();
+    };
+    let ring = div()
+        .id(("chat-portrait", index))
+        .role(gpui::Role::Button)
+        .aria_label(format!("View the portrait of {}", header.name))
+        .cursor_pointer()
+        .track_focus(focus)
+        .flex_shrink_0()
+        .m(-theme::FOCUS_RING_WIDTH)
+        .rounded(cx.theme().radius_lg);
+    theme::focus_ring(ring, false, cx)
+        .focus(|style| theme::focus_ring(style, true, cx))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.open_portrait_viewer(index, window, cx);
+        }))
+        .child(portrait)
+        .into_any_element()
 }
 
 /// What fills the free width of a line up to the action `pill` at its far end.
@@ -325,7 +352,7 @@ impl ChatView {
             )
             .debug_selector(move || selector)
             .when_some(portrait.as_ref(), |row, header| {
-                row.child(portrait_tile(index, header, cx))
+                row.child(portrait_tile(index, header, self, cx))
             })
             .child(
                 v_flex()

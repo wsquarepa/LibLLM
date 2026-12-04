@@ -28,8 +28,8 @@ use adamantine_gui::sidebar::{
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px,
-    size,
+    Background, Entity, Focusable as _, Modifiers, ScaledPixels, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -339,11 +339,10 @@ async fn the_title_bar_sits_above_the_sidebar_and_the_chat(cx: &mut TestAppConte
     assert!(toggle.bottom() <= chat.top());
 }
 
-/// The corners of the focus ring drawn around the toggle, which is not the app view's own
-/// outline around the whole window.
+/// How many bordered quads surround the toggle closely: the focus ring the toolkit draws around
+/// a focused button, and not the app view's own outline around the whole window.
 fn ring_quads_around_toggle(visual: &mut VisualTestContext) -> usize {
     let toggle = bounds_of(visual, TOGGLE_SIDEBAR_SELECTOR);
-    let ring = visual.update(|_, cx| Theme::global(cx).ring);
     visual.update(|window, _| {
         let toggle = toggle.scale(window.scale_factor());
         let slack = toggle.size.width;
@@ -351,7 +350,7 @@ fn ring_quads_around_toggle(visual: &mut VisualTestContext) -> usize {
             .painted_quads()
             .into_iter()
             .filter(|quad| {
-                quad.border_color == ring
+                quad.border_widths.top > ScaledPixels(0.)
                     && quad.bounds.union(&toggle) == quad.bounds
                     && quad.bounds.size.width < toggle.size.width + slack
             })
@@ -373,6 +372,13 @@ async fn clicking_the_toggle_does_not_leave_a_focus_ring_on_it(cx: &mut TestAppC
         "a mouse click does not move the keyboard to the toggle"
     );
     assert_eq!(ring_quads_around_toggle(&mut visual), 0);
+
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "shift-tab");
+    assert!(
+        ring_quads_around_toggle(&mut visual) > 0,
+        "the keyboard reaching the toggle draws its ring"
+    );
 }
 
 #[gpui::test]

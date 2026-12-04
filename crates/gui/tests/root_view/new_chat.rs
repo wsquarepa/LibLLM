@@ -549,17 +549,17 @@ async fn the_wizard_is_laid_out_header_picker_detail_panel_and_footer(cx: &mut T
     let next = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
     let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);
 
-    assert_eq!(dialog.size, size(px(778.), px(538.)), "inside the border");
+    assert_eq!(dialog.size, size(px(1018.), px(678.)), "inside the border");
     assert_eq!(header.size.height, px(57.));
     assert_eq!(close.size, size(px(32.), px(32.)));
     assert_eq!(header.right() - close.right(), px(16.));
     assert_eq!(close.top() - header.top(), px(12.));
-    assert_eq!(search.size, size(px(466.), px(32.)));
+    assert_eq!(search.size, size(px(706.), px(32.)));
     assert_eq!(search.left() - dialog.left(), px(16.));
     assert_eq!(search.top() - header.bottom(), px(16.));
     assert_eq!(card.left(), search.left());
     assert_eq!(card.top() - search.bottom(), px(12.));
-    assert_eq!(detail.size, size(px(280.), px(424.)));
+    assert_eq!(detail.size, size(px(280.), px(564.)));
     assert_eq!(detail.right(), dialog.right());
     assert_eq!(detail.top(), header.bottom());
     assert_eq!(footer.size.height, px(57.));
@@ -602,11 +602,11 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
     assert_eq!(picked.right() - badge.right(), px(6.));
     let search = bounds_of(&mut visual, WIZARD_FILTER_SELECTOR);
-    assert_eq!(search.size, size(px(466.), px(32.)));
+    assert_eq!(search.size, size(px(706.), px(32.)));
     assert_eq!(rest.left(), search.left());
     assert_eq!(rest.top() - search.bottom(), px(12.));
     let detail = bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR);
-    assert_eq!(detail.size, size(px(280.), px(424.)));
+    assert_eq!(detail.size, size(px(280.), px(564.)));
     let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
     let back = bounds_of(&mut visual, WIZARD_BACK_SELECTOR);
     let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);

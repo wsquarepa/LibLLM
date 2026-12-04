@@ -368,7 +368,7 @@ impl SettingsModal {
             .aria_label("Backup points")
             .w_full()
             .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|view, _: &PreviousItem, _, cx| {
                 view.move_backup_cursor(CursorDirection::Previous, cx);
             }))

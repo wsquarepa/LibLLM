@@ -17,7 +17,7 @@ use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
 use crate::library::{EditorStart, PresetDraft};
-use crate::new_chat::{ChosenChat, DIALOG_WIDTH, NewChatOffer, NewChatWizard, WizardEvent};
+use crate::new_chat::{ChosenChat, DIALOG_MINIMUM_SIZE, NewChatOffer, NewChatWizard, WizardEvent};
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
@@ -109,11 +109,13 @@ impl AppView {
         ));
         let content = wizard.clone();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let closed = this.clone();
-            modal_frame(dialog, DIALOG_WIDTH, content.clone()).on_close(move |_, _, cx| {
-                closed.update(cx, |view, _| view.forget_new_chat()).ok();
-            })
+            modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx).on_close(
+                move |_, _, cx| {
+                    closed.update(cx, |view, _| view.forget_new_chat()).ok();
+                },
+            )
         });
         window.focus(&wizard.read(cx).step_focus(cx), cx);
         let loading = wizard.downgrade();

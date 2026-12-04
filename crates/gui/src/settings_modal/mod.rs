@@ -38,11 +38,11 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
-    SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
+    SharedString, Size, Styled, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::button::ButtonVariant;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex, window_paddings};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use self::backups::Backups;
@@ -63,7 +63,7 @@ pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
-use crate::dialog_controls::{DIALOG_BORDER, tab_stop_focus};
+use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
 use crate::form::CommitInput;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -97,9 +97,8 @@ pub const SUMMARY_API_URL_SELECTOR: &str = "settings-summary-api-url";
 pub const SERVER_TEMPLATE_MATCH_SELECTOR: &str = "settings-server-template-match";
 pub const FORGET_DISMISSED_TEMPLATES_SELECTOR: &str = "settings-forget-dismissed-templates";
 
-/// The modal's preferred width; the dialog shrinks it to fit the window.
-pub(crate) const DIALOG_WIDTH: Pixels = px(820.);
-const DIALOG_MAX_HEIGHT: Pixels = px(540.);
+/// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
+pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(820.), px(540.));
 const PAGE_PADDING_X: Pixels = px(20.);
 const BODY_PADDING_Y: Pixels = px(8.);
 
@@ -1549,13 +1548,7 @@ impl SettingsModal {
 
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The height the dialog gives its surface: the preferred one, less a margin around it in
-        // a window too small for that.
-        let viewport = window.viewport_size();
-        let padding = window_paddings(window);
-        let margins = cx.theme().spacing_tokens().lg * 2.;
-        let height =
-            DIALOG_MAX_HEIGHT.min(viewport.height - padding.top - padding.bottom - margins);
+        let height = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).height;
 
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
         let navigation = shown_form.is_none().then(|| self.navigation(window, cx));

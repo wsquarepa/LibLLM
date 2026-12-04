@@ -423,7 +423,7 @@ impl Library {
             .flex_1()
             .min_h_0()
             .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|library, _: &MouseDownEvent, window, cx| {

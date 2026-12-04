@@ -398,7 +398,7 @@ impl NewChatWizard {
             .gap(GRID_CARD_GAP)
             .rounded(cx.theme().radius)
             .map(|grid| theme::focus_ring(grid, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |wizard, _: &CursorLeft, _, cx| {
                 wizard.move_persona(CardMove::Left, columns, cx);
             }))

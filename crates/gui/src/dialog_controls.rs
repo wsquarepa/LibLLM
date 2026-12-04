@@ -2,12 +2,15 @@
 //! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Hsla, Pixels, SharedString, Styled, div, prelude::*, px,
+    App, ElementId, Entity, FocusHandle, Hsla, Pixels, SharedString, Size, Styled, Window, div,
+    prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, window_paddings,
+};
 use gpui_kit_assets::IconName;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
@@ -32,12 +35,51 @@ pub(crate) fn tab_stop_focus(cx: &mut App) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
 
-/// Makes `dialog` the frame of a modal view of its own, `content`: `width` wide, unpadded and
-/// centred, shown at once, with no close button of its own, never closed by a click outside it,
-/// and leaving Enter to the focused control instead of closing.
-pub(crate) fn modal_frame<V: Render>(dialog: Dialog, width: Pixels, content: Entity<V>) -> Dialog {
+/// The share of the window a modal takes in each dimension.
+const DIALOG_VIEWPORT_SHARE: f32 = 0.85;
+
+/// One dimension of a modal's surface: [`DIALOG_VIEWPORT_SHARE`] of `available`, never less than
+/// `minimum`, and never more than `available` less `margin`, which wins in a window too small
+/// for `minimum`.
+fn dialog_extent(minimum: Pixels, available: Pixels, margin: Pixels) -> Pixels {
+    (available * DIALOG_VIEWPORT_SHARE)
+        .max(minimum)
+        .min(available - margin)
+}
+
+/// The width and height a modal's surface takes in `window`, given the smallest it should be
+/// when the window has room for it. Computed on every render so the modal follows a resize.
+pub(crate) fn dialog_size(minimum: Size<Pixels>, window: &Window, cx: &App) -> Size<Pixels> {
+    let viewport = window.viewport_size();
+    let padding = window_paddings(window);
+    let margin = cx.theme().spacing_tokens().lg * 2.;
+    size(
+        dialog_extent(
+            minimum.width,
+            viewport.width - padding.left - padding.right,
+            margin,
+        ),
+        dialog_extent(
+            minimum.height,
+            viewport.height - padding.top - padding.bottom,
+            margin,
+        ),
+    )
+}
+
+/// Makes `dialog` the frame of a modal view of its own, `content`: as wide as [`dialog_size`]
+/// gives for `minimum`, unpadded and centred, shown at once, with no close button of its own,
+/// never closed by a click outside it, and leaving Enter to the focused control instead of
+/// closing.
+pub(crate) fn modal_frame<V: Render>(
+    dialog: Dialog,
+    minimum: Size<Pixels>,
+    content: Entity<V>,
+    window: &Window,
+    cx: &App,
+) -> Dialog {
     dialog
-        .w(width)
+        .w(dialog_size(minimum, window, cx).width)
         .p(px(0.))
         .centered()
         .entrance(DialogEntrance::None)
@@ -118,4 +160,28 @@ pub(crate) fn search_field(
                 .text_color(cx.theme().muted_foreground),
         );
     div().w_full().child(Styled::h(search, CONTROL_SIZE))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::px;
+
+    use super::dialog_extent;
+
+    const MARGIN: gpui::Pixels = px(32.);
+
+    #[test]
+    fn a_dialog_takes_85_percent_of_a_large_window() {
+        assert_eq!(dialog_extent(px(780.), px(2000.), MARGIN), px(1700.));
+    }
+
+    #[test]
+    fn a_dialog_never_shrinks_below_its_minimum_while_the_window_has_room() {
+        assert_eq!(dialog_extent(px(780.), px(900.), MARGIN), px(780.));
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_minimum_leaves_the_margin_around_the_dialog() {
+        assert_eq!(dialog_extent(px(780.), px(600.), MARGIN), px(568.));
+    }
 }

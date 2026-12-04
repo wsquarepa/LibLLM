@@ -112,8 +112,12 @@ pub(crate) fn read_only_markdown(
                 cx,
             )
         });
-    theme::focus_ring(view, state.read(cx).focus_handle().is_focused(window), cx)
-        .on_link_click(open_link)
+    theme::focus_ring(
+        view,
+        window.last_input_was_keyboard() && state.read(cx).focus_handle().is_focused(window),
+        cx,
+    )
+    .on_link_click(open_link)
 }
 
 /// A code block of rendered markdown, as the toolkit draws it.

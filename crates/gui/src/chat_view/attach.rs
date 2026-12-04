@@ -388,7 +388,7 @@ impl ChatView {
             .role(gpui::Role::Button)
             .aria_label(label.clone())
             .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |view, _: &RemoveChip, window, cx| {
                 view.remove_attachment(id, window, cx);
             }))

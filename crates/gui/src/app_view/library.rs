@@ -89,7 +89,6 @@ pub(super) enum CardStart {
     EditCharacter(CharacterId),
     NewCharacter,
     EditPersona(PersonaId),
-    NewPersona,
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -263,35 +262,6 @@ impl AppView {
             }),
             None => {
                 let start = LibraryStart::Card(CardStart::NewCharacter, Arrival::Outside);
-                self.open_library_editing(start, window, cx);
-            }
-        }
-    }
-
-    /// Opens the Library straight at the editor of the stored persona `id`.
-    pub(super) fn open_persona_editor(
-        &mut self,
-        id: PersonaId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.library.clone() {
-            Some(library) => self.edit_persona(&library, id, Arrival::Outside, window, cx),
-            None => {
-                let start = LibraryStart::Card(CardStart::EditPersona(id), Arrival::Outside);
-                self.open_library_editing(start, window, cx);
-            }
-        }
-    }
-
-    /// Opens the Library straight at the editor of a new, unsaved persona.
-    pub(super) fn open_new_persona_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.library.clone() {
-            Some(library) => library.update(cx, |library, cx| {
-                library.open_new_persona(Arrival::Outside, window, cx);
-            }),
-            None => {
-                let start = LibraryStart::Card(CardStart::NewPersona, Arrival::Outside);
                 self.open_library_editing(start, window, cx);
             }
         }
@@ -490,9 +460,6 @@ impl AppView {
             Some((CardStart::EditPersona(id), arrival)) => {
                 self.edit_persona(&library, id, arrival, window, cx);
             }
-            Some((CardStart::NewPersona, arrival)) => library.update(cx, |library, cx| {
-                library.open_new_persona(arrival, window, cx);
-            }),
             None => {}
         }
         self.reload_library_entries(&library, cx);

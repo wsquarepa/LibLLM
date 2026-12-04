@@ -48,9 +48,7 @@ pub use self::prompt::{
     PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
     PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, prompt_option_selector,
 };
-pub use self::roles::{
-    CHARACTER_NEW_SELECTOR, PERSONA_NEW_SELECTOR, character_edit_selector, persona_edit_selector,
-};
+pub use self::roles::{CHARACTER_NEW_SELECTOR, character_edit_selector};
 pub(crate) use self::roles::{EditChoice, NewChoice};
 pub(crate) use self::sampling::summary as sampling_summary;
 pub(crate) use self::sampling::{DuplicatePreset, EditPreset, NewPreset};
@@ -116,14 +114,6 @@ pub fn character_option_selector(id: Option<Uuid>) -> String {
     id.map_or_else(
         || "character-option-none".to_owned(),
         |id| format!("character-option-{id}"),
-    )
-}
-
-/// Names a persona menu entry (`None` for "no persona") so headless tests can click it.
-pub fn persona_option_selector(id: Option<Uuid>) -> String {
-    id.map_or_else(
-        || "persona-option-none".to_owned(),
-        |id| format!("persona-option-{id}"),
     )
 }
 
@@ -209,8 +199,7 @@ impl ChipKind {
     fn filter_placeholder(self) -> Option<&'static str> {
         match self {
             Self::Character => Some("Filter characters"),
-            Self::Persona => Some("Filter personas"),
-            Self::Sampling | Self::Prompt => None,
+            Self::Sampling | Self::Persona | Self::Prompt => None,
             Self::WorldBooks => Some("Filter World books"),
         }
     }
@@ -242,21 +231,6 @@ enum RoleChoice {
 }
 
 impl RoleChoice {
-    /// Going without a character or a persona, as `kind` says.
-    fn nothing(kind: RoleKind) -> Self {
-        match kind {
-            RoleKind::Character => Self::Character(None),
-            RoleKind::Persona => Self::Persona(None),
-        }
-    }
-
-    fn kind(&self) -> RoleKind {
-        match self {
-            Self::Character(_) => RoleKind::Character,
-            Self::Persona(_) => RoleKind::Persona,
-        }
-    }
-
     /// The stored character or persona, unless it is going without one.
     fn stored(&self) -> Option<PortraitId> {
         match self {
@@ -268,7 +242,10 @@ impl RoleChoice {
     fn option_selector(&self) -> String {
         match self {
             Self::Character(id) => character_option_selector(id.as_ref().map(CharacterId::uuid)),
-            Self::Persona(id) => persona_option_selector(id.as_ref().map(PersonaId::uuid)),
+            Self::Persona(id) => id.as_ref().map_or_else(
+                || "persona-option-none".to_owned(),
+                |id| format!("persona-option-{}", id.uuid()),
+            ),
         }
     }
 
@@ -307,10 +284,6 @@ pub enum ChipEvent {
     EditStoredCharacter(CharacterId),
     /// The editor of a new, unsaved character, from the Character chip's menu.
     NewCharacter,
-    /// The editor of the stored persona, from its row in the Persona chip's menu.
-    EditStoredPersona(PersonaId),
-    /// The editor of a new, unsaved persona, from the Persona chip's menu.
-    NewPersona,
     /// The open session attaches the World book itself, or stops.
     WorldBook {
         id: Uuid,
@@ -1022,22 +995,25 @@ impl ComposerChips {
         }
     }
 
-    /// What the open menu of `kind` lists, `None` for a Prompt menu without prompts, which
-    /// cannot be open as its chip is disabled.
+    /// What the open menu of `kind` lists, `None` for the Persona chip, which has no menu, or a
+    /// Prompt menu without prompts, which cannot be open as its chip is disabled.
     fn menu_rows(&self, kind: ChipKind, cx: &App) -> Option<MenuRows> {
-        Some(match kind.role() {
-            Some(role) => MenuRows::Role {
-                choices: self.choices(role),
+        Some(match kind {
+            ChipKind::Character => MenuRows::Role {
+                choices: self.choices(RoleKind::Character),
                 selected: self
                     .chosen
                     .as_ref()
-                    .map_or(RoleChoice::nothing(role), |chosen| chosen.choice(role)),
+                    .map_or(RoleChoice::Character(None), |chosen| {
+                        chosen.choice(RoleKind::Character)
+                    }),
             },
-            None if kind == ChipKind::WorldBooks => MenuRows::WorldBooks {
+            ChipKind::Persona => return None,
+            ChipKind::WorldBooks => MenuRows::WorldBooks {
                 books: self.world_books().unwrap_or_default().to_vec(),
                 active: self.active.clone(),
             },
-            None if kind == ChipKind::Prompt => {
+            ChipKind::Prompt => {
                 let choices = self.prompt()?.clone();
                 let note = self
                     .menu
@@ -1046,7 +1022,7 @@ impl ComposerChips {
                     .map(|editor| editor.section(&choices.card_note, cx));
                 MenuRows::Prompt(Box::new(choices), note)
             }
-            None => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
+            ChipKind::Sampling => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
         })
     }
 
@@ -1209,7 +1185,7 @@ fn menu_content(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let below = match rows {
-        MenuRows::Role { selected, .. } => roles::below_rows(selected.kind(), &chips, cx),
+        MenuRows::Role { .. } => roles::below_rows(&chips, cx),
         MenuRows::Sampling(_) => sampling::below_rows(&chips, cx),
         MenuRows::WorldBooks { active, .. } => world_books::below_rows(active, &chips, cx),
         MenuRows::Prompt(choices, note) => prompt::below_rows(choices, note.as_ref(), &chips, cx),
@@ -1232,9 +1208,7 @@ fn menu_content(
     }
     .when_some(room, |frame, room| frame.max_h(room));
     let menu = match rows {
-        MenuRows::Role { selected, .. } => {
-            roles::with_actions(frame, selected.kind(), &chips).into_any_element()
-        }
+        MenuRows::Role { .. } => roles::with_actions(frame, &chips).into_any_element(),
         MenuRows::WorldBooks { .. } | MenuRows::Prompt(..) => frame.into_any_element(),
         MenuRows::Sampling(_) => sampling::with_actions(frame, &chips).into_any_element(),
     };
@@ -1318,13 +1292,12 @@ fn role_row(
         ]
         .into_iter()
         // A card that cannot be read cannot open in the editor either.
-        .chain(
-            choice
-                .id
-                .stored()
-                .filter(|_| choice.problem.is_none())
-                .map(|id| roles::edit_action(id, &choice.label, chips, cx)),
-        )
+        .chain(match &choice.id {
+            RoleChoice::Character(Some(id)) if choice.problem.is_none() => {
+                Some(roles::edit_action(id.clone(), &choice.label, chips, cx))
+            }
+            RoleChoice::Character(_) | RoleChoice::Persona(_) => None,
+        })
         .collect(),
     }
 }

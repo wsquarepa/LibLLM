@@ -22,15 +22,16 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest,
-    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
-    EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, Row, SEARCH_SELECTOR,
-    SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
+    BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,
+    ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
+    DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
+    Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, default_persona_option_selector, limit_selector,
-    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
-    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    section_selector, settings_row_selector, theme_option_selector,
+    THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
+    limit_selector, option_title_selector, preset_edit_selector, preset_option_selector,
+    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
+    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
+    theme_option_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};

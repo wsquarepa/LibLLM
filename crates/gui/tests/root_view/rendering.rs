@@ -18,7 +18,6 @@ use adamantine_gui::chat_view::{
     thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
-use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::Database;

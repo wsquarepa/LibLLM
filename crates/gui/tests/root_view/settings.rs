@@ -296,10 +296,10 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     };
 
     let dialog = shown("dialog-0");
-    assert_eq!(dialog.size, size(px(820.), px(540.)));
+    assert_eq!(dialog.size, size(px(1020.), px(680.)));
 
     let nav = shown(NAV_SELECTOR);
-    assert_eq!(nav.size, size(px(210.), px(538.)));
+    assert_eq!(nav.size, size(px(210.), px(678.)));
     assert_eq!(nav.left(), dialog.left() + px(1.));
 
     let search = shown(SEARCH_SELECTOR);
@@ -324,7 +324,7 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
 
     let enter = shown("settings-row-send-with-enter");
     let thinking = shown("settings-row-show-thinking");
-    assert_eq!(enter.size, size(px(568.), px(60.)));
+    assert_eq!(enter.size, size(px(768.), px(60.)));
     assert_eq!(enter.left(), nav.right() + px(20.));
     assert_eq!(enter.top(), heading.bottom() + px(4.));
     assert_eq!(thinking.top(), enter.bottom() + px(4.));

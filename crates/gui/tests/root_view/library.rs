@@ -37,8 +37,8 @@ use adamantine_gui::library::{
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point, px, size,
+    Entity, Focusable as _, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use uuid::Uuid;
@@ -407,6 +407,32 @@ async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_them
     }
 }
 
+/// The top-left corner radii of the focus ring drawn around the card of `name`.
+fn ring_corners_around_card(visual: &mut VisualTestContext, name: &str) -> Vec<ScaledPixels> {
+    let card = bounds_of(visual, leak(library_card(Kind::Character, name)));
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+    visual.update(|window, _| {
+        let card = card.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring && quad.bounds.union(&card) == quad.bounds)
+            .map(|quad| quad.corner_radii.top_left)
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn clicking_a_card_does_not_draw_the_grids_focus_ring(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+
+    assert_eq!(ring_corners_around_card(&mut visual, ADA_NAME), []);
+}
+
 #[gpui::test]
 async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -414,19 +440,10 @@ async fn the_card_grids_focus_ring_has_the_inputs_rounded_corners(cx: &mut TestA
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+    keys(&mut visual, "down");
 
-    let card = bounds_of(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
-    let (ring, radius) = visual.update(|_, cx| (Theme::global(cx).ring, Theme::global(cx).radius));
-    let corners = visual.update(|window, _| {
-        let card = card.scale(window.scale_factor());
-        window
-            .painted_quads()
-            .into_iter()
-            .filter(|quad| quad.border_color == ring && quad.bounds.union(&card) == quad.bounds)
-            .map(|quad| quad.corner_radii.top_left)
-            .collect::<Vec<_>>()
-    });
-    let radius = visual.update(|window, _| radius.scale(window.scale_factor()));
+    let corners = ring_corners_around_card(&mut visual, ADA_NAME);
+    let radius = visual.update(|window, cx| Theme::global(cx).radius.scale(window.scale_factor()));
     assert!(!corners.is_empty(), "the focused grid draws its ring");
     assert!(
         corners.iter().all(|&corner| corner == radius),

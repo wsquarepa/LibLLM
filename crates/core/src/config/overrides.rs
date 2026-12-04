@@ -2,7 +2,7 @@
 
 use super::auth::{AuthKind, AuthOverrides};
 
-/// CLI flag values that override corresponding config fields; overridden fields display in red in `/config`.
+/// CLI flag values that override corresponding config fields. The settings dialog locks a row whose value a flag overrides and says so.
 #[derive(Clone, Default)]
 pub struct CliOverrides {
     pub api_url: Option<String>,

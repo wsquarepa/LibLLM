@@ -60,6 +60,7 @@ pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
+pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_SAVE_WAITS, summary_failure_selector,
@@ -92,6 +93,7 @@ mod message_row;
 mod pending_attachments;
 mod pending_write;
 mod portrait_viewer;
+mod prompt_rail;
 mod prompt_reads;
 mod summary_row;
 mod template_banner;
@@ -811,6 +813,8 @@ pub struct ChatView {
     viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
     follow: AutoFollow,
+    /// The message whose tick on the prompt rail the pointer is on.
+    hovered_prompt: Option<usize>,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer_state: TokenizerState,
     /// How many messages the shown session's last count left out, where the next one starts
@@ -945,6 +949,7 @@ impl ChatView {
             viewer: None,
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
+            hovered_prompt: None,
             tokenizer_state: TokenizerState::default(),
             last_drop: 0,
             prompt_tokens: None,
@@ -2457,7 +2462,7 @@ impl ChatView {
         };
         window.focus(&self.message_focus[index], cx);
         self.follow.following = false;
-        self.scroll.scroll_to_item(index);
+        self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
     }
 
@@ -2525,7 +2530,8 @@ impl Render for ChatView {
                 message_row::in_column(row, self.chat_width)
             })
             .collect();
-        let divider = (self.unsent_count() > 0)
+        let divider = self
+            .shows_not_sent_divider()
             .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
         let list = v_flex()
             .id("chat-message-list")
@@ -2564,6 +2570,17 @@ impl Render for ChatView {
                 let line = self.failure_line(message, cx);
                 list.child(message_row::in_column(line, self.chat_width))
             });
+
+        let (rail_watcher, rail) = self.prompt_rail(cx);
+        // The rail lies over the list rather than in it, so that it neither shifts the rows'
+        // child indices nor scrolls with them.
+        let list = v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(rail_watcher)
+            .children(rail);
 
         let unavailable = self.unavailable.clone();
         let docked = self.docked_element(cx);

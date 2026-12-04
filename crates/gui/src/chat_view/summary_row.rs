@@ -51,6 +51,17 @@ impl ChatView {
             .unwrap_or(0)
     }
 
+    /// Whether the "not sent" divider is drawn, as the first child of the message list.
+    pub(super) fn shows_not_sent_divider(&self) -> bool {
+        self.unsent_count() > 0
+    }
+
+    /// Where row `row`, a message or the reply streaming in, is among the children of the
+    /// message list, which the divider shifts down by one.
+    pub(super) fn list_child_index(&self, row: usize) -> usize {
+        row + usize::from(self.shows_not_sent_divider())
+    }
+
     /// What the header of the Summary at row `index` reads, "Summary · condensed N messages",
     /// where N counts the stored messages between it and the Summary before it, file snapshots
     /// included. `None` for any other row.

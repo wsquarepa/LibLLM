@@ -110,7 +110,7 @@ pub(super) fn lane_padding<E: Styled>(list: E) -> E {
 }
 
 /// `text` with each run of whitespace, line breaks included, as one space.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

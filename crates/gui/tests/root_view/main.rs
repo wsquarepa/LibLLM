@@ -25,6 +25,7 @@ mod os_sign_in;
 mod passkey;
 mod personas;
 mod presets;
+mod prompt_rail;
 mod rebuild;
 mod regex_rules;
 mod remembered_device;

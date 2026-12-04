@@ -2459,6 +2459,15 @@ pub(crate) fn assert_drawer_stays_closed(view: &Entity<AppView>, visual: &mut Vi
     assert_eq!(rendered(visual, COMMAND_DRAWER_SELECTOR), None);
 }
 
+/// The Tab stops of a stored reply's action pill, Retry, Copy, Edit, Fork and Raw, which come
+/// before any control in the text under it.
+pub(crate) const REPLY_ACTION_STOPS: usize = 5;
+
+/// Presses Tab `count` times.
+pub(crate) fn tab(visual: &mut VisualTestContext, count: usize) {
+    keys(visual, &"tab ".repeat(count));
+}
+
 /// Moves the keyboard focus to message `index`, counting from the top of the list.
 pub(crate) fn focus_message(visual: &mut VisualTestContext, index: usize) {
     keys(visual, PANE_FOCUS_KEYS[1]);
@@ -2500,7 +2509,7 @@ pub(crate) fn body_text_bounds(visual: &mut VisualTestContext, index: usize) -> 
     bounds_of(visual, leak(body_selector(index))).dilate(px(-2.))
 }
 
-/// The rows, among the first `count`, whose action row is visible.
+/// The rows, among the first `count`, whose action pill is visible.
 pub(crate) fn rows_showing_actions(visual: &mut VisualTestContext, count: usize) -> Vec<usize> {
     (0..count)
         .filter(|&index| rendered(visual, leak(shown_actions_selector(index))).is_some())

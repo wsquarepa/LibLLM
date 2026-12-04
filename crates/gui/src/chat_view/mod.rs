@@ -233,7 +233,7 @@ pub fn display_rules_badge_selector(index: usize) -> String {
     format!("chat-message-{index}-display-rules")
 }
 
-/// The action row of message row `index`, rendered under this name only while it is visible.
+/// The action pill of message row `index`, rendered under this name only while it is visible.
 pub fn shown_actions_selector(index: usize) -> String {
     format!("chat-shown-actions-{index}")
 }

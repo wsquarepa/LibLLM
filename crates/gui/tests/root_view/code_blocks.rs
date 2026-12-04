@@ -90,6 +90,7 @@ async fn each_blocks_copy_is_a_tab_stop_that_copies_exactly_its_code(cx: &mut Te
         ["Copy python code", "Copy rust code", "Copy code"]
     );
     focus_message(&mut visual, 1);
+    tab(&mut visual, REPLY_ACTION_STOPS);
     for code in [
         "print(\"top\")",
         "fn listed() {}",
@@ -245,7 +246,7 @@ async fn copied_shows_after_a_block_copy_and_after_a_message_copy(cx: &mut TestA
     assert_eq!(copied_bounds(&mut visual), None);
 
     focus_message(&mut visual, 1);
-    keys(&mut visual, "tab");
+    tab(&mut visual, REPLY_ACTION_STOPS + 1);
     activate_focused(&mut visual);
     let copied = copied_bounds(&mut visual).expect("block Copy shows a check");
     assert!(body.contains(&copied.center()), "in the block's header");
@@ -259,8 +260,8 @@ async fn copied_shows_after_a_block_copy_and_after_a_message_copy(cx: &mut TestA
     click(&mut visual, leak(copy_selector(1)));
     let copied = copied_bounds(&mut visual).expect("message Copy shows a check");
     assert!(
-        copied.top() >= body.bottom(),
-        "in the action row under the text"
+        copied.bottom() <= body.top(),
+        "in the action pill over the text"
     );
     wait_out_feedback(&mut visual);
     assert_eq!(copied_bounds(&mut visual), None);
@@ -268,7 +269,7 @@ async fn copied_shows_after_a_block_copy_and_after_a_message_copy(cx: &mut TestA
     focus_message(&mut visual, 1);
     keys(&mut visual, "c");
     assert!(
-        copied_bounds(&mut visual).is_some_and(|copied| copied.top() >= body.bottom()),
+        copied_bounds(&mut visual).is_some_and(|copied| copied.bottom() <= body.top()),
         "the C key shows the check on message Copy"
     );
 }

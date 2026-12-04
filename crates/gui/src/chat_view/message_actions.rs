@@ -1,16 +1,17 @@
-//! What can be done to a message row. The row's action row, its context menu and the focused
+//! What can be done to a message row. The row's action pill, its context menu and the focused
 //! message's keys offer this one list, so none can allow what another refuses.
 
 use adamantine_app::chat::Direction;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
-    KeyContext, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _,
+    KeyContext, ParentElement as _, Pixels, Point, SharedString, Stateful, Styled as _, Window,
+    div, point, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
-use gpui_component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit_assets::IconName;
 
 use super::summary_row::summary_regenerate_selector;
 use super::{
@@ -23,6 +24,7 @@ use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
 };
+use crate::tooltip::tooltipped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MessageAction {
@@ -37,7 +39,8 @@ pub(super) enum MessageAction {
 }
 
 impl MessageAction {
-    /// What the action is called where it has room for a name.
+    /// What the action is called: in the context menu, in the tooltip of its icon and to a screen
+    /// reader.
     fn name(self) -> &'static str {
         match self {
             Self::PreviousBranch => "Previous branch",
@@ -51,12 +54,18 @@ impl MessageAction {
         }
     }
 
-    /// The text of the action's button in the action row.
-    fn button_label(self) -> &'static str {
+    /// The icon of the action's button in the action pill. `copy_state` is that of the row's
+    /// Copy, whose check swaps in for its icon.
+    fn icon(self, copy_state: CopyState) -> IconName {
         match self {
-            Self::PreviousBranch => "\u{2039}",
-            Self::NextBranch => "\u{203a}",
-            named => named.name(),
+            Self::PreviousBranch => IconName::ChevronLeft,
+            Self::NextBranch => IconName::ChevronRight,
+            Self::Retry => IconName::RotateCw,
+            Self::Copy => copy_state.icon(),
+            Self::Edit => IconName::Pencil,
+            Self::Regenerate => IconName::RefreshCw,
+            Self::Fork => IconName::GitFork,
+            Self::Raw => IconName::CodeXml,
         }
     }
 
@@ -84,10 +93,6 @@ impl MessageAction {
             Self::Fork => fork_selector(index),
             Self::Raw => raw_toggle_selector(index),
         }
-    }
-
-    fn is_branch(self) -> bool {
-        matches!(self, Self::PreviousBranch | Self::NextBranch)
     }
 }
 
@@ -175,7 +180,7 @@ const ATTACHMENTS_LABEL: &str = "Attachments";
 
 impl ChatView {
     /// The names of the files of row `index`, which its context menu lists under
-    /// "Attachments", one entry each. They have no button in the action row, because each
+    /// "Attachments", one entry each. They have no button in the action pill, because each
     /// file's chip is its control there.
     fn attachment_entries(&self, index: usize) -> Vec<String> {
         self.messages().get(index).map_or_else(Vec::new, |message| {
@@ -245,7 +250,7 @@ impl ChatView {
         }
     }
 
-    /// Whether row `index` shows its action row: while the pointer is over it or the keyboard
+    /// Whether row `index` shows its action pill: while the pointer is over it or the keyboard
     /// focus is in it.
     pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
         // The focus tree is that of the last frame, which does not yet know a branch button that
@@ -257,36 +262,55 @@ impl ChatView {
             || branch_controls_focused
     }
 
-    /// The buttons of row `index`, with the "i/n" indicator between the two branch buttons.
-    pub(super) fn action_row(&self, index: usize, window: &Window, cx: &Context<Self>) -> Div {
+    /// The action pill of row `index`: its buttons in a rounded container, with the "i/n"
+    /// indicator between the two branch buttons. `None` for a row with no action.
+    pub(super) fn action_pill(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let actions = self.message_actions(index);
+        if actions.is_empty() {
+            return None;
+        }
         let shown = self.shows_actions(index, window, cx);
         let branch_label = self
             .messages()
             .get(index)
             .and_then(ChatMessage::branch_label);
+        let theme = cx.theme();
         // Transparent, not invisible: an invisible button is no tab stop and is left out of the
         // accessibility tree, and its row would change height as it appears.
-        let mut row = h_flex().gap_1().map(|row| {
-            if shown {
-                row.debug_selector(|| shown_actions_selector(index))
-            } else {
-                row.opacity(0.)
-            }
-        });
-        for offered in self.message_actions(index) {
+        let mut pill = h_flex()
+            .flex_shrink_0()
+            .gap_0p5()
+            .px_1()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .rounded(theme.radius)
+            .map(|pill| {
+                if shown {
+                    pill.debug_selector(|| shown_actions_selector(index))
+                } else {
+                    pill.opacity(0.)
+                }
+            });
+        for offered in actions {
             if offered.action == MessageAction::NextBranch
                 && let Some(label) = branch_label.clone()
             {
-                row = row.child(
+                pill = pill.child(
                     div()
                         .debug_selector(|| branch_indicator_selector(index))
                         .text_xs()
                         .child(label),
                 );
             }
-            row = row.child(self.action_button(index, offered, cx));
+            pill = pill.child(self.action_button(index, offered, cx));
         }
-        row
+        Some(pill)
     }
 
     /// The branch button of row `index` that the /branch command focuses: the next one where
@@ -310,20 +334,13 @@ impl ChatView {
         } else {
             CopyState::Idle
         };
+        let name = SharedString::from(action.name());
         let button = Button::new((action.button_id(), index))
-            .label(action.button_label())
+            .icon(action.icon(copy_state))
             .ghost()
             .xsmall()
             .disabled(!enabled)
-            // Always an icon, so the check swaps in without moving the row.
-            .when(action == MessageAction::Copy, |button| {
-                button.icon(copy_state.icon())
-            })
-            .when(action.is_branch(), |button| {
-                button
-                    .accessibility_label(action.name())
-                    .tooltip(action.name())
-            })
+            .accessibility_label(name.clone())
             .when(self.branch_focus_target(index) == Some(action), |button| {
                 button.track_focus(&self.branch_focus)
             })
@@ -333,9 +350,7 @@ impl ChatView {
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.run_message_action(index, action, window, cx);
             }));
-        div()
-            .debug_selector(|| action.selector(index))
-            .child(button)
+        tooltipped(action.selector(index), Some(name), button)
             .when(copy_state == CopyState::Confirming, |wrapper| {
                 wrapper.child(copied_status())
             })

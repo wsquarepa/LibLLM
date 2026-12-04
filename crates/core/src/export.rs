@@ -706,6 +706,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn jsonl_is_system_is_set_only_for_system_messages() {
+        let messages = [
+            system_msg("rules"),
+            user_msg("hi"),
+            assistant_msg("hello"),
+            Message::new(Role::Summary, "earlier".to_owned()),
+        ];
+        let refs: Vec<&Message> = messages.iter().collect();
+        let flags: Vec<bool> = render_jsonl(&refs, "Alice", "Bob")
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                entry["is_system"].as_bool().unwrap()
+            })
+            .collect();
+        assert_eq!(flags, [true, false, false, false]);
+    }
+
     fn test_messages() -> Vec<Message> {
         vec![
             Message {

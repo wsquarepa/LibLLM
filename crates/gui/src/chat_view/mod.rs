@@ -5,7 +5,9 @@
 //! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
 //! stored session and hand it back through [`ChatView::show`].
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
@@ -776,6 +778,10 @@ pub struct ChatView {
     macro_listing: MacroListing,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
+    /// Where the chat pane's top edge was painted, which bounds the drawer's height.
+    chat_top: Rc<Cell<Option<Pixels>>>,
+    /// Where the composer card's top edge was painted, which the drawer rests on.
+    card_top: Rc<Cell<Option<Pixels>>>,
     editing: Option<Editing>,
     held_edit: Option<HeldEdit>,
     /// The user message the composer holds for editing, and the draft it set aside.
@@ -919,6 +925,8 @@ impl ChatView {
             suggestions: None,
             macro_listing: MacroListing::default(),
             drawer_scroll: ScrollHandle::new(),
+            chat_top: Rc::default(),
+            card_top: Rc::default(),
             editing: None,
             held_edit: None,
             composer_edit: None,
@@ -2586,10 +2594,19 @@ impl Render for ChatView {
             .px(theme::FOCUS_RING_WIDTH)
             .child(message_row::centered_column(dock, self.chat_width));
 
+        let chat_top = self.chat_top.clone();
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())
             .size_full()
             .child(self.row_menu.clone())
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| chat_top.set(Some(bounds.top())),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.editing.is_some() {
                     view.cancel_edit(window, cx);

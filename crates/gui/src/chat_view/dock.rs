@@ -1,5 +1,5 @@
-//! What rests on the composer card's top edge: the command drawer, or while that is closed the
-//! docked banner about the open session.
+//! What rests on the composer card's top edge: the docked banner about the open session, which
+//! the command drawer covers while it is open.
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
@@ -60,16 +60,12 @@ pub(super) fn docked_surface() -> Div {
 }
 
 impl ChatView {
-    /// What rests on the card: the open command drawer, or else a banner, the one about a
-    /// deleted character first, then the one about a failed condensing, and the one about the
-    /// Server template last.
+    /// The banner that rests on the card, the one about a deleted character first, then the one
+    /// about a failed condensing, the one about the roles, and the one about the Server template
+    /// last. It stays in the flow while the command drawer floats over it.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.drawer_element(cx)
+        self.deleted_character_banner(cx)
             .map(IntoElement::into_any_element)
-            .or_else(|| {
-                self.deleted_character_banner(cx)
-                    .map(IntoElement::into_any_element)
-            })
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| {

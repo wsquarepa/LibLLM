@@ -1,5 +1,6 @@
-//! The command drawer: the slash commands matching what is typed in the composer, docked on the
-//! composer card. It has no query line of its own; the composer's text is its query.
+//! The command drawer: the slash commands matching what is typed in the composer, resting on the
+//! composer card's top edge and floating over the chat, so opening it moves nothing. It has no
+//! query line of its own; the composer's text is its query.
 //!
 //! It is drawn whenever the composer holds a command name being typed (see
 //! [`Suggestions::for_text`](crate::command_suggestions::Suggestions::for_text)). The composer
@@ -197,7 +198,7 @@ fn macro_row_content(entry: &MacroEntry, cx: &App) -> Div {
 }
 
 impl ChatView {
-    /// Whether the command drawer is drawn on the composer card.
+    /// Whether the command drawer is drawn over the composer card.
     pub fn command_drawer_open(&self) -> bool {
         self.suggestions.is_some()
     }
@@ -444,21 +445,33 @@ impl ChatView {
         let rows = v_flex()
             .id("command-drawer-rows")
             .max_h(LIST_MAX_HEIGHT)
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.drawer_scroll)
             .children(rows);
         Some(self.drawer_surface(label, rows, cx))
     }
 
-    /// The drawer's frame, with `label` as its heading over `body`.
+    /// The drawer's frame, with `label` as its heading over `body`. It is out of the flow, rises
+    /// from the card's top edge as far as the chat pane's top (as the card was last painted), and
+    /// keeps the pointer from reaching the messages behind it.
     fn drawer_surface(
         &self,
         label: &'static str,
         body: impl IntoElement,
         cx: &App,
     ) -> Stateful<Div> {
+        let room = self.chat_top.get().zip(self.card_top.get());
         docked_surface()
             .id("command-drawer")
+            .absolute()
+            .bottom_full()
+            .left_0()
+            .right_0()
+            .occlude()
+            .when_some(room, |surface, (chat_top, card_top)| {
+                surface.max_h(card_top - chat_top)
+            })
             .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
             .role(gpui::Role::Group)
             .aria_label(TITLE)

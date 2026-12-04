@@ -33,7 +33,7 @@ use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
 use adamantine_app::theme_store::same_theme_name;
-use adamantine_core::config::{AuthKind, Config, ServerTemplateMatch, ThemeChoice};
+use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use gpui::{
@@ -131,6 +131,18 @@ pub const THEME_SELECT_EDIT_SELECTOR: &str = "settings-theme-edit";
 /// Names the error marker of the theme select, drawn while the custom theme the config chooses
 /// is missing or invalid.
 pub const THEME_MARKER_SELECTOR: &str = "settings-theme-marker";
+
+/// Names the chat width select.
+pub const CHAT_WIDTH_SELECTOR: &str = "settings-chat-width";
+
+/// Names a width's option in the open chat width select.
+pub fn chat_width_option_selector(width: ChatWidth) -> &'static str {
+    match width {
+        ChatWidth::Thin => "settings-chat-width-option-thin",
+        ChatWidth::Medium => "settings-chat-width-option-medium",
+        ChatWidth::Wide => "settings-chat-width-option-wide",
+    }
+}
 
 /// Names a theme's option in the open theme select.
 pub fn theme_option_selector(choice: &ThemeChoice) -> String {
@@ -295,6 +307,14 @@ fn auth_label(kind: AuthKind) -> &'static str {
     }
 }
 
+fn chat_width_label(width: ChatWidth) -> &'static str {
+    match width {
+        ChatWidth::Thin => "Thin",
+        ChatWidth::Medium => "Medium",
+        ChatWidth::Wide => "Wide",
+    }
+}
+
 /// The choice of the listed custom theme called `name`.
 fn custom_choice(name: &str) -> ThemeChoice {
     #[expect(
@@ -351,6 +371,8 @@ pub enum SettingsEvent {
     Change(SettingChange),
     /// A theme picked in the theme select.
     Theme(ThemeChoice),
+    /// A width picked in the chat width select.
+    ChatWidth(ChatWidth),
     /// Edit… beside the theme select.
     EditTheme,
     /// Edit… beside the select of the default persona, with the persona it names.
@@ -630,6 +652,7 @@ pub struct SettingsModal {
     search: Entity<InputState>,
     inputs: Inputs,
     theme: ThemeSelect,
+    chat_width_select: ChoiceSelect<ChatWidth>,
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     default_persona: PersonaSelect,
@@ -766,11 +789,24 @@ impl SettingsModal {
                 cx.emit(SettingsEvent::Theme(choice));
             });
         subscriptions.push(theme_subscription);
+        let widths = ChatWidth::ALL.map(|width| {
+            Choice::new(
+                width,
+                chat_width_label(width),
+                chat_width_option_selector(width),
+            )
+        });
+        let (chat_width_select, chat_width_subscription) =
+            choice_select(widths.to_vec(), window, cx, |_, width, _, cx| {
+                cx.emit(SettingsEvent::ChatWidth(width));
+            });
+        subscriptions.push(chat_width_subscription);
 
         Self {
             section: Section::General,
             search,
             inputs,
+            chat_width_select,
             theme: ThemeSelect {
                 select: theme_select,
                 names: Vec::new(),
@@ -1208,6 +1244,21 @@ impl SettingsModal {
             show_choice(&preset.select, &chosen, window, cx);
         }
         cx.notify();
+    }
+
+    /// Shows `width` as chosen in the chat width select.
+    pub(crate) fn show_chat_width(
+        &mut self,
+        width: ChatWidth,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        show_choice(&self.chat_width_select, &width, window, cx);
+    }
+
+    /// The width the chat width select shows as chosen.
+    pub fn chosen_chat_width(&self, cx: &App) -> Option<ChatWidth> {
+        self.chat_width_select.read(cx).selected_value().copied()
     }
 
     /// Offers Default, Light, Dark and the custom themes of `options`, showing the chosen one.

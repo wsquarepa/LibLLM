@@ -12,9 +12,10 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    author_selector, body_selector, copy_selector, display_rules_badge_selector, previous_selector,
-    raw_selector, raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector,
-    retry_row_selector, thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    MESSAGE_COLUMN_SELECTOR, author_selector, body_selector, copy_selector,
+    display_rules_badge_selector, previous_selector, raw_selector, raw_toggle_selector,
+    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -599,7 +600,7 @@ async fn the_thought_toggle_sits_under_the_name_and_opens_onto_ruled_thinking(
         &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
     );
     visual.run_until_parked();
-    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
     let [_, name, _] = header_bounds(&mut visual, 1);
     let toggle = bounds_of(&mut visual, leak(reasoning_toggle_selector(1)));
     let brain = bounds_of(&mut visual, leak(thought_brain_selector(1)));
@@ -611,7 +612,7 @@ async fn the_thought_toggle_sits_under_the_name_and_opens_onto_ruled_thinking(
     );
     assert_near(toggle.top() - name.bottom(), 4., "header to toggle");
     assert_near(toggle.size.height, 18., "no padding around 13 px text");
-    assert!(toggle.size.width < chat.size.width / 2., "{toggle:?}");
+    assert!(toggle.size.width < column.size.width / 2., "{toggle:?}");
     assert_near(brain.left() - toggle.left(), 0., "the brain leads");
     assert_eq!(brain.size, size(px(14.), px(14.)));
     assert_eq!(thought_chevrons(&mut visual, 1), (false, true));
@@ -631,7 +632,7 @@ async fn the_thought_toggle_sits_under_the_name_and_opens_onto_ruled_thinking(
         "the rule starts the column",
     );
     assert_near(
-        chat.right() - thinking.right(),
+        column.right() - thinking.right(),
         20.,
         "the block fills the column",
     );

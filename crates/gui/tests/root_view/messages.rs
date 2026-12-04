@@ -6,10 +6,11 @@ use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector,
-    copy_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    raw_toggle_selector, reasoning_body_selector, retry_row_selector, shown_actions_selector,
+    COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR,
+    MESSAGE_LIST_SELECTOR, MessageHeader, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR,
+    UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
+    retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -437,6 +438,7 @@ async fn the_chat_pane_has_no_title_header_and_messages_start_at_its_top(cx: &mu
     let (_view, mut visual) = open_visual_app_with(cx, startup);
 
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
     let portrait = bounds_of(&mut visual, leak(header_portrait_selector(0)));
 
@@ -446,7 +448,35 @@ async fn the_chat_pane_has_no_title_header_and_messages_start_at_its_top(cx: &mu
         "nothing is drawn above the messages"
     );
     assert_eq!(portrait.top() - chat.top(), px(16.));
-    assert_eq!(portrait.left() - chat.left(), px(20.));
+    assert_eq!(portrait.left() - column.left(), px(20.));
+}
+
+#[gpui::test]
+async fn the_message_rows_and_the_dock_share_one_centered_column(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_framed_chat(cx);
+    visual.simulate_resize(size(px(1600.), px(800.)));
+    visual.run_until_parked();
+
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
+    let dock = bounds_of(&mut visual, DOCK_SELECTOR);
+
+    assert_near(
+        column.size.width,
+        (chat.size.width.as_f32() - 4.) * 0.6,
+        "Medium is 60% of the pane inside the list's focus ring",
+    );
+    assert_near(
+        column.left() - chat.left(),
+        (chat.right() - column.right()).as_f32(),
+        "centered",
+    );
+    assert_near(
+        dock.size.width,
+        column.size.width.as_f32(),
+        "the dock matches the column",
+    );
 }
 
 /// A chat of a reply taller than its portrait, then a one-line message of the user and of the
@@ -468,14 +498,14 @@ fn open_framed_chat(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestCont
 async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_framed_chat(cx);
-    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
 
     let [portrait, name, time] = header_bounds(&mut visual, 2);
     let text = body_text_bounds(&mut visual, 2);
 
     assert_eq!(portrait.size, size(px(40.), px(60.)));
     assert_near(
-        portrait.left() - chat.left(),
+        portrait.left() - column.left(),
         20.,
         "the lane's side padding",
     );
@@ -484,7 +514,7 @@ async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut Test
     assert_near(time.left() - name.right(), 8., "name to time");
     assert_near(text.left() - name.left(), 0., "the text starts the column");
     assert_near(
-        text.right() - chat.right(),
+        text.right() - column.right(),
         -20.,
         "the column fills the lane",
     );
@@ -498,13 +528,13 @@ async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut Test
 async fn a_users_message_mirrors_the_row_and_hangs_its_text_at_the_right(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_framed_chat(cx);
-    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
 
     let [portrait, name, time] = header_bounds(&mut visual, 1);
     let text = body_text_bounds(&mut visual, 1);
 
     assert_near(
-        chat.right() - portrait.right(),
+        column.right() - portrait.right(),
         20.,
         "the lane's side padding",
     );
@@ -513,8 +543,8 @@ async fn a_users_message_mirrors_the_row_and_hangs_its_text_at_the_right(cx: &mu
     assert_near(text.right() - name.right(), 0., "the text ends the column");
     assert_near(text.top() - name.bottom(), 4., "header to text");
     assert!(
-        text.size.width < chat.size.width / 2.,
-        "a short text takes no more than its own width: {text:?} {chat:?}"
+        text.size.width < column.size.width / 2.,
+        "a short text takes no more than its own width: {text:?} {column:?}"
     );
 }
 
@@ -587,7 +617,7 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
         "http://127.0.0.1:9/v1",
         &tables.map(|text| (Role::User, text)),
     );
-    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
 
     for index in 0..tables.len() {
         let [portrait, ..] = header_bounds(&mut visual, index);
@@ -599,7 +629,7 @@ async fn a_table_in_the_users_message_keeps_the_width_of_the_column(cx: &mut Tes
             "the text ends the column",
         );
         assert!(
-            text.size.width > chat.size.width / 2.,
+            text.size.width > column.size.width / 2.,
             "message {index} is squeezed: {text:?}"
         );
     }
@@ -667,6 +697,9 @@ async fn a_link_on_a_shorter_line_of_the_users_message_opens_at_the_left_of_its_
             "a first line that is much longer than the second\n[mine](https://example.com/mine)",
         )],
     );
+    // Wide enough for the first line to fit the 60% column whole.
+    visual.simulate_resize(size(px(1600.), px(800.)));
+    visual.run_until_parked();
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
     let [_, name, _] = header_bounds(&mut visual, 0);
     let text = body_text_bounds(&mut visual, 0);

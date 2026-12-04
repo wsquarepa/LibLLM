@@ -8,8 +8,8 @@ use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
@@ -391,17 +391,24 @@ async fn a_click_beside_the_field_inside_the_card_focuses_it(cx: &mut TestAppCon
 async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    let window = size(px(1200.), px(800.));
+    // Wide enough for the 60% column to hold the chips on one line.
+    let window = size(px(1700.), px(800.));
     visual.simulate_resize(window);
     visual.run_until_parked();
     let mut bounds =
         |selector: &'static str| rendered(&mut visual, selector).expect("the part renders");
 
     let chat = bounds(CHAT_SELECTOR);
+    let column = bounds(DOCK_SELECTOR);
     let card = bounds(COMPOSER_CARD_SELECTOR);
     let strip = bounds(CONTEXT_STRIP_SELECTOR);
-    assert_eq!(card.left() - chat.left(), px(16.));
-    assert_eq!(chat.right() - card.right(), px(16.));
+    assert_eq!(card.left() - column.left(), px(16.));
+    assert_eq!(column.right() - card.right(), px(16.));
+    assert_eq!(
+        column.left() - chat.left(),
+        chat.right() - column.right(),
+        "the column is centered"
+    );
     // A 52 px body over a 40 px footer, inside a 1 px border.
     assert_eq!(card.size.height, px(94.));
     assert_eq!(bounds(COMPOSER_SELECTOR).size.height, px(52.));

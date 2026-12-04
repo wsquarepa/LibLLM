@@ -90,13 +90,40 @@ impl From<ThemeChoice> for String {
     }
 }
 
+/// How wide the message column and the composer are, as a share of the chat pane's width.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatWidth {
+    /// 40% of the chat pane.
+    Thin,
+    /// 60% of the chat pane.
+    #[default]
+    Medium,
+    /// 80% of the chat pane.
+    Wide,
+}
+
+impl ChatWidth {
+    pub const ALL: [Self; 3] = [Self::Thin, Self::Medium, Self::Wide];
+
+    /// The share of the chat pane's width the column takes, in percent.
+    pub const fn percent(self) -> u8 {
+        match self {
+            Self::Thin => 40,
+            Self::Medium => 60,
+            Self::Wide => 80,
+        }
+    }
+}
+
 /// Appearance settings, nested under `[appearance]` in config.toml.
 ///
-/// Defaults: `theme` is `"default"`.
+/// Defaults: `theme` is `"default"` and `chat_width` is `"medium"`.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     pub theme: ThemeChoice,
+    pub chat_width: ChatWidth,
 }
 
 #[cfg(test)]
@@ -159,6 +186,35 @@ mod tests {
     fn an_empty_theme_is_rejected() {
         let error = parse("theme = \"\"").unwrap_err();
         assert!(error.message().contains("cannot be empty"), "{error}");
+    }
+
+    #[test]
+    fn chat_width_defaults_to_medium_when_the_table_is_empty() {
+        assert_eq!(parse("").unwrap().chat_width, ChatWidth::Medium);
+    }
+
+    #[test]
+    fn chat_width_round_trips_each_lowercase_name_with_its_share() {
+        for (name, expected, percent) in [
+            ("thin", ChatWidth::Thin, 40),
+            ("medium", ChatWidth::Medium, 60),
+            ("wide", ChatWidth::Wide, 80),
+        ] {
+            let parsed = parse(&format!("chat_width = \"{name}\"")).unwrap();
+            assert_eq!(parsed.chat_width, expected);
+            assert_eq!(expected.percent(), percent);
+            let written = toml::to_string(&parsed).unwrap();
+            assert!(
+                written.contains(&format!("chat_width = \"{name}\"")),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_chat_width_is_rejected() {
+        let error = parse("chat_width = \"huge\"").unwrap_err();
+        assert!(error.message().contains("huge"), "{error}");
     }
 
     #[test]

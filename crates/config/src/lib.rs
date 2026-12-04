@@ -933,7 +933,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "[appearance]\ntheme = \"dark\"\n[window]\nwidth = 900.0\nsidebar_collapsed = true\n",
+            "[appearance]\ntheme = \"dark\"\nchat_width = \"wide\"\n[window]\nwidth = 900.0\nsidebar_collapsed = true\n",
         )
         .unwrap();
 
@@ -942,6 +942,10 @@ mod tests {
         assert_eq!(
             config.appearance.theme,
             adamantine_core::config::ThemeChoice::Dark
+        );
+        assert_eq!(
+            config.appearance.chat_width,
+            adamantine_core::config::ChatWidth::Wide
         );
         assert_eq!(config.window.width, 900.0);
         assert!(config.window.sidebar_collapsed);

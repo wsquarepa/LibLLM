@@ -88,6 +88,8 @@ pub enum Row {
     DefaultPersona,
     /// The theme the window shows.
     Theme,
+    /// How much of the chat pane the messages and the composer take.
+    ChatWidth,
     ApiUrl,
     Authentication,
     AuthField(Field),
@@ -122,6 +124,7 @@ impl Row {
             Row::ShowThinking => "Show thinking by default",
             Row::DefaultPersona => "Default persona",
             Row::Theme => "Theme",
+            Row::ChatWidth => "Chat width",
             Row::ApiUrl => Field::ApiUrl.label(),
             Row::Authentication => "Authentication",
             Row::AuthField(field) => field.label(),
@@ -167,6 +170,7 @@ impl Row {
         match self {
             Row::SendWithEnter | Row::ShowThinking | Row::DefaultPersona => "Sessions",
             Row::Theme => "Themes",
+            Row::ChatWidth => "Layout",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
@@ -203,6 +207,7 @@ impl Row {
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
             Row::DefaultPersona => "The persona new chats start with",
             Row::Theme => "Default follows the OS appearance",
+            Row::ChatWidth => "How much of the chat pane the messages and composer take",
             Row::ApiUrl => Field::ApiUrl.description(),
             Row::Authentication => "How requests sign in to the server",
             Row::AuthField(field) => field.description(),
@@ -286,6 +291,7 @@ impl Row {
             Row::ShowThinking => "show-thinking",
             Row::DefaultPersona => "default-persona",
             Row::Theme => "theme",
+            Row::ChatWidth => "chat-width",
             Row::ApiUrl => "api-url",
             Row::Authentication => "authentication",
             Row::AuthField(field) => field.selector(),
@@ -354,7 +360,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 .chain([Row::TlsSkipVerify, Row::TestConnection])
                 .collect()
         }
-        Section::Appearance => vec![Row::Theme],
+        Section::Appearance => vec![Row::Theme, Row::ChatWidth],
         Section::Generation => [
             PresetKind::Instruct,
             PresetKind::Context,

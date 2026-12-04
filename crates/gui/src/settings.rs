@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{AppearanceConfig, Config, ThemeChoice, WindowConfig};
+use adamantine_core::config::{AppearanceConfig, ChatWidth, Config, ThemeChoice, WindowConfig};
 
 /// Holds the `[window]` and `[appearance]` settings loaded at startup and writes them back
 /// when the app changes them.
@@ -156,6 +156,14 @@ impl Settings {
     pub fn set_theme(&mut self, choice: ThemeChoice) -> bool {
         let changed = self.appearance.theme != choice;
         self.appearance.theme = choice;
+        self.edited(changed);
+        changed
+    }
+
+    /// Returns whether the width changed.
+    pub fn set_chat_width(&mut self, width: ChatWidth) -> bool {
+        let changed = self.appearance.chat_width != width;
+        self.appearance.chat_width = width;
         self.edited(changed);
         changed
     }

@@ -1,7 +1,7 @@
 use adamantine_app::characters;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange};
-use adamantine_core::config::{Config, ThemeChoice};
+use adamantine_core::config::{ChatWidth, Config, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
@@ -57,6 +57,15 @@ impl AppView {
         self.settings.set_theme(choice);
         self.save_settings(cx);
         self.apply_theme(window, cx);
+    }
+
+    /// Chooses how much of the chat pane the message column and the composer take, saves the
+    /// choice and shows it.
+    pub fn set_chat_width(&mut self, width: ChatWidth, cx: &mut Context<Self>) {
+        self.settings.set_chat_width(width);
+        self.save_settings(cx);
+        self.chat
+            .update(cx, |chat, cx| chat.set_chat_width(width, cx));
     }
 
     /// The operating system's light/dark preference changed. Only the Default theme follows it.
@@ -173,6 +182,8 @@ impl AppView {
         let config = &self.saved_config;
         modal.update(cx, |modal, cx| modal.show(effective, config, window, cx));
         self.publish_themes(&modal, window, cx);
+        let width = self.settings.appearance().chat_width;
+        modal.update(cx, |modal, cx| modal.show_chat_width(width, window, cx));
         self.publish_presets(&modal, window, cx);
         self.publish_security(cx);
     }
@@ -527,6 +538,10 @@ impl AppView {
             }
             SettingsEvent::Theme(choice) => {
                 self.set_theme(choice, window, cx);
+                self.publish_settings(window, cx);
+            }
+            SettingsEvent::ChatWidth(width) => {
+                self.set_chat_width(width, cx);
                 self.publish_settings(window, cx);
             }
             SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),

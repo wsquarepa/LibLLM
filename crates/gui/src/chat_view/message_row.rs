@@ -1,6 +1,7 @@
 //! Stored message rows and the streaming reply in the chat pane.
 
 use adamantine_app::message_header::role_name;
+use adamantine_core::config::ChatWidth;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
@@ -17,6 +18,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::MESSAGE_COLUMN_SELECTOR;
 use super::file_rows::FILE_ROW_LABEL;
 use super::summary_row::UNSENT_OPACITY;
 use super::{
@@ -28,6 +30,7 @@ use super::{
     thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::{literal_markdown, read_only_markdown};
+use crate::panes::CHAT_MIN_WIDTH;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
@@ -58,11 +61,43 @@ fn row_padding_top() -> Pixels {
     MESSAGE_GAP - ACTION_ROW_HEIGHT - theme::FOCUS_RING_WIDTH * 2.
 }
 
-/// Pads the message list so that what its rows draw, inside their own focus rings and padding,
-/// keeps the lane's padding.
+/// Sizes and centers `element` as the message column or the dock under it, in a container as
+/// wide as the message list's content: `width`'s share of the chat pane's width less the
+/// list's focus ring, so a window resize and the sidebar change it with the pane. Never
+/// narrower than the narrowest pane the layout allows, or the composer and its chips would be
+/// too cramped to use.
+pub(super) fn centered_column<E: Styled>(element: E, width: ChatWidth) -> E {
+    element
+        .w(relative(f32::from(width.percent()) / 100.))
+        .min_w(px(CHAT_MIN_WIDTH) - theme::FOCUS_RING_WIDTH * 2.)
+        .mx_auto()
+}
+
+/// The side padding between the message column's edge and a row in it, such that what the row
+/// draws, inside its own focus ring and padding, keeps the lane's padding. The list's own focus
+/// ring is outside the column.
+pub(super) fn column_padding() -> Pixels {
+    LANE_PADDING_X - ROW_PADDING_X - theme::FOCUS_RING_WIDTH
+}
+
+/// Places `row`, one child of the message list, in the message column, with the lane's side
+/// padding inside it. The column is made of these per-row wrappers rather than one, so that the list
+/// stays the direct parent of the rows it scrolls to and scrolls over the whole pane.
+pub(super) fn in_column(row: impl IntoElement, width: ChatWidth) -> Div {
+    centered_column(
+        v_flex()
+            .debug_selector(|| MESSAGE_COLUMN_SELECTOR.to_owned())
+            .flex_shrink_0()
+            .px(column_padding())
+            .child(row),
+        width,
+    )
+}
+
+/// Pads the top and bottom of the message list so that what its rows draw, inside their own
+/// focus rings and padding, keeps the lane's padding.
 pub(super) fn lane_padding<E: Styled>(list: E) -> E {
-    list.px(LANE_PADDING_X - ROW_PADDING_X - theme::FOCUS_RING_WIDTH * 2.)
-        .pt(LANE_PADDING_TOP - row_padding_top() - theme::FOCUS_RING_WIDTH * 2.)
+    list.pt(LANE_PADDING_TOP - row_padding_top() - theme::FOCUS_RING_WIDTH * 2.)
         // GPUI leaves a scroll box's border, here the list's focus ring, out of how far it
         // scrolls. This much padding under the last row keeps its end in reach.
         .pb(theme::FOCUS_RING_WIDTH * 2.)

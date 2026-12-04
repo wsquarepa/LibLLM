@@ -22,7 +22,7 @@ use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, CommandInfo, Input};
-use adamantine_core::config::FilesConfig;
+use adamantine_core::config::{ChatWidth, FilesConfig};
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -95,6 +95,10 @@ mod turn_prompt_preview;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
+/// Names each row's wrapper in the message column, which all have the column's bounds.
+pub const MESSAGE_COLUMN_SELECTOR: &str = "chat-message-column";
+/// Names the dock under the messages, which has the message column's bounds.
+pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
@@ -780,6 +784,8 @@ pub struct ChatView {
     composer: Entity<TextareaState>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
+    /// How much of the pane the message column and the dock take.
+    chat_width: ChatWidth,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
@@ -917,6 +923,7 @@ impl ChatView {
             held_composer_edit: None,
             composer,
             send_with_enter: true,
+            chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
             chips: cx.new(ComposerChips::new),
             active_entries: HashMap::new(),
@@ -2389,6 +2396,12 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Chooses how much of the pane the message column and the dock take.
+    pub(crate) fn set_chat_width(&mut self, chat_width: ChatWidth, cx: &mut Context<Self>) {
+        self.chat_width = chat_width;
+        cx.notify();
+    }
+
     /// Chooses whether Enter or Shift+Enter sends the composer's text.
     pub(crate) fn set_send_with_enter(&mut self, send_with_enter: bool, cx: &mut Context<Self>) {
         self.send_with_enter = send_with_enter;
@@ -2530,9 +2543,13 @@ impl Render for ChatView {
             .iter()
             .zip(&self.bodies)
             .enumerate()
-            .map(|(index, (message, body))| self.stored_row(index, message, body, window, cx))
+            .map(|(index, (message, body))| {
+                let row = self.stored_row(index, message, body, window, cx);
+                message_row::in_column(row, self.chat_width)
+            })
             .collect();
-        let divider = (self.unsent_count() > 0).then(|| Self::not_sent_divider(cx));
+        let divider = (self.unsent_count() > 0)
+            .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2563,10 +2580,12 @@ impl Render for ChatView {
             .children(divider)
             .children(rows)
             .when(self.draft.is_some(), |list| {
-                list.child(self.streaming_row(window, cx))
+                let row = self.streaming_row(window, cx);
+                list.child(message_row::in_column(row, self.chat_width))
             })
             .when_some(self.error.clone(), |list, message| {
-                list.child(self.failure_line(message, cx))
+                let line = self.failure_line(message, cx);
+                list.child(message_row::in_column(line, self.chat_width))
             });
 
         let unavailable = self.unavailable.clone();
@@ -2574,6 +2593,7 @@ impl Render for ChatView {
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
         let dock = v_flex()
+            .debug_selector(|| DOCK_SELECTOR.to_owned())
             .px(DOCK_PADDING_X)
             .pb(DOCK_PADDING_BOTTOM)
             .gap_2()
@@ -2594,6 +2614,10 @@ impl Render for ChatView {
                 )
             })
             .child(self.composer_area(docked, cx));
+        // As wide as the list's content, so that the dock and the rows share one column.
+        let dock = v_flex()
+            .px(theme::FOCUS_RING_WIDTH)
+            .child(message_row::centered_column(dock, self.chat_width));
 
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())

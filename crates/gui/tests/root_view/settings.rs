@@ -5,7 +5,7 @@ use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
 use adamantine_core::config::{
-    Auth, AuthKind, Config, FilesConfig, SummarizationConfig, ThemeChoice,
+    Auth, AuthKind, ChatWidth, Config, FilesConfig, SummarizationConfig, ThemeChoice,
 };
 use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{
@@ -15,7 +15,7 @@ use adamantine_core::preset::{
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::ATTACH_FILES_KEYS;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::ATTACH_SELECTOR;
+use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::library::{
     CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
     INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, REASONING_EDITOR_CANCEL_SELECTOR,
@@ -33,6 +33,7 @@ use adamantine_gui::settings_modal::{
     section_selector, settings_row_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_protocol::client::ApiClient;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
@@ -399,7 +400,10 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
             "settings-heading-Verification",
         ],
     ),
-    (Section::Appearance, &["settings-heading-Themes"]),
+    (
+        Section::Appearance,
+        &["settings-heading-Themes", "settings-heading-Layout"],
+    ),
     (
         Section::Generation,
         &[
@@ -1096,6 +1100,61 @@ async fn skipping_tls_verification_is_saved_when_ticked(cx: &mut TestAppContext)
     click(&mut visual, TLS_SELECTOR);
 
     assert!(saved_config().tls_skip_verify);
+}
+
+/// The share of the chat pane's width the composer's column takes, in percent.
+fn dock_share(visual: &mut VisualTestContext) -> f32 {
+    let chat = rendered(visual, CHAT_SELECTOR).expect("the chat renders");
+    let dock = rendered(visual, DOCK_SELECTOR).expect("the dock renders");
+    let centered = (dock.left() - chat.left() - (chat.right() - dock.right())).abs() <= px(1.);
+    assert!(centered, "the dock is centered: {dock:?} in {chat:?}");
+    dock.size.width / chat.size.width * 100.
+}
+
+#[gpui::test]
+async fn the_chat_width_chosen_in_settings_resizes_the_column_live_and_is_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    // Wide enough for every share to be above the narrowest column.
+    visual.simulate_resize(size(px(1600.), px(800.)));
+    visual.run_until_parked();
+    assert!(
+        (dock_share(&mut visual) - 60.).abs() < 0.5,
+        "Medium is the default"
+    );
+    open_settings_at(&mut visual, Section::Appearance);
+
+    for (width, percent) in [
+        (ChatWidth::Thin, 40.),
+        (ChatWidth::Wide, 80.),
+        (ChatWidth::Medium, 60.),
+    ] {
+        pick(
+            &mut visual,
+            CHAT_WIDTH_SELECTOR,
+            chat_width_option_selector(width).to_owned(),
+        );
+
+        let share = dock_share(&mut visual);
+        assert!((share - percent).abs() < 0.5, "{width:?} shows {share}%");
+        assert_eq!(saved_config().appearance.chat_width, width);
+    }
+}
+
+#[gpui::test]
+async fn the_column_never_narrows_below_the_narrowest_chat_pane(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.chat_width = ChatWidth::Thin;
+    let (_view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+    let dock = rendered(&mut visual, DOCK_SELECTOR).expect("the dock renders");
+    assert_eq!(dock.size.width, chat.size.width - px(4.));
 }
 
 #[gpui::test]

@@ -12,7 +12,8 @@ mod unlock;
 mod window;
 
 pub use appearance::{
-    AppearanceConfig, CustomThemeName, RESERVED_THEME_NAMES, ThemeChoice, ThemeChoiceError,
+    AppearanceConfig, ChatWidth, CustomThemeName, RESERVED_THEME_NAMES, ThemeChoice,
+    ThemeChoiceError,
 };
 pub use auth::{Auth, AuthKind, AuthOverrides, resolve_auth};
 pub use composer::ComposerConfig;

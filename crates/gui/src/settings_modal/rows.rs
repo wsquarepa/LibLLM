@@ -17,10 +17,10 @@ use gpui_component::{
 
 use super::catalog::SendKey;
 use super::{
-    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CONDENSING_ENABLED_SELECTOR,
-    CONNECTION_RESULT_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
-    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, FILES_ENABLED_SELECTOR,
-    FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
+    AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
+    CONDENSING_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest,
+    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
+    FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
     OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
     SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
     SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
@@ -243,6 +243,15 @@ impl SettingsModal {
                         .into_any_element(),
                 )
             }
+            Row::ChatWidth => (
+                None,
+                select_box(
+                    CHAT_WIDTH_SELECTOR,
+                    SELECT_WIDTH,
+                    Select::new(&self.chat_width_select).accessibility_label(title),
+                )
+                .into_any_element(),
+            ),
             Row::Authentication => (
                 locked_note,
                 select_box(

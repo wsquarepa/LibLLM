@@ -107,9 +107,15 @@ last message as the message list shows it, and how long ago that message was sen
 
 The search field filters the rows by name as you type, ignoring case, under a **Sessions (N)**
 heading that counts the rows shown. It does not search the text of messages. Beside it are the
-**Library** and **New session** buttons. The button next to the **ADMC** wordmark collapses the
-sidebar, and the button that takes its place brings it back. The gear at the bottom opens
-Settings.
+**Library** and **New session** buttons. The gear at the bottom opens Settings.
+
+The window has no operating system title bar. The app draws its own bar across the top, on
+every screen, with the **ADMC** wordmark and, once the data directory is open, the sidebar toggle
+(left, after the traffic lights on macOS) and the minimise, maximise or restore, and close
+controls (right). The toggle keeps its place whether the sidebar is shown or collapsed. Drag the
+bar to move the window and double-click it to maximise or restore it. A window manager that
+keeps its own title bar on Linux keeps the controls on that bar and not on the app's. Closing
+from the bar does what closing the window does anywhere else.
 
 Right-click a row, or press Shift+F10 or the Menu key on it, for **Rename** and **Delete**.
 Deleting asks first, with the focus on **Cancel**, so Enter does not delete unless you move to

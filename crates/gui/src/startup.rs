@@ -18,9 +18,10 @@ use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Menu, MenuItem, Pixels, Point,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point,
+    px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TITLE_BAR_HEIGHT, TitleBar};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -40,12 +41,8 @@ pub const APP_ID: &str = "dev.wsquarepa.Adamantine";
 pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_MIN_WIDTH + CHAT_MIN_WIDTH;
 pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
 
-/// The strip along the top of a window that a pointer grabs to move it. The platform's title bar
-/// height is not known before the window opens, so this is a typical one; a taller real bar only
-/// leaves more of it to grab.
-const TITLE_BAR_HEIGHT: f32 = 32.0;
-
-/// How much of the title bar has to show on one display for the user to drag the window back.
+/// How much of the app's title bar has to show on one display for the user to drag the window
+/// back.
 const GRABBABLE_TITLE_WIDTH: f32 = 100.0;
 
 /// The saved position, if a window `width` wide placed there still shows enough of its title bar
@@ -61,10 +58,10 @@ fn restorable_origin(
         return None;
     }
     let origin = point(px(x), px(y));
-    let title_bar = Bounds::new(origin, size(width, px(TITLE_BAR_HEIGHT)));
+    let title_bar = Bounds::new(origin, size(width, TITLE_BAR_HEIGHT));
     let grabbable = displays.iter().any(|display| {
         let shown = title_bar.intersect(display).size;
-        shown.width >= px(GRABBABLE_TITLE_WIDTH) && shown.height >= px(TITLE_BAR_HEIGHT)
+        shown.width >= px(GRABBABLE_TITLE_WIDTH) && shown.height >= TITLE_BAR_HEIGHT
     });
     grabbable.then_some(origin)
 }
@@ -91,10 +88,15 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        // The OS title bar is hidden on every platform; the app draws its own (`AppView`). On
+        // Linux the window asks for client-side decorations, which a compositor may still
+        // refuse, and then its own bar stays and the app's draws no window controls.
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
-            ..Default::default()
+            ..TitleBar::title_bar_options()
         }),
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
         app_id: Some(APP_ID.to_owned()),
         ..Default::default()
     }

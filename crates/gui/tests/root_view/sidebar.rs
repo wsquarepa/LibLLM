@@ -11,7 +11,9 @@ use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_core::config::Config;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FeedbackText, TOGGLE_SIDEBAR_KEYS};
+use adamantine_gui::app_view::{
+    AppView, FeedbackText, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR,
+};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
@@ -20,15 +22,14 @@ use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
-    CHATS_HEADING_SELECTOR, COLLAPSE_SIDEBAR_SELECTOR, EMPTY_NEW_CHAT_SELECTOR,
-    EXPAND_SIDEBAR_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, WORDMARK_SELECTOR, age_selector,
+    CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
+    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, age_selector,
     portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px,
-    size,
+    Background, Entity, Focusable as _, Modifiers, ScaledPixels, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -177,14 +178,12 @@ fn wizard_is_offered(view: &Entity<AppView>, visual: &VisualTestContext) -> bool
 }
 
 #[gpui::test]
-async fn the_sidebar_is_laid_out_header_search_rows_and_footer(cx: &mut TestAppContext) {
+async fn the_sidebar_is_laid_out_search_rows_and_footer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
 
     let sidebar = bounds_of(&mut visual, SIDEBAR_SELECTOR);
-    let collapse = bounds_of(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
-    let wordmark = bounds_of(&mut visual, WORDMARK_SELECTOR);
     let search = bounds_of(&mut visual, SEARCH_FIELD_SELECTOR);
     let library_button = bounds_of(&mut visual, LIBRARY_BUTTON_SELECTOR);
     let new_chat = bounds_of(&mut visual, NEW_CHAT_SELECTOR);
@@ -192,13 +191,11 @@ async fn the_sidebar_is_laid_out_header_search_rows_and_footer(cx: &mut TestAppC
     let gear = bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR);
 
     assert_eq!(sidebar.size.width, px(260.));
-    for button in [collapse, library_button, new_chat, gear] {
+    for button in [library_button, new_chat, gear] {
         assert_eq!(button.size, size(px(32.), px(32.)));
     }
-    assert_eq!(collapse.left() - sidebar.left(), px(16.));
-    assert_eq!(collapse.top() - sidebar.top(), px(16.));
-    assert_eq!(wordmark.left() - collapse.right(), px(8.));
-    assert_eq!(search.top() - collapse.bottom(), px(8.));
+    assert_eq!(search.left() - sidebar.left(), px(16.));
+    assert_eq!(search.top() - sidebar.top(), px(16.));
     assert_eq!(search.size.height, px(32.));
     assert_eq!(library_button.left() - search.right(), px(6.));
     assert_eq!(new_chat.left() - library_button.right(), px(6.));
@@ -305,37 +302,96 @@ async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn the_collapse_button_hides_the_sidebar_and_another_brings_it_back(cx: &mut TestAppContext) {
+async fn the_toggle_collapses_and_expands_the_sidebar_without_moving(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
-    let collapse = bounds_of(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
+    let expanded = bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
+    let wordmark = bounds_of(&mut visual, WORDMARK_SELECTOR);
 
-    click(&mut visual, COLLAPSE_SIDEBAR_SELECTOR);
+    click(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(saved_config().window.sidebar_collapsed);
-    let expand = bounds_of(&mut visual, EXPAND_SIDEBAR_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR), expanded);
+    assert_eq!(bounds_of(&mut visual, WORDMARK_SELECTOR), wordmark);
+    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
+
+    click(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
+
+    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert_eq!(bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR), expanded);
+    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn the_title_bar_sits_above_the_sidebar_and_the_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+
+    let toggle = bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
+    let wordmark = bounds_of(&mut visual, WORDMARK_SELECTOR);
+    let sidebar = bounds_of(&mut visual, SIDEBAR_SELECTOR);
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+
+    assert_eq!(toggle.size, size(px(32.), px(32.)));
+    assert_eq!(wordmark.left() - toggle.right(), px(8.));
+    assert!(toggle.bottom() <= sidebar.top());
+    assert!(toggle.bottom() <= chat.top());
+}
+
+/// How many bordered quads surround the toggle closely: the focus ring the toolkit draws around
+/// a focused button, and not the app view's own outline around the whole window.
+fn ring_quads_around_toggle(visual: &mut VisualTestContext) -> usize {
+    let toggle = bounds_of(visual, TOGGLE_SIDEBAR_SELECTOR);
+    visual.update(|window, _| {
+        let toggle = toggle.scale(window.scale_factor());
+        let slack = toggle.size.width;
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                quad.border_widths.top > ScaledPixels(0.)
+                    && quad.bounds.union(&toggle) == quad.bounds
+                    && quad.bounds.size.width < toggle.size.width + slack
+            })
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn clicking_the_toggle_does_not_leave_a_focus_ring_on_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let focused_before = visual.update(|window, cx| window.focused(cx));
+
+    click(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
+
     assert_eq!(
-        expand.size, collapse.size,
-        "both buttons are the same icon button"
+        visual.update(|window, cx| window.focused(cx)),
+        focused_before,
+        "a mouse click does not move the keyboard to the toggle"
     );
-    assert!(expand.right() <= bounds_of(&mut visual, CHAT_SELECTOR).left());
+    assert_eq!(ring_quads_around_toggle(&mut visual), 0);
 
-    activate_focused(&mut visual);
-    visual.run_until_parked();
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "shift-tab");
+    assert!(
+        ring_quads_around_toggle(&mut visual) > 0,
+        "the keyboard reaching the toggle draws its ring"
+    );
+}
 
-    assert!(
-        !view.read_with(&visual, |view, _| view.sidebar_collapsed()),
-        "the button that brings the sidebar back has the focus once it is collapsed"
-    );
-    assert_eq!(rendered(&mut visual, EXPAND_SIDEBAR_SELECTOR), None);
-    activate_focused(&mut visual);
-    visual.run_until_parked();
-    assert!(
-        view.read_with(&visual, |view, _| view.sidebar_collapsed()),
-        "and the collapse button has it once the sidebar is back"
-    );
+#[gpui::test]
+async fn collapsing_the_sidebar_moves_a_focus_inside_it_to_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    click(&mut visual, SEARCH_FIELD_SELECTOR);
+    assert!(!composer_focused(&view, &mut visual));
+
+    keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
+
+    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -391,10 +447,10 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
     allow_library_reads(&visual);
-    // From the sidebar, Tab passes the collapse button, the search field and its two buttons.
+    // From the sidebar, Tab passes the search field and its two buttons.
     keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "tab tab tab tab tab");
-    // The fifth stop is the list's New session.
+    keys(&mut visual, "tab tab tab tab");
+    // The fourth stop is the list's New session.
     activate_focused(&mut visual);
     wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     wait_until(&mut visual, |visual| {

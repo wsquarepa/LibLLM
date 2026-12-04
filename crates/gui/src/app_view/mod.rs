@@ -34,6 +34,7 @@ mod sessions;
 mod settings;
 mod system_prompts;
 mod themes;
+mod title_bar;
 mod turn_prompt_preview;
 mod unlock;
 mod updates;
@@ -92,6 +93,7 @@ use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
 use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening, SessionsReading};
+pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
 use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
@@ -268,8 +270,6 @@ pub struct AppView {
     /// How many results arrived for attempts the user had given up on, which nothing else shows.
     dropped_unlock_results: u64,
     focus_handle: FocusHandle,
-    /// The focus of the button that brings a collapsed sidebar back.
-    expand_sidebar_focus: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     /// The reading of the sessions whose result the panes will show, if one is under way.
@@ -530,7 +530,6 @@ impl AppView {
             unlock_attempt: 0,
             dropped_unlock_results: 0,
             focus_handle,
-            expand_sidebar_focus: cx.focus_handle().tab_stop(true),
             panes,
             open: None,
             sessions_reading: None,
@@ -700,10 +699,6 @@ impl AppView {
         match event {
             SidebarEvent::NewChat => self.open_new_chat(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
-            SidebarEvent::Collapse => {
-                self.toggle_sidebar(cx);
-                window.focus(&self.expand_sidebar_focus, cx);
-            }
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, window, cx);
             }
@@ -738,7 +733,7 @@ impl Render for AppView {
                 .role(gpui::Role::Status)
                 .child("Opening the database…")
                 .into_any_element(),
-            Screen::Main => self.render_layout(window, cx),
+            Screen::Main => self.render_layout(window),
         };
         div()
             .id("app-view")
@@ -765,7 +760,9 @@ impl Render for AppView {
                 }
             }))
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
+            .on_action(cx.listener(|view, _: &ToggleSidebar, window, cx| {
+                view.toggle_sidebar(window, cx);
+            }))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
                 view.open_settings(Section::General, window, cx);
             }))
@@ -797,6 +794,7 @@ impl Render for AppView {
             .child(
                 v_flex()
                     .size_full()
+                    .child(self.title_bar(cx))
                     .child(div().flex_1().min_h_0().child(content))
                     .children(self.close_backup_progress(cx)),
             )

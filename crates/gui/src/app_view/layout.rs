@@ -6,15 +6,12 @@ use std::ops::Range;
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, IntoElement, Pixels, Window, div, prelude::*, px,
 };
-use gpui_component::button::ButtonVariants as _;
+use gpui_component::WindowExt as _;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_component::{ActiveTheme as _, IconName, WindowExt as _};
 
 use super::{AppView, Screen};
-use crate::dialog_controls::icon_button;
 use crate::keyboard::Pane;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
-use crate::sidebar::EXPAND_SIDEBAR_SELECTOR;
 
 const SIDEBAR_MAX_WIDTH: Pixels = px(480.);
 
@@ -43,7 +40,7 @@ impl AppView {
         let focus = match pane {
             Pane::Sidebar => {
                 if self.sidebar_collapsed() {
-                    self.toggle_sidebar(cx);
+                    self.toggle_sidebar(window, cx);
                 }
                 self.sidebar.read(cx).focus_handle(cx)
             }
@@ -61,26 +58,31 @@ impl AppView {
             return;
         }
         if self.sidebar_collapsed() {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar(window, cx);
         }
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.focus_search(window, cx));
     }
 
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    /// Collapses or expands the sidebar. A keyboard focus inside a sidebar that collapses moves
+    /// to the composer, since nothing it would stay on is drawn any more.
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.screen, Screen::Main) {
             return;
+        }
+        let focus_is_in_sidebar = self
+            .sidebar
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        if !self.sidebar_collapsed() && focus_is_in_sidebar {
+            let composer = self.chat.read(cx).composer_focus(cx);
+            window.focus(&composer, cx);
         }
         self.settings
             .edit_window(|window| window.sidebar_collapsed = !window.sidebar_collapsed);
         self.save_settings(cx);
         cx.notify();
-    }
-
-    fn expand_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_sidebar(cx);
-        let collapse = self.sidebar.read(cx).collapse_button_focus().clone();
-        window.focus(&collapse, cx);
     }
 
     /// Persists the sidebar's width once a drag ends. A collapsed sidebar measures zero, so it
@@ -104,29 +106,7 @@ impl AppView {
         self.save_settings(cx);
     }
 
-    /// The narrow column that stands in for a collapsed sidebar.
-    fn collapsed_sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let expand = cx.listener(|view, _, window, cx| view.expand_sidebar(window, cx));
-        div()
-            .flex_shrink_0()
-            .h_full()
-            .p_2()
-            .bg(cx.theme().sidebar)
-            .text_color(cx.theme().sidebar_foreground)
-            .child(
-                div()
-                    .debug_selector(|| EXPAND_SIDEBAR_SELECTOR.to_owned())
-                    .child(
-                        icon_button("expand-sidebar", IconName::PanelLeftOpen, "Expand sidebar")
-                            .tooltip("Expand sidebar")
-                            .ghost()
-                            .track_focus(&self.expand_sidebar_focus)
-                            .on_click(expand),
-                    ),
-            )
-    }
-
-    pub(super) fn render_layout(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_layout(&self, window: &Window) -> AnyElement {
         let layout = self.settings.window();
         let width_range = sidebar_width_range(window.viewport_size().width);
         let sidebar = resizable_panel()
@@ -142,14 +122,7 @@ impl AppView {
             .with_state(&self.panes)
             .child(sidebar)
             .child(chat);
-        div()
-            .flex()
-            .size_full()
-            .when(layout.sidebar_collapsed, |row| {
-                row.child(self.collapsed_sidebar(cx))
-            })
-            .child(div().flex_1().min_w_0().h_full().child(panes))
-            .into_any_element()
+        div().size_full().child(panes).into_any_element()
     }
 }
 

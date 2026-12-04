@@ -8,7 +8,8 @@ use std::sync::Arc;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
-    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
+    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar,
+    WORDMARK_SELECTOR,
 };
 use adamantine_gui::chat_view::SEND_SELECTOR;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
@@ -20,6 +21,8 @@ use adamantine_gui::startup::{
     APP_ID, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_TITLE, answer_quit_signal, set_app_menu,
     window_options,
 };
+#[cfg(target_os = "linux")]
+use gpui::{Decorations, Tiling, VisualTestContext};
 use gpui::{
     Focusable as _, Modifiers, MouseButton, OwnedMenuItem, TestAppContext, point, px, size,
 };
@@ -357,7 +360,7 @@ async fn a_quit_signal_closes_through_the_app_view_without_asking_about_a_draft(
     show_presets(&mut visual);
     edit_from_list(&mut visual, creative);
     type_into_focus(&mut visual, "!");
-    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
+    toggle_sidebar(&view, &mut visual);
 
     let answered = cx.update(|cx| answer_quit_signal(window, cx));
 
@@ -474,4 +477,70 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
     }
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+}
+
+#[gpui::test]
+fn window_options_hide_the_os_title_bar_and_ask_for_client_decorations(cx: &mut TestAppContext) {
+    let options = cx.update(|cx| window_options(&Config::default().window, cx));
+    let titlebar = options.titlebar.expect("the window declares its title bar");
+    assert!(titlebar.appears_transparent);
+    assert!(options.app_owns_titlebar_drag);
+    assert_eq!(
+        options.window_decorations,
+        Some(gpui::WindowDecorations::Client)
+    );
+}
+
+#[gpui::test]
+async fn the_title_bar_shows_the_wordmark_but_no_sidebar_toggle_on_the_first_run_screen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    first_run_screen(&view, &visual);
+
+    assert!(rendered(&mut visual, WORDMARK_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, TOGGLE_SIDEBAR_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn the_title_bar_shows_the_wordmark_but_no_sidebar_toggle_on_the_unlock_screen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_screen(&view, &visual);
+
+    assert!(rendered(&mut visual, WORDMARK_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, TOGGLE_SIDEBAR_SELECTOR), None);
+}
+
+/// The Close control of a client-decorated Linux window takes the path the OS's close request
+/// takes, which writes the closing backup, instead of removing the window outright.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn the_close_control_closes_through_the_close_guard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app_with(cx, Config::default(), plaintext_startup());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    cx.simulate_window_decorations_change(
+        window.into(),
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    draw_again(&mut visual);
+    let sidebar = bounds_of(&mut visual, SIDEBAR_SELECTOR);
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    let backups = adamantine_config::data_dir()
+        .join("backups")
+        .join("index.json");
+    assert!(!backups.exists());
+
+    let control = point(chat.right() - px(17.), sidebar.top() - px(17.));
+    visual.simulate_click(control, Modifiers::none());
+
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    assert!(backups.exists(), "the close went through the close backup");
 }

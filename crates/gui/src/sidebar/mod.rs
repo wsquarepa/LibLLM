@@ -38,9 +38,6 @@ const SECTION_GAP: Pixels = px(8.);
 const SESSION_ROW_GAP: Pixels = px(2.);
 const CONTROL_SIZE: Pixels = px(32.);
 
-pub const COLLAPSE_SIDEBAR_SELECTOR: &str = "collapse-sidebar-button";
-pub const EXPAND_SIDEBAR_SELECTOR: &str = "expand-sidebar-button";
-pub const WORDMARK_SELECTOR: &str = "sidebar-wordmark";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
@@ -91,7 +88,6 @@ pub enum SidebarEvent {
     /// Open the new-chat wizard.
     NewChat,
     OpenLibrary,
-    Collapse,
     Open(String),
     Rename {
         id: String,
@@ -121,8 +117,6 @@ pub struct Sidebar {
     /// What the search field holds. A session shows when its name has it, ignoring case.
     query: String,
     focus_handle: FocusHandle,
-    /// Held so that collapsing and expanding by button keeps the keyboard on the other button.
-    collapse_button_focus: FocusHandle,
     /// Held so that closing the wizard can return the focus to the button that opens it, also
     /// when the empty list's button opened it and is gone by then.
     new_chat_focus: FocusHandle,
@@ -168,7 +162,6 @@ impl Sidebar {
             search,
             query: String::new(),
             focus_handle: cx.focus_handle(),
-            collapse_button_focus: cx.focus_handle().tab_stop(true),
             new_chat_focus: cx.focus_handle().tab_stop(true),
             settings_button_focus: cx.focus_handle().tab_stop(true),
             row_focus: HashMap::new(),
@@ -178,11 +171,6 @@ impl Sidebar {
             _search_changed: search_changed,
             _rows_changed: rows_changed,
         }
-    }
-
-    /// The focus of the button that collapses the sidebar.
-    pub(crate) fn collapse_button_focus(&self) -> &FocusHandle {
-        &self.collapse_button_focus
     }
 
     /// The focus of the button that opens Settings.

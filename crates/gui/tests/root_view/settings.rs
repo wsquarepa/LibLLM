@@ -110,7 +110,7 @@ async fn slash_config_returns_to_the_composer_when_settings_closes(cx: &mut Test
 async fn settings_with_the_sidebar_collapsed_returns_to_what_was_focused(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
+    toggle_sidebar(&view, &mut visual);
     focus_composer(&mut visual);
 
     open_settings(&mut visual);

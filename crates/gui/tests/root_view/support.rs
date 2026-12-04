@@ -1712,6 +1712,10 @@ pub(crate) fn composer_text(view: &Entity<AppView>, visual: &VisualTestContext) 
     chat_value(view, visual, |chat, cx| chat.composer_text(cx))
 }
 
+pub(crate) fn toggle_sidebar(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    visual.update(|window, cx| view.update(cx, |view, cx| view.toggle_sidebar(window, cx)));
+}
+
 pub(crate) fn focus_composer(visual: &mut VisualTestContext) {
     click(visual, COMPOSER_SELECTOR);
 }

@@ -1157,3 +1157,44 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
         );
     });
 }
+
+#[gpui::test]
+async fn the_rename_field_takes_the_place_and_size_of_the_title_without_changing_the_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 2), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let row = bounds_of(&mut visual, leak(row_selector(&ids[0])));
+    let title = bounds_of(&mut visual, leak(title_selector(&ids[0])));
+    let next_row = bounds_of(&mut visual, leak(row_selector(&ids[1])));
+
+    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+
+    let field = bounds_of(&mut visual, RENAME_INPUT_SELECTOR);
+    let tint_padding = px(4.);
+    assert_near(
+        field.size.height,
+        title.size.height.into(),
+        "the field's height",
+    );
+    assert_near(field.origin.y, title.origin.y.into(), "the field's top");
+    assert_near(
+        field.origin.x + tint_padding,
+        title.origin.x.into(),
+        "where the name starts",
+    );
+    assert_near(
+        field.size.width - tint_padding * 2.,
+        title.size.width.into(),
+        "the width the name has",
+    );
+    assert_eq!(
+        bounds_of(&mut visual, leak(row_selector(&ids[0]))).size,
+        row.size
+    );
+    assert_eq!(
+        bounds_of(&mut visual, leak(row_selector(&ids[1]))).origin,
+        next_row.origin
+    );
+}

@@ -33,7 +33,7 @@ use crate::theme;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE, THOUGHT_SIZE};
 use crate::tooltip::tooltipped;
 
-const PORTRAIT_WIDTH: Pixels = px(40.);
+const PORTRAIT_WIDTH: Pixels = px(64.);
 const PORTRAIT_GAP: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
 const COLUMN_GAP: Pixels = px(4.);
@@ -50,12 +50,14 @@ const LANE_PADDING_X: Pixels = px(20.);
 const LANE_PADDING_TOP: Pixels = px(16.);
 const MESSAGE_GAP: Pixels = px(24.);
 const ROW_PADDING_X: Pixels = px(4.);
-/// The action row hangs in the gap under its message, so that showing it moves nothing.
-const ACTION_ROW_HEIGHT: Pixels = px(18.);
+/// The part of the gap between two messages that a row owns under its own text, so that the
+/// pointer between two messages is still over the row above.
+const ROW_PADDING_BOTTOM: Pixels = px(18.);
 
-/// What of the gap between two messages their focus rings and the action row leave over.
+/// What of the gap between two messages their focus rings and the padding under a row leave
+/// over.
 fn row_padding_top() -> Pixels {
-    MESSAGE_GAP - ACTION_ROW_HEIGHT - theme::FOCUS_RING_WIDTH * 2.
+    MESSAGE_GAP - ROW_PADDING_BOTTOM - theme::FOCUS_RING_WIDTH * 2.
 }
 
 /// Pads the message list so that what its rows draw, inside their own focus rings and padding,
@@ -78,8 +80,16 @@ fn text_field_area() -> Div {
     div().on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
-fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
-    div()
+/// The portrait of an author, which opens their whole picture when there is one: a button with
+/// a tab stop of its own. Its focus ring lies in a margin that cancels it, so that the tile
+/// takes the same room with and without a picture.
+fn portrait_tile(
+    index: usize,
+    header: &MessageHeader,
+    view: &ChatView,
+    cx: &Context<ChatView>,
+) -> AnyElement {
+    let portrait = div()
         .flex_shrink_0()
         .debug_selector(|| header_portrait_selector(index))
         .child(rounded_portrait(
@@ -88,21 +98,55 @@ fn portrait_tile(index: usize, header: &MessageHeader, cx: &App) -> Div {
             PORTRAIT_WIDTH,
             cx.theme().radius_lg,
             MonogramText::scaled(PORTRAIT_WIDTH),
-        ))
+        ));
+    let Some(focus) = header.picture.as_ref().and(view.portrait_focus.get(index)) else {
+        return portrait.into_any_element();
+    };
+    let ring = div()
+        .id(("chat-portrait", index))
+        .role(gpui::Role::Button)
+        .aria_label(format!("View the portrait of {}", header.name))
+        .cursor_pointer()
+        .track_focus(focus)
+        .flex_shrink_0()
+        .m(-theme::FOCUS_RING_WIDTH)
+        .rounded(cx.theme().radius_lg);
+    theme::focus_ring(ring, false, cx)
+        .focus(|style| theme::focus_ring(style, true, cx))
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.open_portrait_viewer(index, window, cx);
+        }))
+        .child(portrait)
+        .into_any_element()
+}
+
+/// What fills the free width of a line up to the action `pill` at its far end.
+fn pushed_to_the_end(line: Div, pill: Option<Div>) -> Div {
+    line.when_some(pill, |line, pill| {
+        line.child(div().flex_1()).child(pill.self_center())
+    })
+}
+
+/// The label line of a row with no author, a Summary or a "File" row: its `label`, and the
+/// action `pill` at the far end.
+fn label_line(label: Div, pill: Option<Div>) -> Div {
+    pushed_to_the_end(h_flex().gap(HEADER_GAP).child(label), pill)
 }
 
 /// The name with the timestamp beside it, then the display rules `badge` and the chips of the
-/// message's files. The user's own header is the mirror image, ending at the right.
+/// message's files, and the action `pill` at the far end. The user's own header is the mirror
+/// image, ending at the right with its pill at the left.
 fn header_line(
     index: usize,
     role: Role,
     header: MessageHeader,
     badge: Option<gpui::Stateful<Div>>,
     chips: Option<Div>,
+    pill: Option<Div>,
     cx: &App,
 ) -> Div {
     let MessageHeader { name, sent_at, .. } = header;
-    h_flex()
+    let line = h_flex()
         .items_baseline()
         .gap(HEADER_GAP)
         .when(role == Role::User, |line| line.flex_row_reverse())
@@ -125,7 +169,8 @@ fn header_line(
             )
         })
         .when_some(badge, |line, badge| line.child(badge))
-        .when_some(chips, |line, chips| line.child(chips))
+        .when_some(chips, |line, chips| line.child(chips));
+    pushed_to_the_end(line, pill)
 }
 
 /// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
@@ -225,8 +270,9 @@ impl ChatView {
     }
 
     /// What every message row is, stored or still streaming: an article that takes the keyboard
-    /// focus and notices the pointer, with its author's portrait beside a column of the header,
-    /// `parts` and `actions`. The user's own row is the mirror image. A reply has the same
+    /// focus and notices the pointer, with its author's portrait beside a column of the header
+    /// and `parts`. The header ends in the action `pill`, and so does the label of a Summary or a
+    /// "File" row, which have no author. The user's own row is the mirror image. A reply has the same
     /// element id in both states, so a button focused while it streams stays focused once it is
     /// stored.
     fn row_frame(
@@ -235,7 +281,7 @@ impl ChatView {
         role: Role,
         selector: String,
         parts: Vec<AnyElement>,
-        actions: Div,
+        pill: Option<Div>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let label = self.row_label(index, cx);
@@ -249,6 +295,24 @@ impl ChatView {
             .then(|| self.message_header(index, cx))
             .flatten();
         let chips = (!files.is_empty()).then(|| self.file_chips(index, files, cx));
+        let portrait = header.clone();
+        let heading = match role {
+            Role::Summary => Some(self.summary_heading(index, cx)),
+            _ if file_row => Some(Self::file_row_heading(cx)),
+            _ => None,
+        };
+        let head = match header {
+            Some(header) => Some(header_line(
+                index,
+                role,
+                header,
+                self.display_rules_badge(index, cx),
+                chips,
+                pill,
+                cx,
+            )),
+            None => heading.map(|heading| label_line(heading, pill)),
+        };
         let mirrored = role == Role::User;
         h_flex()
             .id(("chat-message", index))
@@ -264,7 +328,7 @@ impl ChatView {
             .rounded(cx.theme().radius)
             .px(ROW_PADDING_X)
             .pt(row_padding_top())
-            .pb(ACTION_ROW_HEIGHT)
+            .pb(ROW_PADDING_BOTTOM)
             .items_start()
             .gap(PORTRAIT_GAP)
             .when(mirrored, |row| row.flex_row_reverse())
@@ -287,8 +351,8 @@ impl ChatView {
                 }),
             )
             .debug_selector(move || selector)
-            .when_some(header.as_ref(), |row, header| {
-                row.child(portrait_tile(index, header, cx))
+            .when_some(portrait.as_ref(), |row, header| {
+                row.child(portrait_tile(index, header, self, cx))
             })
             .child(
                 v_flex()
@@ -301,25 +365,8 @@ impl ChatView {
                     .child(
                         v_flex()
                             .gap(COLUMN_GAP)
-                            .when_some(header, |content, header| {
-                                content.child(header_line(
-                                    index,
-                                    role,
-                                    header,
-                                    self.display_rules_badge(index, cx),
-                                    chips,
-                                    cx,
-                                ))
-                            })
+                            .when_some(head, |content, head| content.child(head))
                             .children(parts),
-                    )
-                    // The negative margin takes the action row out of the row's height, into
-                    // the padding below, where the pointer is still over the row.
-                    .child(
-                        actions
-                            .h(ACTION_ROW_HEIGHT)
-                            .mb(-ACTION_ROW_HEIGHT)
-                            .when(mirrored, |actions| actions.justify_end()),
                     ),
             )
     }
@@ -450,9 +497,6 @@ impl ChatView {
                     cx,
                 )
             });
-        if message.role == Role::Summary {
-            parts.push(self.summary_heading(index, cx).into_any_element());
-        }
         parts.extend(shown);
         if message.role == Role::Summary
             && let Some(failure) = self.summary_failure_part(index, cx)
@@ -464,7 +508,7 @@ impl ChatView {
             message.role,
             message_selector(index),
             parts,
-            self.action_row(index, window, cx),
+            self.action_pill(index, window, cx),
             cx,
         );
         self.with_message_keys(row, index, window, cx)
@@ -614,7 +658,7 @@ impl ChatView {
             Role::Assistant,
             DRAFT_SELECTOR.to_owned(),
             parts,
-            self.action_row(index, window, cx),
+            self.action_pill(index, window, cx),
             cx,
         );
         self.with_message_keys(row, index, window, cx)

@@ -1,4 +1,4 @@
-//! A message row: keys, fork, unsaved replies, headers and layout, the action row and the
+//! A message row: keys, fork, unsaved replies, headers and layout, the action pill and the
 //! message menu.
 
 use adamantine_app::sessions_store::{self};
@@ -7,9 +7,10 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector,
-    copy_selector, edit_selector, fork_selector, header_portrait_selector, message_selector,
-    raw_toggle_selector, reasoning_body_selector, retry_row_selector, shown_actions_selector,
+    PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR,
+    UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
+    retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -35,14 +36,15 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
         reasoning_config(),
         &[(Role::User, "Why?"), (Role::Assistant, THINKING_REPLY)],
     );
-    // The row's controls come in reading order: the reasoning above the reply, then the
-    // actions below it.
+    // The row's controls come in reading order: the actions in the header, then the reasoning
+    // above the reply.
     focus_message(&mut visual, 1);
-    keys(&mut visual, "tab");
+    tab(&mut visual, REPLY_ACTION_STOPS + 1);
     activate_focused(&mut visual);
     assert!(reasoning_open(&view, &visual, 1));
     assert!(rendered(&mut visual, leak(reasoning_body_selector(1))).is_some());
-    keys(&mut visual, "tab tab");
+    focus_message(&mut visual, 1);
+    tab(&mut visual, 2);
     activate_focused(&mut visual);
     assert_eq!(
         clipboard_text(&mut visual).as_deref(),
@@ -58,7 +60,7 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
     assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
 
     focus_message(&mut visual, 1);
-    keys(&mut visual, "tab tab tab tab tab tab");
+    tab(&mut visual, REPLY_ACTION_STOPS);
     activate_focused(&mut visual);
     assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
 }
@@ -200,7 +202,7 @@ async fn forking_waits_for_the_database_off_the_ui_thread_and_adds_one_fork_at_a
 }
 
 #[gpui::test]
-async fn a_messages_action_row_and_menu_both_fork_it(cx: &mut TestAppContext) {
+async fn a_messages_action_pill_and_menu_both_fork_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
 
@@ -473,7 +475,7 @@ async fn a_message_puts_its_portrait_beside_the_name_time_and_text(cx: &mut Test
     let [portrait, name, time] = header_bounds(&mut visual, 2);
     let text = body_text_bounds(&mut visual, 2);
 
-    assert_eq!(portrait.size, size(px(40.), px(60.)));
+    assert_eq!(portrait.size, size(px(64.), px(96.)));
     assert_near(
         portrait.left() - chat.left(),
         20.,
@@ -541,32 +543,30 @@ async fn messages_are_24_pixels_apart_under_the_taller_of_portrait_and_text(
 }
 
 #[gpui::test]
-async fn a_messages_actions_hang_under_its_text_in_its_column(cx: &mut TestAppContext) {
+async fn a_messages_action_pill_ends_its_header_opposite_the_time(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_framed_chat(cx);
+    let reply = body_text_bounds(&mut visual, 2);
 
-    for (index, outermost) in [(1, raw_toggle_selector(1)), (2, retry_row_selector(2))] {
+    for index in [1, 2] {
         hover(&mut visual, leak(message_selector(index)));
-        let row = bounds_of(&mut visual, leak(message_selector(index)));
-        let [_, name, _] = header_bounds(&mut visual, index);
+        let [_, name, time] = header_bounds(&mut visual, index);
         let text = body_text_bounds(&mut visual, index);
-        let button = bounds_of(&mut visual, leak(outermost));
+        let pill = bounds_of(&mut visual, leak(shown_actions_selector(index)));
 
+        assert!(pill.bottom() <= text.top(), "{pill:?} {text:?}");
+        assert!(pill.top() <= name.top(), "{pill:?} {name:?}");
         if index == 1 {
             assert_near(
-                button.right() - name.right(),
+                pill.left() - reply.left(),
                 0.,
-                "the user's actions end the column",
+                "the user's pill starts the column",
             );
+            assert!(pill.right() < time.left(), "{pill:?} {time:?}");
         } else {
-            assert_near(
-                button.left() - name.left(),
-                0.,
-                "the actions start the column",
-            );
+            assert_near(pill.right() - reply.right(), 0., "the pill ends the column");
+            assert!(pill.left() > time.right(), "{pill:?} {time:?}");
         }
-        assert!(button.top() >= text.bottom(), "{button:?} {text:?}");
-        assert!(button.bottom() <= row.bottom(), "{button:?} {row:?}");
 
         hover(&mut visual, leak(copy_selector(index)));
         assert_eq!(rows_showing_actions(&mut visual, 3), [index]);
@@ -730,6 +730,50 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(
+        &["Ada Lovelace"],
+        Some("Charles"),
+        &[(Role::Assistant, None), (Role::User, None)],
+    );
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+    adamantine_app::characters::set_character_picture(&db, &character_id("Ada Lovelace"), picture)
+        .expect("the character picture is stored");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, leak(header_portrait_selector(1)));
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+
+    click(&mut visual, leak(header_portrait_selector(0)));
+    let shown = bounds_of(&mut visual, PORTRAIT_VIEWER_SELECTOR);
+    let window = visual.update(|window, _| window.viewport_size());
+    assert!(
+        shown.size.width > px(64.),
+        "{shown:?} is bigger than the tile"
+    );
+    assert!(
+        shown.size.width <= window.width * 0.85 && shown.size.height <= window.height * 0.85,
+        "{shown:?} fits in the window {window:?}"
+    );
+
+    keys(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    assert!(
+        visual.update(|window, cx| chat.read(cx).portrait_focused(0, window)),
+        "the portrait takes the focus back"
+    );
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR).is_some());
+}
+
+#[gpui::test]
 async fn each_speaker_of_a_group_chat_is_named_over_their_messages(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = store_cast_session(
@@ -783,7 +827,7 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_action_row_follows_a_scroll_under_a_still_pointer(cx: &mut TestAppContext) {
+async fn the_action_pill_follows_a_scroll_under_a_still_pointer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let tall = (0..40)
         .map(|line| format!("line {line}"))
@@ -829,7 +873,7 @@ async fn the_action_row_follows_a_scroll_under_a_still_pointer(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn the_action_row_shows_on_hover_and_while_the_message_has_the_focus(
+async fn the_action_pill_shows_on_hover_and_while_the_message_has_the_focus(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -845,8 +889,8 @@ async fn the_action_row_shows_on_hover_and_while_the_message_has_the_focus(
     let text = body_text_bounds(&mut visual, 1);
     let actions = rendered(&mut visual, leak(shown_actions_selector(1))).expect("shown");
     assert!(
-        text.bottom() <= actions.top(),
-        "the actions are under the reply"
+        actions.bottom() <= text.top(),
+        "the actions are in the header over the reply"
     );
     hover(&mut visual, leak(message_selector(0)));
     assert_eq!(rows_showing_actions(&mut visual, 2), [0]);

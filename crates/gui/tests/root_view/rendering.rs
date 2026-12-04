@@ -254,7 +254,8 @@ async fn a_streaming_code_block_stays_intact_when_its_fence_closes(cx: &mut Test
                 ["Copy code"]
             );
             focus_message(&mut visual, 1);
-            keys(&mut visual, "tab");
+            // The streaming reply's Copy, then the block's.
+            tab(&mut visual, 2);
             activate_focused(&mut visual);
             assert_eq!(
                 visual
@@ -850,7 +851,8 @@ async fn a_focused_reasoning_toggle_is_still_focused_once_the_reply_is_stored(
     wait_for_draft(&view, &mut visual, "Done");
     visual.run_until_parked();
     focus_message(&mut visual, 1);
-    keys(&mut visual, "tab");
+    // The streaming reply's Copy, then the toggle.
+    tab(&mut visual, 2);
 
     stream.release();
     wait_for_idle_chat(&view, &mut visual);

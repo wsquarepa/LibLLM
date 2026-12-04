@@ -57,6 +57,7 @@ pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
+pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
@@ -88,6 +89,7 @@ mod message_actions;
 mod message_row;
 mod pending_attachments;
 mod pending_write;
+mod portrait_viewer;
 mod prompt_reads;
 mod summary_row;
 mod template_banner;
@@ -233,7 +235,7 @@ pub fn display_rules_badge_selector(index: usize) -> String {
     format!("chat-message-{index}-display-rules")
 }
 
-/// The action row of message row `index`, rendered under this name only while it is visible.
+/// The action pill of message row `index`, rendered under this name only while it is visible.
 pub fn shown_actions_selector(index: usize) -> String {
     format!("chat-shown-actions-{index}")
 }
@@ -788,6 +790,8 @@ pub struct ChatView {
     active_entries: HashMap<String, Vec<Activation>>,
     focus_handle: FocusHandle,
     message_focus: Vec<FocusHandle>,
+    /// The portrait tile of each row, which a pictured author's tile is a tab stop by.
+    portrait_focus: Vec<FocusHandle>,
     /// The focus of each file chip, by row and then chip.
     chip_focus: Vec<Vec<FocusHandle>>,
     /// The open attachment viewer, which is gone once its dialog is.
@@ -922,6 +926,7 @@ impl ChatView {
             active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
             message_focus: Vec::new(),
+            portrait_focus: Vec::new(),
             chip_focus: Vec::new(),
             viewer: None,
             scroll: ScrollHandle::new(),
@@ -1132,6 +1137,13 @@ impl ChatView {
             .is_some_and(|focus| focus.is_focused(window))
     }
 
+    /// Whether the portrait of row `index` has the keyboard focus.
+    pub fn portrait_focused(&self, index: usize, window: &Window) -> bool {
+        self.portrait_focus
+            .get(index)
+            .is_some_and(|focus| focus.is_focused(window))
+    }
+
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
     }
@@ -1322,6 +1334,7 @@ impl ChatView {
             self.note = None;
             self.branch_target = None;
             self.message_focus.clear();
+            self.portrait_focus.clear();
             self.chip_focus.clear();
             self.editing = None;
             self.held_edit = None;
@@ -2524,6 +2537,8 @@ impl Render for ChatView {
         let row_count = self.row_count();
         self.message_focus
             .resize_with(row_count, || cx.focus_handle());
+        self.portrait_focus
+            .resize_with(row_count, || cx.focus_handle().tab_stop(true));
         self.sync_chip_focus(cx);
         let rows: Vec<_> = self
             .messages()

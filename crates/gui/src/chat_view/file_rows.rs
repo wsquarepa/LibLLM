@@ -153,21 +153,22 @@ impl ChatMessage {
 }
 
 impl ChatView {
-    /// The parts of the "File" row at `index`: its label line and the chips of `files`.
+    /// The label of the "File" row, which names it in the place of an author.
+    pub(super) fn file_row_heading(cx: &Context<Self>) -> Div {
+        div()
+            .text_size(cx.theme().font_size)
+            .font_semibold()
+            .child(FILE_ROW_LABEL)
+    }
+
+    /// The parts of the "File" row at `index` under its label: the chips of `files`.
     pub(super) fn file_row_parts(
         &self,
         index: usize,
         files: &[AttachedFile],
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
-            div()
-                .text_size(cx.theme().font_size)
-                .font_semibold()
-                .child(FILE_ROW_LABEL)
-                .into_any_element(),
-            self.file_chips(index, files, cx).into_any_element(),
-        ]
+        vec![self.file_chips(index, files, cx).into_any_element()]
     }
 
     /// The chips of `files` on row `index`, each its name and size, and each a tab stop that

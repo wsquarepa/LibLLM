@@ -6,11 +6,12 @@ use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR,
-    MESSAGE_LIST_SELECTOR, MessageHeader, PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR,
-    SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector,
-    edit_selector, fork_selector, header_portrait_selector, message_selector, raw_toggle_selector,
-    reasoning_body_selector, retry_row_selector, shown_actions_selector,
+    COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
+    EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
+    PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR,
+    UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector, fork_selector,
+    header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
+    retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -1401,4 +1402,93 @@ async fn keyboard_message_cursor_keeps_its_row_in_view(cx: &mut TestAppContext) 
     visual.run_until_parked();
     let last = rendered(&mut visual, leak(message_selector(39))).expect("last message is drawn");
     assert!(last.top() >= viewport.top() && last.bottom() <= viewport.bottom());
+}
+
+const WRAPPING_REPLY: &str = "A reply that is long enough to wrap onto several lines of the message column, \
+    so that a font size or a line height that differs from the message text changes how many \
+    lines it takes and where each of them ends. And then it goes on for a good while longer, \
+    so that it runs to a fourth line and past it, which is more than the editor of a message \
+    that is a line or two could tell apart.";
+
+#[gpui::test]
+async fn the_row_editor_opens_over_the_message_text_without_moving_anything(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Question"),
+            (Role::Assistant, WRAPPING_REPLY),
+            (Role::User, "Follow-up"),
+        ],
+    );
+    let text = body_text_bounds(&mut visual, 1);
+    let row = bounds_of(&mut visual, leak(message_selector(1)));
+    let next = bounds_of(&mut visual, leak(message_selector(2)));
+
+    click(&mut visual, leak(edit_selector(1)));
+    draw_again(&mut visual);
+
+    let editor = bounds_of(&mut visual, EDITOR_SELECTOR);
+    let editor_padding = px(4.);
+    assert_near(
+        editor.origin.x + editor_padding,
+        text.origin.x.into(),
+        "the editor text's left edge",
+    );
+    assert_near(
+        editor.origin.y,
+        text.origin.y.into(),
+        "the editor text's top",
+    );
+    assert_near(
+        editor.size.width - editor_padding * 2.,
+        text.size.width.into(),
+        "the width the editor text wraps in",
+    );
+    assert_near(
+        editor.size.height,
+        text.size.height.into(),
+        "the editor's height",
+    );
+    assert_near(
+        bounds_of(&mut visual, leak(message_selector(1)))
+            .size
+            .height,
+        row.size.height.into(),
+        "the row's height",
+    );
+    assert_near(
+        bounds_of(&mut visual, leak(message_selector(2))).origin.y,
+        next.origin.y.into(),
+        "where the next row starts",
+    );
+}
+
+#[gpui::test]
+async fn the_pill_of_a_row_being_edited_offers_save_and_cancel_and_stays_shown(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    click(&mut visual, leak(edit_selector(1)));
+    draw_again(&mut visual);
+    // The pointer is nowhere over the row, and the focus is in the editor.
+    visual.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+    draw_again(&mut visual);
+
+    assert!(rendered(&mut visual, leak(shown_actions_selector(1))).is_some());
+    assert!(rendered(&mut visual, EDIT_SAVE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDIT_CANCEL_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, leak(edit_selector(1))), None);
+
+    click(&mut visual, EDIT_CANCEL_SELECTOR);
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    assert_eq!(rendered(&mut visual, EDIT_SAVE_SELECTOR), None);
 }

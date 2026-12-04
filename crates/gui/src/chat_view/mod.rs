@@ -60,8 +60,8 @@ pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub(crate) use self::prompt_reads::PromptReads;
 pub use self::summary_row::{
-    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS,
-    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_SAVE_WAITS, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
@@ -149,6 +149,7 @@ pub const DRAFT_REASONING_TOGGLE_SELECTOR: &str = "chat-draft-reasoning";
 pub const DRAFT_REASONING_BODY_SELECTOR: &str = "chat-draft-reasoning-body";
 pub const EDITOR_SELECTOR: &str = "chat-edit-editor";
 pub const EDIT_SAVE_SELECTOR: &str = "chat-edit-save";
+pub const EDIT_CANCEL_SELECTOR: &str = "chat-edit-cancel";
 /// Names the line over the composer card while it holds a user message being edited.
 pub const COMPOSER_EDIT_SELECTOR: &str = "chat-composer-edit";
 /// Names that line's Cancel, which ends the edit and brings back the draft it set aside.
@@ -2120,8 +2121,9 @@ impl ChatView {
     ) {
         debug_assert_ne!(role, Role::User, "user messages are edited in the composer");
         let state = cx.new(|cx| {
+            // The row grows with its text and the transcript scrolls, so there is no row cap.
             TextareaState::new(window, cx)
-                .auto_grow(1, COMPOSER_MAX_ROWS)
+                .auto_grow(1, usize::MAX)
                 .submit_on_enter(true)
         });
         let last_line = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);

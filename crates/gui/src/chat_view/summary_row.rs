@@ -8,13 +8,12 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
 
 use super::{ChatMessage, ChatView, body_selector};
-use crate::theme::type_scale::{MESSAGE_BODY_SIZE, SECONDARY_SIZE};
+use crate::theme::type_scale::{MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
-pub const SUMMARY_EDIT_CANCEL_SELECTOR: &str = "chat-summary-edit-cancel";
 /// Why an edited Summary is not saved yet: a reply or condensing that stores messages runs.
 pub const SUMMARY_SAVE_WAITS: &str =
     "The summary can be saved once the reply or condensing under way has ended.";
@@ -134,18 +133,6 @@ impl ChatView {
         )
     }
 
-    pub(super) fn summary_cancel_button(index: usize, cx: &Context<Self>) -> Div {
-        div()
-            .debug_selector(|| SUMMARY_EDIT_CANCEL_SELECTOR.to_owned())
-            .child(
-                Button::new(("chat-summary-edit-cancel", index))
-                    .label("Cancel")
-                    .ghost()
-                    .xsmall()
-                    .on_click(cx.listener(|view, _, window, cx| view.cancel_edit(window, cx))),
-            )
-    }
-
     /// Whether the Summary at row `index` was cut short when last drawn collapsed. Its toggle is
     /// offered only then, or while it is expanded.
     pub fn is_summary_cut(&self, index: usize) -> bool {
@@ -167,6 +154,7 @@ impl ChatView {
         let body = div()
             .debug_selector(|| body_selector(index))
             .text_size(MESSAGE_BODY_SIZE)
+            .line_height(MESSAGE_LINE_HEIGHT)
             // The ellipsis also keeps the expanded text right: gpui-pre's wrapped-line layout
             // cache leaves the line clamp out of its key, so the same text clamped without an
             // ellipsis would come back clamped once expanded. Truncating shapes other text.

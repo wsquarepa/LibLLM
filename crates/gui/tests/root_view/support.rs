@@ -2947,7 +2947,7 @@ pub(crate) fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestCont
 }
 
 /// Tabs from the composer past the Attach button and the last chip, the Prompt chip, to whatever
-/// takes the focus after it. A chip that only shows its choice is still a stop.
+/// takes the focus after it. A chip that only shows its choice is no stop.
 pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     focus_composer(visual);
     for _ in 0..6 {

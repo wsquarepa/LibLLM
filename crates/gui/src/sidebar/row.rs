@@ -3,12 +3,12 @@
 
 use adamantine_app::sessions_store::SessionSummary;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyContext, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::Input;
+use gpui_component::input::{Input, InputState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
@@ -22,12 +22,13 @@ use crate::keyboard::{
 };
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
-use crate::theme::type_scale::SECONDARY_SIZE;
+use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
 const ROW_PADDING: Pixels = px(8.);
 const PORTRAIT_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
+const RENAME_TINT_PADDING: Pixels = px(4.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
 
 /// The open row stands on `sidebar_accent`, so its text takes the accent's foreground.
@@ -41,6 +42,33 @@ fn row_text_colors(is_open: bool, cx: &Context<Sidebar>) -> (Hsla, Hsla) {
     } else {
         (theme.foreground, theme.muted_foreground)
     }
+}
+
+/// The name field of a row being renamed: the title's own size, weight and line, so that the
+/// row neither changes height nor changes what its name looks like. The field's tint stands
+/// outside the line, in a margin that cancels its padding, to show that the name can be typed in.
+fn rename_field(input: &Entity<InputState>, cx: &Context<Sidebar>) -> Div {
+    div()
+        .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
+        .mx(-RENAME_TINT_PADDING)
+        .px(RENAME_TINT_PADDING)
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().background)
+        .child(
+            // `Input::h` sizes only a multi-line editor's text area; the field's own box takes
+            // `Styled::h`.
+            Styled::h(
+                Input::new(input)
+                    .appearance(false)
+                    .px_0()
+                    .py_0()
+                    .text_base()
+                    .font_medium()
+                    .line_height(BASE_LINE_HEIGHT)
+                    .aria_label("Session name"),
+                BASE_LINE_HEIGHT,
+            ),
+        )
 }
 
 fn preview_line(summary: &SessionSummary, color: Hsla) -> Div {
@@ -146,15 +174,13 @@ impl Sidebar {
         let (title_color, preview_color) = row_text_colors(is_open, cx);
 
         let heading = match &rename_input {
-            Some(input) => div()
-                .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
-                .child(Input::new(input).aria_label("Session name"))
-                .into_any_element(),
+            Some(input) => rename_field(input, cx).into_any_element(),
             None => div()
                 .debug_selector(|| title_selector(&id))
                 .truncate()
                 .text_base()
                 .font_medium()
+                .line_height(BASE_LINE_HEIGHT)
                 .text_color(title_color)
                 .child(summary.name.clone())
                 .into_any_element(),

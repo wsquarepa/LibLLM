@@ -10,10 +10,10 @@ use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
-    DOCKED_BANNER_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR,
-    STATUS_STOP_SELECTOR, SUMMARY_EDIT_CANCEL_SELECTOR, SUMMARY_SAVE_WAITS, body_selector,
-    copy_selector, edit_selector, message_selector, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR,
+    SAVE_UNSAVED_SELECTOR, STATUS_STOP_SELECTOR, SUMMARY_SAVE_WAITS, body_selector, copy_selector,
+    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
+    summary_toggle_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -921,7 +921,7 @@ async fn cancelling_a_summary_edit_leaves_the_summary_unchanged(cx: &mut TestApp
         chat.editor_text(cx)
             .is_some_and(|text| text.ends_with("Discard this."))
     }));
-    click(&mut visual, SUMMARY_EDIT_CANCEL_SELECTOR);
+    click(&mut visual, EDIT_CANCEL_SELECTOR);
 
     assert_eq!(shown_texts(&view, &visual)[1], SUMMARY);
     assert_eq!(

@@ -2,7 +2,7 @@
 
 `CLAUDE.md` and `AGENTS.md` are symlinks to this file.
 
-Adamantine Chat is a Rust chat client for the llama.cpp completions API: a GPUI desktop app (`adamantine`) and a headless CLI (`admc`) in a Cargo workspace under `crates/`. Domain vocabulary is in `CONTEXT.md`, durable decisions in `docs/adr/`, design judgment the checks cannot make in `.agents/STANDARDS.md`.
+Adamantine Chat is a Rust chat client for the llama.cpp completions API: a GPUI desktop app (`adamantine`) and a headless CLI (`admc`) in a Cargo workspace under `crates/`. Design judgment the checks cannot make is in `.agents/STANDARDS.md`.
 
 ## Verify
 
@@ -21,4 +21,4 @@ One subject line, `type(scope): summary`, no body. Split a change that needs mor
 
 ## Issue tracker
 
-Specs and tickets are markdown under `.scratch/<feature>/`: see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`. How skills use `CONTEXT.md` and ADRs: `docs/agents/domain.md`.
+Specs and tickets are markdown under `.scratch/<feature>/`: see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`.

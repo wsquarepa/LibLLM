@@ -260,7 +260,7 @@ impl ChatView {
             })
             .track_focus(&self.message_focus[index])
             .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
             .px(ROW_PADDING_X)
             .pt(row_padding_top())

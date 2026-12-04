@@ -204,7 +204,7 @@ impl Sidebar {
             .rounded(cx.theme().radius)
             .when(is_open, |row| row.bg(cx.theme().sidebar_accent))
             .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .when(rename_input.is_none(), |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(cx.theme().sidebar_accent))

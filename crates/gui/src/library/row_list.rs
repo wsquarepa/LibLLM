@@ -593,7 +593,7 @@ impl<T: Row<I> + 'static, I: Clone + PartialEq + 'static> RowListView<'_, T, I> 
             .flex_1()
             .min_h_0()
             .map(|list| theme::focus_ring(list, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |library, _: &PreviousItem, _, cx| {
                 (self.move_cursor)(library, CursorDirection::Previous, cx);
             }))

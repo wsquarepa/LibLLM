@@ -196,7 +196,7 @@ impl ChatView {
                     element = element.track_focus(focus);
                 }
                 theme::focus_ring(element, false, cx)
-                    .focus(|style| theme::focus_ring(style, true, cx))
+                    .focus_visible(|style| theme::focus_ring(style, true, cx))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_chip(index, chip, window, cx);
                     }))

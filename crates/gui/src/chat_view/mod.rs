@@ -2541,7 +2541,7 @@ impl Render for ChatView {
             .key_context(MESSAGES_CONTEXT)
             .tab_stop(true)
             .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
             .map(message_row::lane_padding)
             .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {

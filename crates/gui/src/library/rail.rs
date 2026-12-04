@@ -101,7 +101,7 @@ impl Library {
             // The reserved focus outline hangs outside the entries so they keep their place.
             .m(-theme::FOCUS_RING_WIDTH)
             .map(|rail| theme::focus_ring(rail, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|library, _: &PreviousItem, window, cx| {
                 library.move_kind(CursorDirection::Previous, window, cx);
             }))

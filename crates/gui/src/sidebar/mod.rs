@@ -526,7 +526,7 @@ impl Render for Sidebar {
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)
             .map(|element| theme::focus_ring(element, false, cx))
-            .focus(|style| theme::focus_ring(style, true, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.cancel_rename(window, cx);
             }))

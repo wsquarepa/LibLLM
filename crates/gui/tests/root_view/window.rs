@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use adamantine_app::settings::Environment;
-use adamantine_core::config::{Config, ThemeMode};
+use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
     BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
 };
@@ -251,24 +251,24 @@ fn active_theme(cx: &mut TestAppContext) -> ToolkitThemeMode {
 }
 
 #[gpui::test]
-async fn switching_the_theme_mode_switches_the_active_theme_and_is_saved(cx: &mut TestAppContext) {
+async fn switching_the_theme_switches_the_active_theme_and_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
 
-    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    set_theme(cx, window, &view, ThemeChoice::Dark);
     assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
-    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Dark);
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
 
-    set_theme_mode(cx, window, &view, ThemeMode::Light);
+    set_theme(cx, window, &view, ThemeChoice::Light);
     assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
-    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::Light);
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Light);
 }
 
 #[gpui::test]
-async fn saved_theme_mode_is_applied_on_launch(cx: &mut TestAppContext) {
+async fn saved_theme_is_applied_on_launch(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
-    config.appearance.theme_mode = ThemeMode::Dark;
+    config.appearance.theme = ThemeChoice::Dark;
 
     let (_window, _view) = open_app(cx, config);
 
@@ -276,16 +276,16 @@ async fn saved_theme_mode_is_applied_on_launch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn system_mode_adopts_the_window_appearance(cx: &mut TestAppContext) {
+async fn the_default_theme_adopts_the_window_appearance(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
-    set_theme_mode(cx, window, &view, ThemeMode::Dark);
+    set_theme(cx, window, &view, ThemeChoice::Dark);
 
-    set_theme_mode(cx, window, &view, ThemeMode::System);
+    set_theme(cx, window, &view, ThemeChoice::Default);
 
     // The headless platform's windows report a light appearance.
     assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
-    assert_eq!(saved_config().appearance.theme_mode, ThemeMode::System);
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Default);
 }
 
 const HAND_EDITED_API_URL: &str = "http://hand-edited.test/v1";

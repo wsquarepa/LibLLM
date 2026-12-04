@@ -32,8 +32,8 @@ use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
-use adamantine_app::theme_store::{Mode, same_theme_name};
-use adamantine_core::config::{AuthKind, Config, ServerTemplateMatch, ThemeMode};
+use adamantine_app::theme_store::same_theme_name;
+use adamantine_core::config::{AuthKind, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use gpui::{
@@ -110,7 +110,6 @@ const AUTH_KINDS: [AuthKind; 5] = [
     AuthKind::Header,
     AuthKind::Query,
 ];
-const THEME_MODES: [ThemeMode; 3] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System];
 
 actions!(settings_modal, [FocusSearch, LeavePasskeyForm]);
 
@@ -125,43 +124,22 @@ pub fn auth_mode_selector(kind: AuthKind) -> &'static str {
     }
 }
 
-/// Names a theme mode's option in the open select.
-pub fn theme_mode_selector(mode: ThemeMode) -> &'static str {
-    match mode {
-        ThemeMode::System => "settings-theme-system",
-        ThemeMode::Light => "settings-theme-light",
-        ThemeMode::Dark => "settings-theme-dark",
-    }
-}
+/// Names Edit… beside the theme select, which opens the theme chosen or a copy of the built-in
+/// shown.
+pub const THEME_SELECT_EDIT_SELECTOR: &str = "settings-theme-edit";
 
-/// Names the select of the theme shown in `mode`.
-pub fn theme_slot_selector(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Light => "settings-light-theme",
-        Mode::Dark => "settings-dark-theme",
-    }
-}
+/// Names the error marker of the theme select, drawn while the custom theme the config chooses
+/// is missing or invalid.
+pub const THEME_MARKER_SELECTOR: &str = "settings-theme-marker";
 
-/// Names Edit… beside the select of the theme shown in `mode`.
-pub fn theme_slot_edit_selector(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Light => "settings-light-theme-edit",
-        Mode::Dark => "settings-dark-theme-edit",
+/// Names a theme's option in the open theme select.
+pub fn theme_option_selector(choice: &ThemeChoice) -> String {
+    match choice {
+        ThemeChoice::Default => format!("{THEME_SELECTOR}-option-default"),
+        ThemeChoice::Light => format!("{THEME_SELECTOR}-option-light"),
+        ThemeChoice::Dark => format!("{THEME_SELECTOR}-option-dark"),
+        ThemeChoice::Custom(name) => format!("{THEME_SELECTOR}-option-custom-{}", name.as_str()),
     }
-}
-
-/// Names the error marker of the select of the theme shown in `mode`, drawn while the theme the
-/// config names for `mode` is missing or invalid.
-pub fn theme_slot_marker_selector(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Light => "settings-light-theme-marker",
-        Mode::Dark => "settings-dark-theme-marker",
-    }
-}
-
-/// Names a theme's option in the open select of the theme shown in `mode`.
-pub fn theme_option_selector(mode: Mode, name: &str) -> String {
-    format!("{}-option-{name}", theme_slot_selector(mode))
 }
 
 /// Names the select of a default preset.
@@ -317,11 +295,21 @@ fn auth_label(kind: AuthKind) -> &'static str {
     }
 }
 
-fn theme_label(mode: ThemeMode) -> &'static str {
-    match mode {
-        ThemeMode::System => "System",
-        ThemeMode::Light => "Light",
-        ThemeMode::Dark => "Dark",
+/// The choice of the listed custom theme called `name`.
+fn custom_choice(name: &str) -> ThemeChoice {
+    #[expect(
+        clippy::expect_used,
+        reason = "the theme store lists no empty name, and none that is a keyword"
+    )]
+    ThemeChoice::try_from(name.to_owned()).expect("a listed theme name is a valid choice")
+}
+
+fn theme_choice_title(choice: &ThemeChoice) -> &str {
+    match choice {
+        ThemeChoice::Default => "Default",
+        ThemeChoice::Light => "Light",
+        ThemeChoice::Dark => "Dark",
+        ThemeChoice::Custom(name) => name.as_str(),
     }
 }
 
@@ -361,14 +349,10 @@ pub struct About {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
     Change(SettingChange),
-    ThemeMode(ThemeMode),
-    /// A theme picked as the one shown in `mode`.
-    Theme {
-        mode: Mode,
-        name: String,
-    },
-    /// Edit… beside the select of the theme shown in this mode.
-    EditTheme(Mode),
+    /// A theme picked in the theme select.
+    Theme(ThemeChoice),
+    /// Edit… beside the theme select.
+    EditTheme,
     /// Edit… beside the select of the default persona, with the persona it names.
     EditPersona(PersonaId),
     /// Edit… beside the select of the default preset of this kind.
@@ -393,43 +377,22 @@ pub enum SettingsEvent {
     CheckWithPasskey(String),
 }
 
-/// What the select of the theme shown in `mode` offers.
-pub(crate) struct ThemeSlot {
-    pub(crate) mode: Mode,
-    /// The names of the themes of `mode`, in the select's order.
+/// What the theme select offers.
+pub(crate) struct ThemeOptions {
+    /// The names of the custom themes, in the select's order after Default, Light and Dark.
     pub(crate) names: Vec<String>,
-    /// The name the config holds for `mode`.
-    pub(crate) configured: String,
+    /// The choice the config holds.
+    pub(crate) chosen: ThemeChoice,
 }
 
-/// The select of the theme shown in one mode, with the names it lists.
+/// The theme select, with the choice it shows.
 struct ThemeSelect {
-    select: ChoiceSelect<String>,
+    select: ChoiceSelect<ThemeChoice>,
+    /// The custom theme names the select lists, in order.
     names: Vec<String>,
-    /// The configured name while it is no theme the select lists: shown in the select with an
-    /// error marker, never replaced by the built-in the window shows instead.
+    /// The chosen custom theme's name while it is no theme the select lists: shown in the select
+    /// with an error marker, never replaced by the built-in the window shows instead.
     unavailable: Option<String>,
-}
-
-struct ThemeSelects {
-    light: ThemeSelect,
-    dark: ThemeSelect,
-}
-
-impl ThemeSelects {
-    fn get(&self, mode: Mode) -> &ThemeSelect {
-        match mode {
-            Mode::Light => &self.light,
-            Mode::Dark => &self.dark,
-        }
-    }
-
-    fn get_mut(&mut self, mode: Mode) -> &mut ThemeSelect {
-        match mode {
-            Mode::Light => &mut self.light,
-            Mode::Dark => &mut self.dark,
-        }
-    }
 }
 
 /// The select of the default persona.
@@ -666,8 +629,7 @@ pub struct SettingsModal {
     section: Section,
     search: Entity<InputState>,
     inputs: Inputs,
-    theme_select: ChoiceSelect<ThemeMode>,
-    themes: ThemeSelects,
+    theme: ThemeSelect,
     auth_select: ChoiceSelect<AuthKind>,
     presets: PresetSelects,
     default_persona: PersonaSelect,
@@ -747,12 +709,6 @@ impl SettingsModal {
             })
         });
 
-        let themes =
-            THEME_MODES.map(|mode| Choice::new(mode, theme_label(mode), theme_mode_selector(mode)));
-        let (theme_select, theme_subscription) =
-            choice_select(themes.to_vec(), window, cx, |_, mode, _, cx| {
-                cx.emit(SettingsEvent::ThemeMode(mode));
-            });
         let modes =
             AUTH_KINDS.map(|kind| Choice::new(kind, auth_label(kind), auth_mode_selector(kind)));
         let (auth_select, auth_subscription) =
@@ -774,7 +730,6 @@ impl SettingsModal {
 
         let mut subscriptions = vec![
             search_subscription,
-            theme_subscription,
             auth_subscription,
             template_match_subscription,
         ];
@@ -806,29 +761,21 @@ impl SettingsModal {
                 )));
             });
         subscriptions.push(persona_subscription);
-        let mut slot_select = |mode: Mode| {
-            let (select, subscription) =
-                choice_select(Vec::new(), window, cx, move |_, name, _, cx| {
-                    cx.emit(SettingsEvent::Theme { mode, name });
-                });
-            subscriptions.push(subscription);
-            ThemeSelect {
-                select,
-                names: Vec::new(),
-                unavailable: None,
-            }
-        };
-        let themes = ThemeSelects {
-            light: slot_select(Mode::Light),
-            dark: slot_select(Mode::Dark),
-        };
+        let (theme_select, theme_subscription) =
+            choice_select(Vec::new(), window, cx, |_, choice, _, cx| {
+                cx.emit(SettingsEvent::Theme(choice));
+            });
+        subscriptions.push(theme_subscription);
 
         Self {
             section: Section::General,
             search,
             inputs,
-            theme_select,
-            themes,
+            theme: ThemeSelect {
+                select: theme_select,
+                names: Vec::new(),
+                unavailable: None,
+            },
             auth_select,
             presets,
             default_persona: PersonaSelect {
@@ -1011,25 +958,20 @@ impl SettingsModal {
             .copied()
     }
 
-    /// The names the select of the theme shown in `mode` lists, in order.
-    pub fn theme_names(&self, mode: Mode) -> &[String] {
-        &self.themes.get(mode).names
+    /// The custom theme names the theme select lists after Default, Light and Dark, in order.
+    pub fn theme_names(&self) -> &[String] {
+        &self.theme.names
     }
 
-    /// The configured name the select of `mode` shows with its error marker, because it is no
-    /// theme the select lists.
-    pub fn unavailable_theme(&self, mode: Mode) -> Option<&str> {
-        self.themes.get(mode).unavailable.as_deref()
+    /// The configured custom theme name the theme select shows with its error marker, because it
+    /// is no theme the select lists.
+    pub fn unavailable_theme(&self) -> Option<&str> {
+        self.theme.unavailable.as_deref()
     }
 
-    /// The theme the select of `mode` shows as chosen.
-    pub fn chosen_theme(&self, mode: Mode, cx: &App) -> Option<String> {
-        self.themes
-            .get(mode)
-            .select
-            .read(cx)
-            .selected_value()
-            .cloned()
+    /// The theme the select shows as chosen.
+    pub fn chosen_theme(&self, cx: &App) -> Option<ThemeChoice> {
+        self.theme.select.read(cx).selected_value().cloned()
     }
 
     /// The authentication mode the select shows as chosen.
@@ -1096,7 +1038,6 @@ impl SettingsModal {
     pub(crate) fn show(
         &mut self,
         settings: EffectiveSettings,
-        theme_mode: ThemeMode,
         config: &Config,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1120,7 +1061,6 @@ impl SettingsModal {
                 .set_text(kind.value(config), window, cx);
         }
         self.saved = config.clone();
-        show_choice(&self.theme_select, &theme_mode, window, cx);
         self.effective = Some(settings);
         self.show_saved_choices(window, cx);
         cx.notify();
@@ -1270,42 +1210,39 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Offers the themes of `slot`'s mode, showing the one its config names. Names match
-    /// case-insensitively, so the option shown carries the theme's own spelling. A configured
-    /// name that is none of them is shown with an error marker and no option chosen.
+    /// Offers Default, Light, Dark and the custom themes of `options`, showing the chosen one.
+    /// Names match case-insensitively, so the option shown carries the theme's own spelling. A
+    /// chosen custom theme that is none of them is shown with an error marker and no option
+    /// chosen.
     pub(crate) fn show_themes(
         &mut self,
-        slot: ThemeSlot,
+        options: ThemeOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ThemeSlot {
-            mode,
-            names,
-            configured,
-        } = slot;
-        let chosen = names
-            .iter()
-            .find(|name| same_theme_name(name, &configured))
-            .cloned();
-        let unavailable = chosen.is_none().then_some(configured);
-        let choices: Vec<_> = names
-            .iter()
-            .map(|name| {
-                Choice::new(
-                    name.clone(),
-                    name.clone(),
-                    theme_option_selector(mode, name),
-                )
+        let ThemeOptions { names, chosen } = options;
+        let (shown, unavailable) = match chosen.custom_name() {
+            None => (Some(chosen), None),
+            Some(configured) => match names.iter().find(|name| same_theme_name(name, configured)) {
+                Some(name) => (Some(custom_choice(name)), None),
+                None => (None, Some(configured.to_owned())),
+            },
+        };
+        let choices: Vec<_> = [ThemeChoice::Default, ThemeChoice::Light, ThemeChoice::Dark]
+            .into_iter()
+            .chain(names.iter().map(|name| custom_choice(name)))
+            .map(|choice| {
+                let title = theme_choice_title(&choice).to_owned();
+                let selector = theme_option_selector(&choice);
+                Choice::new(choice, title, selector)
             })
             .collect();
-        let theme = self.themes.get_mut(mode);
-        theme.names = names;
-        theme.unavailable = unavailable;
-        theme.select.update(cx, |select, cx| {
+        self.theme.names = names;
+        self.theme.unavailable = unavailable;
+        self.theme.select.update(cx, |select, cx| {
             select.set_items(choices, window, cx);
-            match &chosen {
-                Some(chosen) => select.set_selected_value(chosen, window, cx),
+            match &shown {
+                Some(shown) => select.set_selected_value(shown, window, cx),
                 None => select.set_selected_index(None, window, cx),
             }
         });

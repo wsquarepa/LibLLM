@@ -3,9 +3,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use adamantine_app::theme_store::Mode;
 use adamantine_config::ConfigError;
-use adamantine_core::config::{AppearanceConfig, Config, ThemeMode, WindowConfig};
+use adamantine_core::config::{AppearanceConfig, Config, ThemeChoice, WindowConfig};
 
 /// Holds the `[window]` and `[appearance]` settings loaded at startup and writes them back
 /// when the app changes them.
@@ -130,10 +129,6 @@ impl Settings {
         &self.window
     }
 
-    pub fn theme_mode(&self) -> ThemeMode {
-        self.appearance.theme_mode
-    }
-
     pub fn appearance(&self) -> &AppearanceConfig {
         &self.appearance
     }
@@ -157,30 +152,10 @@ impl Settings {
         self.edit_window(|window| window.last_session = id.map(str::to_owned))
     }
 
-    /// Returns whether the mode changed.
-    pub fn set_theme_mode(&mut self, mode: ThemeMode) -> bool {
-        let changed = self.appearance.theme_mode != mode;
-        self.appearance.theme_mode = mode;
-        self.edited(changed);
-        changed
-    }
-
-    /// The name of the theme shown in `mode`.
-    pub fn theme(&self, mode: Mode) -> &str {
-        match mode {
-            Mode::Light => &self.appearance.light_theme,
-            Mode::Dark => &self.appearance.dark_theme,
-        }
-    }
-
-    /// Names `name` as the theme shown in `mode`. Returns whether the name changed.
-    pub fn set_theme(&mut self, mode: Mode, name: String) -> bool {
-        let slot = match mode {
-            Mode::Light => &mut self.appearance.light_theme,
-            Mode::Dark => &mut self.appearance.dark_theme,
-        };
-        let changed = *slot != name;
-        *slot = name;
+    /// Returns whether the choice changed.
+    pub fn set_theme(&mut self, choice: ThemeChoice) -> bool {
+        let changed = self.appearance.theme != choice;
+        self.appearance.theme = choice;
         self.edited(changed);
         changed
     }

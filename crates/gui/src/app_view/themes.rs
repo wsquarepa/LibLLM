@@ -4,12 +4,12 @@ use std::fs;
 use std::path::Path;
 
 use adamantine_app::theme_store::{
-    DeleteThemeError, LeftoverThemeFile, Mode, ThemeChanges, ThemeListing, ThemeStore,
-    ThemeStoreError, ThemeWatchError, ThemeWriteError, same_theme_name,
+    DeleteThemeError, LeftoverThemeFile, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError,
+    ThemeWatchError, ThemeWriteError, same_theme_name,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
-use adamantine_core::config::AppearanceConfig;
+use adamantine_core::config::{AppearanceConfig, RESERVED_THEME_NAMES, ThemeChoice};
 use adamantine_core::crypto::write_atomic_shared;
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
@@ -24,7 +24,7 @@ use crate::library::{
     Arrival, Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest,
 };
 use crate::settings_modal::Section;
-use crate::theme::{self, ThemeSource, mode_label};
+use crate::theme::{self, ThemeSource};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// Why a file of the themes folder was not written or removed: the store refused, or the
@@ -230,7 +230,7 @@ impl AppView {
         let previous_invalid = previous.invalid().len();
         self.themes = theme::load_custom(listing, cx);
         self.themes
-            .keep_last_valid(previous, self.settings.appearance(), window);
+            .keep_last_valid(previous, self.settings.appearance());
         let invalid = self.themes.invalid();
         if invalid.len() != previous_invalid {
             if invalid.is_empty() {
@@ -241,7 +241,7 @@ impl AppView {
         }
         self.apply_theme(window, cx);
         if let Some(modal) = self.settings_modal.clone() {
-            self.publish_theme_slots(&modal, window, cx);
+            self.publish_themes(&modal, window, cx);
         }
         if let Some(library) = self.library.clone() {
             self.show_library_themes(&library, cx);
@@ -304,29 +304,20 @@ impl AppView {
         }
     }
 
-    /// Opens the editor of the theme the Appearance select of `mode` names, or of a copy of the
-    /// built-in of `mode` when it names that built-in or no valid theme of `mode`, in place of
-    /// Settings, which finishing the editor opens again.
-    pub(super) fn edit_theme_from_settings(
-        &mut self,
-        mode: Mode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let configured = self.settings.theme(mode);
-        let [light, dark] = theme::built_in_names(cx);
-        let built_in = match mode {
-            Mode::Light => light,
-            Mode::Dark => dark,
-        };
-        let custom = self
-            .themes
-            .names(mode, cx)
-            .into_iter()
-            .find(|name| same_theme_name(name, configured) && !same_theme_name(name, built_in));
+    /// Opens the editor of the custom theme the Appearance select shows, or of a copy of the
+    /// built-in it shows when it shows none, in place of Settings, which finishing the editor
+    /// opens again. The editor opens in the theme's own mode.
+    pub(super) fn edit_theme_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choice = self.theme_choice();
+        let custom = choice.custom_name().and_then(|chosen| {
+            self.themes
+                .names()
+                .into_iter()
+                .find(|name| same_theme_name(name, chosen))
+        });
         let start = match custom {
             Some(name) => ThemeEditorStart::Edit(name),
-            None => ThemeEditorStart::Duplicate(built_in.to_owned()),
+            None => ThemeEditorStart::Duplicate(theme::built_in_name_for(choice, window, cx)),
         };
         self.close_settings(window, cx);
         self.open_library_editing(
@@ -347,7 +338,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moved = match self.move_renamed_theme_slots(draft) {
+        let moved = match self.move_renamed_theme_choice(draft) {
             Ok(moved) => moved,
             Err(error) => {
                 self.theme_save_failed(library, &draft.edit.name, error.into(), window, cx);
@@ -367,10 +358,11 @@ impl AppView {
         );
     }
 
-    /// Points each Appearance slot that names `draft`'s stored theme at the draft's new name, when
-    /// the draft renames it. Returns the appearance as it was, to put back should the save fail,
-    /// when any slot moved.
-    fn move_renamed_theme_slots(
+    /// Points the Appearance theme at the draft's new name, when it chooses the draft's stored
+    /// theme and the draft renames it. Returns the appearance as it was, to put back should the
+    /// save fail, when the choice moved. A new name no choice can hold is left for the store to
+    /// refuse.
+    fn move_renamed_theme_choice(
         &mut self,
         draft: &ThemeDraft,
     ) -> Result<Option<AppearanceConfig>, ConfigError> {
@@ -378,18 +370,20 @@ impl AppView {
             return Ok(None);
         };
         let name = &draft.edit.name;
-        let before = self.settings.appearance().clone();
-        let mut after = before.clone();
-        if *name != stored.name {
-            for slot in [&mut after.light_theme, &mut after.dark_theme] {
-                if same_theme_name(slot, &stored.name) {
-                    slot.clone_from(name);
-                }
-            }
-        }
-        if after == before {
+        let renames_chosen = *name != stored.name
+            && self
+                .theme_choice()
+                .custom_name()
+                .is_some_and(|chosen| same_theme_name(chosen, &stored.name));
+        let Ok(renamed @ ThemeChoice::Custom(_)) = ThemeChoice::try_from(name.clone()) else {
+            return Ok(None);
+        };
+        if !renames_chosen {
             return Ok(None);
         }
+        let before = self.settings.appearance().clone();
+        let mut after = before.clone();
+        after.theme = renamed;
         self.settings.save_appearance(after)?;
         Ok(Some(before))
     }
@@ -453,7 +447,7 @@ impl AppView {
         );
     }
 
-    /// Puts back the slots a failed save of the draft called `name` moved, and says in the editor
+    /// Puts back the choice a failed save of the draft called `name` moved, and says in the editor
     /// why it was not saved. A save refused because the file changed under the draft shows the
     /// editor's notice about what the file holds now, once the folder is read again.
     fn theme_not_written(
@@ -516,29 +510,23 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let [light, dark] = theme::built_in_names(cx);
-        let mut resets = Vec::new();
-        if let Some(name) = name.filter(|name| {
-            ![light, dark]
-                .into_iter()
+        let built_ins = RESERVED_THEME_NAMES;
+        let resets = name.is_some_and(|name| {
+            !built_ins
+                .iter()
                 .any(|built_in| same_theme_name(built_in, name))
-        }) {
-            for (mode, built_in) in [(Mode::Light, light), (Mode::Dark, dark)] {
-                if same_theme_name(self.settings.theme(mode), name) {
-                    resets.push((mode, built_in.to_owned()));
-                }
-            }
-        }
+                && self
+                    .theme_choice()
+                    .custom_name()
+                    .is_some_and(|chosen| same_theme_name(chosen, name))
+        });
         let file = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
         let mut body = format!("Delete the theme {:?}?", name.unwrap_or(&file));
-        for (mode, built_in) in &resets {
-            body.push_str(&format!(
-                " The {} theme slot will reset to {built_in}.",
-                mode_label(*mode)
-            ));
+        if resets {
+            body.push_str(" The theme setting will reset to Default.");
         }
         body.push_str(" This cannot be undone.");
         let path = path.to_owned();
@@ -551,32 +539,27 @@ impl AppView {
             cx,
             move |reported, window, cx| {
                 view.update(cx, |view, cx| {
-                    view.finish_theme_deletion(&path, &resets, reported, window, cx)
+                    view.finish_theme_deletion(&path, resets, reported, window, cx)
                 })
                 .ok();
             },
         );
     }
 
-    /// Resets the slots that name the theme, then deletes its file at `path` off the foreground,
-    /// putting the slots back should that fail.
+    /// Resets the theme choice to Default when `resets`, then deletes the theme's file at `path`
+    /// off the foreground, putting the choice back should that fail.
     fn finish_theme_deletion(
         &mut self,
         path: &Path,
-        resets: &[(Mode, String)],
+        resets: bool,
         reported: Reported,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let before = self.settings.appearance().clone();
-        if !resets.is_empty() {
+        if resets {
             let mut after = before.clone();
-            for (mode, built_in) in resets {
-                match mode {
-                    Mode::Light => after.light_theme.clone_from(built_in),
-                    Mode::Dark => after.dark_theme.clone_from(built_in),
-                }
-            }
+            after.theme = ThemeChoice::Default;
             if let Err(error) = self.settings.save_appearance(after) {
                 self.theme_not_deleted(
                     path,
@@ -588,7 +571,7 @@ impl AppView {
                 return;
             }
         }
-        let moved = !resets.is_empty();
+        let moved = resets;
         let target = path.to_owned();
         let path = path.to_owned();
         self.write_themes(
@@ -697,7 +680,7 @@ impl AppView {
 
 /// Writes `draft` to the themes folder of `store`: as a new theme, or into the file of the stored
 /// theme it edits, which must still hold what the editor last saw. Returns the old file of a
-/// renamed theme that could not be removed: the rename is done, so the slots keep the new name.
+/// renamed theme that could not be removed: the rename is done, so the choice keeps the new name.
 fn write_theme(
     store: &ThemeStore,
     draft: ThemeDraft,

@@ -56,7 +56,7 @@ use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::CommandInfo;
-use adamantine_core::config::{CliOverrides, Config};
+use adamantine_core::config::{CliOverrides, Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_protocol::client::ApiClient;
@@ -429,8 +429,7 @@ impl AppView {
         let remember_device = config.unlock.remember_device;
         // Reading the theme files inline keeps the first frame from showing a built-in first;
         // they are few and small.
-        let theme_store =
-            ThemeStore::new(&adamantine_config::data_dir(), &theme::built_in_names(cx));
+        let theme_store = ThemeStore::new(&adamantine_config::data_dir(), &RESERVED_THEME_NAMES);
         // Watching before the first read leaves no moment in which a change goes unseen.
         let theme_changes = theme_store.watch();
         let themes = theme::load_custom(theme_store.list(), cx);

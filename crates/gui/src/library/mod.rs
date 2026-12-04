@@ -667,6 +667,9 @@ pub struct Library {
     /// The sample-conversation preview of the instruct, context or reasoning preset at the
     /// cursor.
     detail_preview: Entity<TurnPromptPreviewPane>,
+    /// The preset `detail_preview` was last asked to show, so that moving the cursor to another
+    /// is told from the same preset changing.
+    previewed_preset: Option<Uuid>,
     _filter_subscription: Subscription,
     _rows_changed: Subscription,
     _detail_preview_wanted: Subscription,
@@ -742,6 +745,7 @@ impl Library {
             file_drag: None,
             data_operations,
             detail_preview,
+            previewed_preset: None,
             _filter_subscription: filter_subscription,
             _rows_changed: rows_changed,
             _detail_preview_wanted: detail_preview_wanted,

@@ -141,6 +141,16 @@ impl TurnPromptPreviewPane {
         }
     }
 
+    /// Previews `draft`, the preset the cursor moved to, at once. What the preset before it
+    /// rendered is not shown meanwhile, and a render of it still under way is dropped.
+    pub(super) fn select_draft(&mut self, draft: PresetDraft, cx: &mut Context<Self>) {
+        self.draft = Some(draft);
+        self.shown = None;
+        self.work = None;
+        self.request(Pace::Now, cx);
+        cx.notify();
+    }
+
     /// Asks for a render of the draft against the chosen source, at `pace`.
     pub(crate) fn request(&mut self, pace: Pace, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.clone() {

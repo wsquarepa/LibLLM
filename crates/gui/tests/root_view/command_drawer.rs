@@ -8,8 +8,9 @@ use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR,
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, MACRO_LIST_FAILURE_SELECTOR,
-    NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, WRITING_STATUS_SELECTOR,
-    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
+    MESSAGE_LIST_SELECTOR, NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    WRITING_STATUS_SELECTOR, drawer_category_selector, drawer_macro_row_selector,
+    drawer_row_selector,
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -359,7 +360,7 @@ fn painted_over(visual: &mut VisualTestContext, area: Bounds<Pixels>, fill: Hsla
 }
 
 #[gpui::test]
-async fn the_drawer_rests_on_the_composer_card_under_the_status_line_too(cx: &mut TestAppContext) {
+async fn the_drawer_floats_over_the_status_line_without_moving_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
     cx.executor().allow_parking();
@@ -371,15 +372,43 @@ async fn the_drawer_rests_on_the_composer_card_under_the_status_line_too(cx: &mu
     replace_composer_text(&mut visual, "Tell a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "A partial reply");
+    let status_before = bounds_of(&mut visual, WRITING_STATUS_SELECTOR);
+    let card_before = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     open_drawer_with_keys(&view, &mut visual);
 
     assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
-    let status = bounds_of(&mut visual, WRITING_STATUS_SELECTOR);
     let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
-    assert!(status.bottom() <= drawer.top(), "{status:?} {drawer:?}");
+    assert!(
+        drawer.top() <= status_before.top(),
+        "the drawer covers the status line: {drawer:?} {status_before:?}"
+    );
+    assert_eq!(
+        bounds_of(&mut visual, WRITING_STATUS_SELECTOR),
+        status_before
+    );
+    assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card_before);
     visual.simulate_keystrokes("escape");
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn opening_the_drawer_leaves_the_message_list_where_it_was(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+
+    open_drawer_with_keys(&view, &mut visual);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+    assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card);
+
+    replace_composer_text(&mut visual, "/n");
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
 }
 
 /// The height of a category's badge: the 11 px text's line and 1 px of padding over and under it.
@@ -617,18 +646,24 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
 }
 
 #[gpui::test]
-async fn the_open_drawer_takes_the_banners_place_on_the_card(cx: &mut TestAppContext) {
+async fn the_open_drawer_covers_the_banner_that_stays_in_the_flow(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
+    let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
 
     open_drawer_with_keys(&view, &mut visual);
 
-    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert_eq!(bounds_of(&mut visual, DOCKED_BANNER_SELECTOR), banner);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
     assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert!(drawer.top() <= banner.top(), "{drawer:?} {banner:?}");
 
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
+    assert_eq!(bounds_of(&mut visual, DOCKED_BANNER_SELECTOR), banner);
     assert_docked_on_the_card(&mut visual, DOCKED_BANNER_SELECTOR);
 }
 

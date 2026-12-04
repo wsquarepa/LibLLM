@@ -248,6 +248,8 @@ pub struct AppView {
     /// user has not been told about yet.
     macro_migrations: Vec<MacroMigrationReport>,
     library: Option<Entity<Library>>,
+    /// Set while `library` has no dialog yet, because the editor it starts on is being read.
+    hidden_library: Option<library::HiddenLibrary>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
     /// Whether the saved config the new-chat wizard opens with is being read.
@@ -519,6 +521,7 @@ impl AppView {
             unimported_regex_rules: Vec::new(),
             macro_migrations: Vec::new(),
             library: None,
+            hidden_library: None,
             _library_subscription: None,
             new_chat: None,
             new_chat_config_reading: false,
@@ -640,6 +643,7 @@ impl AppView {
     fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_all_dialogs(cx);
         self.library = None;
+        self.hidden_library = None;
         self._library_subscription = None;
         self.end_theme_preview(window, cx);
         self.new_chat = None;

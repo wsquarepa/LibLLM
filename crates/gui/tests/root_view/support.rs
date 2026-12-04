@@ -80,9 +80,9 @@ use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_se
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
-    AppContext as _, Background, Bounds, ClipboardItem, Entity, ExternalPaths, FileDropEvent,
-    Focusable as _, Global, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
+    FileDropEvent, Focusable as _, Global, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
@@ -2859,6 +2859,47 @@ pub(crate) fn editor_name(view: &Entity<AppView>, visual: &VisualTestContext) ->
         let editor = library.sampling_editor().expect("the editor is open");
         editor.read(cx).name(cx)
     })
+}
+
+/// What a Library that had its dialog showed each time it changed since [`watch_library`]: its
+/// section and whether `editor_open` held. The Library is not drawn in between, so each of these
+/// is a state a frame could have painted.
+pub(crate) struct LibraryStates(Rc<RefCell<Vec<(Kind, bool)>>>);
+
+impl LibraryStates {
+    pub(crate) fn seen(&self) -> Vec<(Kind, bool)> {
+        self.0.borrow().clone()
+    }
+}
+
+/// Records every change of every Library opened from now on, while it has its dialog. The test
+/// executor draws between its own steps at times of its choosing, so the states are watched
+/// where they change instead of where they are painted.
+pub(crate) fn watch_library(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    editor_open: fn(&Library) -> bool,
+) -> LibraryStates {
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let (view, recorded) = (view.downgrade(), states.clone());
+    visual.update(|_, cx| {
+        cx.observe_new(move |_: &mut Library, _, cx: &mut Context<Library>| {
+            let (view, recorded) = (view.clone(), recorded.clone());
+            cx.observe(&cx.entity(), move |library, _, cx| {
+                if view
+                    .read_with(&*cx, |view, _| view.library_shown())
+                    .is_ok_and(|shown| shown)
+                {
+                    recorded
+                        .borrow_mut()
+                        .push((library.kind(), editor_open(library)));
+                }
+            })
+            .detach();
+        })
+        .detach();
+    });
+    LibraryStates(states)
 }
 
 pub(crate) fn library_closed(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {

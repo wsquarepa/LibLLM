@@ -1414,6 +1414,57 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
 }
 
 #[gpui::test]
+async fn a_stored_system_prompt_editor_asked_from_outside_is_shown_only_with_the_library_at_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.executor().forbid_parking();
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_system_prompt_editor(
+                SystemPromptEditorStart::Stored(ROLEPLAY_SYSTEM_PROMPT_ID),
+                Box::new(|_, _, _| panic!("nothing is saved")),
+                window,
+                cx,
+            );
+        });
+    });
+    // Each step is one task of the executor, so every state a frame could be drawn from is seen.
+    let mut steps_while_waiting = 0;
+    for _ in 0..WAIT_STEPS {
+        let (shown, section) = view.read_with(&visual, |view, cx| {
+            (
+                view.library_shown(),
+                view.library()
+                    .map(|library| library.read(cx).breadcrumb(cx).is_some()),
+            )
+        });
+        assert!(
+            !shown || section == Some(true),
+            "the Library was shown without its editor"
+        );
+        if shown {
+            break;
+        }
+        steps_while_waiting += 1;
+        if !visual.executor().tick() {
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+
+    assert!(steps_while_waiting > 0, "the editor waited for its listing");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Roleplay")
+    );
+}
+
+#[gpui::test]
 async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exists(
     cx: &mut TestAppContext,
 ) {

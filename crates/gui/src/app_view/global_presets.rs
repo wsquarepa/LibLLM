@@ -253,6 +253,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let pending = self.global_presets.kind_mut(T::KIND).pending_editor.take();
+        let waited = pending.is_some();
         let refused = library.update(cx, |library, cx| {
             library.show_global_presets(listed, cx);
             let pending = pending?;
@@ -260,6 +261,9 @@ impl AppView {
         });
         if let Some(refused) = refused {
             editor_refused(refused, window, cx);
+        }
+        if waited {
+            self.reveal_library(library, window, cx);
         }
     }
 

@@ -218,11 +218,14 @@ impl AppView {
         self.request_world_book_work(
             WorldBookWork::Edit(id),
             move |db, _| Ok(worldbooks::load(db, id)?),
-            move |_, loaded, window, cx| match loaded {
-                Ok(book) => library.update(cx, |library, cx| {
-                    let draft = WorldBookDraft::stored(id, book);
-                    library.open_world_book_editor(draft, arrival, entry, window, cx);
-                }),
+            move |view, loaded, window, cx| match loaded {
+                Ok(book) => {
+                    library.update(cx, |library, cx| {
+                        let draft = WorldBookDraft::stored(id, book);
+                        library.open_world_book_editor(draft, arrival, entry, window, cx);
+                    });
+                    view.reveal_library(&library, window, cx);
+                }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
                     feedback::failure(
@@ -231,6 +234,7 @@ impl AppView {
                         window,
                         cx,
                     );
+                    view.abandon_hidden_library(&library);
                 }
             },
             window,

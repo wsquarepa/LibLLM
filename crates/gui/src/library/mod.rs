@@ -755,6 +755,11 @@ impl Library {
         }
     }
 
+    /// The section the Library shows, which an editor open in it belongs to.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
     /// Whether the stored objects, or the reason they cannot be read, have arrived.
     pub fn is_loaded(&self) -> bool {
         self.entries.is_some()

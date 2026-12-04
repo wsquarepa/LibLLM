@@ -6,6 +6,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use uuid::Uuid;
 
+use super::library::LibraryStart;
 use super::worker::read_database;
 use super::{AppView, feedback};
 use crate::library::{Arrival, WorldBookDraft};
@@ -72,10 +73,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(library) = self.library_for_chip(window, cx) else {
-            return;
-        };
-        self.edit_world_book(&library, book, entry, Arrival::Outside, window, cx);
+        match self.library.clone() {
+            Some(library) => {
+                self.edit_world_book(&library, book, entry, Arrival::Outside, window, cx);
+            }
+            None => {
+                let start = LibraryStart::WorldBook { id: book, entry };
+                self.open_library_editing(start, window, cx);
+            }
+        }
     }
 
     /// Opens the Library at the editor of a new book, which saving also attaches to the open

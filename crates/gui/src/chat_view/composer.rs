@@ -252,8 +252,8 @@ impl ChatView {
         }
     }
 
-    /// The suggestions over the card, the card with its status line and what is docked on it,
-    /// and the context strip.
+    /// The card with its status line and the banner docked on it, the command drawer floating
+    /// over them when it is open, and the context strip.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
@@ -265,6 +265,7 @@ impl ChatView {
             .clone()
             .map(|status| self.status_line(status, cx));
         let edit_line = self.composer_edit_line(cx);
+        let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)
             .child(
@@ -272,7 +273,16 @@ impl ChatView {
                     .children(status)
                     .children(docked)
                     .children(edit_line)
-                    .child(self.composer_card(cx)),
+                    .child(
+                        // The drawer is out of the flow, so it takes no room from the messages.
+                        v_flex()
+                            .relative()
+                            .on_children_prepainted(move |bounds, _, _| {
+                                card_top.set(bounds.first().map(|bounds| bounds.top()));
+                            })
+                            .child(self.composer_card(cx))
+                            .children(self.drawer_element(cx)),
+                    ),
             )
             .child(self.context_strip_row(cx))
     }

@@ -1383,7 +1383,10 @@ async fn edit_character_in_the_prompt_menu_says_when_its_card_was_deleted_since(
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
     assert_toast_text(&shown, "Could not open the character");
-    assert!(editor_breadcrumb(&view, &visual).is_none());
+    assert!(
+        view.read_with(&visual, |view, _| view.library().is_none()),
+        "a Library with no editor to show is not opened"
+    );
 }
 
 #[gpui::test]

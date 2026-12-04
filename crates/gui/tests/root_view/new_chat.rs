@@ -14,6 +14,7 @@ use adamantine_gui::chat_view::next_selector;
 use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::Kind;
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
     WIZARD_CLOSE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FILTER_SELECTOR,
@@ -277,6 +278,37 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
     assert_eq!(
         shown_messages(&view, &visual),
         [(Role::Assistant, "Good day. Shall we *compute*?".to_owned())]
+    );
+}
+
+#[gpui::test]
+async fn new_preset_in_the_wizard_opens_the_library_at_its_editor_without_showing_another_section(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, leak(new_chat_persona(None)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_PRESET_SELECTOR);
+
+    let states = watch_library(&view, &mut visual, |library| {
+        library.sampling_editor().is_some()
+    });
+    click(&mut visual, WIZARD_NEW_PRESET_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        !view.read_with(visual, |view, _| view.sampling_presets_busy())
+    });
+    let frames = states.seen();
+
+    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| *frame == (Kind::SamplingPreset, true)),
+        "{frames:?}"
     );
 }
 

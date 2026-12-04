@@ -411,8 +411,8 @@ impl AppView {
                 }
                 LibraryEvent::Close => view.close_library(window, cx),
                 LibraryEvent::CloseWindow => view.close_window(window, cx),
-                LibraryEvent::OpenSettings(section, return_focus) => {
-                    view.open_settings(*section, *return_focus, window, cx);
+                LibraryEvent::OpenSettings(section) => {
+                    view.open_settings(*section, window, cx);
                 }
                 LibraryEvent::ImportFiles(paths) => {
                     view.import_files(paths.clone(), None, Arrival::List, window, cx);

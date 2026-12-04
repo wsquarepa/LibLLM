@@ -15,7 +15,6 @@ use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
-use super::settings::ReturnFocus;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 
@@ -541,7 +540,7 @@ fn data_security_condition(
         selector,
         "Open Settings",
         |view, window, cx| {
-            view.open_settings(Section::DataSecurity, ReturnFocus::Gear, window, cx);
+            view.open_settings(Section::DataSecurity, window, cx);
         },
         cx,
     );

@@ -1322,8 +1322,8 @@ async fn an_open_message_menu_gives_way_to_the_command_drawer_and_to_a_chip_menu
     keys(&mut visual, "shift-f10");
     open_drawer_with_keys(&view, &mut visual);
     assert!(!menu_is_open(&mut visual));
-    type_into_focus(&mut visual, "lib");
-    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
+    type_into_focus(&mut visual, "ret");
+    assert_eq!(drawer_commands(&view, &visual), ["/retry"]);
     keys(&mut visual, "escape");
     assert!(!drawer_open(&view, &visual));
     assert!(composer_focused(&view, &mut visual));
@@ -1344,18 +1344,19 @@ async fn an_open_message_menu_gives_way_to_the_command_drawer_and_to_a_chip_menu
 #[gpui::test]
 async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
+    let (startup, _) = startup_with_deleted_character(&[], None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(rendered(&mut visual, leak(character_option(Some(BOB_NAME)))).is_some());
 
     open_drawer_with_keys(&view, &mut visual);
 
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
-    assert!(rendered(&mut visual, leak(character_option(None))).is_none());
-    type_into_focus(&mut visual, "lib");
-    assert_eq!(drawer_commands(&view, &visual), ["/library"]);
+    assert!(rendered(&mut visual, leak(character_option(Some(BOB_NAME)))).is_none());
+    type_into_focus(&mut visual, "ret");
+    assert_eq!(drawer_commands(&view, &visual), ["/retry"]);
 }
 
 #[gpui::test]

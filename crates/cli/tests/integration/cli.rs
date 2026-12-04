@@ -1693,6 +1693,128 @@ async fn sent_prompt(data: &std::path::Path, args: &[&str]) -> (String, String) 
     (body["prompt"].as_str().unwrap().to_owned(), session)
 }
 
+/// Stores a chat with the character Ada and, when `persona` is set, the persona Charles, and
+/// returns its id.
+fn chat_with_ada(data: &std::path::Path, persona: bool) -> anyhow::Result<String> {
+    let mut db = Database::open(&data.join("data.db"), None)?;
+    let ada = db.insert_character(&adamantine_core::character::CharacterCard {
+        name: "Ada".to_owned(),
+        ..Default::default()
+    })?;
+    db.insert_character(&adamantine_core::character::CharacterCard {
+        name: "Bob".to_owned(),
+        ..Default::default()
+    })?;
+    let charles = db.insert_persona(&adamantine_core::persona::PersonaFile {
+        name: "Charles".to_owned(),
+        persona: String::new(),
+    })?;
+    db.insert_persona(&adamantine_core::persona::PersonaFile {
+        name: "Babbage".to_owned(),
+        persona: String::new(),
+    })?;
+    adamantine_app::sessions_store::create_chat(
+        &mut db,
+        &NewChat {
+            character: &ada,
+            persona: persona.then_some(&charles),
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        },
+    )
+    .map_err(Into::into)
+}
+
+/// Runs `admc --continue <id> -m hello` with `flags` and returns its output, which fails before
+/// any request is made.
+fn continue_with_flags(
+    data: &std::path::Path,
+    id: &str,
+    flags: &[&str],
+) -> std::io::Result<std::process::Output> {
+    plaintext_run(data)
+        .args([
+            "--continue",
+            id,
+            "-m",
+            "hello",
+            "--api-url",
+            "http://127.0.0.1:9/v1",
+        ])
+        .args(flags)
+        .output()
+}
+
+#[test]
+fn a_continued_chat_refuses_the_flags_of_another_character_or_persona() {
+    let data = tempfile::tempdir().unwrap();
+    let id = chat_with_ada(data.path(), true).unwrap();
+
+    for (flags, role, kept, requested) in [
+        (
+            &["-c", "Bob", "-p", "Charles"][..],
+            "character",
+            "\"Ada\"",
+            "\"Bob\"",
+        ),
+        (
+            &["-p", "Babbage"][..],
+            "persona",
+            "\"Charles\"",
+            "\"Babbage\"",
+        ),
+    ] {
+        let output = continue_with_flags(data.path(), &id, flags).unwrap();
+
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for expected in [&format!("keeps its {role}, {kept}"), requested] {
+            assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+        }
+    }
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 1, "no session was added");
+    assert_eq!(db.load_session(&id).unwrap().tree.node_count(), 0);
+}
+
+#[test]
+fn a_continued_chat_created_without_a_persona_refuses_one() {
+    let data = tempfile::tempdir().unwrap();
+    let id = chat_with_ada(data.path(), false).unwrap();
+
+    let output = continue_with_flags(data.path(), &id, &["-p", "Charles"]).unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("keeps its persona, none"), "{stderr}");
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(db.load_session(&id).unwrap().persona, None);
+}
+
+#[tokio::test]
+async fn a_continued_chat_accepts_the_flags_that_name_its_own_character_and_persona() {
+    let data = tempfile::tempdir().unwrap();
+    let id = chat_with_ada(data.path(), true).unwrap();
+
+    let (_, session) = sent_prompt(
+        data.path(),
+        &["--continue", &id, "-c", "ADA", "-p", "charles"],
+    )
+    .await;
+
+    assert_eq!(session, id, "the chat went on in place");
+    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
+    assert_eq!(db.list_sessions().unwrap().len(), 1, "no session was added");
+    let stored = db.load_session(&id).unwrap();
+    assert_eq!(
+        stored.persona,
+        Some(db.find_persona("Charles").unwrap().unwrap().0)
+    );
+    assert_eq!(
+        stored.character,
+        Some(db.find_character("Ada").unwrap().unwrap().0)
+    );
+}
+
 #[tokio::test]
 async fn a_plain_session_without_a_persona_sends_its_linked_prompt_as_before() {
     let data = tempfile::tempdir().unwrap();

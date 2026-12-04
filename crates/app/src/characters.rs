@@ -17,7 +17,7 @@ pub use adamantine_storage::db::LibraryEntry;
 use crate::import::{ImportError, ImportItem, ImportKind, ImportSurface, read_file};
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
-use crate::sessions_store::{SessionStoreError, open_session};
+use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterImportError {
@@ -734,46 +734,42 @@ fn clear_default_persona(config_path: &Path, id: &PersonaId) -> Result<bool, Per
     Ok(true)
 }
 
-/// Binds the stored session to the character `id`, or to none with `None`. The
-/// session's listed name follows the card; its messages are left as they are.
+/// Gives the stored session the live card `id` in place of its deleted characters. A chat's
+/// character is chosen when it is created and cannot be changed while it exists, because every
+/// turn is built from the character's current card and the history carries no speaker names, so
+/// a switch would relabel every past reply. The session's listed name follows the card; its
+/// messages are left as they are. A group whose members are all deleted characters becomes a
+/// one-character session.
+///
+/// A chat created without a character has none to replace and so stays without one.
 ///
 /// Errors with [`SessionStoreError::NotFound`] for an unknown session,
-/// [`SessionStoreError::CharacterNotFound`] for an unknown card, and
-/// [`SessionStoreError::GroupSession`] for a group with a live member, which a single character
-/// would replace. A group whose members are all deleted characters has nobody to replace, so it
-/// becomes a one-character session.
-pub fn set_session_character(
+/// [`SessionStoreError::RoleLocked`] when the session has no character or a live one,
+/// [`SessionStoreError::CharacterNotFound`] for an unknown or deleted card, and
+/// [`SessionStoreError::Storage`] when it cannot be stored; nothing changes then.
+pub fn replace_deleted_character(
     db: &mut Database,
     session_id: &str,
-    id: Option<&CharacterId>,
+    id: &CharacterId,
 ) -> Result<(), SessionStoreError> {
     let session = open_session(db, session_id)?;
-    if session.is_group() && deleted_cast(&session, db)?.is_none() {
-        return Err(SessionStoreError::GroupSession {
+    if deleted_cast(&session, db)?.is_none() {
+        return Err(SessionStoreError::RoleLocked {
             id: session_id.to_owned(),
+            role: ChatRole::Character,
         });
     }
-    let binding = match id {
-        Some(id) => Some(binding_for(id, &require_character(db, id)?)),
-        None => None,
-    };
-    db.set_session_character(session_id, binding.as_ref())?;
-    Ok(())
+    bind_character(db, session_id, id)
 }
 
-/// Gives the stored session the persona `id`, or none with `None`.
-///
-/// Errors with [`SessionStoreError::NotFound`] for an unknown session and
-/// [`SessionStoreError::PersonaNotFound`] for an unknown persona.
-pub fn set_session_persona(
-    db: &Database,
+/// Binds the stored session to the character `id`, whatever it had.
+pub(crate) fn bind_character(
+    db: &mut Database,
     session_id: &str,
-    id: Option<&PersonaId>,
+    id: &CharacterId,
 ) -> Result<(), SessionStoreError> {
-    if let Some(id) = id {
-        db.load_persona(id)?;
-    }
-    db.set_session_persona(session_id, id)?;
+    let binding = binding_for(id, &require_character(db, id)?);
+    db.set_session_character(session_id, Some(&binding))?;
     Ok(())
 }
 
@@ -1053,22 +1049,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_greeting_and_the_prompt_follow_a_persona_chosen_after_the_chat_was_created() {
+    fn the_greeting_and_the_prompt_name_the_chats_persona() {
         let (_dir, mut db) = database();
         let card = import_card(&db, "Ada", "", "Good day, {{user}}.");
-        let first = import_persona(&db, "Charles", "An inventor.");
-        let second = import_persona(&db, "Babbage", "A tinkerer.");
+        let persona = import_persona(&db, "Babbage", "A tinkerer.");
         let id = sessions_store::create_chat(
             &mut db,
             &sessions_store::NewChat {
                 character: &card,
-                persona: Some(&first),
+                persona: Some(&persona),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
         .expect("session is created");
-
-        set_session_persona(&db, &id, Some(&second)).expect("persona is changed");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(
@@ -1086,19 +1079,36 @@ pub(crate) mod tests {
         assert!(list_personas(&db).expect("listing works").is_empty());
     }
 
-    #[test]
-    fn choosing_a_character_is_stored_with_its_name_and_keeps_the_messages() {
-        let (_dir, mut db) = database();
-        let ada = import_card(&db, "Ada Lovelace", "A mathematician.", "Hello!");
-        let id = sessions_store::create_session(&mut db).expect("session is created");
-        let mut with_message = Session::default();
+    /// A one-character chat whose character was deleted, with a message in it.
+    fn chat_that_lost_its_character(db: &mut Database, lost: &CharacterId) -> String {
+        let id = sessions_store::create_chat(
+            db,
+            &sessions_store::NewChat {
+                character: lost,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("session is created");
+        let mut with_message = open_session(db, &id).expect("session opens");
         with_message
             .tree
             .push(None, Message::new(Role::User, "Hi".to_owned()));
         db.save_session(&id, &with_message)
             .expect("message is stored");
+        delete_character(db, lost).expect("card is deleted");
+        id
+    }
 
-        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
+    #[test]
+    fn a_deleted_character_is_replaced_by_a_live_card_named_in_the_listing_and_keeps_the_messages()
+    {
+        let (_dir, mut db) = database();
+        let lost = import_card(&db, "Grace", "", "");
+        let ada = import_card(&db, "Ada Lovelace", "A mathematician.", "Hello!");
+        let id = chat_that_lost_its_character(&mut db, &lost);
+
+        replace_deleted_character(&mut db, &id, &ada).expect("the character is replaced");
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.character, Some(ada));
@@ -1111,33 +1121,61 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn choosing_no_character_clears_it() {
+    fn a_character_that_still_exists_is_locked_to_its_chat() {
         let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "A mathematician.", "");
-        let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
+        let bob = import_card(&db, "Bob", "", "");
+        let id = sessions_store::create_chat(
+            &mut db,
+            &sessions_store::NewChat {
+                character: &ada,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("session is created");
 
-        set_session_character(&mut db, &id, None).expect("character is cleared");
+        let error =
+            replace_deleted_character(&mut db, &id, &bob).expect_err("a live character is locked");
 
-        let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character, None);
-        assert!(stored.characters.is_empty());
+        assert!(matches!(
+            error,
+            SessionStoreError::RoleLocked { id: locked, role: ChatRole::Character } if locked == id
+        ));
+        assert_eq!(open_session(&db, &id).expect("opens").character, Some(ada));
     }
 
     #[test]
-    fn an_unknown_character_is_refused_and_the_session_keeps_its_own() {
+    fn a_chat_created_without_a_character_stays_without_one() {
         let (_dir, mut db) = database();
-        let ada = import_card(&db, "Ada", "A mathematician.", "");
+        let ada = import_card(&db, "Ada", "", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_character(&mut db, &id, Some(&ada)).expect("character is set");
+
+        let error =
+            replace_deleted_character(&mut db, &id, &ada).expect_err("there is nothing to replace");
+
+        assert!(matches!(
+            error,
+            SessionStoreError::RoleLocked {
+                role: ChatRole::Character,
+                ..
+            }
+        ));
+        assert_eq!(open_session(&db, &id).expect("opens").character, None);
+    }
+
+    #[test]
+    fn an_unknown_replacement_is_refused_and_the_chat_keeps_its_deleted_character() {
+        let (_dir, mut db) = database();
+        let lost = import_card(&db, "Grace", "", "");
+        let id = chat_that_lost_its_character(&mut db, &lost);
         let ghost = CharacterId::generate();
 
-        let error = set_session_character(&mut db, &id, Some(&ghost))
+        let error = replace_deleted_character(&mut db, &id, &ghost)
             .expect_err("an unknown card is refused");
 
         assert!(matches!(error, SessionStoreError::CharacterNotFound { id } if id == ghost));
-        let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character, Some(ada));
+        assert_eq!(open_session(&db, &id).expect("opens").character, Some(lost));
     }
 
     #[test]
@@ -1145,17 +1183,14 @@ pub(crate) mod tests {
         let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "", "");
 
-        let error = set_session_character(&mut db, "nope", Some(&ada))
+        let error = replace_deleted_character(&mut db, "nope", &ada)
             .expect_err("an unknown session is refused");
-        let persona_error =
-            set_session_persona(&db, "nope", None).expect_err("an unknown session is refused");
 
         assert!(matches!(error, SessionStoreError::NotFound { id } if id == "nope"));
-        assert!(matches!(persona_error, SessionStoreError::NotFound { id } if id == "nope"));
     }
 
     #[test]
-    fn a_group_session_is_not_replaced_by_one_character() {
+    fn a_group_with_a_live_member_is_not_replaced_by_one_character() {
         let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "", "");
         let id = sessions_store::create_session(&mut db).expect("session is created");
@@ -1168,38 +1203,10 @@ pub(crate) mod tests {
         };
         db.save_session(&id, &group).expect("group is stored");
 
-        let error =
-            set_session_character(&mut db, &id, Some(&ada)).expect_err("a group is refused");
+        let error = replace_deleted_character(&mut db, &id, &ada).expect_err("a group is refused");
 
-        assert!(matches!(error, SessionStoreError::GroupSession { .. }));
+        assert!(matches!(error, SessionStoreError::RoleLocked { .. }));
         assert_eq!(open_session(&db, &id).expect("opens").characters.len(), 2);
-    }
-
-    #[test]
-    fn choosing_a_persona_is_stored_and_can_be_cleared() {
-        let (_dir, mut db) = database();
-        let me = import_persona(&db, "Me", "A curious person.");
-        let id = sessions_store::create_session(&mut db).expect("session is created");
-
-        set_session_persona(&db, &id, Some(&me)).expect("persona is set");
-        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(me));
-
-        set_session_persona(&db, &id, None).expect("persona is cleared");
-        assert_eq!(open_session(&db, &id).expect("opens").persona, None);
-    }
-
-    #[test]
-    fn an_unknown_persona_is_refused_and_the_session_keeps_its_own() {
-        let (_dir, mut db) = database();
-        let me = import_persona(&db, "Me", "");
-        let id = sessions_store::create_session(&mut db).expect("session is created");
-        set_session_persona(&db, &id, Some(&me)).expect("persona is set");
-        let ghost = PersonaId::generate();
-
-        let error = set_session_persona(&db, &id, Some(&ghost)).expect_err("refused");
-
-        assert!(matches!(error, SessionStoreError::PersonaNotFound { id } if id == ghost));
-        assert_eq!(open_session(&db, &id).expect("opens").persona, Some(me));
     }
 
     #[test]
@@ -1663,7 +1670,7 @@ pub(crate) mod tests {
              continue it"
         );
 
-        set_session_character(&mut db, &lost, Some(&cy)).expect("a live card is chosen");
+        replace_deleted_character(&mut db, &lost, &cy).expect("a live card is chosen");
 
         let session = open_session(&db, &lost).expect("opens");
         assert_eq!(session.character, Some(cy));

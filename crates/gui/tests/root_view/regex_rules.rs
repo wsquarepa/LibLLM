@@ -96,7 +96,7 @@ fn stored_names() -> Vec<String> {
 }
 
 /// A chat showing "The colour is red" from the assistant, with `rules` stored, and Library ›
-/// Regex rules opened over it by `/regex` in a wide window. Returns the rules' ids in order.
+/// Regex rules opened over it from the sidebar in a wide window. Returns the rules' ids in order.
 fn open_regex_rules(
     cx: &mut TestAppContext,
     rules: &[RegexRule],
@@ -119,7 +119,9 @@ fn open_regex_rules_in(
     );
     visual.simulate_resize(size(px(width), px(720.)));
     allow_library_reads(&visual);
-    submit(&mut visual, "/regex");
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::RegexRule)));
+    keys(&mut visual, filter_shortcut());
     (view, visual, stored_ids())
 }
 
@@ -142,7 +144,7 @@ fn rule_row(id: Uuid) -> &'static str {
 }
 
 #[gpui::test]
-async fn slash_regex_opens_the_rules_in_the_order_they_run_with_a_filter_and_cursor(
+async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();

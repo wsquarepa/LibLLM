@@ -160,7 +160,7 @@ async fn an_edit_saved_in_the_library_is_used_by_the_next_request(cx: &mut TestA
         SAMPLING_CHIP_SELECTOR,
         sampling_option_selector(creative),
     );
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
     click(&mut visual, PRESET_EDIT_SELECTOR);
@@ -369,7 +369,7 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     press(&mut visual, NEW_ITEM_KEYS);
     type_into_focus(&mut visual, "Terse");
@@ -388,7 +388,7 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_presets(&mut visual);
     preset_names(&view, &visual)
 }
@@ -1387,6 +1387,44 @@ async fn a_reasoning_presets_details_preview_the_sample_conversation(cx: &mut Te
     });
 }
 
+#[gpui::test]
+async fn moving_the_cursor_to_another_preset_renders_it_at_once_and_hides_the_last_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
+    let deepseek = leak(global_preset_row_selector(
+        Kind::ReasoningPreset,
+        DEEPSEEK_REASONING_PRESET_ID,
+    ));
+    let off = leak(global_preset_row_selector(
+        Kind::ReasoningPreset,
+        OFF_REASONING_PRESET_ID,
+    ));
+    click(&mut visual, deepseek);
+    let preview =
+        library(&view, &visual).read_with(&visual, |library, _| library.detail_preview().clone());
+    wait_for_turn_prompt_preview(&mut visual, &preview, |_, text| text.ends_with("<think>\n"));
+
+    click(&mut visual, off);
+
+    let shown = preview.read_with(&visual, |preview, _| preview.text());
+    assert!(
+        shown
+            .as_ref()
+            .is_none_or(|text| !text.ends_with("<think>\n")),
+        "the pane still shows the previous preset's prompt: {shown:?}"
+    );
+    // The clock is never advanced, so a render that waits for the debounce would not finish.
+    wait_until(&mut visual, |visual| {
+        preview.read_with(visual, |preview, _| {
+            preview
+                .text()
+                .is_some_and(|text| !text.ends_with("<think>\n"))
+        })
+    });
+}
+
 /// The Library on `kind`, over the built-ins alone.
 fn open_library_on(cx: &mut TestAppContext, kind: Kind) -> (Entity<AppView>, VisualTestContext) {
     let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
@@ -1953,7 +1991,7 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
         &[(adamantine_core::session::Role::User, "Hello")],
     );
     allow_library_reads(&visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(&mut visual, instruct_row(chatml_id()));
     click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);

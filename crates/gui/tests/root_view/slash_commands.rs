@@ -7,19 +7,11 @@ use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, drawer_row_selector, edit_selector,
-    retry_row_selector, shown_actions_selector,
 };
-use adamantine_gui::composer_chips::ChipKind;
-use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
-use adamantine_gui::panes::SIDEBAR_SELECTOR;
-use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
-use gpui::{
-    Entity, InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
-};
+use gpui::{InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -80,30 +72,6 @@ async fn slash_retry_without_a_reply_says_so(cx: &mut TestAppContext) {
         Some("There is no reply to retry.")
     );
     assert!(completion_prompts(&runtime, &server).is_empty());
-}
-
-#[gpui::test]
-async fn a_command_that_is_not_available_yet_says_so_and_sends_nothing(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-
-    submit(&mut visual, "/chat");
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("/chat is not available yet")
-    );
-    assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
-
-    assert_eq!(composer_text(&view, &visual), "");
-    assert_eq!(stored_messages(&id), Vec::new());
-    assert!(
-        completion_prompts(&runtime, &server).is_empty(),
-        "nothing was requested"
-    );
-    assert!(stored_sessions().len() == 1);
 }
 
 #[gpui::test]
@@ -296,7 +264,7 @@ async fn editing_a_user_message_does_not_run_a_macro(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&view, &visual), "/macro greet Ada");
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("Commands other than /attach are unavailable while editing a message.")
+        Some("Commands are unavailable while editing a message.")
     );
     assert_eq!(stored_messages(&id), [(Role::User, "Original".to_owned())]);
     assert!(completion_prompts(&runtime, &server).is_empty());
@@ -369,7 +337,7 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
 
-    paste_into_composer(&mut visual, "/b");
+    paste_into_composer(&mut visual, "/c");
     visual.simulate_keystrokes("backspace");
     visual.run_until_parked();
     assert_eq!(composer_text(&view, &visual), "/");
@@ -380,27 +348,17 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     expected.sort_unstable();
     assert_eq!(listed, expected);
     assert!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR).is_some());
-    assert!(rendered(&mut visual, leak(drawer_row_selector("/branch"))).is_some());
+    assert!(rendered(&mut visual, leak(drawer_row_selector("/retry"))).is_some());
 
-    visual.simulate_input("b");
+    visual.simulate_input("cl");
     visual.run_until_parked();
-    assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/branch"));
+    assert_eq!(drawer_commands(&view, &visual), ["/clear"]);
     assert!(drawer_commands(&view, &visual).len() < all.len());
 
     visual.simulate_input("x");
     visual.run_until_parked();
     assert!(drawer_commands(&view, &visual).is_empty());
     assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
-}
-
-#[gpui::test]
-async fn suggestions_match_aliases_too(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    paste_into_composer(&mut visual, "/ex");
-
-    assert_eq!(drawer_commands(&view, &visual)[..2], ["/quit", "/export"]);
 }
 
 #[gpui::test]
@@ -474,18 +432,18 @@ async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_
 async fn up_down_and_tab_choose_and_complete_a_suggestion(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    paste_into_composer(&mut visual, "/ne");
-    assert_eq!(highlighted_command(&view, &visual), Some("/new"));
+    paste_into_composer(&mut visual, "/c");
+    assert_eq!(highlighted_command(&view, &visual), Some("/continue"));
 
     visual.simulate_keystrokes("down");
-    assert_eq!(highlighted_command(&view, &visual), Some("/next"));
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
     visual.simulate_keystrokes("up");
-    assert_eq!(highlighted_command(&view, &visual), Some("/new"));
+    assert_eq!(highlighted_command(&view, &visual), Some("/continue"));
     visual.simulate_keystrokes("down");
     visual.simulate_keystrokes("tab");
 
-    assert_eq!(composer_text(&view, &visual), "/next");
-    assert_eq!(highlighted_command(&view, &visual), Some("/next"));
+    assert_eq!(composer_text(&view, &visual), "/clear");
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
 }
 
 #[gpui::test]
@@ -521,182 +479,16 @@ async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestApp
 async fn escape_closes_the_suggestions_and_enter_then_submits_the_text(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    paste_into_composer(&mut visual, "/ne");
+    paste_into_composer(&mut visual, "/cl");
 
     visual.simulate_keystrokes("escape");
     assert!(drawer_commands(&view, &visual).is_empty());
-    assert_eq!(composer_text(&view, &visual), "/ne");
+    assert_eq!(composer_text(&view, &visual), "/cl");
 
     press_enter(&mut visual);
     visual.run_until_parked();
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /ne")
+        Some("Unknown command /cl")
     );
-}
-
-#[gpui::test]
-async fn slash_sidebar_hides_and_shows_the_sidebar(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    paste_into_composer(&mut visual, "/sidebar");
-    press_enter(&mut visual);
-    settle_config_writes(&mut visual);
-
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
-    assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
-    assert!(saved_config().window.sidebar_collapsed);
-
-    paste_into_composer(&mut visual, "/sidebar");
-    press_enter(&mut visual);
-    settle_config_writes(&mut visual);
-
-    assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
-    assert!(!saved_config().window.sidebar_collapsed);
-}
-
-#[gpui::test]
-async fn slash_composer_focuses_the_composer(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
-    visual.run_until_parked();
-    assert!(!composer_focused(&view, &mut visual));
-    let command = adamantine_core::commands::find("/composer").expect("a command");
-
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.run_command(command, window, cx));
-    });
-    visual.run_until_parked();
-
-    assert!(composer_focused(&view, &mut visual));
-    assert_eq!(chat_note(&view, &visual), None);
-}
-
-fn branch_controls_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    let chat = view.read_with(visual, |view, _| view.chat().clone());
-    visual.update(|window, cx| chat.read(cx).branch_controls_focused(window))
-}
-
-#[gpui::test]
-async fn slash_branch_focuses_the_branch_controls_and_enter_moves_to_the_other_branch(
-    cx: &mut TestAppContext,
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    mount_replies(&runtime, &server, &["first answer", "second answer"]);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    send_message(&view, &mut visual, "Hello");
-    click(&mut visual, leak(retry_row_selector(1)));
-    wait_for_idle_chat(&view, &mut visual);
-    assert_eq!(shown_texts(&view, &visual), ["Hello", "second answer"]);
-
-    submit(&mut visual, "/branch");
-
-    assert!(branch_controls_focused(&view, &mut visual));
-    assert!(rendered(&mut visual, leak(shown_actions_selector(1))).is_some());
-    assert_eq!(chat_note(&view, &visual), None);
-    activate_focused(&mut visual);
-    assert_eq!(shown_texts(&view, &visual), ["Hello", "first answer"]);
-}
-
-#[gpui::test]
-async fn slash_branch_without_branches_says_so(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(
-        cx,
-        "http://127.0.0.1:9/v1",
-        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
-    );
-
-    submit(&mut visual, "/branch");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There are no branches here.")
-    );
-    assert!(!branch_controls_focused(&view, &mut visual));
-}
-
-#[gpui::test]
-async fn slash_config_opens_the_settings(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-
-    submit(&mut visual, "/config");
-
-    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
-}
-
-#[gpui::test]
-async fn slash_character_and_slash_persona_open_their_chip_menus_to_choose_from(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-
-    submit(&mut visual, "/character");
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
-    type_into_focus(&mut visual, "bob");
-    activate_focused(&mut visual);
-
-    assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
-    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
-    assert_eq!(composer_text(&view, &visual), "");
-
-    submit(&mut visual, "/me");
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Persona));
-    type_into_focus(&mut visual, "char");
-    activate_focused(&mut visual);
-
-    assert_eq!(stored_roles(&id).1.as_deref(), Some("Charles"));
-    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
-
-    submit(&mut visual, "/persona");
-    press(&mut visual, "escape");
-    assert_eq!(open_menu(&view, &visual), None);
-    assert!(chip_focused(&view, &mut visual, ChipKind::Persona));
-}
-
-#[gpui::test]
-async fn slash_worldbook_and_its_aliases_open_the_world_books_menu(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-
-    for command in ["/worldbook", "/lore", "/world", "/lorebook"] {
-        submit(&mut visual, command);
-        assert_eq!(
-            open_menu(&view, &visual),
-            Some(ChipKind::WorldBooks),
-            "{command}"
-        );
-        assert_eq!(chat_note(&view, &visual), None, "{command}");
-        assert_eq!(composer_text(&view, &visual), "", "{command}");
-        press(&mut visual, "escape");
-        assert_eq!(open_menu(&view, &visual), None, "{command}");
-        assert!(
-            chip_focused(&view, &mut visual, ChipKind::WorldBooks),
-            "{command}"
-        );
-    }
-}
-
-#[gpui::test]
-async fn slash_quit_closes_the_window_and_saves_the_settings(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (_, view, mut visual) = open_visual_app(cx, Config::default());
-    view.update(&mut visual, |view, cx| view.toggle_sidebar(cx));
-    assert!(cx.update(|cx| !cx.windows().is_empty()));
-
-    submit(&mut visual, "/quit");
-
-    // The window closes once the backup taken on closing is written, on the tokio runtime.
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-    assert!(saved_config().window.sidebar_collapsed);
 }

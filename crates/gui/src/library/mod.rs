@@ -195,7 +195,6 @@ pub use self::world_book_editor::{
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
-use crate::app_view::ReturnFocus;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
@@ -459,8 +458,8 @@ pub(crate) enum LibraryEvent {
     Close,
     /// A window close that was held back for a draft may go ahead.
     CloseWindow,
-    /// Settings that were held back for a draft may open, handing the focus back as first asked.
-    OpenSettings(Section, ReturnFocus),
+    /// Settings that were held back for a draft may open.
+    OpenSettings(Section),
     /// Import these dropped files into a new Import view, shown in place of the list.
     ImportFiles(Vec<PathBuf>),
     /// Ask for files with the platform's dialog and import them as this kind, or as the kind
@@ -653,6 +652,9 @@ pub struct Library {
     /// The sample-conversation preview of the instruct, context or reasoning preset at the
     /// cursor.
     detail_preview: Entity<TurnPromptPreviewPane>,
+    /// The preset `detail_preview` was last asked to show, so that moving the cursor to another
+    /// is told from the same preset changing.
+    previewed_preset: Option<Uuid>,
     _filter_subscription: Subscription,
     _rows_changed: Subscription,
     _detail_preview_wanted: Subscription,
@@ -728,6 +730,7 @@ impl Library {
             file_drag: None,
             data_operations,
             detail_preview,
+            previewed_preset: None,
             _filter_subscription: filter_subscription,
             _rows_changed: rows_changed,
             _detail_preview_wanted: detail_preview_wanted,

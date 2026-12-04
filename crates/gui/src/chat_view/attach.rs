@@ -1,5 +1,5 @@
 //! Attaching files to the composer's draft: the Attach button and the native dialog it shares
-//! with Ctrl/Cmd+O and `/attach`, the read of each chosen file off the UI thread, and the
+//! with Ctrl/Cmd+O, the read of each chosen file off the UI thread, and the
 //! attachment area that shows a thumbnail per file and the refusals (ADR-0012 channel 1).
 
 use std::path::{Path, PathBuf};

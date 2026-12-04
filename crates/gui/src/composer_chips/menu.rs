@@ -82,9 +82,6 @@ pub(super) fn muted_line(text: SharedString, cx: &App) -> Div {
 pub(super) struct MenuState {
     focus: FocusHandle,
     filter: Option<Entity<InputState>>,
-    /// What takes the keyboard instead while the menu is open, when something other than the
-    /// filter should.
-    focus_override: Option<FocusHandle>,
     /// The row the keyboard or the pointer is on. `None` right after opening, so that Enter
     /// pressed then changes nothing.
     pub(super) highlighted: Option<usize>,
@@ -113,7 +110,6 @@ impl MenuState {
         Self {
             focus: cx.focus_handle(),
             filter,
-            focus_override: None,
             highlighted: None,
             stepped: false,
             scroll: ScrollHandle::new(),
@@ -121,19 +117,11 @@ impl MenuState {
         }
     }
 
-    /// What takes the keyboard while the menu is open: what it was asked to, else its filter, else
-    /// the menu itself.
+    /// What takes the keyboard while the menu is open: its filter, else the menu itself.
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.focus_override.clone().unwrap_or_else(|| {
-            self.filter
-                .as_ref()
-                .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
-        })
-    }
-
-    /// Has the keyboard go to `handle` once the menu opens.
-    pub(super) fn focus_on(&mut self, handle: FocusHandle) {
-        self.focus_override = Some(handle);
+        self.filter
+            .as_ref()
+            .map_or_else(|| self.focus.clone(), |filter| filter.focus_handle(cx))
     }
 
     fn query(&self, cx: &App) -> String {

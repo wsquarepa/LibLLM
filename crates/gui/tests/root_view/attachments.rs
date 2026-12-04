@@ -51,7 +51,7 @@ async fn the_attach_button_opens_the_multi_select_dialog_and_a_chosen_file_becom
 }
 
 #[gpui::test]
-async fn the_shortcut_and_the_slash_command_open_the_same_dialog(cx: &mut TestAppContext) {
+async fn the_shortcut_opens_the_dialog(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
 
@@ -61,13 +61,6 @@ async fn the_shortcut_and_the_slash_command_open_the_same_dialog(cx: &mut TestAp
         visual.did_prompt_for_paths(),
         "the shortcut opens the dialog"
     );
-    visual.simulate_path_prompt_response(|options| {
-        assert!(options.files && options.multiple && !options.directories);
-        None
-    });
-
-    submit(&mut visual, "/attach");
-    assert!(visual.did_prompt_for_paths(), "/attach opens the dialog");
     visual.simulate_path_prompt_response(|options| {
         assert!(options.files && options.multiple && !options.directories);
         None
@@ -97,16 +90,10 @@ async fn with_attachments_turned_off_no_way_of_attaching_is_offered(cx: &mut Tes
     focus_composer(&mut visual);
     press(&mut visual, ATTACH_FILES_KEYS);
     assert!(!visual.did_prompt_for_paths(), "the shortcut does nothing");
-    submit(&mut visual, "/attach");
-    assert!(!visual.did_prompt_for_paths(), "/attach opens no dialog");
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
         Some("Attachments are turned off.")
     );
-    type_message(&mut visual, "/");
-    let listed = drawer_commands(&view, &visual);
-    assert!(!listed.is_empty(), "the drawer lists the other commands");
-    assert!(!listed.contains(&"/attach"), "{listed:?}");
 }
 
 /// [`HeldReplies`] over the counts of any text holding "slow".

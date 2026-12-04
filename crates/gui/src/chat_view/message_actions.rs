@@ -254,13 +254,7 @@ impl ChatView {
     /// Whether row `index` shows its action pill: while the pointer is over it or the keyboard
     /// focus is in it.
     pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
-        // The focus tree is that of the last frame, which does not yet know a branch button that
-        // /branch has just focused.
-        let branch_controls_focused =
-            self.branch_target == Some(index) && self.branch_focus.is_focused(window);
-        self.hovered_row == Some(index)
-            || self.row_has_focus(index, window, cx)
-            || branch_controls_focused
+        self.hovered_row == Some(index) || self.row_has_focus(index, window, cx)
     }
 
     /// The action pill of row `index`: its buttons in a rounded container, with the "i/n"
@@ -314,20 +308,6 @@ impl ChatView {
         Some(pill)
     }
 
-    /// The branch button of row `index` that the /branch command focuses: the next one where
-    /// there is a next branch.
-    fn branch_focus_target(&self, index: usize) -> Option<MessageAction> {
-        let message = self
-            .messages()
-            .get(index)
-            .filter(|_| self.branch_target == Some(index))?;
-        Some(if message.sibling_index + 1 < message.sibling_count {
-            MessageAction::NextBranch
-        } else {
-            MessageAction::PreviousBranch
-        })
-    }
-
     fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {
         let Offered { action, enabled } = offered;
         let copy_state = if action == MessageAction::Copy {
@@ -342,9 +322,6 @@ impl ChatView {
             .xsmall()
             .disabled(!enabled)
             .accessibility_label(name.clone())
-            .when(self.branch_focus_target(index) == Some(action), |button| {
-                button.track_focus(&self.branch_focus)
-            })
             .when(action == MessageAction::Raw, |button| {
                 button.selected(self.raw_state(index).is_some())
             })

@@ -933,7 +933,7 @@ const THEMES_RAIL: &str = "library-rail-themes";
 
 fn show_themes(visual: &mut VisualTestContext) {
     allow_library_reads(visual);
-    submit(visual, "/library");
+    press_library_button(visual);
     click(visual, THEMES_RAIL);
 }
 
@@ -1313,7 +1313,7 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     visual.run_until_parked();
     allow_library_reads(&visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
 
     keys(
         &mut visual,

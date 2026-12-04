@@ -29,6 +29,22 @@ const USER_SPEAKER: &str = "You";
 /// Who a preview names as the speaker of a reply in a session without a character.
 const ASSISTANT_SPEAKER: &str = "Assistant";
 
+/// A role a chat fixes when it is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRole {
+    Character,
+    Persona,
+}
+
+impl std::fmt::Display for ChatRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Character => "character",
+            Self::Persona => "persona",
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
     #[error("a session name cannot be empty")]
@@ -41,8 +57,11 @@ pub enum SessionStoreError {
     CharacterNotFound { id: CharacterId },
     #[error("persona not found: {id}")]
     PersonaNotFound { id: PersonaId },
-    #[error("session {id} is a group chat, which one character would replace")]
-    GroupSession { id: String },
+    #[error(
+        "the {role} of session {id} is chosen when the chat is created and still exists, so it \
+         cannot be changed; start a new chat to use another {role}"
+    )]
+    RoleLocked { id: String, role: ChatRole },
     #[error("session storage failed")]
     Storage(#[source] DbError),
 }

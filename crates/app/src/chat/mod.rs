@@ -1588,7 +1588,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_prompt_greeting_follows_a_persona_chosen_after_the_chat_was_created() {
+    async fn the_prompt_greeting_names_the_chats_persona() {
         let mut store = store();
         let card = CharacterCard {
             name: "Ada Lovelace".to_owned(),
@@ -1599,26 +1599,22 @@ pub(crate) mod tests {
             .reader
             .insert_character(&card)
             .expect("card is stored");
-        let [charles, babbage] = ["Charles", "Babbage"].map(|name| {
-            store
-                .reader
-                .insert_persona(&PersonaFile {
-                    name: name.to_owned(),
-                    persona: String::new(),
-                })
-                .expect("persona is stored")
-        });
+        let babbage = store
+            .reader
+            .insert_persona(&PersonaFile {
+                name: "Babbage".to_owned(),
+                persona: String::new(),
+            })
+            .expect("persona is stored");
         let session_id = sessions_store::create_chat(
             &mut store.reader,
             &NewChat {
                 character: &ada,
-                persona: Some(&charles),
+                persona: Some(&babbage),
                 sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
             },
         )
         .expect("session is created");
-        crate::characters::set_session_persona(&store.reader, &session_id, Some(&babbage))
-            .expect("persona is changed");
         let server =
             mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["ok"]))).await;
         let ctx = context(&store, &api_url(&server));
@@ -1698,7 +1694,7 @@ pub(crate) mod tests {
         .expect("a chat without a character still sends");
         all_events(&mut without_character).await;
 
-        crate::characters::set_session_character(&mut store.reader, &session_id, Some(&bob))
+        crate::characters::replace_deleted_character(&mut store.reader, &session_id, &bob)
             .expect("the chat is relinked");
         let mut generation = send(&ctx, &session_id, "Hello?", &[], StopHandle::default())
             .expect("the relinked chat sends");

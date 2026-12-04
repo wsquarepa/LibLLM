@@ -231,7 +231,7 @@ fn chats_with(book: Uuid) -> usize {
 
 /// Opens the Library on the World books from the chat, flips the switch of `book` and closes it.
 fn flip_global_switch(visual: &mut VisualTestContext, book: Uuid) {
-    submit(visual, "/library");
+    press_library_button(visual);
     show_world_books(visual);
     click(visual, book_row(book));
     click(visual, WORLD_BOOK_GLOBAL_SELECTOR);
@@ -973,7 +973,7 @@ async fn reordering_two_entries_with_equal_order_swaps_them_in_the_next_request(
     click_row(&mut visual, &session);
     send_message(&view, &mut visual, "Hello");
 
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     show_world_books(&mut visual);
     edit_book(&mut visual, tie);
     select_entry(&mut visual, 0);
@@ -2178,13 +2178,9 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
         .expect("config.toml is writable");
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    submit(&mut visual, "/worldbook");
+    click(&mut visual, WORLD_BOOKS_CHIP_SELECTOR);
 
     assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("The World books cannot be listed")
-    );
     let error = chips_value(&view, &visual, |chips| chips.error().map(str::to_owned));
     assert!(
         error.is_some_and(|error| error.contains("config.toml")),
@@ -2193,9 +2189,7 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
 }
 
 #[gpui::test]
-async fn while_another_sessions_books_load_the_chip_and_the_command_say_so(
-    cx: &mut TestAppContext,
-) {
+async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -2212,7 +2206,7 @@ async fn while_another_sessions_books_load_the_chip_and_the_command_say_so(
             let first_while_loading = icon_only && !seen.borrow().contains(&(true, label.clone()));
             seen.borrow_mut().push((icon_only, label));
             if first_while_loading {
-                // What `/worldbook` runs, before the books that are being read can land.
+                // Opening the chip's menu through the chat view, before the books that are being read can land.
                 window
                     .update(cx, |_, window, cx| {
                         chat.update(cx, |chat, cx| {

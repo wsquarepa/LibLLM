@@ -131,21 +131,23 @@ const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 #[gpui::test]
 async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
+    let (view, visual) = open_visual_app_with(cx, startup);
 
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Ada Lovelace")),
-    );
     assert_eq!(
         composer_placeholder(&view, &visual),
         format!("Message Ada Lovelace\u{2026}{COMPOSER_HINTS}")
     );
+}
 
-    pick(&mut visual, CHARACTER_CHIP_SELECTOR, character_option(None));
+#[gpui::test]
+async fn the_composer_placeholder_names_no_one_in_a_chat_without_a_character(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, visual) = open_visual_app_with(cx, startup);
+
     assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
 }
 
@@ -155,18 +157,13 @@ fn start_a_reply_from_ada(
     cx: &mut TestAppContext,
     stream: &ScriptedStream,
 ) -> (Entity<AppView>, VisualTestContext) {
-    let (startup, _) = startup_with_roles(&[]);
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
     adamantine_config::save(&Config {
         api_url: Some(stream.api_url.clone()),
         ..Config::default()
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Ada Lovelace")),
-    );
     type_message(&mut visual, "Say hello");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once");
@@ -306,16 +303,11 @@ async fn the_composer_is_one_card_holding_the_field_the_chips_and_send(cx: &mut 
 #[gpui::test]
 async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
+    let (startup, _) = startup_with_deleted_character(&[], None);
     for number in 0..12 {
         store_preset(&stored_database(), &format!("Preset {number:02}"), 0.5);
     }
     let (_view, mut visual) = open_visual_app_with(cx, startup);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Ada Lovelace")),
-    );
 
     for window in [
         size(px(1200.), px(800.)),
@@ -325,7 +317,6 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
         visual.run_until_parked();
         for (chip, heading) in [
             (CHARACTER_CHIP_SELECTOR, "CHARACTER"),
-            (PERSONA_CHIP_SELECTOR, "PERSONA"),
             (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
             (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS CHAT"),
         ] {

@@ -349,10 +349,6 @@ impl Database {
         sessions::set_session_character(&mut self.conn, id, binding)
     }
 
-    pub fn set_session_persona(&self, id: &str, persona: Option<&PersonaId>) -> Result<()> {
-        sessions::set_session_persona(&self.conn, id, persona)
-    }
-
     /// The file this database was opened from.
     pub fn path(&self) -> &Path {
         &self.path

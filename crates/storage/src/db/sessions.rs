@@ -1241,26 +1241,6 @@ pub fn set_session_character(
     })
 }
 
-/// Sets the persona the session uses, or clears it with `None`. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
-pub fn set_session_persona(conn: &Connection, id: &str, persona: Option<&PersonaId>) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_persona", session_id = id ; {
-        let affected = conn
-            .execute(
-                "UPDATE sessions SET persona_id = ?1 WHERE id = ?2",
-                params![persona.map(PersonaId::to_string), id],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to set the session persona".to_owned(),
-                source,
-            })?;
-        if affected == 0 {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        Ok(())
-    })
-}
-
 fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
     let updated = conn
         .execute(
@@ -2436,33 +2416,6 @@ mod tests {
 
         let error =
             set_session_character(&mut conn, "nope", Some(&binding("ada", "Ada"))).unwrap_err();
-
-        assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
-    }
-
-    #[test]
-    fn setting_and_clearing_the_persona_changes_only_the_persona() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
-
-        set_session_persona(&conn, "sess", Some(&persona("me"))).unwrap();
-        assert_eq!(
-            load_session(&conn, "sess").unwrap().persona.as_ref(),
-            Some(&persona("me"))
-        );
-
-        set_session_persona(&conn, "sess", None).unwrap();
-        let loaded = load_session(&conn, "sess").unwrap();
-        assert_eq!(loaded.persona, None);
-        assert_eq!(loaded.tree.node_count(), 2);
-        assert_eq!(loaded.character.as_ref(), Some(&character("TestChar")));
-    }
-
-    #[test]
-    fn setting_a_persona_reports_a_missing_session() {
-        let conn = setup_db();
-
-        let error = set_session_persona(&conn, "nope", Some(&persona("me"))).unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }

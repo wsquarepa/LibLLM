@@ -52,8 +52,8 @@ use adamantine_gui::chat_view::{
     timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, ChipKind, Chosen, ComposerChips, character_option_selector,
-    chip_chevron_selector, persona_option_selector, sampling_option_selector,
+    ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
+    sampling_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR};
 use adamantine_gui::import_view::{
@@ -76,7 +76,7 @@ use adamantine_gui::settings_modal::{
     SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, retention_selector,
     section_selector, settings_row_selector, theme_option_selector,
 };
-use adamantine_gui::sidebar::row_selector;
+use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_selector};
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
@@ -620,6 +620,18 @@ pub(crate) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     settle_stored_work(visual);
+}
+
+/// Presses the sidebar's Library button with the composer focused.
+pub(crate) fn press_library_button(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    click(visual, LIBRARY_BUTTON_SELECTOR);
+}
+
+/// Presses the sidebar's New session button with the composer focused.
+pub(crate) fn press_new_chat_button(visual: &mut VisualTestContext) {
+    focus_composer(visual);
+    click(visual, NEW_CHAT_SELECTOR);
 }
 
 pub(crate) fn click_row(visual: &mut VisualTestContext, id: &str) {
@@ -1971,11 +1983,6 @@ pub(crate) fn character_option(name: Option<&str>) -> String {
     character_option_selector(name.map(|name| character_id(name).uuid()))
 }
 
-/// The persona chip's menu entry for the persona named `name`, or for no persona.
-pub(crate) fn persona_option(name: Option<&str>) -> String {
-    persona_option_selector(name.map(|name| persona_id(name).uuid()))
-}
-
 /// The wizard's card for the character named `name`.
 pub(crate) fn new_chat_card(name: &str) -> String {
     new_chat_card_selector(&character_id(name))
@@ -1999,14 +2006,35 @@ pub(crate) fn library_card(kind: Kind, name: &str) -> String {
 /// A plaintext start-up whose database holds the Ada and Bob cards, the persona Charles, and one
 /// stored session holding `messages`. Returns the session id.
 pub(crate) fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String) {
+    startup_with_chosen_roles(messages, None, None)
+}
+
+/// [`startup_with_roles`] whose session was created with the character named `character` and
+/// the persona named `persona`, as the wizard binds them. A chat keeps them afterwards.
+pub(crate) fn startup_with_chosen_roles(
+    messages: &[(Role, &str)],
+    character: Option<&str>,
+    persona: Option<&str>,
+) -> (Startup, String) {
     let dir = adamantine_config::data_dir();
     let mut db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
         .database;
-    import_card(&db, ADA_CARD);
-    import_card(&db, BOB_CARD);
-    import_persona(&db, "Charles", "An inventor of engines.");
-    let mut session = adamantine_core::session::Session::default();
+    let ada = import_card(&db, ADA_CARD);
+    let bob = import_card(&db, BOB_CARD);
+    let charles = import_persona(&db, "Charles", "An inventor of engines.");
+    let mut session = adamantine_core::session::Session {
+        character: character.map(|name| match name {
+            "Ada Lovelace" => ada,
+            "Bob Builder" => bob,
+            other => panic!("no card is named {other:?}"),
+        }),
+        persona: persona.map(|name| match name {
+            "Charles" => charles,
+            other => panic!("no persona is named {other:?}"),
+        }),
+        ..adamantine_core::session::Session::default()
+    };
     let mut parent = None;
     for (role, text) in messages {
         let message = adamantine_core::session::Message::new(*role, (*text).to_owned());
@@ -2017,6 +2045,21 @@ pub(crate) fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String)
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id)
+}
+
+/// [`startup_with_chosen_roles`] bound to Ada Lovelace, whose card was deleted afterwards, so
+/// the chat is the one that may take another character. Bob Builder and Charles remain.
+pub(crate) fn startup_with_deleted_character(
+    messages: &[(Role, &str)],
+    persona: Option<&str>,
+) -> (Startup, String) {
+    let (startup, id) = startup_with_chosen_roles(messages, Some("Ada Lovelace"), persona);
+    adamantine_app::characters::delete_character(
+        &mut stored_database(),
+        &character_id("Ada Lovelace"),
+    )
+    .expect("the card is deleted");
+    (startup, id)
 }
 
 pub(crate) fn composer_chips(
@@ -2611,21 +2654,6 @@ pub(crate) fn save(visual: &mut VisualTestContext) {
     press(visual, SAVE_DRAFT_KEYS);
 }
 
-/// Opens a chat whose character is Ada and whose persona is none, with the chip menu closed.
-pub(crate) fn open_chat_with_ada(
-    cx: &mut TestAppContext,
-    server: &MockServer,
-) -> (Entity<AppView>, VisualTestContext, String) {
-    let (view, mut visual, id) = open_chat_showing(cx, server, Config::default(), &[]);
-    allow_library_reads(&visual);
-    pick(
-        &mut visual,
-        CHARACTER_CHIP_SELECTOR,
-        character_option(Some(ADA_NAME)),
-    );
-    (view, visual, id)
-}
-
 /// The Library reads on the GUI's tokio runtime as soon as it opens, and a read can finish
 /// before the test first waits for it. The test executor accepts that wake only if parking was
 /// already allowed, so call this before anything that opens the Library.
@@ -2644,7 +2672,7 @@ pub(crate) fn open_library(
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     allow_library_reads(&visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     let library = library(&view, &visual);
     wait_until(&mut visual, |visual| {
         library.read_with(visual, |library, _| library.is_loaded())
@@ -2885,12 +2913,12 @@ pub(crate) fn wizard_value<T>(
     wizard(view, visual).read_with(visual, |wizard, _| read(wizard))
 }
 
-/// Runs `/new` from the composer and waits for the wizard to load its choices.
+/// Presses the sidebar's New session button and waits for the wizard to load its choices.
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
     allow_library_reads(visual);
-    submit(visual, "/new");
+    press_new_chat_button(visual);
     wait_until(visual, |visual| wizard_is_open(view, visual));
     let wizard = wizard(view, visual);
     wait_until(visual, |visual| {
@@ -2919,10 +2947,10 @@ pub(crate) fn action_focused(view: &Entity<AppView>, visual: &mut VisualTestCont
 }
 
 /// Tabs from the composer past the Attach button and the last chip, the Prompt chip, to whatever
-/// takes the focus after it.
+/// takes the focus after it. A chip that only shows its choice is still a stop.
 pub(crate) fn tab_past_the_chips(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     focus_composer(visual);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(visual, "tab");
         if chip_focused(view, visual, ChipKind::Prompt) {
             press(visual, "tab");

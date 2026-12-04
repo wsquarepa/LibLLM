@@ -14,7 +14,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Focus composer | Ctrl+3 | Cmd+3 |
 | Toggle sidebar | Ctrl+B | Cmd+B |
 | Open settings | Ctrl+, | Cmd+, |
-| Quit (also `/quit`, or closing the window) | | Cmd+Q |
+| Quit (or close the window) | | Cmd+Q |
 | Go to the sidebar's search field; in Settings, the Library or the new-session wizard, to that dialog's search or filter field | Ctrl+F | Cmd+F |
 | Go to the next step of the new-session wizard, or create the session on the last one | Ctrl+Enter | Cmd+Enter |
 | Pick the card at the cursor in the new-session wizard (a picked character is dropped) | Space / Enter | Space / Enter |
@@ -73,10 +73,10 @@ shortcuts apply to session rows, so typing in the rename field keeps its normal 
 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
 or by typing `/` into an empty composer. Type to filter by name, alias or description, then
-press Enter or click a command; the draft is left as it is. For example, type `new` and press
-Enter to open the new-session wizard. Escape closes the drawer and returns to the composer, and so
-does choosing a command. Window actions are commands too: `/sidebar`, `/composer`, `/config`
-(alias `/settings`) and `/library`.
+press Enter or click a command; the draft is left as it is. For example, type `clear` and press
+Enter to start an empty session. Escape closes the drawer and returns to the composer, and so
+does choosing a command. The commands are `/clear`, `/retry`, `/continue` (alias `/cont`) and
+`/macro` (alias `/m`).
 
 A command name that is pasted into the composer, or typed in front of other text, gets
 suggestions there: they fill a partial name first, and Enter on a complete command runs it.
@@ -86,7 +86,7 @@ into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
-The paperclip at the start of the composer's footer, Ctrl/Cmd+O and `/attach` open the file
+The paperclip at the start of the composer's footer and Ctrl/Cmd+O open the file
 dialog, where several text files or PDFs can be chosen. Each file is read straight away into a
 thumbnail under the draft, which shows its name, the size of its text and its token count; the
 token count under the composer includes them. A file that cannot be attached is refused there,
@@ -117,7 +117,7 @@ Deleting asks first, with the focus on **Cancel**, so Enter does not delete unle
 
 ## New Sessions
 
-`/new` and the sidebar's **New session** button open the new-session wizard, which starts a session with
+The sidebar's **New session** button opens the new-session wizard, which starts a session with
 one character in three steps. First choose a character from the grid of cards, which has a
 search field; beside it are the About text (labelled **Description**) and first message of the
 card at the cursor. Group chats cannot be started here yet. Then choose a persona from a grid of
@@ -128,19 +128,26 @@ character's greeting. Tab moves from the search field into the grid, where the a
 between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
 the one before, and Escape or the close button closes the wizard without creating anything.
 
+The character and persona picked here are the session's for good: the prompt is built from the
+current card at every turn and the messages do not record who spoke, so changing either later
+would rewrite the conversation. The Character and Persona chips under the composer show them
+without a menu. The one exception is a deleted character, which the chip's menu or the banner's
+**Choose a character** button replaces. A session started without a character stays without
+one. Start a new session to use another character or persona.
+
 `/clear` starts an empty session.
 
 ## Sampling Presets
 
 A sampling preset is a named set of sampling parameters. Each session uses one, chosen with the
-Sampling preset chip under the composer or with `/preset`. A change applies from the next
+Sampling preset chip under the composer. A change applies from the next
 message, and new sessions start on the built-in Default unless the wizard is given another. The
 chip's menu also has **Edit** and **Duplicate** on each preset and **+ New preset…** below them.
 These open the preset's editor in the Library, and Save or Cancel brings you back to the session.
 Duplicating from the chip opens an unsaved copy, which Save creates and Cancel discards, while
 **Duplicate** in the Library stores the copy at once.
 
-Manage presets in the Library under **Sampling presets** (`/library`). Names are free text and
+Manage presets in the Library, opened from the sidebar, under **Sampling presets**. Names are free text and
 no two presets share one. The editor has a slider and a number box for each parameter, and
 **Reset to defaults** puts the built-in values back without saving them. Leaving an editor with
 changes that are not saved asks whether to save, discard or keep editing, including when you
@@ -150,8 +157,7 @@ confirmation that says how many there are. Default cannot be deleted.
 ## System Prompts
 
 Every session links one system prompt: the built-in Roleplay when it has a character and the
-built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer or with
-`/prompt` (also `/system`). The chip shows only its icon while the session links its type's
+built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer. The chip shows only its icon while the session links its type's
 built-in and has no author's note, and the prompt's name with the note's position otherwise, such
 as "Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
 prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose Save
@@ -166,8 +172,7 @@ group chat says each speaker's card may override the prompt.
 ## Author's Note
 
 The same menu holds the session's author's note, a steering instruction the model reads as a
-system message that many messages from the end of the chat. `/note` (also `/an` and
-`/authornote`) opens the menu with the cursor in the note. The note is stored when its field
+system message that many messages from the end of the chat. The note is stored when its field
 loses focus or the menu closes, with no draft to confirm, and text that is empty or only
 whitespace removes the note. **Expand** makes the field fill the menu until Esc or **Collapse**,
 and a count under it estimates the note's tokens.
@@ -237,7 +242,7 @@ the result.
 
 ## Themes
 
-Library › Themes (`/library`, then **Themes** under Appearance) lists the built-in Light and
+Library › Themes (**Themes** under Appearance) lists the built-in Light and
 Dark and every custom theme, each with a Light or Dark badge, a strip of its colours and "In use"
 when Settings › Appearance picks it. **New** (Ctrl/Cmd+N) starts a theme in the window's current
 mode, **Duplicate** (Ctrl/Cmd+D) copies any theme, Light and Dark included, as "<name> (copy)",
@@ -330,7 +335,7 @@ admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it t
 
 The first command prints the session ID to stderr.
 
-When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A run that attaches characters with `-c` saves its turn as a new session, so `-c` with `--continue` never condenses.
+When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A session keeps the persona and characters it was created with, so `--continue` with `-p` or `-c` is accepted only when it names the session's own, and otherwise exits with status 2 and an error naming both. A session whose characters were all deleted instead takes `-c` and saves its turn as a new session with them, which is never condensed.
 
 For an encrypted data directory in scripts, `ADAMANTINE_ASKPASS` can name a program that prints the passkey instead of passing `--passkey`; see [CLI Reference](cli.md#passkey-from-a-program).
 

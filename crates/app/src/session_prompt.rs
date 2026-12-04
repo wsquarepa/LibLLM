@@ -175,7 +175,7 @@ mod tests {
     use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 
     use super::*;
-    use crate::characters::set_session_character;
+    use crate::characters::bind_character;
     use crate::characters::tests::database;
 
     fn card(system_prompt: &str) -> CharacterCard {
@@ -245,7 +245,7 @@ mod tests {
         let ada_id = db.insert_character(&ada).unwrap();
         db.insert_session("plain", &Session::default()).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
+        bind_character(&mut db, "solo", &ada_id).unwrap();
         let note = AuthorNote {
             text: "Keep it short.".to_owned(),
             depth: 9,
@@ -281,7 +281,7 @@ mod tests {
         let (dir, mut db) = database();
         let ada_id = db.insert_character(&card("Only Ada.")).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
+        bind_character(&mut db, "solo", &ada_id).unwrap();
         rusqlite::Connection::open(dir.path().join("data.db"))
             .unwrap()
             .execute(
@@ -306,7 +306,7 @@ mod tests {
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
         db.insert_session("plain", &Session::default()).unwrap();
         db.insert_session("solo", &Session::default()).unwrap();
-        set_session_character(&mut db, "solo", Some(&ada_id)).unwrap();
+        bind_character(&mut db, "solo", &ada_id).unwrap();
         set_for_session(&db, "plain", muse).unwrap();
 
         let plain = choices_for_session(&db, "plain").unwrap();

@@ -33,22 +33,22 @@ impl Library {
         if self.editor.is_some() || self.import.is_some() {
             return;
         }
-        let draft = match self.kind {
+        let selected = match self.kind {
             Kind::InstructPreset => self
                 .instruct
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::from(entry.preset.clone())),
+                .map(|entry| (entry.id, PresetDraft::from(entry.preset.clone()))),
             Kind::ContextPreset => self
                 .context
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::from(entry.preset.clone())),
+                .map(|entry| (entry.id, PresetDraft::from(entry.preset.clone()))),
             Kind::ReasoningPreset => self
                 .reasoning
                 .rows
                 .selected()
-                .map(|entry| PresetDraft::from(entry.preset.clone())),
+                .map(|entry| (entry.id, PresetDraft::from(entry.preset.clone()))),
             Kind::Character
             | Kind::Persona
             | Kind::WorldBook
@@ -58,10 +58,17 @@ impl Library {
             | Kind::Macro
             | Kind::Theme => None,
         };
-        if let Some(draft) = draft {
-            self.detail_preview
-                .update(cx, |preview, cx| preview.set_draft(draft, cx));
-        }
+        let Some((id, draft)) = selected else {
+            return;
+        };
+        let moved = self.previewed_preset.replace(id) != Some(id);
+        self.detail_preview.update(cx, |preview, cx| {
+            if moved {
+                preview.select_draft(draft, cx);
+            } else {
+                preview.set_draft(draft, cx);
+            }
+        });
     }
 
     /// The preview the details of an instruct, context or reasoning preset show.

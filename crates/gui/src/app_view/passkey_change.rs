@@ -2,8 +2,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
 use adamantine_app::remembered_device;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Entity, Window, prelude::*, px};
-use gpui_component::WindowExt as _;
+use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::{AppView, OpenDirectory, feedback};
 use crate::launch::Failure;
@@ -23,16 +22,21 @@ const CHANGING_PASSKEY_REASON: &str = "The passkey is being changed.";
 type PasskeyOutcome = (OpenDirectory, Result<PasskeyChange, PasskeyChangeError>);
 
 impl AppView {
-    /// The change-passkey form, while it is open in its own dialog or in Settings.
+    /// The change-passkey form, while Settings shows it.
     pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
         self.passkey_dialog.as_ref()
     }
 
-    /// Starts a passkey change: in place while Settings is open, else in a dialog of its own.
+    /// Starts a passkey change in place of Settings' content. Settings must be open: the change
+    /// is asked for there.
     pub(super) fn open_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.passkey_dialog.is_some() {
             return;
         }
+        let Some(modal) = self.settings_modal.clone() else {
+            tracing::warn!("app_view.passkey_change.settings_closed");
+            return;
+        };
         let refusal = if self.keys().is_none() {
             Some(NOT_ENCRYPTED_NOTE)
         } else if self.backup_index_unavailable() {
@@ -43,10 +47,7 @@ impl AppView {
             None
         };
         if let Some(note) = refusal {
-            match &self.settings_modal {
-                Some(modal) => modal.update(cx, |modal, cx| modal.fail(note, cx)),
-                None => self.chat.update(cx, |chat, cx| chat.show_note(note, cx)),
-            }
+            modal.update(cx, |modal, cx| modal.fail(note, cx));
             return;
         }
         let form = cx.new(|cx| PasskeyDialog::new(window, cx));
@@ -59,35 +60,10 @@ impl AppView {
             },
         ));
         let focus = form.read(cx).current_focus(cx);
-        match &self.settings_modal {
-            Some(modal) => modal.update(cx, |modal, cx| modal.show_passkey_form(form.clone(), cx)),
-            None => self.open_passkey_window(form.clone(), window, cx),
-        }
+        modal.update(cx, |modal, cx| modal.show_passkey_form(form.clone(), cx));
         self.passkey_dialog = Some(form);
         window.focus(&focus, cx);
         cx.notify();
-    }
-
-    fn open_passkey_window(
-        &self,
-        form: Entity<PasskeyDialog>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let shown = form.clone();
-            let busy = form.clone();
-            let closed = this.clone();
-            dialog
-                .title("Change passkey")
-                .w(px(460.))
-                .content(move |body, _, _| body.child(shown.clone()))
-                .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_passkey_form()).ok();
-                })
-        });
     }
 
     /// Drops the passkey form, once whatever showed it is gone.
@@ -98,9 +74,8 @@ impl AppView {
 
     fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_passkey_form();
-        match &self.settings_modal {
-            Some(modal) => modal.update(cx, |modal, cx| modal.close_passkey_form(window, cx)),
-            None => window.close_dialog(cx),
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.close_passkey_form(window, cx));
         }
         cx.notify();
     }

@@ -75,12 +75,14 @@ pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 /// Names the check of the checked row of the open menu.
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
-const NO_CHOICE: &str = "None";
 /// The chip label for a chosen character or persona that is not among the choices and whose name
 /// could not be read.
 const UNREADABLE_NAME: &str = "Unreadable name";
-const CHOOSE_CHARACTER_FIRST: &str = "Choose a character first";
 const DELETED_CHARACTER: &str = "Deleted character";
+/// Why the Character chip opens no menu while the chat's character exists.
+const CHARACTER_LOCKED: &str = "A chat keeps the character it was created with";
+/// Why the Persona chip opens no menu.
+const PERSONA_LOCKED: &str = "A chat keeps the persona it was created with";
 const NO_OPEN_CHAT: &str = "No session is open";
 const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
@@ -270,20 +272,22 @@ impl RoleChoice {
         }
     }
 
-    fn event(self) -> ChipEvent {
+    /// What picking the row reports, or `None` for a row that cannot be picked: a chat takes a
+    /// character only in place of a deleted one and keeps its persona.
+    fn event(self) -> Option<ChipEvent> {
         match self {
-            Self::Character(id) => ChipEvent::Character(id),
-            Self::Persona(id) => ChipEvent::Persona(id),
+            Self::Character(id) => id.map(ChipEvent::Character),
+            Self::Persona(_) => None,
         }
     }
 }
 
-/// What the user asked of a chip: a choice, where `None` means going without a character or a
-/// persona, or to manage the sampling presets, the system prompts or the character themselves.
+/// What the user asked of a chip: a choice, or to manage the sampling presets, the system prompts
+/// or the character themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipEvent {
-    Character(Option<CharacterId>),
-    Persona(Option<PersonaId>),
+    /// The live character that takes the place of the open chat's deleted one.
+    Character(CharacterId),
     SamplingPreset(Uuid),
     EditSamplingPreset(Uuid),
     DuplicateSamplingPreset(Uuid),
@@ -352,10 +356,6 @@ pub struct Chosen {
 }
 
 impl Chosen {
-    fn has_character(&self) -> bool {
-        self.group || self.character.id.is_some()
-    }
-
     fn choice(&self, kind: RoleKind) -> RoleChoice {
         match kind {
             RoleKind::Character => RoleChoice::Character(self.character.id.clone()),
@@ -575,9 +575,6 @@ impl ComposerChips {
     /// why there is nothing to choose, or for the World books chip how many books apply and how
     /// many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
-        if self.needs_character(kind) {
-            return CHOOSE_CHARACTER_FIRST.into();
-        }
         if kind == ChipKind::WorldBooks {
             if self.world_books_loading() {
                 return WORLD_BOOKS_LOADING.into();
@@ -816,21 +813,6 @@ impl ComposerChips {
         Ok(())
     }
 
-    /// Opens the Prompt chip's menu with the keyboard focus in the author's note.
-    pub fn open_note(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), &'static str> {
-        self.open_menu(ChipKind::Prompt, window, cx)?;
-        if let Some(menu) = self.menu.as_mut()
-            && let Some(editor) = menu.note.as_ref()
-        {
-            menu.state.focus_on(editor.text_focus(cx));
-        }
-        Ok(())
-    }
-
     fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
         let note = match (kind, &self.prompt) {
             (
@@ -920,13 +902,15 @@ impl ComposerChips {
         }
     }
 
-    /// A persona fills nothing without a character.
-    fn needs_character(&self, kind: ChipKind) -> bool {
-        kind == ChipKind::Persona
-            && self
-                .chosen
-                .as_ref()
-                .is_some_and(|chosen| !chosen.has_character())
+    /// Why the chip shows its choice without a menu: a chat keeps the character and persona it
+    /// was created with, and only a deleted character is replaced.
+    fn locked_reason(&self, kind: ChipKind) -> Option<&'static str> {
+        let chosen = self.chosen.as_ref()?;
+        match kind {
+            ChipKind::Character => (!chosen.deleted).then_some(CHARACTER_LOCKED),
+            ChipKind::Persona => Some(PERSONA_LOCKED),
+            ChipKind::Sampling | ChipKind::WorldBooks | ChipKind::Prompt => None,
+        }
     }
 
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
@@ -948,21 +932,13 @@ impl ComposerChips {
             }
         } else if self.unavailable {
             Some(CHOICES_UNLISTED)
-        } else if self.needs_character(kind) {
-            Some(CHOOSE_CHARACTER_FIRST)
         } else {
-            None
+            self.locked_reason(kind)
         }
     }
 
-    /// "None" first, then one choice per stored character or persona.
+    /// One choice per stored character or persona.
     fn choices(&self, kind: RoleKind) -> Vec<Choice> {
-        let none = Choice {
-            id: RoleChoice::nothing(kind),
-            label: NO_CHOICE.into(),
-            picture: None,
-            problem: None,
-        };
         let stored = |id: RoleChoice, name: &str, problem: Option<&str>| Choice {
             label: name.to_owned().into(),
             picture: id
@@ -989,7 +965,7 @@ impl ComposerChips {
                 })
                 .collect(),
         };
-        std::iter::once(none).chain(entries).collect()
+        entries
     }
 
     /// The event that picking row `row` of the unfiltered menu reports, if the row can be
@@ -998,7 +974,10 @@ impl ComposerChips {
         match kind.role() {
             Some(role) => {
                 let choice = self.choices(role).into_iter().nth(row)?;
-                choice.problem.is_none().then(|| choice.id.event())
+                if choice.problem.is_some() {
+                    return None;
+                }
+                choice.id.event()
             }
             None if kind == ChipKind::WorldBooks => self.toggled_world_book(row),
             None if kind == ChipKind::Prompt => self.prompt_at(row).map(ChipEvent::SystemPrompt),
@@ -1074,7 +1053,8 @@ impl ComposerChips {
     fn chip(&self, kind: ChipKind, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.menu.as_ref().filter(|menu| menu.kind == kind);
         let open = menu.is_some();
-        let disabled = self.disabled_reason(kind).is_some();
+        let locked = self.locked_reason(kind).is_some();
+        let disabled = !locked && self.disabled_reason(kind).is_some();
         let label = self.label(kind);
         let shown_label = (!self.icon_only(kind)).then(|| label.clone());
         let button = Button::new(kind.selector())
@@ -1087,15 +1067,15 @@ impl ComposerChips {
             .accessibility_label(format!("{}: {label}", kind.title()))
             .aria_expanded(open)
             .disabled(disabled)
-            .child(chip_face(kind, shown_label, open, disabled, cx));
+            .child(chip_face(kind, shown_label, open, disabled, locked, cx));
         let top = self.chip_tops[kind as usize].clone();
         let chip = div()
             .debug_selector(move || kind.selector().to_owned())
             .on_children_prepainted(move |bounds, _, _| {
                 top.set(bounds.first().map(|bounds| bounds.top()));
             });
-        // A popover opens on any press of its trigger, so a disabled chip has none.
-        if disabled {
+        // A popover opens on any press of its trigger, so a disabled or locked chip has none.
+        if disabled || locked {
             return chip.child(button).into_any_element();
         }
 
@@ -1140,6 +1120,7 @@ fn chip_face(
     label: Option<SharedString>,
     open: bool,
     disabled: bool,
+    locked: bool,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
@@ -1181,11 +1162,13 @@ fn chip_face(
                     .child(label),
             )
         })
-        .child(
-            div()
-                .debug_selector(move || chip_chevron_selector(kind, open))
-                .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
-        )
+        .when(!locked, |face| {
+            face.child(
+                div()
+                    .debug_selector(move || chip_chevron_selector(kind, open))
+                    .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
+            )
+        })
 }
 
 /// What an open menu lists, kept as plain data because the popover builds the menu's entries

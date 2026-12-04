@@ -1712,8 +1712,6 @@ async fn turning_attachments_off_in_settings_ends_every_way_of_attaching_and_on_
     focus_composer(&mut visual);
     press(&mut visual, ATTACH_FILES_KEYS);
     assert!(!visual.did_prompt_for_paths(), "the shortcut does nothing");
-    submit(&mut visual, "/attach");
-    assert!(!visual.did_prompt_for_paths(), "/attach opens no dialog");
     assert_eq!(
         chat_note(&view, &visual).as_deref(),
         Some("Attachments are turned off.")

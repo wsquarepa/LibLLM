@@ -17,7 +17,6 @@ use adamantine_gui::chat_view::{
     reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
     thought_chevron_selector, timestamp_selector,
 };
-use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::Database;
@@ -1207,19 +1206,13 @@ async fn a_streaming_reply_has_the_names_filled_in_like_a_stored_one(cx: &mut Te
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Hi {{user}}", ", I am {{char}}"])]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some("Charles"));
     adamantine_config::save(&Config {
         api_url: Some(stream.api_url.clone()),
         ..Config::default()
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_chat_with(&view, &mut visual, ADA_NAME);
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option(Some("Charles")),
-    );
 
     type_message(&mut visual, "Who are you?");
     press_enter(&mut visual);

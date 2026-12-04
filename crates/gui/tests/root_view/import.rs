@@ -310,7 +310,7 @@ async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     wait_until(&mut visual, |visual| {
         library(&view, visual).read_with(visual, |library, _| library.is_loaded())
     });

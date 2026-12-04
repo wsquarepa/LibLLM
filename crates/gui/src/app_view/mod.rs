@@ -92,11 +92,10 @@ use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
 use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening, SessionsReading};
-pub(crate) use self::settings::ReturnFocus;
 use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
-use crate::composer_chips::{ChipEvent, ChipKind};
+use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::{EditorStart, Library, MacroRequest, TurnPromptPreviewPane};
@@ -481,6 +480,7 @@ impl AppView {
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, window, cx),
                 ChatViewEvent::ListMacros => view.list_macros_for_drawer(window, cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
+                ChatViewEvent::ReviewRoles => view.open_library(window, cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
@@ -662,66 +662,19 @@ impl AppView {
         if !matches!(self.screen, Screen::Main) {
             return;
         }
-        let action = slash_commands::action_for(command);
+        let Some(action) = slash_commands::action_for(command) else {
+            tracing::error!(command = command.name, "a listed command has no operation");
+            return;
+        };
         match action {
-            Some(Action::NewChat) => self.create_session(cx),
-            Some(Action::NewChatWizard) => self.open_new_chat(window, cx),
-            Some(Action::Retry) => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
-            Some(Action::Continue) => self
+            Action::NewChat => self.create_session(cx),
+            Action::Retry => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
+            Action::Continue => self
                 .chat
                 .update(cx, |chat, cx| chat.continue_last(window, cx)),
-            Some(Action::Branch) => {
-                self.chat
-                    .update(cx, |chat, cx| chat.focus_branch_controls(window, cx));
-            }
-            Some(Action::Character) => {
-                self.chat.update(cx, |chat, cx| {
-                    chat.open_chip_menu(ChipKind::Character, window, cx);
-                });
-            }
-            Some(Action::Persona) => {
-                self.chat.update(cx, |chat, cx| {
-                    chat.open_chip_menu(ChipKind::Persona, window, cx);
-                });
-            }
-            Some(Action::SamplingPreset) => {
-                self.chat.update(cx, |chat, cx| {
-                    chat.open_chip_menu(ChipKind::Sampling, window, cx);
-                });
-            }
-            Some(Action::Prompt) => {
-                self.chat.update(cx, |chat, cx| {
-                    chat.open_chip_menu(ChipKind::Prompt, window, cx);
-                });
-            }
-            Some(Action::Note) => {
-                self.chat
-                    .update(cx, |chat, cx| chat.open_note_menu(window, cx));
-            }
-            Some(Action::WorldBooks) => {
-                self.chat.update(cx, |chat, cx| {
-                    chat.open_chip_menu(ChipKind::WorldBooks, window, cx);
-                });
-            }
-            Some(Action::Library) => self.open_library(window, cx),
-            Some(Action::RegexRules) => self.open_regex_rules(window, cx),
-            Some(Action::Macro) => self
+            Action::Macro => self
                 .chat
                 .update(cx, |chat, cx| chat.start_macro_entry(window, cx)),
-            Some(Action::Config) => {
-                self.open_settings(Section::General, ReturnFocus::Current, window, cx);
-            }
-            Some(Action::Sidebar) => self.toggle_sidebar(cx),
-            Some(Action::Composer) => self.focus_pane(Pane::Composer, window, cx),
-            Some(Action::Attach) => self
-                .chat
-                .update(cx, |chat, cx| chat.attach_files(window, cx)),
-            Some(Action::Passkey) => self.open_passkey_dialog(window, cx),
-            Some(Action::Quit) => self.close_window(window, cx),
-            None => {
-                let note = slash_commands::unavailable_note(command);
-                self.chat.update(cx, |chat, cx| chat.show_note(note, cx));
-            }
         }
     }
 
@@ -752,7 +705,7 @@ impl AppView {
                 window.focus(&self.expand_sidebar_focus, cx);
             }
             SidebarEvent::OpenSettings => {
-                self.open_settings(Section::General, ReturnFocus::Gear, window, cx);
+                self.open_settings(Section::General, window, cx);
             }
             SidebarEvent::DismissUpdate(version) => {
                 self.settings.edit_window(|settings| {
@@ -828,7 +781,7 @@ impl Render for AppView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &OpenSettings, window, cx| {
-                view.open_settings(Section::General, ReturnFocus::Gear, window, cx);
+                view.open_settings(Section::General, window, cx);
             }))
             .on_action(cx.listener(|view, _: &OpenCommandDrawer, window, cx| {
                 view.open_command_drawer(window, cx);

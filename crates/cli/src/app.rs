@@ -349,6 +349,10 @@ pub async fn run() -> anyhow::Result<()> {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
+        Err(error @ OneShotError::RoleLocked { .. }) => {
+            eprintln!("error: {}", error_chain(&error));
+            std::process::exit(crate::exit::INVALID_REQUEST);
+        }
         Err(error @ OneShotError::Completion { .. }) => {
             return Err(anyhow::anyhow!(user_text(&error)));
         }

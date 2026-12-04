@@ -65,17 +65,15 @@ pub fn macro_name_prefix(text: &str) -> Option<&str> {
 }
 
 impl Suggestions {
-    /// The commands `offered` accepts that match what follows the slash in `text`: those with a
-    /// name or alias that starts with it, then those whose description contains it, ignoring
-    /// case. `None` when `text` is not a command name being typed (it does not start with one
+    /// The commands that match what follows the slash in `text`: those with a name or alias that
+    /// starts with it, then those whose description contains it, ignoring case. `None` when `text` is not a command name being typed (it does not start with one
     /// slash, already has arguments, or matches nothing).
-    pub fn for_text(text: &str, offered: impl Fn(&CommandInfo) -> bool) -> Option<Self> {
+    pub fn for_text(text: &str) -> Option<Self> {
         let stem = text.strip_prefix('/')?;
         if stem.starts_with('/') || text.contains(char::is_whitespace) {
             return None;
         }
-        let mut items = commands::matching_commands(stem);
-        items.retain(|command| offered(command));
+        let items = commands::matching_commands(stem);
         (!items.is_empty()).then_some(Self {
             entries: Entries::Commands(items),
             selected: 0,
@@ -218,74 +216,62 @@ mod tests {
 
     #[test]
     fn a_lone_slash_suggests_every_command() {
-        let suggestions = Suggestions::for_text("/", |_| true).expect("suggestions");
+        let suggestions = Suggestions::for_text("/").expect("suggestions");
         assert_eq!(suggestions.commands().len(), commands::COMMANDS.len());
     }
 
     #[test]
     fn a_prefix_of_a_name_or_an_alias_narrows_the_list() {
         assert_eq!(
-            names(&Suggestions::for_text("/b", |_| true).unwrap()).first(),
-            Some(&"/branch")
+            names(&Suggestions::for_text("/ret").unwrap()).first(),
+            Some(&"/retry")
         );
         assert_eq!(
-            names(&Suggestions::for_text("/lor", |_| true).unwrap()).first(),
-            Some(&"/worldbook"),
-            "/lore is an alias of /worldbook"
+            names(&Suggestions::for_text("/con").unwrap()).first(),
+            Some(&"/continue"),
+            "/cont is an alias of /continue"
         );
     }
 
     #[test]
     fn a_word_from_a_description_finds_its_command_in_any_case() {
-        let named = names(&Suggestions::for_text("/SAMPLING", |_| true).unwrap());
-        assert_eq!(named, ["/preset"], "only /preset says \"sampling\"");
+        let named = names(&Suggestions::for_text("/EMPTY").unwrap());
+        assert_eq!(named, ["/clear"], "only /clear says \"empty\"");
     }
 
     #[test]
     fn text_that_is_not_a_command_name_being_typed_suggests_nothing() {
-        assert_eq!(Suggestions::for_text("hello", |_| true), None);
-        assert_eq!(Suggestions::for_text("/zzz", |_| true), None);
-        assert_eq!(Suggestions::for_text("/new now", |_| true), None);
-        assert_eq!(Suggestions::for_text("//new", |_| true), None);
-        assert_eq!(Suggestions::for_text("", |_| true), None);
-    }
-
-    #[test]
-    fn a_command_not_offered_is_never_suggested() {
-        let offered = |command: &CommandInfo| command.name != "/new";
-        assert!(!names(&Suggestions::for_text("/", offered).unwrap()).contains(&"/new"));
-        assert_eq!(Suggestions::for_text("/new", |_| false), None);
+        assert_eq!(Suggestions::for_text("hello"), None);
+        assert_eq!(Suggestions::for_text("/zzz"), None);
+        assert_eq!(Suggestions::for_text("/clear now"), None);
+        assert_eq!(Suggestions::for_text("//clear"), None);
+        assert_eq!(Suggestions::for_text(""), None);
     }
 
     #[test]
     fn the_selection_wraps_in_both_directions() {
-        let mut suggestions = Suggestions::for_text("/ne", |_| true).unwrap();
+        let mut suggestions = Suggestions::for_text("/c").unwrap();
         let last = suggestions.commands().last().unwrap().name;
         suggestions.move_selection(-1);
         assert_eq!(suggestions.selected_command().unwrap().name, last);
         suggestions.move_selection(1);
-        assert_eq!(suggestions.selected_command().unwrap().name, "/new");
+        assert_eq!(suggestions.selected_command().unwrap().name, "/continue");
     }
 
     #[test]
     fn accepting_fills_a_partial_name_and_runs_a_complete_one() {
-        let mut suggestions = Suggestions::for_text("/ex", |_| true).unwrap();
+        let suggestions = Suggestions::for_text("/co").unwrap();
         assert_eq!(
-            suggestions.accept("/ex", AcceptKey::Submit),
-            Acceptance::Fill("/quit".to_owned())
+            suggestions.accept("/co", AcceptKey::Submit),
+            Acceptance::Fill("/continue".to_owned())
         );
         assert_eq!(
-            suggestions.accept("/exit", AcceptKey::Submit),
+            suggestions.accept("/cont", AcceptKey::Submit),
             Acceptance::Run,
             "an alias of the selected command is complete"
         );
-        suggestions.move_selection(1);
         assert_eq!(
-            suggestions.accept("/exit", AcceptKey::Submit),
-            Acceptance::Fill("/export".to_owned())
-        );
-        assert_eq!(
-            suggestions.accept("/export", AcceptKey::Submit),
+            suggestions.accept("/continue", AcceptKey::Submit),
             Acceptance::Run
         );
     }
@@ -311,7 +297,7 @@ mod tests {
             "/mac gr",
             "macro gr",
             "//macro gr",
-            "/new gr",
+            "/clear gr",
         ] {
             assert_eq!(macro_name_prefix(text), None, "{text:?}");
         }

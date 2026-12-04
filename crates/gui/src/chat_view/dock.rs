@@ -12,7 +12,8 @@ use gpui_kit_assets::IconName;
 use super::condensing::CONDENSE_FAILED_TITLE;
 use super::{
     BANNER_DISMISS_SELECTOR, CHOOSE_CHARACTER_SELECTOR, CONDENSE_DETAILS_SELECTOR,
-    CONDENSE_RETRY_SELECTOR, ChatView, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
+    CONDENSE_RETRY_SELECTOR, ChatView, ChatViewEvent, DOCKED_BANNER_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR,
 };
 use crate::composer_chips::ChipKind;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
@@ -112,9 +113,7 @@ impl ChatView {
             .on_click(cx.listener(|view, _, window, cx| view.dismiss_role_banner(window, cx)));
         let review = banner_button(REVIEW_SESSION_ROLES_SELECTOR, REVIEW_ROLES_LABEL)
             .primary()
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.open_chip_menu(ChipKind::Character, window, cx);
-            }));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatViewEvent::ReviewRoles)));
         Some(
             banner(ROLE_BANNER_TITLE, Some(dismiss), cx)
                 .child(

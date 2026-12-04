@@ -9,7 +9,7 @@ Amends ADR-0003 (the pre-import backup uses the user's `[backup]` config).
 - before an import that replaces stored data, a passkey change, and a database replace, where a failure aborts the operation;
 - on demand (Back up now).
 
-Closing the window, `/quit`, the macOS menu's Quit and SIGTERM or SIGINT all take the closing backup. A quit the platform starts (Dock Quit, logging out of macOS) skips it: GPUI gives quit observers 200 ms and cannot put the quit off. Taking it there needs a GPUI that can defer termination.
+Closing the window, the macOS menu's Quit and SIGTERM or SIGINT all take the closing backup. A quit the platform starts (Dock Quit, logging out of macOS) skips it: GPUI gives quit observers 200 ms and cannot put the quit off. Taking it there needs a GPUI that can defer termination.
 
 Periodic backups skip while a reply streams or a data operation runs. A data operation is a backup, a restore, a database replace, a passkey change, Rebuild index, an import commit, Verify, or a backup index read: the read that lists the points in Settings, and the open after unlock, which can resolve a re-key journal. `[backup] enabled` governs automatic backups only. A restore keeps exactly one safety copy of the replaced database, overwriting the previous one only after the new copy is written, instead of accumulating a full copy per restore. After unlock the app opens the backup index once, so an interrupted passkey change is resolved, or reported with its recovery steps, before the closing backup needs the index.
 

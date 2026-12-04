@@ -10,8 +10,8 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::chat_view::{drawer_row_selector, next_selector};
-use adamantine_gui::composer_chips::PERSONA_CHIP_SELECTOR;
+use adamantine_gui::chat_view::next_selector;
+use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::new_chat::{
@@ -118,7 +118,7 @@ fn chosen_preset(view: &Entity<AppView>, visual: &VisualTestContext) -> Uuid {
 }
 
 #[gpui::test]
-async fn slash_new_opens_the_wizard_on_its_filter_and_escape_returns_to_the_composer(
+async fn the_new_session_button_opens_the_wizard_on_its_filter_and_escape_returns_to_the_composer(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -150,37 +150,6 @@ async fn slash_new_opens_the_wizard_on_its_filter_and_escape_returns_to_the_comp
     assert!(!dialog_open(&mut visual));
     assert!(!wizard_is_open(&view, &visual));
     assert!(composer_focused(&view, &mut visual));
-    assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), Some(first));
-}
-
-#[gpui::test]
-async fn new_run_from_the_command_drawer_opens_the_wizard(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, first, _) = open_wizard_app(cx, None);
-    // Up front, because the update check started at launch can finish at any point.
-    allow_library_reads(&visual);
-    open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "new");
-    assert_eq!(drawer_commands(&view, &visual)[0], "/new");
-    assert!(rendered(&mut visual, leak(drawer_row_selector("/new"))).is_some());
-
-    press_enter(&mut visual);
-    visual.run_until_parked();
-
-    assert!(!drawer_open(&view, &visual));
-    let wizard = wizard(&view, &visual);
-    wait_until(&mut visual, |visual| {
-        wizard.read_with(visual, |wizard, _| wizard.is_loaded())
-    });
-    type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
-    assert_eq!(composer_text(&view, &visual), "");
-
-    keys(&mut visual, "escape");
-
-    assert!(composer_focused(&view, &mut visual));
-    assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(stored_sessions().len(), 1);
     assert_eq!(open_id(&view, &visual), Some(first));
 }
@@ -856,7 +825,7 @@ async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppCont
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    submit(&mut visual, "/new");
+    press_new_chat_button(&mut visual);
     assert!(wizard_is_open(&view, &visual));
 
     // The toast about the remembered device stays clickable above the wizard.
@@ -867,7 +836,7 @@ async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppCont
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    submit(&mut visual, "/new");
+    press_new_chat_button(&mut visual);
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
 }
 
@@ -1068,7 +1037,7 @@ async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppCo
     )
     .expect("the config is broken");
 
-    submit(&mut visual, "/new");
+    press_new_chat_button(&mut visual);
 
     wait_until(&mut visual, |visual| sidebar_error(&view, visual).is_some());
     assert!(!wizard_is_open(&view, &visual));
@@ -1120,20 +1089,16 @@ async fn the_default_persona_chosen_in_settings_is_preselected_and_no_other_choi
         "the wizard's choice leaves the setting alone"
     );
 
-    pick(
-        &mut visual,
-        PERSONA_CHIP_SELECTOR,
-        persona_option(Some(DANA_NAME)),
-    );
-    pick(&mut visual, PERSONA_CHIP_SELECTOR, persona_option(None));
+    click(&mut visual, PERSONA_CHIP_SELECTOR);
+    assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(
-        stored_roles(&created),
-        (Some(BOB_NAME.to_owned()), None),
-        "the chip changed the chat's persona"
+        chip_label(&view, &visual, ChipKind::Persona),
+        CHARLES_NAME,
+        "the chat keeps the persona it was created with"
     );
     assert_eq!(
         saved_config().default_persona,
         Some(dana),
-        "the chip's choice leaves the setting alone"
+        "the chip leaves the setting alone"
     );
 }

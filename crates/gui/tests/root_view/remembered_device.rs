@@ -597,7 +597,7 @@ async fn a_remembered_device_toast_replaces_an_open_library_with_settings(cx: &m
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
@@ -607,7 +607,7 @@ async fn a_remembered_device_toast_replaces_an_open_library_with_settings(cx: &m
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 }
 

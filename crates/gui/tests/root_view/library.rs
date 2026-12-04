@@ -140,7 +140,7 @@ async fn library_close_button_closes_and_the_library_opens_again(cx: &mut TestAp
     assert!(!dialog_open(&mut visual));
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
 
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 }
 
@@ -955,7 +955,7 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     assert_eq!(picture_error(&view, &visual), None);
 
     keys(&mut visual, "escape");
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     wait_until(&mut visual, |visual| {
         library(&view, visual).read_with(visual, |library, _| {
             library
@@ -1014,7 +1014,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     );
 
     keys(&mut visual, "escape");
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     wait_until(&mut visual, |visual| {
         library(&view, visual).read_with(visual, |library, _| library.is_loaded())
     });
@@ -1062,7 +1062,7 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         .expect("the bytes are replaced");
 
     focus_composer(&mut visual);
-    submit(&mut visual, "/library");
+    press_library_button(&mut visual);
     let opened = library(&view, &visual);
     wait_until(&mut visual, |visual| {
         opened.read_with(visual, |library, _| library.is_loaded())

@@ -13,12 +13,25 @@ const ORIGINAL: &str = "{{original}}";
 pub struct SystemBlockInputs<'a> {
     /// The body of the system prompt the session links.
     pub linked_prompt: &'a str,
-    /// The session's character card, `None` for a session without a single character.
+    /// The card of the character who speaks this turn: a one-character session's character or a
+    /// group's active speaker. `None` for a session without a character.
     pub card: Option<&'a CharacterCard>,
+    /// A group turn's cast, which the story string describes in place of `card` alone. `None`
+    /// outside a group.
+    pub group: Option<GroupCast<'a>>,
     /// The description of the session's Persona, `None` for a session without one.
     pub persona: Option<&'a str>,
     /// Replaces the system slot for one run (`admc --system-prompt`), winning over the card.
     pub run_override: Option<&'a str>,
+}
+
+/// A group's cast as a group turn's story string describes it.
+#[derive(Clone, Copy, Debug)]
+pub struct GroupCast<'a> {
+    /// Every member's card in cast order, the active speaker's included.
+    pub members: &'a [CharacterCard],
+    /// The session's scenario, the group's one scenario in place of each card's.
+    pub scenario: Option<&'a str>,
 }
 
 /// What fills the story string's `system` slot.
@@ -49,10 +62,17 @@ impl SystemSlot {
     }
 }
 
-/// Renders `context`'s story string for one turn, [`SystemSlot::of`] deciding what fills its
-/// `system` slot. The card fills `description` (prefixed `You are <name>.` when it has one),
-/// `personality`, `scenario` and `mesExamples`; the Persona fills `persona`; `wiBefore`,
-/// `wiAfter` and the group-only variables are empty.
+/// Renders `context`'s story string for one turn, [`SystemSlot::of`] deciding from the speaking
+/// card what fills its `system` slot. The Persona fills `persona`, and `wiBefore` and `wiAfter`
+/// are empty.
+///
+/// Outside a group the card fills `description` (prefixed `You are <name>.` when it has one),
+/// `personality`, `scenario` and `mesExamples`, and the speaker variables are empty. In a group
+/// `description` and `personality` hold each member's, under a `[Description for <name>]` or
+/// `[Personality for <name>]` header, `mesExamples` every member's joined without headers, and
+/// `scenario` the session's under a `[Scenario]` header, empty when it is blank;
+/// `activeSpeaker` is the speaking card's name and `otherSpeakers` the other members' names,
+/// joined with `, `. A member whose field is blank is left out of that field.
 ///
 /// Returns `None` when the story string renders empty and no system block is sent. The story
 /// string's literals are marked as the preset's and everything that fills it as content.
@@ -70,8 +90,19 @@ pub fn render_system_block(
         SystemSlot::CardOverrides => card_prompt.to_owned(),
         SystemSlot::Linked => inputs.linked_prompt.to_owned(),
     };
+    let persona = inputs.persona.unwrap_or("").to_owned();
+    let vars = match inputs.group {
+        Some(group) => group_vars(system, persona, card, group),
+        None => solo_vars(system, persona, card),
+    };
+    let rendered = context.render_story_segments(&vars);
+    (!rendered.is_empty()).then_some(rendered)
+}
+
+/// The story string's variables for a session with at most one character, `card`.
+fn solo_vars(system: String, persona: String, card: Option<&CharacterCard>) -> ContextVars {
     let from_card = |field: fn(&CharacterCard) -> &str| card.map(field).unwrap_or("").to_owned();
-    let vars = ContextVars {
+    ContextVars {
         system,
         description: card
             .filter(|card| !card.description.is_empty())
@@ -79,13 +110,69 @@ pub fn render_system_block(
             .unwrap_or_default(),
         personality: from_card(|card| &card.personality),
         scenario: from_card(|card| &card.scenario),
-        persona: inputs.persona.unwrap_or("").to_owned(),
+        persona,
         mes_examples: from_card(|card| &card.mes_example),
         active_speaker: String::new(),
         other_speakers: String::new(),
-    };
-    let rendered = context.render_story_segments(&vars);
-    (!rendered.is_empty()).then_some(rendered)
+    }
+}
+
+/// The story string's variables for a group turn whose speaker is `speaker`.
+fn group_vars(
+    system: String,
+    persona: String,
+    speaker: Option<&CharacterCard>,
+    group: GroupCast<'_>,
+) -> ContextVars {
+    let speaker_name = speaker.map_or("", |card| card.name.as_str());
+    let scenario = group.scenario.map(str::trim).unwrap_or("");
+    ContextVars {
+        system,
+        description: join_labeled(group.members, "Description", |card| &card.description),
+        personality: join_labeled(group.members, "Personality", |card| &card.personality),
+        scenario: if scenario.is_empty() {
+            String::new()
+        } else {
+            format!("[Scenario]\n{scenario}")
+        },
+        persona,
+        mes_examples: join_fields(group.members, |card| card.mes_example.trim().to_owned()),
+        active_speaker: speaker_name.to_owned(),
+        other_speakers: group
+            .members
+            .iter()
+            .map(|card| card.name.as_str())
+            .filter(|name| *name != speaker_name)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// `field` of each of `members` under a `[<label> for <name>]` header, a member with a blank
+/// field left out.
+fn join_labeled(
+    members: &[CharacterCard],
+    label: &str,
+    field: fn(&CharacterCard) -> &str,
+) -> String {
+    join_fields(members, |card| {
+        let value = field(card).trim();
+        if value.is_empty() {
+            String::new()
+        } else {
+            format!("[{label} for {}]\n{value}", card.name)
+        }
+    })
+}
+
+/// What `entry` gives for each of `members`, one per line, empty entries left out.
+fn join_fields(members: &[CharacterCard], entry: impl Fn(&CharacterCard) -> String) -> String {
+    members
+        .iter()
+        .map(entry)
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -112,6 +199,7 @@ mod tests {
                 &SystemBlockInputs {
                     linked_prompt: "Linked.",
                     card,
+                    group: None,
                     persona: None,
                     run_override,
                 },
@@ -141,6 +229,69 @@ mod tests {
                 ("Run.".to_owned(), SystemSlot::RunOverride),
             ]
         );
+    }
+
+    fn member(name: &str, description: &str, personality: &str, examples: &str) -> CharacterCard {
+        CharacterCard {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            personality: personality.to_owned(),
+            scenario: format!("{name}'s own scenario."),
+            mes_example: examples.to_owned(),
+            ..CharacterCard::default()
+        }
+    }
+
+    fn group_block(members: &[CharacterCard], speaker: usize, scenario: Option<&str>) -> String {
+        let context = ContextPreset {
+            story_string: "{{description}}\n|{{personality}}\n|{{scenario}}\n|{{mesExamples}}\n\
+                           |{{activeSpeaker}}|{{other_speakers}}"
+                .to_owned(),
+            ..ContextPreset::default()
+        };
+        render_system_block(
+            &context,
+            &SystemBlockInputs {
+                card: Some(&members[speaker]),
+                group: Some(GroupCast { members, scenario }),
+                ..SystemBlockInputs::default()
+            },
+        )
+        .unwrap_or_default()
+        .to_string()
+    }
+
+    #[test]
+    fn a_group_block_describes_every_member_and_names_the_speakers() {
+        let members = [
+            member(
+                "Alice",
+                "A wandering bard.",
+                "Cheerful.",
+                "Hi!\nGood evening.",
+            ),
+            member("Bob", "A grumpy dwarf.", "", ""),
+            member("Carol", "", "Curious.", "Hm."),
+        ];
+
+        assert_eq!(
+            group_block(&members, 1, Some("  A tavern.\n")),
+            "[Description for Alice]\nA wandering bard.\n[Description for Bob]\nA grumpy dwarf.\n\
+             |[Personality for Alice]\nCheerful.\n[Personality for Carol]\nCurious.\n\
+             |[Scenario]\nA tavern.\n\
+             |Hi!\nGood evening.\nHm.\n\
+             |Bob|Alice, Carol"
+        );
+    }
+
+    #[test]
+    fn a_group_without_a_scenario_leaves_the_scenario_out() {
+        let members = [member("Alice", "", "", ""), member("Bob", "", "", "")];
+
+        let [none, blank] = [None, Some(" \n")].map(|scenario| group_block(&members, 0, scenario));
+
+        assert_eq!(none, "\n|\n|\n|\n|Alice|Bob");
+        assert_eq!(blank, none);
     }
 
     #[test]

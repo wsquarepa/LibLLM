@@ -475,6 +475,10 @@ pub struct Args {
     #[arg(long)]
     pub talkativeness: Option<String>,
 
+    /// Make this cast member give the reply, by name: a forced turn in a group chat
+    #[arg(long, value_name = "NAME", requires = "message")]
+    pub speaker: Option<String>,
+
     /// Override the session scenario (required to bypass the scenario gate when creating a group chat non-interactively)
     #[arg(long, value_name = "TEXT")]
     pub scenario: Option<String>,

@@ -32,6 +32,7 @@ Run `admc --help` for the exact help text for your installed version.
 | `--chat-mode <MODE>` | Group-chat mode: `action-value`, `round-robin`, `weighted-random`, or `directed` |
 | `--talkativeness <VALUES>` | Per-character weights, such as `alice=0.7,bob=0.3` |
 | `--scenario <TEXT>` | Set the session scenario |
+| `--speaker <NAME>` | Make this member of a group chat's cast reply, printed as `Name: text`; exits with code 2 outside a group or for a name not in the cast |
 | `--tls-skip-verify` | Disable TLS certificate verification |
 | `--no-summarize` | Do not condense the conversation for this run, even when `[summarization]` is enabled |
 | `--auth-type <TYPE>` | API auth type: `none`, `basic`, `bearer`, `header`, or `query` |

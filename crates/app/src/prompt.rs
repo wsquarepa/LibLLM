@@ -1,10 +1,10 @@
 //! System prompt assembly, worldbook hydration and injection, template substitution, and the
 //! chat turn's prompt fitted to the context.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use adamantine_core::author_note::{AuthorNote, inject_author_notes};
-use adamantine_core::character::CharacterCard;
+use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::context::{ContextManager, drop_oldest_non_summary, droppable_count};
 use adamantine_core::files::{is_snapshot, rewrite_user_message, snapshot_basename};
@@ -232,6 +232,8 @@ struct TurnReads {
     names: Option<RoleNames>,
     worldbooks: RuntimeWorldBooks,
     card_note: Option<AuthorNote>,
+    /// The name of each character who recorded a reply on the branch, for a group turn.
+    reply_speakers: Option<HashMap<CharacterId, String>>,
 }
 
 /// The World books `ids`, in order, ready to scan, and the UUIDs among them that name no book.
@@ -261,15 +263,18 @@ fn load_runtime_worldbooks(
 }
 
 /// Scans all loaded worldbooks against recent messages and injects activated entries as system
-/// messages at the appropriate depth positions in the message list. Entries are injected as
-/// stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with every other
-/// message's. Returns the messages with the entries injected, and the entries as Active entries
-/// in injection order: by order, ties in book order and then each book's list order.
+/// messages at the appropriate depth positions in the message list. The keys are matched against
+/// `scanned`, each message's text as the prompt sends it, with its names filled. Entries are
+/// injected as stored: the turn prompt's name pass fills their `{{char}}` and `{{user}}` with
+/// every other message's. Returns the messages with the entries injected, and the entries as
+/// Active entries in injection order: by order, ties in book order and then each book's list
+/// order.
 fn inject_loaded_worldbook_entries(
     messages: &[&Message],
+    scanned: &[String],
     worldbooks: &[LoadedWorldBook],
 ) -> (Vec<Message>, Vec<Activation>) {
-    let msg_texts: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+    let msg_texts: Vec<&str> = scanned.iter().map(String::as_str).collect();
 
     let mut all_activated: Vec<(&LoadedWorldBook, ActivatedEntry)> = worldbooks
         .iter()
@@ -350,6 +355,8 @@ pub struct TurnPrompt {
     /// The speaking character's post-history instructions with `{{char}}` and `{{user}}` filled,
     /// sent after the branch path and before the reply prefix. `None` when they are blank.
     post_history: Option<String>,
+    /// What a group turn adds. `None` outside a group.
+    group: Option<GroupVoices>,
     rules: Vec<CompiledRule>,
     instruct_preset: InstructPreset,
     reasoning_preset: Option<ReasoningPreset>,
@@ -367,6 +374,12 @@ impl TurnPrompt {
     /// replaced by the session's Persona, and its `{{char}}` and `{{user}}` are filled like the
     /// messages'. Errors when a card, persona or World book the prompt names exists but cannot be
     /// read.
+    ///
+    /// When `system.group` is set the prompt is a group turn's, spoken by `system.card`:
+    /// `{{char}}` is the speaker's name, the speaker's card author's note applies, each reply on
+    /// the branch that records its speaker is sent after that speaker's name and `: `, and the
+    /// prompt ends with the speaker's name and `: `, which opens the reply. A group turn needs
+    /// `db` to name the replies' speakers; without it they are sent without names.
     pub fn load(
         session: &Session,
         db: Option<&Database>,
@@ -377,16 +390,28 @@ impl TurnPrompt {
         system: &SystemBlockInputs<'_>,
     ) -> Result<Self, DbError> {
         let persona = load_active_persona(session, db)?;
-        let names = solo_character_name(session, db, system.card)?
-            .map(|character| RoleNames::new(character, user_name(persona.as_ref())));
+        let user = user_name(persona.as_ref());
         let applying = crate::worldbooks::applying_ids(global_worldbooks, &session.worldbooks);
         let worldbooks = load_runtime_worldbooks(&applying, db)?;
-        let card_note = load_active_card_author_note(session, db)?;
-        let read = TurnReads {
-            persona,
-            names,
-            worldbooks,
-            card_note,
+        let read = match system.group {
+            Some(_) => TurnReads {
+                names: system.card.map(|card| RoleNames::new(&card.name, user)),
+                card_note: system.card.and_then(|card| card.author_note.clone()),
+                reply_speakers: Some(match db {
+                    Some(db) => reply_speakers(session, db)?,
+                    None => HashMap::new(),
+                }),
+                persona,
+                worldbooks,
+            },
+            None => TurnReads {
+                names: solo_character_name(session, db, system.card)?
+                    .map(|character| RoleNames::new(character, user)),
+                card_note: load_active_card_author_note(session, db)?,
+                reply_speakers: None,
+                persona,
+                worldbooks,
+            },
         };
         Ok(Self::assemble(
             session, context, read, regex, presets, system,
@@ -406,10 +431,12 @@ impl TurnPrompt {
                 missing: Vec::new(),
             },
             card_note: None,
+            reply_speakers: None,
         };
         let system = SystemBlockInputs {
             linked_prompt: SAMPLE_SYSTEM_PROMPT,
             card: Some(&card),
+            group: None,
             persona: None,
             run_override: None,
         };
@@ -443,6 +470,9 @@ impl TurnPrompt {
             Some(names) => block.map(|block| block.map_text(|text| names.fill(text))),
             None => block,
         };
+        let group = read
+            .reply_speakers
+            .map(|reply_speakers| GroupVoices::new(reply_speakers, system, &user));
         Self {
             messages: context
                 .summary_aware_path(&branch)
@@ -458,6 +488,7 @@ impl TurnPrompt {
             post_history: system
                 .card
                 .and_then(|card| post_history_instructions(card, &user)),
+            group,
             rules: crate::regex_rules::compile(regex),
             instruct_preset: presets.instruct.clone(),
             reasoning_preset: presets.reasoning.cloned(),
@@ -479,6 +510,40 @@ impl TurnPrompt {
     pub(crate) fn with_session_note(mut self, note: Option<AuthorNote>) -> Self {
         self.session_note = note;
         self
+    }
+
+    /// The prompt with the group nudge `template`, `{{char}}` and `{{user}}` filled, sent after the
+    /// post-history instructions. A blank template sends none, and outside a group turn it changes
+    /// nothing.
+    pub(crate) fn with_nudge(mut self, template: &str) -> Self {
+        let nudge = (!template.trim().is_empty()).then(|| self.named(template));
+        if let Some(group) = &mut self.group {
+            group.nudge = nudge;
+        }
+        self
+    }
+
+    /// The text that opens the reply in the prompt, and that the reply is shown after: the
+    /// speaker's name and `: ` in a group turn, else nothing.
+    pub(crate) fn reply_prefix(&self) -> &str {
+        self.group
+            .as_ref()
+            .map_or("", |group| group.reply_prefix.as_str())
+    }
+
+    /// What ends the reply: the instruct preset's stop strings and, in a group turn, each other
+    /// member's name and the Persona's, each as `Name:` and `[Name]:` at the start of a line.
+    pub(crate) fn stop_sequences(&self) -> Vec<String> {
+        let mut stops = self.instruct_preset.stop_tokens();
+        if let Some(group) = &self.group {
+            stops.extend(
+                group
+                    .stop_names
+                    .iter()
+                    .flat_map(|name| [format!("\n{name}:"), format!("\n[{name}]:")]),
+            );
+        }
+        stops
     }
 
     pub(crate) fn continuing(mut self) -> Self {
@@ -551,17 +616,19 @@ impl TurnPrompt {
         let refs: Vec<&Message> = self.messages.iter().collect();
         let kept = drop_oldest_non_summary(&refs, dropped);
         let mut attachments = attached_basenames(&kept).into_iter();
-        let (with_lore, activations) = inject_loaded_worldbook_entries(&kept, &self.worldbooks);
-        let mut named: Vec<Message> = match &self.names {
-            Some(names) => with_lore
-                .into_iter()
-                .map(|message| Message {
-                    content: names.fill(&message.content),
-                    ..message
-                })
-                .collect(),
-            None => with_lore,
-        };
+        let scanned: Vec<String> = kept
+            .iter()
+            .map(|message| self.named(&message.content))
+            .collect();
+        let (with_lore, activations) =
+            inject_loaded_worldbook_entries(&kept, &scanned, &self.worldbooks);
+        let mut named: Vec<Message> = with_lore
+            .into_iter()
+            .map(|message| Message {
+                content: self.named(&message.content),
+                ..message
+            })
+            .collect();
         inject_author_notes(
             &mut named,
             self.card_note.as_ref(),
@@ -575,6 +642,12 @@ impl TurnPrompt {
             };
             named.insert(at, Message::new(Role::System, instructions.clone()));
         }
+        if let (PromptEnd::NewReply, Some(nudge)) = (
+            &self.end,
+            self.group.as_ref().and_then(|group| group.nudge.as_ref()),
+        ) {
+            named.push(Message::new(Role::System, nudge.clone()));
+        }
         // World book entries, author's notes and post-history instructions are system messages,
         // so the user messages keep their order and pair up with `attachments`.
         let outgoing: Vec<Message> = named
@@ -584,7 +657,11 @@ impl TurnPrompt {
                     Role::User => attachments.next().unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                self.outgoing(message, &attached)
+                let sent = self.outgoing(message, &attached);
+                match &self.group {
+                    Some(group) => group.named_reply(sent),
+                    None => sent,
+                }
             })
             .collect();
         let outgoing_refs: Vec<&Message> = outgoing.iter().collect();
@@ -593,6 +670,7 @@ impl TurnPrompt {
                 let mut rendered = self
                     .instruct_preset
                     .render_segments(&outgoing_refs, self.system_prompt.as_ref());
+                rendered.push_content(self.reply_prefix());
                 if let Some(preset) = &self.reasoning_preset {
                     rendered.push_preset(&preset.prefix);
                 }
@@ -603,6 +681,15 @@ impl TurnPrompt {
                 .render_continuation_segments(&outgoing_refs, self.system_prompt.as_ref()),
         };
         (segments, activations)
+    }
+
+    /// `text` with `{{char}}` and `{{user}}` filled, or as it is in a session whose placeholders
+    /// stay raw.
+    fn named(&self, text: &str) -> String {
+        match &self.names {
+            Some(names) => names.fill(text),
+            None => text.to_owned(),
+        }
     }
 
     /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt
@@ -628,6 +715,76 @@ impl TurnPrompt {
         };
         Message { content, ..message }
     }
+}
+
+/// What a group turn's prompt adds to a solo turn's: who each reply on the branch is from, the
+/// nudge, the reply prefix, and the names that end the reply.
+struct GroupVoices {
+    /// The name of each character who recorded a reply on the branch, by card UUID.
+    reply_speakers: HashMap<CharacterId, String>,
+    /// The filled nudge, `None` when it is blank.
+    nudge: Option<String>,
+    /// The speaker's name and `: `.
+    reply_prefix: String,
+    /// Every other member's name and the Persona's.
+    stop_names: Vec<String>,
+}
+
+impl GroupVoices {
+    /// The voices of a group turn spoken by `system.card` to `user`. The speaker is told from
+    /// the other members by name, which the cast keeps unique.
+    fn new(
+        reply_speakers: HashMap<CharacterId, String>,
+        system: &SystemBlockInputs<'_>,
+        user: &str,
+    ) -> Self {
+        let speaker = system.card.map_or("", |card| card.name.as_str());
+        let members = system.group.map_or(&[][..], |group| group.members);
+        Self {
+            reply_speakers,
+            nudge: None,
+            reply_prefix: format!("{speaker}: "),
+            stop_names: members
+                .iter()
+                .map(|card| card.name.clone())
+                .filter(|name| name != speaker)
+                .chain([user.to_owned()])
+                .collect(),
+        }
+    }
+
+    /// `message` as the prompt's history sends it: a reply that records its speaker after the
+    /// speaker's name and `: `, which the stored reply leaves out.
+    fn named_reply(&self, message: Message) -> Message {
+        match message
+            .speaker
+            .as_ref()
+            .and_then(|id| self.reply_speakers.get(id))
+        {
+            Some(name) if message.role == Role::Assistant => Message {
+                content: format!("{name}: {}", message.content),
+                ..message
+            },
+            _ => message,
+        }
+    }
+}
+
+/// The stored name of each character who recorded a reply on `session`'s branch, live or deleted.
+/// Errors when one cannot be read.
+fn reply_speakers(
+    session: &Session,
+    db: &Database,
+) -> Result<HashMap<CharacterId, String>, DbError> {
+    let mut names = HashMap::new();
+    for message in session.tree.branch_path() {
+        if let Some(id) = &message.speaker
+            && !names.contains_key(id)
+        {
+            names.insert(id.clone(), db.load_character_name(id)?);
+        }
+    }
+    Ok(names)
 }
 
 /// `card`'s post-history instructions as `card`'s character says them to `user`, or `None` when

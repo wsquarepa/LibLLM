@@ -35,6 +35,7 @@ use crate::characters::{
     CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
     start_with_greetings,
 };
+use crate::chat::group_turn::{GroupTurnSettings, cast_member, group_reply, load_group_turn};
 use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
@@ -61,6 +62,9 @@ pub struct OneShotRequest<'a> {
     /// apply.
     pub sessionless_rules: Vec<RegexRule>,
     pub continue_session: Option<&'a str>,
+    /// The cast member, by name in any case, who gives the reply: a forced turn, which only a
+    /// group has. `None` sends a solo turn.
+    pub speaker: Option<&'a str>,
     pub save_mode: SaveMode,
     /// The key `db` was opened with, which condensing opens its own connection with.
     pub database_key: Option<&'a DerivedKey>,
@@ -102,6 +106,15 @@ pub enum OneShotError {
     },
     #[error("persona not found: {name}")]
     PersonaNotFound { name: String },
+    /// A speaker was named for a chat that is not a group.
+    #[error(
+        "only a group chat has a cast to choose a speaker from, so {name:?} cannot be asked to \
+         reply in a chat with one character or none"
+    )]
+    SpeakerOutsideGroup { name: String },
+    /// A speaker was named whom the group's cast does not hold.
+    #[error("{name:?} is not in this group's cast: {cast}")]
+    SpeakerNotInCast { name: String, cast: String },
     #[error(
         "cannot use persona {name:?} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
     )]
@@ -128,6 +141,8 @@ pub enum OneShotError {
     Storage(#[from] DbError),
     #[error("progress could not be written")]
     Diagnostics(#[source] std::io::Error),
+    #[error("the reply could not be written")]
+    Output(#[source] std::io::Error),
     #[error("completion request to {url} failed")]
     Completion {
         url: String,
@@ -151,6 +166,13 @@ pub enum OneShotError {
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
 /// refusal fails the turn with [`OneShotError::Attachment`].
+///
+/// With `request.speaker` the turn is a forced group turn: that cast member replies through the
+/// turn prompt rendered for a group turn (see [`TurnPrompt::load`]), the reply is written after
+/// the member's name and `: ` and stored as its body with the member and the unchanged action
+/// values, and no action value changes. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the chat is not a
+/// group and [`OneShotError::SpeakerNotInCast`] when no member has that name, before anything is
+/// sent.
 ///
 /// A continued session is condensed first, as the desktop app does (see
 /// [`condensing::plan`]), counting the file snapshots and text this turn adds. Its
@@ -176,6 +198,7 @@ pub async fn send_one_shot(
         sessionless_sampling,
         sessionless_rules,
         continue_session,
+        speaker,
         mut save_mode,
         database_key,
     } = request;
@@ -216,6 +239,10 @@ pub async fn send_one_shot(
         file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
         save_mode.set_id(generate_session_id());
     }
+    let speaker = match speaker {
+        Some(name) => Some(resolve_speaker(&session, db.as_deref(), name)?),
+        None => None,
+    };
     let stored_id = continue_session.filter(|id| save_mode.id() == Some(*id));
 
     let sampling = match db.as_deref() {
@@ -300,33 +327,54 @@ pub async fn send_one_shot(
         },
         None => String::new(),
     };
-    let card = match db.as_deref() {
-        Some(db) => session_card(&session, Some(db))?,
-        None => file_card,
-    };
     let global_worldbooks = match db.as_deref() {
         Some(db) => global_worldbook_ids(&config.worldbooks, db)?,
         None => Vec::new(),
     };
-    let mut prompt = TurnPrompt::load(
-        &session,
-        db.as_deref(),
-        &ContextManager::new(context_limit),
-        &global_worldbooks,
-        &rules,
-        &TurnPresets {
-            instruct,
-            reasoning: Some(reasoning),
-            context: &presets.context(config).preset,
-        },
-        &SystemBlockInputs {
-            linked_prompt: &linked_prompt,
-            card: card.as_ref(),
-            persona: None,
-            run_override: overrides.system_prompt.as_deref(),
-        },
-    )?
-    .with_files(&config.files);
+    let context = ContextManager::new(context_limit);
+    let turn_presets = TurnPresets {
+        instruct,
+        reasoning: Some(reasoning),
+        context: &presets.context(config).preset,
+    };
+    let prompt = match &speaker {
+        Some((speaker, db)) => load_group_turn(
+            &session,
+            db,
+            speaker,
+            &GroupTurnSettings {
+                context: &context,
+                global_worldbooks: &global_worldbooks,
+                regex: &rules,
+                presets: turn_presets,
+                linked_prompt: &linked_prompt,
+                run_override: overrides.system_prompt.as_deref(),
+                nudge: &config.group_chat.nudge_prompt,
+            },
+        )?,
+        None => {
+            let card = match db.as_deref() {
+                Some(db) => session_card(&session, Some(db))?,
+                None => file_card,
+            };
+            TurnPrompt::load(
+                &session,
+                db.as_deref(),
+                &context,
+                &global_worldbooks,
+                &rules,
+                &turn_presets,
+                &SystemBlockInputs {
+                    linked_prompt: &linked_prompt,
+                    card: card.as_ref(),
+                    group: None,
+                    persona: None,
+                    run_override: overrides.system_prompt.as_deref(),
+                },
+            )?
+        }
+    };
+    let mut prompt = prompt.with_files(&config.files);
     if let Some(note) = overrides.author_note {
         prompt = prompt.with_session_note(AuthorNote::from_row_parts(
             Some(note),
@@ -336,8 +384,9 @@ pub async fn send_one_shot(
     }
 
     let fitted = prompt.fitted(&counter, context_limit).await;
-    let stops = instruct.stop_tokens();
+    let stops = prompt.stop_sequences();
     let stops: Vec<_> = stops.iter().map(String::as_str).collect();
+    write!(writer, "{}", prompt.reply_prefix()).map_err(OneShotError::Output)?;
     let reply = client
         .stream_completion(&fitted.text, &stops, &sampling, writer)
         .await
@@ -352,10 +401,11 @@ pub async fn send_one_shot(
     if received.trim().is_empty() {
         return Err(OneShotError::ReplyRemovedByRules);
     }
-    session.tree.push(
-        session.tree.head(),
-        Message::new(Role::Assistant, received.into_owned()),
-    );
+    let reply = match &speaker {
+        Some((speaker, _)) => group_reply(&session, speaker, received.into_owned()),
+        None => Message::new(Role::Assistant, received.into_owned()),
+    };
+    session.tree.push(session.tree.head(), reply);
     save_session_for_mode(&save_mode, &session, db)?;
     Ok(save_mode)
 }
@@ -481,6 +531,28 @@ fn keep_continued_roles(
         }
     }
     Ok(())
+}
+
+/// The member of the group `session`'s cast named `name`, with the database the group is read
+/// from. Errors with [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which
+/// it never is without a database, and [`OneShotError::SpeakerNotInCast`] when no member is named
+/// `name`.
+fn resolve_speaker<'db>(
+    session: &Session,
+    db: Option<&'db Database>,
+    name: &str,
+) -> Result<(CharacterId, &'db Database), OneShotError> {
+    let outside = || OneShotError::SpeakerOutsideGroup {
+        name: name.to_owned(),
+    };
+    let db = db.filter(|_| session.is_group()).ok_or_else(outside)?;
+    match cast_member(session, db, name)? {
+        Some(member) => Ok((member, db)),
+        None => Err(OneShotError::SpeakerNotInCast {
+            name: name.to_owned(),
+            cast: quoted_or_none(&cast_names(session, db)?),
+        }),
+    }
 }
 
 /// The names of the characters of `session`, in attaching order, as stored.
@@ -696,6 +768,7 @@ mod tests {
             sessionless_sampling: None,
             sessionless_rules,
             continue_session: None,
+            speaker: None,
             save_mode,
             database_key: None,
         };

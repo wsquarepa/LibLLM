@@ -367,6 +367,12 @@ Attach two or more character cards to start a group chat:
 admc -c alice -c bob -p me --scenario "Alice and Bob are debating the merits of Rust" -m "Begin the debate"
 ```
 
+Make one member of the cast reply to a message in an existing group with `--speaker`:
+
+```sh
+admc -d ~/chat --continue <session-uuid> --speaker bob -m "Bob, your rebuttal?"
+```
+
 ## Author's Note
 
 Keep short steering text attached to the session from the CLI:

@@ -338,6 +338,7 @@ pub async fn run() -> anyhow::Result<()> {
         sessionless_sampling,
         sessionless_rules,
         continue_session: args.continue_session.as_deref(),
+        speaker: args.speaker.as_deref(),
         save_mode,
         database_key: keys.as_ref().map(KeySet::db_key),
     };
@@ -349,7 +350,11 @@ pub async fn run() -> anyhow::Result<()> {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
-        Err(error @ OneShotError::RoleLocked { .. }) => {
+        Err(
+            error @ (OneShotError::RoleLocked { .. }
+            | OneShotError::SpeakerOutsideGroup { .. }
+            | OneShotError::SpeakerNotInCast { .. }),
+        ) => {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }

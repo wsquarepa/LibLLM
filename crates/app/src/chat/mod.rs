@@ -8,6 +8,7 @@
 //! [`ChatEvent::EmptyReply`], [`ChatEvent::ReplyRemovedByRules`], [`ChatEvent::Stopped`] or
 //! [`ChatEvent::StorageFailed`]) and then the channel closes.
 
+mod group_turn;
 pub mod one_shot;
 
 use std::path::PathBuf;
@@ -610,6 +611,7 @@ pub(crate) fn load_turn_prompt(
         &SystemBlockInputs {
             linked_prompt: &linked.content,
             card: card.as_ref(),
+            group: None,
             persona: None,
             run_override: None,
         },

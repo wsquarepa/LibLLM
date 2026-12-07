@@ -1,6 +1,11 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers: a failed setup step should panic at its call site"
+)]
+
 use crate::common;
 
-use std::process::Command;
+use std::process::{Command, Output};
 
 use adamantine_app::sessions;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
@@ -130,4 +135,122 @@ fn next_speaker_skips_spoken_characters_and_breaks_ties_by_attachment_order() {
     session.characters.truncate(1);
     session.characters[0].spoke_this_round = false;
     assert_eq!(next(&session), None);
+}
+
+/// A mock completions server whose every reply is `reply`.
+async fn replying(reply: &str) -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_string(format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                serde_json::json!({ "choices": [{ "text": reply }] })
+            )),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Runs `admc` in the plaintext data directory `data` against `server` with `args`.
+async fn run(data: &std::path::Path, server: &wiremock::MockServer, args: &[&str]) -> Output {
+    let mut command = Command::new(client_bin());
+    command
+        .args(["-d", data.to_str().unwrap(), "--no-encrypt"])
+        .args(["--api-url", &server.uri()])
+        .args(args)
+        .env_remove("ADAMANTINE_PASSKEY")
+        .stdin(std::process::Stdio::null());
+    tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The id of the session a successful run started, from its `Session:` line.
+fn started_session(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Session: "))
+        .unwrap_or_else(|| panic!("no session line in: {stderr}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn speaker_makes_that_member_reply_and_prints_the_reply_after_their_name() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Grr.").await;
+    let group = started_session(
+        &run(
+            ws.path(),
+            &server,
+            &["-c", "alice", "-c", "bob", "-p", "me", "-m", "hello"],
+        )
+        .await,
+    );
+
+    let forced = run(
+        ws.path(),
+        &server,
+        &["--continue", &group, "--speaker", "bob", "-m", "and you?"],
+    )
+    .await;
+
+    assert!(
+        forced.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&forced.stdout), "Bob: Grr.\n");
+}
+
+#[tokio::test]
+async fn speaker_outside_the_cast_or_in_a_solo_chat_exits_2() {
+    let ws = workspace_with(
+        &[("alice", "Alice"), ("bob", "Bob"), ("carol", "Carol")],
+        Some("me"),
+    );
+    let server = replying("Hi.").await;
+    let group = started_session(
+        &run(
+            ws.path(),
+            &server,
+            &["-c", "alice", "-c", "bob", "-p", "me", "-m", "hello"],
+        )
+        .await,
+    );
+    let solo = started_session(
+        &run(
+            ws.path(),
+            &server,
+            &["-c", "alice", "-p", "me", "-m", "hello"],
+        )
+        .await,
+    );
+
+    let outsider = run(
+        ws.path(),
+        &server,
+        &["--continue", &group, "--speaker", "carol", "-m", "and you?"],
+    )
+    .await;
+    let alone = run(
+        ws.path(),
+        &server,
+        &["--continue", &solo, "--speaker", "alice", "-m", "and you?"],
+    )
+    .await;
+
+    for (output, expected) in [
+        (&outsider, "not in this group's cast"),
+        (&alone, "group chat"),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+        assert!(stderr.contains(expected), "stderr: {stderr}");
+        assert!(output.stdout.is_empty());
+    }
 }

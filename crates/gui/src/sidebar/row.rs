@@ -1,7 +1,8 @@
-//! One session row: the portrait, the title, the last message's first line and age, and the
+//! One session row: the portrait (a group's first two overlapped, then "+N"), the title, the last message's first line and age, and the
 //! row's context menu.
 
-use adamantine_app::sessions_store::SessionSummary;
+use adamantine_app::sessions_store::{ListedCast, ListedMember, SessionSummary};
+use adamantine_core::character::CharacterId;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
@@ -13,8 +14,8 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    RENAME_INPUT_SELECTOR, Sidebar, age_selector, portrait_selector, preview_selector,
-    row_selector, title_selector,
+    RENAME_INPUT_SELECTOR, Sidebar, age_selector, member_portrait_selector, more_members_selector,
+    portrait_selector, preview_selector, row_selector, title_selector,
 };
 use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
@@ -27,6 +28,9 @@ use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 const ROW_PADDING: Pixels = px(8.);
 const PORTRAIT_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
+/// How far a group's second portrait lies over its first.
+const MEMBER_OVERLAP: Pixels = px(16.);
+const MORE_MEMBERS_GAP: Pixels = px(4.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
 const RENAME_TINT_PADDING: Pixels = px(4.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
@@ -94,13 +98,29 @@ fn preview_line(summary: &SessionSummary, color: Hsla) -> Div {
         )
 }
 
+/// The "+N" after a group's portraits, for a cast of more than the two shown.
+pub(super) fn more_label(cast: &ListedCast) -> Option<String> {
+    (cast.others > 0).then(|| format!("+{}", cast.others))
+}
+
 impl Sidebar {
     fn session_portrait(&self, summary: &SessionSummary, cx: &Context<Self>) -> Div {
-        // A session with no character has no picture, so its own name gives the monogram.
-        let name = summary.character.as_deref().unwrap_or(&summary.name);
+        let portraits = match &summary.cast {
+            Some(cast) => self.cast_portraits(&summary.id, cast, cx),
+            None => {
+                // A session with no character has no picture, so its own name gives the
+                // monogram.
+                let name = summary.character.as_deref().unwrap_or(&summary.name);
+                self.row_portrait(name, summary.character_id.as_ref(), cx)
+            }
+        };
+        portraits.debug_selector(|| portrait_selector(&summary.id))
+    }
+
+    fn row_portrait(&self, name: &str, character: Option<&CharacterId>, cx: &Context<Self>) -> Div {
         rounded_portrait(
             name,
-            self.pictures.get(&summary.id).cloned(),
+            character.and_then(|id| self.pictures.get(id).cloned()),
             PORTRAIT_WIDTH,
             cx.theme().radius,
             MonogramText {
@@ -108,7 +128,40 @@ impl Sidebar {
                 weight: FontWeight::SEMIBOLD,
             },
         )
-        .debug_selector(|| portrait_selector(&summary.id))
+    }
+
+    /// The first two members' portraits overlapped, then "+N".
+    fn cast_portraits(&self, session_id: &str, cast: &ListedCast, cx: &Context<Self>) -> Div {
+        let member = |position: usize, member: &ListedMember| {
+            let selector = member_portrait_selector(session_id, position);
+            self.row_portrait(
+                member.name.as_deref().unwrap_or_default(),
+                Some(&member.id),
+                cx,
+            )
+            .debug_selector(move || selector)
+        };
+        let [first, second] = &cast.first;
+        let more = more_label(cast).map(|label| {
+            let selector = more_members_selector(session_id);
+            div()
+                .debug_selector(move || selector)
+                .ml(MORE_MEMBERS_GAP)
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground)
+                .child(label)
+        });
+        h_flex()
+            .flex_shrink_0()
+            .child(member(0, first))
+            .child(
+                member(1, second)
+                    .ml(-MEMBER_OVERLAP)
+                    // Sets the portrait apart from the one under it.
+                    .border_1()
+                    .border_color(cx.theme().sidebar),
+            )
+            .children(more)
     }
 
     /// Opens the context menu of the row of session `id` at `position`.

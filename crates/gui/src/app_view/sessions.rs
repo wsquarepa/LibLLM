@@ -11,6 +11,7 @@ use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
+use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
@@ -120,17 +121,17 @@ impl Opening {
     }
 }
 
-/// The sessions as one read found them: the listing, the pictures of their characters by
-/// session id, and the session to open with the outcome of loading it. `open` is `None` when the
+/// The sessions as one read found them: the listing, the pictures its rows show by
+/// character, and the session to open with the outcome of loading it. `open` is `None` when the
 /// reading opens no session.
 struct SessionsRead {
     sessions: Vec<SessionSummary>,
-    pictures: Vec<StoredPicture<String>>,
+    pictures: Vec<StoredPicture<CharacterId>>,
     open: Option<Result<OpenSession, SessionStoreError>>,
 }
 
-/// Reads the sessions, their characters' pictures as [`StoredPicture::read`] reads them for the
-/// keys in `live`, and the session `opening` asks for.
+/// Reads the sessions, the pictures of their characters and of the cast members their rows show,
+/// as [`StoredPicture::read`] reads them for the keys in `live`, and the session `opening` asks for.
 fn read_sessions(
     db: &Database,
     opening: &Opening,
@@ -138,18 +139,30 @@ fn read_sessions(
     live: &HashSet<String>,
 ) -> Result<SessionsRead, SessionStoreError> {
     let sessions = sessions_store::list_sessions(db, display)?;
+    let mut read = HashSet::new();
     let pictures = sessions
         .iter()
-        .filter_map(|session| {
-            let character = session.character_id.clone()?;
-            let key = session.character_picture_key.clone()?;
-            Some(StoredPicture::read(
+        .flat_map(|session| {
+            let solo = session
+                .character_id
+                .as_ref()
+                .zip(session.character_picture_key.as_ref());
+            let members = session
+                .cast
+                .iter()
+                .flat_map(|cast| &cast.first)
+                .filter_map(|member| Some((&member.id, member.picture_key.as_ref()?)));
+            solo.into_iter().chain(members)
+        })
+        .filter(|(character, _)| read.insert(*character))
+        .map(|(character, key)| {
+            StoredPicture::read(
                 db,
-                &PortraitId::Character(character),
-                key,
-                session.id.clone(),
+                &PortraitId::Character(character.clone()),
+                key.clone(),
+                character.clone(),
                 live,
-            ))
+            )
         })
         .collect();
     let open = opening
@@ -491,7 +504,7 @@ impl AppView {
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture<String>>,
+        pictures: Vec<StoredPicture<CharacterId>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -520,11 +533,11 @@ impl AppView {
         self.publish_world_book_chip(cx);
     }
 
-    /// Lists `sessions` in the sidebar with their characters' `pictures`, by session id.
+    /// Lists `sessions` in the sidebar with their characters' `pictures`.
     fn show_in_sidebar(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture<String>>,
+        pictures: Vec<StoredPicture<CharacterId>>,
         cx: &mut Context<Self>,
     ) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());

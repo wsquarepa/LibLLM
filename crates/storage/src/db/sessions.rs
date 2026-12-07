@@ -35,6 +35,8 @@ pub struct SessionListEntry {
     pub character: Option<CharacterId>,
     /// The session's persona, if it has one.
     pub persona: Option<PersonaId>,
+    /// A group's cast, in order; empty for any other session.
+    pub cast: Vec<CharacterId>,
     pub message_count: usize,
     pub updated_at: String,
     /// The message at the session's head, which ends the branch a chat shows. `None` for a
@@ -1035,6 +1037,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                     name,
                     character,
                     persona,
+                    cast: Vec::new(),
                     message_count: message_count as usize,
                     updated_at,
                     last_message,
@@ -1045,15 +1048,49 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 source,
             })?;
 
-        let entries = rows
+        let mut entries = rows
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|source| DbError::Query {
                 context: "failed to read session row".to_owned(),
                 source,
             })?;
+        let mut casts = load_group_casts(conn)?;
+        for entry in &mut entries {
+            entry.cast = casts.remove(&entry.id).unwrap_or_default();
+        }
         tracing::debug!(session_count = entries.len(), "db.session.list");
         Ok(entries)
     })
+}
+
+/// The cast of every group, in order, by session id.
+fn load_group_casts(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId>>> {
+    let query_error = |source| DbError::Query {
+        context: "failed to list the casts of the group sessions".to_owned(),
+        source,
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT session_id, character_id FROM session_characters
+             WHERE session_id IN (
+                 SELECT session_id FROM session_characters
+                 GROUP BY session_id HAVING COUNT(*) > 1
+             )
+             ORDER BY session_id, attach_index",
+        )
+        .map_err(query_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            let session: String = row.get(0)?;
+            Ok((session, CharacterId::from_uuid(super::read_uuid(row, 1)?)))
+        })
+        .map_err(query_error)?;
+    let mut casts: HashMap<String, Vec<CharacterId>> = HashMap::new();
+    for row in rows {
+        let (session, member) = row.map_err(query_error)?;
+        casts.entry(session).or_default().push(member);
+    }
+    Ok(casts)
 }
 
 /// The last message of the session `session_id` from its columns, which are all null when the

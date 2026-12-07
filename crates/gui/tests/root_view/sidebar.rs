@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_app::sessions_store::{self, NewChat};
+use adamantine_app::sessions_store::{self, NewChat, NewGroup};
 use adamantine_core::config::Config;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
@@ -24,7 +25,8 @@ use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
     RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, age_selector,
-    portrait_selector, preview_selector, row_selector, title_selector,
+    member_portrait_selector, more_members_selector, portrait_selector, preview_selector,
+    row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -147,6 +149,77 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     assert!(!view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
     click_row(&mut visual, &id);
     assert!(view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+}
+
+#[gpui::test]
+async fn a_group_row_shows_two_overlapped_portraits_and_how_many_more(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir).unwrap().database;
+    let png = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+    let path = dir.join("ada.png");
+    std::fs::write(&path, png).unwrap();
+    let (pictured, _) = adamantine_app::characters::import_character(&db, &path).unwrap();
+    let plain: Vec<_> = ["Bo", "Cy", "Di"]
+        .into_iter()
+        .map(|name| import_card(&db, &BOB_CARD.replace(BOB_NAME, name)))
+        .collect();
+    let four = [
+        plain[0].clone(),
+        pictured.clone(),
+        plain[1].clone(),
+        plain[2].clone(),
+    ];
+    let mut group = |members| {
+        sessions_store::create_group(
+            &mut db,
+            &NewGroup {
+                members,
+                talkativeness: &Default::default(),
+                chat_mode: ChatMode::default(),
+                scenario: None,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .unwrap()
+    };
+    let many = group(&four);
+    let pair = group(&plain[..2]);
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+    let more = |view: &Entity<AppView>, visual: &VisualTestContext, id: &str| {
+        view.read_with(visual, |view, cx| {
+            view.sidebar().read(cx).more_members_label(id)
+        })
+    };
+
+    let row = bounds_of(&mut visual, leak(row_selector(&many)));
+    let first = bounds_of(&mut visual, leak(member_portrait_selector(&many, 0)));
+    let second = bounds_of(&mut visual, leak(member_portrait_selector(&many, 1)));
+    let rest = bounds_of(&mut visual, leak(more_members_selector(&many)));
+    let title = bounds_of(&mut visual, leak(title_selector(&many)));
+    for part in [first, second, rest] {
+        assert!(row.contains(&part.origin) && row.contains(&part.bottom_right()));
+    }
+    assert_eq!(first.size, size(px(32.), px(48.)));
+    assert_eq!(second.size, first.size);
+    assert!(first.left() < second.left() && second.left() < first.right());
+    assert!(second.right() <= rest.left() && rest.right() <= title.left());
+    assert_eq!(more(&view, &visual, &many).as_deref(), Some("+2"));
+    assert!(view.read_with(&visual, |view, cx| {
+        view.sidebar()
+            .read(cx)
+            .character_picture(&pictured)
+            .is_some()
+    }));
+
+    assert!(rendered(&mut visual, leak(member_portrait_selector(&pair, 1))).is_some());
+    assert_eq!(
+        rendered(&mut visual, leak(more_members_selector(&pair))),
+        None
+    );
+    assert_eq!(more(&view, &visual, &pair), None);
 }
 
 #[gpui::test]

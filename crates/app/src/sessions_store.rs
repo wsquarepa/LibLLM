@@ -87,6 +87,25 @@ impl From<DbError> for SessionStoreError {
     }
 }
 
+/// A group's cast as the session list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedCast {
+    /// The first two members, in cast order.
+    pub first: [ListedMember; 2],
+    /// How many members the cast has besides those two.
+    pub others: usize,
+}
+
+/// A cast member as the session list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedMember {
+    pub id: CharacterId,
+    /// `None` when even the stored name cannot be read.
+    pub name: Option<String>,
+    /// A content key for the member's picture, if present.
+    pub picture_key: Option<String>,
+}
+
 /// One row of the session list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
@@ -99,6 +118,8 @@ pub struct SessionSummary {
     pub character_id: Option<CharacterId>,
     /// A content key for the solo character's picture, if present.
     pub character_picture_key: Option<String>,
+    /// A group's cast as its row shows it. `None` for any other session.
+    pub cast: Option<ListedCast>,
     /// Who sent the last message and the first line of its text as the chat shows it, without
     /// the Markdown formatting marks: `Mira: The lamp flickers.` or `You: Then I flip the
     /// table.` `None` for a session with no message, or one whose last message shows no text.
@@ -301,6 +322,22 @@ pub fn list_sessions(
         .list_sessions()?
         .into_iter()
         .map(|entry| {
+            let cast = match entry.cast.as_slice() {
+                [first, second, others @ ..] => Some(ListedCast {
+                    first: [first, second].map(|id| {
+                        let card = cards
+                            .entry(id.clone())
+                            .or_insert_with(|| listed_card(db, id));
+                        ListedMember {
+                            id: id.clone(),
+                            name: card.as_ref().map(|card| card.name.clone()),
+                            picture_key: card.as_ref().and_then(|card| card.picture_key.clone()),
+                        }
+                    }),
+                    others: others.len(),
+                }),
+                _ => None,
+            };
             let card = entry.character.as_ref().and_then(|id| {
                 cards
                     .entry(id.clone())
@@ -335,6 +372,7 @@ pub fn list_sessions(
                 character: card.map(|card| card.name.clone()),
                 character_picture_key: card.and_then(|card| card.picture_key.clone()),
                 character_id: entry.character,
+                cast,
                 preview,
                 last_message_at,
                 last_activity: entry.updated_at,
@@ -755,7 +793,17 @@ mod tests {
             db.session_system_prompt(&id).unwrap().id,
             ROLEPLAY_SYSTEM_PROMPT_ID
         );
-        assert_eq!(list_sessions(&db, &plain()).unwrap()[0].name, "Bob, Ada");
+        let listed = &list_sessions(&db, &plain()).unwrap()[0];
+        assert_eq!(listed.name, "Bob, Ada");
+        let cast = listed
+            .cast
+            .as_ref()
+            .expect("a group is listed with its cast");
+        assert_eq!(
+            cast.first.each_ref().map(|member| member.name.as_deref()),
+            [Some("Bob"), Some("Ada")]
+        );
+        assert_eq!(cast.others, 0);
     }
 
     #[test]

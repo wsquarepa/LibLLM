@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::sessions_store::SessionSummary;
+use adamantine_core::character::CharacterId;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
@@ -63,6 +64,17 @@ pub fn portrait_selector(id: &str) -> String {
     format!("session-portrait-{id}")
 }
 
+/// Names the portrait of the cast member at `position` in a group's row so headless tests can
+/// find it.
+pub fn member_portrait_selector(id: &str, position: usize) -> String {
+    format!("session-member-portrait-{id}-{position}")
+}
+
+/// Names the "+N" in a group's row so headless tests can find it.
+pub fn more_members_selector(id: &str) -> String {
+    format!("session-more-members-{id}")
+}
+
 /// Names the title in a session row so headless tests can find it.
 pub fn title_selector(id: &str) -> String {
     format!("session-title-{id}")
@@ -106,7 +118,7 @@ struct Renaming {
 
 pub struct Sidebar {
     sessions: Vec<SessionSummary>,
-    pictures: HashMap<String, Arc<Image>>,
+    pictures: HashMap<CharacterId, Arc<Image>>,
     open: Option<String>,
     renaming: Option<Renaming>,
     row_menu: Entity<RowMenu>,
@@ -237,9 +249,27 @@ impl Sidebar {
         }
     }
 
-    /// The portrait picture the row of this session shows, if it has one.
+    /// The portrait picture the row of this one-character session shows, if it has one.
     pub fn picture(&self, session_id: &str) -> Option<&Arc<Image>> {
-        self.pictures.get(session_id)
+        let summary = self
+            .sessions
+            .iter()
+            .find(|summary| summary.id == session_id)?;
+        self.character_picture(summary.character_id.as_ref()?)
+    }
+
+    /// The portrait picture the rows show for this character, if it has one.
+    pub fn character_picture(&self, character: &CharacterId) -> Option<&Arc<Image>> {
+        self.pictures.get(character)
+    }
+
+    /// The "+N" after a group row's portraits, for a cast of more than the two shown.
+    pub fn more_members_label(&self, session_id: &str) -> Option<String> {
+        let summary = self
+            .sessions
+            .iter()
+            .find(|summary| summary.id == session_id)?;
+        row::more_label(summary.cast.as_ref()?)
     }
 
     pub fn open_id(&self) -> Option<&str> {
@@ -267,7 +297,7 @@ impl Sidebar {
         &mut self,
         sessions: Vec<SessionSummary>,
         open: Option<String>,
-        pictures: HashMap<String, Arc<Image>>,
+        pictures: HashMap<CharacterId, Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         let mut previous_focus = std::mem::take(&mut self.row_focus);

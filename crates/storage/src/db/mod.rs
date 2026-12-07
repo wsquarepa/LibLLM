@@ -362,8 +362,12 @@ impl Database {
         sessions::set_session_character(&mut self.conn, id, binding)
     }
 
-    /// Stores the group's speaker mode and scenario and rewrites its cast as `cast` makes it from
-    /// the cast as stored, all or nothing. See [`sessions::replace_session_cast`].
+    /// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast`
+    /// makes it from the cast as stored, in one transaction, so that `cast` sees action values a
+    /// running turn chain stored a moment before. The session is listed under the name derived
+    /// from its new cast. The messages, the solo character and the persona are not touched.
+    /// Errors with [`DbError::SessionNotFound`] when no such session exists, and nothing is
+    /// stored.
     pub fn replace_session_cast(
         &mut self,
         id: &str,

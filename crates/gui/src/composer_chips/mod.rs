@@ -341,6 +341,18 @@ pub struct Chosen {
     pub deleted: bool,
 }
 
+/// Where a group's turn chain is, which the Cast menu marks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ChainTurn {
+    /// No chain runs, so the menu marks the member predicted to speak next.
+    #[default]
+    Idle,
+    /// A chain runs, and `speaking` is the member whose reply is streaming in, none between two
+    /// replies. The menu marks no member "Next likely": the prediction is made for a chain's
+    /// start and knows nothing of who has spoken in this one.
+    Running { speaking: Option<CharacterId> },
+}
+
 /// A group's cast and how it takes turns, as the Cast menu shows them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChosenGroup {
@@ -470,8 +482,8 @@ pub struct ComposerChips {
     pictures: RolePictures,
     /// `None` while no session is open, which leaves the chips disabled.
     chosen: Option<Chosen>,
-    /// The member of the open group whose reply is streaming in, which the Cast menu marks.
-    speaking: Option<CharacterId>,
+    /// Where the open group's turn chain is, which the Cast menu marks.
+    chain: ChainTurn,
     /// Set when the characters and personas could not be listed, which disables their chips.
     unavailable: bool,
     /// `None` when the presets could not be listed, which disables the Sampling preset chip.
@@ -502,7 +514,7 @@ impl ComposerChips {
             personas: Vec::new(),
             pictures: RolePictures::default(),
             chosen: None,
-            speaking: None,
+            chain: ChainTurn::Idle,
             unavailable: false,
             sampling: Some(SamplingChoices::default()),
             world_books: WorldBooksState::Loading,
@@ -561,10 +573,12 @@ impl ComposerChips {
         self.error.as_ref().map(|error| error.message.as_ref())
     }
 
-    /// Follows the member of the open group whose reply is streaming in, or none. The chat
-    /// calls this as it draws, before the chips draw, so it asks for no drawing of its own.
-    pub(crate) fn set_speaking(&mut self, speaking: Option<CharacterId>) {
-        self.speaking = speaking;
+    /// Follows the open group's turn chain as its events arrive.
+    pub(crate) fn show_chain_turn(&mut self, turn: ChainTurn, cx: &mut Context<Self>) {
+        if self.chain != turn {
+            self.chain = turn;
+            cx.notify();
+        }
     }
 
     /// The open group whose cast the Character chip's menu shows: a group with a live member.

@@ -21,7 +21,8 @@ use super::menu::{
 };
 use super::roles::{EditChoice, edit_action};
 use super::{
-    ChipEvent, ChosenGroup, ComposerChips, MENU_PORTRAIT_WIDTH, NAME_LINE_HEIGHT, TEXT_LINES_GAP,
+    ChainTurn, ChipEvent, ChosenGroup, ComposerChips, MENU_PORTRAIT_WIDTH, NAME_LINE_HEIGHT,
+    TEXT_LINES_GAP,
 };
 use crate::group_settings::mode_label;
 use crate::keyboard::ROLE_MENU_CONTEXT;
@@ -105,8 +106,12 @@ impl ComposerChips {
                 name: member.name.clone().into(),
                 talkativeness: member.talkativeness,
                 picture: self.pictures.characters.get(&member.id).cloned(),
-                next_likely: group.next_likely.as_ref() == Some(&member.id),
-                speaking: self.speaking.as_ref() == Some(&member.id),
+                next_likely: self.chain == ChainTurn::Idle
+                    && group.next_likely.as_ref() == Some(&member.id),
+                speaking: matches!(
+                    &self.chain,
+                    ChainTurn::Running { speaking: Some(speaking) } if *speaking == member.id
+                ),
                 problem: self
                     .characters
                     .iter()

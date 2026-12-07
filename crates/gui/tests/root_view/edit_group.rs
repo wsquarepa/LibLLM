@@ -140,10 +140,63 @@ async fn the_cast_chip_names_the_group_and_its_menu_marks_who_speaks(cx: &mut Te
     assert!(rendered(&mut visual, leak(cast_speaking_selector(bob.uuid()))).is_none());
 
     press(&mut visual, "escape");
+}
+
+/// Whether the Cast menu marks `member` "Next likely".
+fn marked_next_likely(visual: &mut VisualTestContext, member: &CharacterId) -> bool {
+    rendered(visual, leak(cast_next_likely_selector(member.uuid()))).is_some()
+}
+
+#[gpui::test]
+async fn next_likely_is_hidden_while_a_chain_runs_and_shown_again_once_it_settles(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["I am {{char}}", "And I am {{char}}"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [ada, bob, _]) =
+        open_group_and_cyd(cx, &replies.api_url, GroupSetup::default());
+    send(&mut visual, "Hello both");
+    wait_for_draft(&view, &mut visual, "I am {{char}}");
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+
+    assert!(rendered(&mut visual, leak(cast_speaking_selector(ada.uuid()))).is_some());
+    assert!(!marked_next_likely(&mut visual, &ada));
+    assert!(!marked_next_likely(&mut visual, &bob));
+
     replies.release();
     wait_for_draft(&view, &mut visual, "And I am {{char}}");
+    draw_again(&mut visual);
+
+    assert!(
+        rendered(&mut visual, leak(cast_speaking_selector(bob.uuid()))).is_some(),
+        "the open menu follows the chain to Bob"
+    );
+    assert!(rendered(&mut visual, leak(cast_speaking_selector(ada.uuid()))).is_none());
+    assert!(
+        !marked_next_likely(&mut visual, &ada),
+        "Ada just spoke, so she is not next"
+    );
+    assert!(!marked_next_likely(&mut visual, &bob));
+
+    press(&mut visual, "escape");
     replies.release();
     wait_for_idle_chat(&view, &mut visual);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+
+    for member in [&ada, &bob] {
+        let speaking = leak(cast_speaking_selector(member.uuid()));
+        assert!(rendered(&mut visual, speaking).is_none(), "{speaking}");
+    }
+    assert_eq!(
+        [&ada, &bob]
+            .map(|member| marked_next_likely(&mut visual, member))
+            .iter()
+            .filter(|marked| **marked)
+            .count(),
+        1,
+        "the settled group marks its next likely speaker again"
+    );
 }
 
 #[gpui::test]

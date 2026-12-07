@@ -77,7 +77,7 @@ pub use self::summary_row::{
 };
 pub use self::template_banner::TemplateBannerAction;
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
-use crate::composer_chips::{ChipKind, ComposerChips};
+use crate::composer_chips::{ChainTurn, ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
@@ -1491,6 +1491,7 @@ impl ChatView {
             self.abandon_composer_edit(window, cx);
             self.end_paste_offer(window, cx);
             self.abandon_generation();
+            self.show_chain_turn(ChainTurn::Idle, cx);
             self.forget_condensing();
             self.error = None;
             self.retry = None;
@@ -2202,8 +2203,22 @@ impl ChatView {
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
         self.draft_reasoning_choice = None;
-        self.draft_speaker = Some(DraftSpeaker { id: speaker, name });
+        self.draft_speaker = Some(DraftSpeaker {
+            id: speaker.clone(),
+            name,
+        });
+        self.show_chain_turn(
+            ChainTurn::Running {
+                speaking: Some(speaker),
+            },
+            cx,
+        );
         cx.notify();
+    }
+
+    fn show_chain_turn(&self, turn: ChainTurn, cx: &mut Context<Self>) {
+        self.chips
+            .update(cx, |chips, cx| chips.show_chain_turn(turn, cx));
     }
 
     /// Shows the reply streaming in as the message stored as `node_id`, as it streamed, until
@@ -2216,6 +2231,7 @@ impl ChatView {
             return;
         };
         let speaker = self.draft_speaker.take().map(|speaker| speaker.id);
+        self.show_chain_turn(ChainTurn::Running { speaking: None }, cx);
         let names = self
             .shown
             .as_ref()
@@ -2252,6 +2268,7 @@ impl ChatView {
     }
 
     fn chain_ended(&mut self, end: ChainEnd, cx: &mut Context<Self>) {
+        self.show_chain_turn(ChainTurn::Idle, cx);
         self.ask_who_speaks_after(&end);
         match end {
             ChainEnd::HandedBack
@@ -2310,6 +2327,7 @@ impl ChatView {
     }
 
     fn ended_without_result(&mut self, cx: &mut Context<Self>) {
+        self.show_chain_turn(ChainTurn::Idle, cx);
         if self.generation.is_some() {
             self.generation_failed("The reply ended without a result.", cx);
         }
@@ -2868,12 +2886,6 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        let speaking = self
-            .draft_speaker
-            .as_ref()
-            .map(|speaker| speaker.id.clone());
-        self.chips
-            .update(cx, |chips, _| chips.set_speaking(speaking));
         // Each row, the streaming one included, has its own focus handle. A reply keeps the
         // handle it streamed under once it is stored.
         let row_count = self.row_count();

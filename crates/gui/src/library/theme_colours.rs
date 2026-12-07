@@ -5,16 +5,17 @@ use std::sync::LazyLock;
 
 use adamantine_app::theme_store::APP_COLOURS;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Hsla, Role, SharedString, Subscription,
-    Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
+    div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, ThemeColor, v_flex};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
+use crate::theme::app_colours::default_colour;
 use crate::theme::toolkit_colour_keys;
 
 pub const THEME_COLOUR_FILTER_SELECTOR: &str = "theme-colour-filter";
@@ -97,7 +98,7 @@ impl ThemeColours {
                 field(&ColourKey {
                     key,
                     label,
-                    resolved: resolved_app_colour(key),
+                    resolved: default_colour(key),
                 })
             })
             .collect();
@@ -308,9 +309,4 @@ fn display_label(key: &str) -> String {
 
 fn stored_colour<'a>(theme: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     theme.get(COLORS_KEY).and_then(|colors| colors.get(key))
-}
-
-/// Every registered app colour needs an accessor for its resolved value.
-fn resolved_app_colour(key: &str) -> fn(&ThemeColor) -> Hsla {
-    panic!("App colour {key:?} has no resolved colour accessor");
 }

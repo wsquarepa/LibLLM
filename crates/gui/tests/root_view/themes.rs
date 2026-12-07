@@ -635,7 +635,7 @@ async fn an_unknown_app_colour_could_not_be_loaded(cx: &mut TestAppContext) {
             theme_file(json!({
                 "name": "Speakers",
                 "mode": "light",
-                "colors": { "adamantine.speaker.1": "#123456" }
+                "colors": { "adamantine.speaker.9": "#123456" }
             })),
         )],
     );
@@ -747,10 +747,56 @@ async fn a_namesake_with_its_own_fault_still_makes_a_valid_theme_of_that_name_in
                 theme_file(json!({
                     "name": "Ash",
                     "mode": "dark",
-                    "colors": { "adamantine.speaker.1": "#123456" }
+                    "colors": { "adamantine.speaker.9": "#123456" }
                 })),
             ),
         ],
+    );
+}
+
+#[gpui::test]
+async fn the_speaker_palette_loads_from_a_theme_file_and_is_listed_with_the_app_colours(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let speakers = json!({
+        "name": "Speakers",
+        "mode": "light",
+        "colors": { "adamantine.speaker.1": "#123456", "adamantine.speaker.8": "#654321" }
+    });
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(
+        cx,
+        Config::default(),
+        &[("speakers.json", theme_file(speakers))],
+    );
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+
+    edit_theme(&mut visual, "Speakers");
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    type_text(&mut visual, "speaker");
+
+    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_some());
+    for number in 1..=8 {
+        let key = format!("adamantine.speaker.{number}");
+        assert!(rendered(&mut visual, colour_field(&key)).is_some(), "{key}");
+    }
+}
+
+#[gpui::test]
+async fn a_speaker_colour_that_does_not_parse_could_not_be_loaded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    assert_not_loaded(
+        cx,
+        &[(
+            "speakers.json",
+            theme_file(json!({
+                "name": "Speakers",
+                "mode": "light",
+                "colors": { "adamantine.speaker.1": "not a colour" }
+            })),
+        )],
     );
 }
 
@@ -2021,11 +2067,11 @@ async fn filtering_colours_reveals_a_collapsed_field_and_editing_it_previews(
     let filter = THEME_COLOUR_FILTER_SELECTOR;
     let popover = colour_field("popover.background");
     assert!(rendered(&mut visual, popover).is_none());
-    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_none());
 
     click(&mut visual, filter);
     type_text(&mut visual, "PoPoVeR.BaCkGrOuNd");
     assert!(rendered(&mut visual, popover).is_some());
+    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_none());
     assert!(rendered(&mut visual, colour_field("popover.foreground")).is_none());
     assert!(rendered(&mut visual, colour_field("background")).is_none());
 

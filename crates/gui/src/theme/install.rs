@@ -18,6 +18,8 @@ use gpui_component::{
 };
 use serde_json::{Map, Value};
 
+use super::app_colours::AppColours;
+
 const MODE_KEY: &str = "mode";
 const HIGHLIGHT_KEY: &str = "highlight";
 const COLORS_KEY: &str = "colors";
@@ -142,9 +144,12 @@ pub(crate) enum ThemeError {
     ColourKeys(#[source] serde_json::Error),
 }
 
-/// A toolkit theme made by [`build`], ready for [`install`].
+/// A toolkit theme made by [`build`], ready for [`install`], with the app colours it sets.
 #[derive(Clone, Debug)]
-pub(super) struct BuiltTheme(Rc<ThemeConfig>);
+pub(super) struct BuiltTheme {
+    config: Rc<ThemeConfig>,
+    app: AppColours,
+}
 
 /// Builds the theme `theme` describes. `theme` is one entry of a toolkit theme set's `themes`
 /// array. Its `highlight` block is merged key by key, down to each field of a syntax entry, over
@@ -153,7 +158,8 @@ pub(super) struct BuiltTheme(Rc<ThemeConfig>);
 /// stay unset, so the toolkit derives them.
 ///
 /// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, [`ThemeError::Colour`] when a
-/// colour the toolkit knows does not fit the toolkit's grammar for its key, [`ThemeError::NotAnObject`] when
+/// colour the toolkit knows does not fit the toolkit's grammar for its key, or an app colour the
+/// plain colour grammar, [`ThemeError::NotAnObject`] when
 /// `highlight` is neither an object nor `null`, and [`ThemeError::Setting`] naming the key when a
 /// value, an unknown mode among them, does not fit the toolkit theme schema
 /// ([`ThemeError::Schema`] if no one key is at fault). Colour keys the toolkit does not know are
@@ -174,6 +180,7 @@ fn build_resolved(
     raw: &Map<String, Value>,
 ) -> Result<BuiltTheme, ThemeError> {
     check_colours(theme)?;
+    let app = AppColours::of(theme)?;
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
         .map_err(ThemeError::DefaultHighlight)?;
     match theme.get(HIGHLIGHT_KEY) {
@@ -189,7 +196,10 @@ fn build_resolved(
     let mut resolved = theme.clone();
     resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
     match serde_json::from_value(Value::Object(resolved.clone())) {
-        Ok(config) => Ok(BuiltTheme(Rc::new(config))),
+        Ok(config) => Ok(BuiltTheme {
+            config: Rc::new(config),
+            app,
+        }),
         Err(source) => Err(setting_at_fault(&resolved, raw).unwrap_or(ThemeError::Schema(source))),
     }
 }
@@ -316,7 +326,7 @@ fn nested(path: &[String], value: Value) -> Value {
 impl BuiltTheme {
     pub(super) fn swatches(&self) -> [ThemeToken; 4] {
         let mut preview = Theme::default();
-        preview.apply_config(&self.0);
+        preview.apply_config(&self.config);
         let tokens = preview.tokens;
         [
             tokens.background,
@@ -327,7 +337,7 @@ impl BuiltTheme {
     }
 }
 
-/// Makes `theme` the active theme and refreshes every window.
+/// Makes `theme` the active theme, with its app colours, and refreshes every window.
 pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
     Theme::update(cx, |active| {
         // `apply_config` writes these only when the theme sets them, so each starts from the
@@ -343,8 +353,9 @@ pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
         active.radius_lg = toolkit.radius_lg;
         active.window_radius = toolkit.window_radius;
         active.shadow = toolkit.shadow;
-        active.apply_config(&theme.0);
+        active.apply_config(&theme.config);
     });
+    cx.set_global(theme.app.clone());
 }
 
 /// `theme` with what it inherits from `built_in`, the built-in of its mode: each setting that is

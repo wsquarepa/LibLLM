@@ -29,9 +29,21 @@ const COLORS_KEY: &str = "colors";
 /// The prefix of the colours the app reads from a theme's raw JSON, because the toolkit's colour
 /// struct drops keys it does not know.
 const APP_COLOUR_PREFIX: &str = "adamantine.";
+/// The group chat speaker palette: a reply's speaker name takes the colour of the member's
+/// position in the cast, the first member `adamantine.speaker.1`.
+pub const SPEAKER_COLOURS: [&str; 8] = [
+    "adamantine.speaker.1",
+    "adamantine.speaker.2",
+    "adamantine.speaker.3",
+    "adamantine.speaker.4",
+    "adamantine.speaker.5",
+    "adamantine.speaker.6",
+    "adamantine.speaker.7",
+    "adamantine.speaker.8",
+];
 /// Every app colour a theme may set under `colors`, each landing with the feature that reads it.
-/// Until one does, every key beginning with `adamantine.` makes its theme invalid.
-pub const APP_COLOURS: &[&str] = &[];
+/// Any other key beginning with `adamantine.` makes its theme invalid.
+pub const APP_COLOURS: &[&str] = &SPEAKER_COLOURS;
 
 /// Whether a theme is for light or for dark mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

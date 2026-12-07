@@ -1064,6 +1064,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rerun_after_a_full_round_lets_every_member_speak_again() {
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        let first = run(&ctx, after("Hello")).await;
+        assert_eq!(end(&first), &ChainEnd::NoMemberEligible);
+        let values_after_the_round = group.action_values();
+
+        let rerun = run(&ctx, ChainStart::Rerun).await;
+
+        let mut spoke = speakers(&rerun);
+        spoke.sort_unstable();
+        assert_eq!(spoke, ["Alice", "Bob"]);
+        assert_eq!(end(&rerun), &ChainEnd::NoMemberEligible);
+        assert_eq!(group.branch().len(), 5, "nothing is posted");
+        let session = group.stored();
+        let first_of_the_rerun = session.tree.branch_path()[3];
+        let snapshot = ActionValueSnapshot::decode(
+            first_of_the_rerun
+                .pre_turn_action_points
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let alice = snapshot.get(&group.id("Alice")).unwrap();
+        let bob = snapshot.get(&group.id("Bob")).unwrap();
+        close(&[alice, bob], &values_after_the_round);
+    }
+
+    #[tokio::test]
     async fn a_stop_requested_before_the_chain_starts_posts_the_message_and_sends_nothing() {
         let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
         let server = replying(&["Hi."]).await;

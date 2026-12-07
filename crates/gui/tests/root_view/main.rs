@@ -17,6 +17,7 @@ mod command_drawer;
 mod composer;
 mod composer_chips;
 mod condensing;
+mod group_chat;
 mod import;
 mod library;
 mod messages;

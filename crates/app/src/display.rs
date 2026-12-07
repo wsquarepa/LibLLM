@@ -15,6 +15,7 @@ use adamantine_core::session::{Role, Session};
 use adamantine_core::thought::split_first_think_block;
 
 use crate::chat::ChatContext;
+use crate::message_header::MessageAuthors;
 use crate::presets::PresetLibrary;
 use crate::prompt::RoleNames;
 
@@ -124,18 +125,21 @@ pub struct ShownMessage {
     pub matched_display_rules: Vec<String>,
 }
 
-/// The session's visible branch as the chat shows it, in order, with `names` (see
-/// [`RoleNames::of`]) filling its macros.
+/// The session's visible branch as the chat shows it, in order, each message's macros filled
+/// with the names `authors` gives it (see [`MessageAuthors::role_names`]).
 pub fn shown_branch(
     session: &Session,
-    names: Option<&RoleNames>,
+    authors: &MessageAuthors,
     display: &DisplaySettings,
 ) -> Vec<ShownMessage> {
     session
         .tree
         .branch_path()
         .into_iter()
-        .map(|message| display.shown(message.role, &message.content, names))
+        .map(|message| {
+            let names = authors.role_names(message.role, message.speaker.as_ref());
+            display.shown(message.role, &message.content, names.as_ref())
+        })
         .collect()
 }
 
@@ -159,10 +163,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     use adamantine_core::files::build_snapshot_body;
+    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::session::{Message, Role, Session};
 
     use super::*;
+    use crate::characters::tests::{database, import_card};
     use crate::prompt::RoleNames;
 
     fn deepseek() -> ReasoningPreset {
@@ -193,7 +199,7 @@ mod tests {
     }
 
     fn shown(session: &Session, display: &DisplaySettings) -> ShownMessage {
-        shown_branch(session, None, display).remove(0)
+        shown_branch(session, &MessageAuthors::default(), display).remove(0)
     }
 
     /// The 3.x test `display_rule_does_not_mutate_stored_content`, run through the branch the chat
@@ -258,9 +264,10 @@ mod tests {
     /// `{{char}}` and not the character's name.
     #[test]
     fn display_rules_run_before_the_names_are_filled_in() {
-        let session = session_with(Role::Assistant, "{{char}} waves");
         let names = RoleNames::new("Ada", "User");
-        let shown = |display| shown_branch(&session, Some(&names), display).remove(0);
+        let shown = |display: &DisplaySettings| {
+            display.shown(Role::Assistant, "{{char}} waves", Some(&names))
+        };
         let rewriting = DisplaySettings::new(
             &[display_rule(r"\{\{char\}\}", "Someone", Target::Assistant)],
             None,
@@ -432,5 +439,55 @@ mod tests {
         let streaming = display.shown_draft(Some(&names), "", "Hi {{user}}, I am {{char}}");
 
         assert_eq!(streaming.text, "Hello Charles, I am Ada");
+    }
+
+    #[test]
+    fn in_a_group_each_reply_names_its_own_speaker_and_the_users_messages_keep_char() {
+        let (_dir, db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let charles = db
+            .insert_persona(&adamantine_core::persona::PersonaFile {
+                name: "Charles".to_owned(),
+                persona: String::new(),
+            })
+            .unwrap();
+        let mut session = Session {
+            characters: vec![
+                CharacterAttachment::new(ada.clone()),
+                CharacterAttachment::new(bob.clone()),
+            ],
+            persona: Some(charles),
+            ..Session::default()
+        };
+        let mut parent = None;
+        for (role, speaker, text) in [
+            (Role::User, None, "Hi {{char}}, I am {{user}}"),
+            (Role::Assistant, Some(&ada), "I am {{char}}, {{user}}"),
+            (Role::Assistant, Some(&bob), "I am {{char}}"),
+            (Role::Assistant, None, "Who is {{char}}?"),
+        ] {
+            let message = Message {
+                speaker: speaker.cloned(),
+                ..Message::new(role, text.to_owned())
+            };
+            parent = Some(session.tree.push(parent, message));
+        }
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        let texts: Vec<String> = shown_branch(&session, &authors, &DisplaySettings::new(&[], None))
+            .into_iter()
+            .map(|shown| shown.text)
+            .collect();
+
+        assert_eq!(
+            texts,
+            [
+                "Hi {{char}}, I am Charles",
+                "I am Ada, Charles",
+                "I am Bob",
+                "Who is {{char}}?",
+            ]
+        );
     }
 }

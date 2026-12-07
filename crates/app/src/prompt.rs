@@ -45,19 +45,31 @@ pub fn session_card(
     db.load_character(character).map(Some)
 }
 
+const CHAR_PLACEHOLDER: &str = "{{char}}";
+
 /// The character and persona names that fill `{{char}}` and `{{user}}` in a session's
 /// messages. They are read when the messages are shown or sent, so a greeting stored as the card
 /// wrote it reads right and follows a later change of persona.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleNames {
-    character: String,
+    /// `None` leaves `{{char}}` as typed, as a group does where no character is speaking.
+    character: Option<String>,
     user: String,
 }
 
 impl RoleNames {
     pub fn new(character: impl Into<String>, user: impl Into<String>) -> Self {
         Self {
-            character: character.into(),
+            character: Some(character.into()),
+            user: user.into(),
+        }
+    }
+
+    /// The names of a message no character speaks in a group: `{{user}}` is `user` and
+    /// `{{char}}` is left as typed.
+    pub fn without_character(user: impl Into<String>) -> Self {
+        Self {
+            character: None,
             user: user.into(),
         }
     }
@@ -86,7 +98,9 @@ impl RoleNames {
     }
 
     pub fn fill(&self, text: &str) -> String {
-        apply_template_vars(text, &self.character, &self.user)
+        // Filling `{{char}}` with itself leaves it as typed: the fill never rescans what it wrote.
+        let character = self.character.as_deref().unwrap_or(CHAR_PLACEHOLDER);
+        apply_template_vars(text, character, &self.user)
     }
 }
 
@@ -1103,7 +1117,7 @@ mod tests {
                 .expect("the authors are read");
 
             assert_eq!(
-                authors.role_names(),
+                authors.role_names(Role::Assistant, None),
                 RoleNames::of(&session, &db).expect("the names are read"),
                 "{session:?}"
             );
@@ -1124,7 +1138,7 @@ mod tests {
         assert_eq!(
             crate::message_header::MessageAuthors::of(&session, &db)
                 .expect("the authors are read")
-                .role_names(),
+                .role_names(Role::Assistant, None),
             None
         );
         assert_eq!(

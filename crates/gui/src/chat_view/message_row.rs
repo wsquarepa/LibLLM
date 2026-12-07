@@ -184,7 +184,12 @@ fn header_line(
     pill: Option<Div>,
     cx: &App,
 ) -> Div {
-    let MessageHeader { name, sent_at, .. } = header;
+    let MessageHeader {
+        name,
+        sent_at,
+        name_colour,
+        ..
+    } = header;
     let line = h_flex()
         .items_baseline()
         .gap(HEADER_GAP)
@@ -195,6 +200,7 @@ fn header_line(
                 .debug_selector(|| author_selector(index))
                 .text_size(cx.theme().font_size)
                 .font_semibold()
+                .when_some(name_colour, |name, colour| name.text_color(colour))
                 .child(name),
         )
         .when_some(sent_at, |line, sent_at| {

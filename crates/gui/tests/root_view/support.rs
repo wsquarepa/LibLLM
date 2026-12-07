@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
@@ -856,6 +856,95 @@ impl ScriptedStream {
 
     pub(crate) fn client_left(&self) -> bool {
         self.client_left.load(Ordering::SeqCst)
+    }
+}
+
+/// Streamed completions served over a raw socket one request after another, as a group's turn
+/// chain asks for them. Each reply's text is written as soon as its request arrives, and the
+/// reply ends when the test calls [`ScriptedReplies::release`]; a request after the last reply
+/// is counted and left unanswered.
+pub(crate) struct ScriptedReplies {
+    pub(crate) api_url: String,
+    release: Arc<Notify>,
+    requests: Arc<AtomicUsize>,
+}
+
+impl ScriptedReplies {
+    pub(crate) fn start(runtime: &Runtime, replies: &[&str]) -> Self {
+        let release = Arc::new(Notify::new());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = runtime
+            .block_on(TcpListener::bind("127.0.0.1:0"))
+            .expect("port is bound");
+        let api_url = format!(
+            "http://{}/v1",
+            listener.local_addr().expect("local address")
+        );
+        let replies = replies.iter().map(|reply| (*reply).to_owned()).collect();
+        runtime.spawn(Self::serve(
+            listener,
+            replies,
+            release.clone(),
+            requests.clone(),
+        ));
+        Self {
+            api_url,
+            release,
+            requests,
+        }
+    }
+
+    async fn serve(
+        listener: TcpListener,
+        replies: Vec<String>,
+        release: Arc<Notify>,
+        requests: Arc<AtomicUsize>,
+    ) {
+        for reply in replies {
+            let (socket, _) = accept_completion(&listener).await;
+            requests.fetch_add(1, Ordering::SeqCst);
+            // A closed connection makes the client ask for the next reply on a new one.
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                        transfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+            let (mut reader, mut writer) = socket.into_split();
+            let chunk = sse_line(&reply);
+            let written = format!("{head}{:x}\r\n{chunk}\r\n", chunk.len());
+            writer
+                .write_all(written.as_bytes())
+                .await
+                .expect("the reply is written");
+            let disconnected = async move {
+                let mut buffer = [0u8; 64];
+                while reader.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+            };
+            tokio::select! {
+                () = disconnected => {}
+                () = release.notified() => {
+                    let done = "data: [DONE]\n\n";
+                    let framed = format!("{:x}\r\n{done}\r\n0\r\n\r\n", done.len());
+                    writer
+                        .write_all(framed.as_bytes())
+                        .await
+                        .expect("the end is written");
+                }
+            }
+        }
+        let mut unanswered = Vec::new();
+        loop {
+            let (socket, _) = accept_completion(&listener).await;
+            requests.fetch_add(1, Ordering::SeqCst);
+            unanswered.push(socket);
+        }
+    }
+
+    /// Ends the reply being written.
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    /// How many completion requests have arrived.
+    pub(crate) fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
     }
 }
 

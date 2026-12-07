@@ -8,7 +8,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, ResolvedCharacter};
 use chrono::{DateTime, Local, TimeZone};
 
 use crate::prompt::{RoleNames, persona_name};
@@ -55,8 +55,10 @@ pub struct MessageAuthors {
     character: Option<Member<CharacterId>>,
     /// Whether the solo character is a deleted character, whose name fills no placeholder.
     character_deleted: bool,
-    /// The names of the characters that messages record as their speaker.
-    speakers: BTreeMap<CharacterId, String>,
+    /// The characters that messages record as their speaker, live or deleted, by id.
+    speakers: BTreeMap<CharacterId, ResolvedCharacter>,
+    /// A group's members in cast order; empty for a session that is not a group.
+    cast: Vec<CharacterId>,
 }
 
 impl MessageAuthors {
@@ -89,15 +91,43 @@ impl MessageAuthors {
             if let Some(id) = node.message.speaker.as_ref()
                 && !speakers.contains_key(id)
             {
-                speakers.insert(id.clone(), db.load_character_name(id)?);
+                speakers.insert(id.clone(), db.resolve_character(id)?);
             }
         }
+        let cast = if session.is_group() {
+            session
+                .characters
+                .iter()
+                .map(|member| member.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             persona,
             character,
             character_deleted,
             speakers,
+            cast,
         })
+    }
+
+    /// Records that the live character `id` is named `name`, for a reply it starts before the
+    /// session is read again.
+    pub fn add_speaker(&mut self, id: CharacterId, name: String) {
+        self.speakers.insert(
+            id,
+            ResolvedCharacter {
+                name,
+                deleted: false,
+            },
+        );
+    }
+
+    /// Where `id` stands in the group's current cast, counting from 0. `None` outside a group
+    /// and for a character no longer in its cast.
+    pub fn cast_position(&self, id: &CharacterId) -> Option<usize> {
+        self.cast.iter().position(|member| member == id)
     }
 
     /// The name stored for the solo character, live or deleted. `None` for a session without one.
@@ -112,18 +142,37 @@ impl MessageAuthors {
         self.persona.as_ref().map(|persona| persona.name.as_str())
     }
 
-    /// The names that fill `{{char}}` and `{{user}}`, as [`RoleNames::of`] reads them, from the
-    /// names read here: `None` for a session with no character or with a deleted character.
-    pub fn role_names(&self) -> Option<RoleNames> {
+    /// The names that fill `{{char}}` and `{{user}}` in a message of `role` recording `speaker`,
+    /// from the names read here. Outside a group they are the session's, as [`RoleNames::of`]
+    /// reads them: `None` for a session with no character or with a deleted character. In a
+    /// group `{{user}}` is the persona everywhere, and `{{char}}` is the reply's own live
+    /// speaker, left as typed in every other message.
+    pub fn role_names(&self, role: Role, speaker: Option<&CharacterId>) -> Option<RoleNames> {
+        if self.cast.is_empty() {
+            return self.session_names();
+        }
+        let speaker = speaker
+            .filter(|_| role == Role::Assistant)
+            .and_then(|id| self.speakers.get(id))
+            .filter(|speaker| !speaker.deleted);
+        Some(match speaker {
+            Some(speaker) => RoleNames::new(&speaker.name, self.user_name()),
+            None => RoleNames::without_character(self.user_name()),
+        })
+    }
+
+    fn session_names(&self) -> Option<RoleNames> {
         if self.character_deleted {
             return None;
         }
         let character = self.character.as_ref()?;
-        let user = self
-            .persona
+        Some(RoleNames::new(&character.name, self.user_name()))
+    }
+
+    fn user_name(&self) -> &str {
+        self.persona
             .as_ref()
-            .map_or(role_name(Role::User), |persona| persona.name.as_str());
-        Some(RoleNames::new(&character.name, user))
+            .map_or(role_name(Role::User), |persona| persona.name.as_str())
     }
 
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
@@ -147,7 +196,7 @@ impl MessageAuthors {
                     name: self
                         .speakers
                         .get(id)
-                        .map_or(role_name(role), String::as_str),
+                        .map_or(role_name(role), |speaker| speaker.name.as_str()),
                     portrait: Some(PortraitOf::Character(id)),
                 },
                 None => self.character.as_ref().map_or_else(

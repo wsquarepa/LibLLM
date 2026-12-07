@@ -8,7 +8,6 @@ use std::sync::Arc;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
-use adamantine_app::prompt::RoleNames;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
@@ -62,8 +61,7 @@ fn load_open_session(
             false
         }
     };
-    let names = authors.role_names();
-    let shown = shown_branch(&session, names.as_ref(), display);
+    let shown = shown_branch(&session, &authors, display);
     Ok(OpenSession {
         id,
         chosen: Chosen {
@@ -80,7 +78,6 @@ fn load_open_session(
         },
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
-        names,
         authors,
         role_problem,
     })
@@ -92,7 +89,6 @@ pub(super) struct OpenSession {
     pub(super) chosen: Chosen,
     message_count: usize,
     messages: Vec<ChatMessage>,
-    names: Option<RoleNames>,
     authors: MessageAuthors,
     role_problem: Option<String>,
 }
@@ -508,7 +504,6 @@ impl AppView {
                     name: summary.name.clone(),
                     message_count: open.message_count,
                     messages: open.messages.clone(),
-                    names: open.names.clone(),
                     authors: open.authors.clone(),
                     role_problem: open.role_problem.clone().map(Into::into),
                 })

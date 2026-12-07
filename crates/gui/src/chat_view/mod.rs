@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
+use adamantine_app::chat::turn_chain::{
+    Chain, ChainEnd, ChainEvent, ChainStart, UserMessage, start_chain,
+};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
-    StopHandle, TokenizerState, UnsavedReply,
+    StopHandle, TokenizerState, TurnOverrides, UnsavedReply,
 };
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, sent_label};
@@ -29,9 +32,9 @@ use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    FocusHandle, Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
@@ -76,6 +79,7 @@ use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::slash_commands::{self, Action};
 use crate::theme;
+use crate::theme::app_colours::speaker_colour;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod attach;
@@ -143,6 +147,8 @@ pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
 pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
+/// Names the live region of that line that announces who is replying in a group.
+pub const REPLYING_STATUS_SELECTOR: &str = "chat-replying-status";
 /// Names the "Stop (Esc)" text of that line.
 pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
@@ -268,6 +274,8 @@ const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
+const EMPTY_REPLY: &str = "The model returned an empty reply";
+const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -382,9 +390,7 @@ pub struct ShownSession {
     pub name: String,
     pub message_count: usize,
     pub messages: Vec<ChatMessage>,
-    /// The names that fill the macros of the reply streaming in, as they filled the messages.
-    pub names: Option<RoleNames>,
-    /// Who the message headers name.
+    /// Who the message headers name, and the names that fill each message's macros.
     pub authors: MessageAuthors,
     pub(crate) role_problem: Option<SharedString>,
 }
@@ -437,6 +443,25 @@ pub struct MessageHeader {
     /// When the message was sent. The reply streaming in has no time yet.
     pub sent_at: Option<String>,
     pub picture: Option<Arc<Image>>,
+    /// The colour of the name: from the speaker palette for a group reply whose speaker is in
+    /// the cast, by their position in it; otherwise the text's own colour.
+    pub name_colour: Option<Hsla>,
+}
+
+/// The member a group's reply streaming in is by.
+#[derive(Clone, Debug)]
+struct DraftSpeaker {
+    id: CharacterId,
+    name: String,
+}
+
+/// Who answers in the open session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answerer {
+    /// One reply, by the session's character or by no one.
+    Solo,
+    /// A group's turn chain (ADR-0019), one member after another.
+    Cast,
 }
 
 /// Whether the message list keeps its end in view as text arrives. It follows while the view is
@@ -540,6 +565,18 @@ impl Request {
         !matches!(self, Self::Edit { .. })
     }
 
+    /// How the turn chain starts for this request when `answerer` answers it, or `None` for a
+    /// request answered by one reply or none.
+    fn chain_start(&self, answerer: Answerer) -> Option<ChainStart<'_>> {
+        match (self, answerer) {
+            (Self::Send { text, attachments }, Answerer::Cast) => {
+                Some(ChainStart::AfterMessage(UserMessage { text, attachments }))
+            }
+            (Self::Retry, Answerer::Cast) => Some(ChainStart::Rerun),
+            _ => None,
+        }
+    }
+
     /// What condensing before this request reads: the branch the reply is asked from and what
     /// the request stores after it. `None` for a request that asks for no reply, which only
     /// waits for condensing under way.
@@ -579,10 +616,33 @@ impl Request {
 /// What a request left running.
 enum Started {
     Generating(Generation),
+    /// A group's turn chain.
+    Chain(Chain),
     Stored,
 }
 
+/// Starts `request` in the session `session_id`, answered by `answerer`. In a group a message,
+/// and another try at the answer to the user's last one, run the turn chain.
 fn run_request(
+    ctx: &ChatContext,
+    session_id: &str,
+    request: &Request,
+    answerer: Answerer,
+    stop: StopHandle,
+) -> anyhow::Result<Started> {
+    Ok(match request.chain_start(answerer) {
+        Some(start) => Started::Chain(start_chain(
+            ctx,
+            session_id,
+            start,
+            TurnOverrides::default(),
+            stop,
+        )?),
+        None => run_solo_request(ctx, session_id, request, stop)?,
+    })
+}
+
+fn run_solo_request(
     ctx: &ChatContext,
     session_id: &str,
     request: &Request,
@@ -750,6 +810,8 @@ pub struct ChatView {
     /// succeeds or another session is shown.
     condense_failure: Option<SharedString>,
     draft: Option<String>,
+    /// The member `draft` is by, in a group.
+    draft_speaker: Option<DraftSpeaker>,
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
     unsaved_reply: Option<UnsavedReply>,
@@ -916,6 +978,7 @@ impl ChatView {
             condensing: None,
             condense_failure: None,
             draft: None,
+            draft_speaker: None,
             unsaved_reply: None,
             reply_save: None,
             reasoning: String::new(),
@@ -1231,9 +1294,11 @@ impl ChatView {
                 message.speaker.as_ref(),
                 Some(message.sent_at.clone()),
             ),
-            None if self.draft.is_some() && index == self.messages().len() => {
-                (Role::Assistant, None, None)
-            }
+            None if self.draft.is_some() && index == self.messages().len() => (
+                Role::Assistant,
+                self.draft_speaker.as_ref().map(|speaker| &speaker.id),
+                None,
+            ),
             None => return None,
         };
         let nobody = MessageAuthors::default();
@@ -1242,10 +1307,15 @@ impl ChatView {
         let picture = author
             .portrait
             .and_then(|portrait| self.chips.read(cx).picture(&portrait.into()).cloned());
+        let name_colour = speaker
+            .filter(|_| role == Role::Assistant)
+            .and_then(|speaker| authors.cast_position(speaker))
+            .map(|position| speaker_colour(position, cx));
         Some(MessageHeader {
             name: author.name.to_owned(),
             sent_at,
             picture,
+            name_colour,
         })
     }
 
@@ -1319,6 +1389,11 @@ impl ChatView {
         let shown = match (shown, self.shown.take()) {
             (Some(mut incoming), Some(current)) if same_session && self.generation.is_some() => {
                 incoming.messages = current.messages;
+                if let Some(speaker) = &self.draft_speaker {
+                    incoming
+                        .authors
+                        .add_speaker(speaker.id.clone(), speaker.name.clone());
+                }
                 Some(incoming)
             }
             (incoming, _) => incoming,
@@ -1418,6 +1493,7 @@ impl ChatView {
 
     fn forget_draft(&mut self) {
         self.draft = None;
+        self.draft_speaker = None;
         self.unsaved_reply = None;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
@@ -1527,6 +1603,20 @@ impl ChatView {
         self.begin(request, window, cx);
     }
 
+    /// Who answers in the open session: its group's cast, or one reply.
+    fn answerer(&self, cx: &App) -> Answerer {
+        if self
+            .chips
+            .read(cx)
+            .chosen()
+            .is_some_and(|chosen| chosen.group)
+        {
+            Answerer::Cast
+        } else {
+            Answerer::Solo
+        }
+    }
+
     /// Whether every character of the open session is a deleted character, which leaves it
     /// unable to ask for a reply until another character is chosen.
     pub(super) fn character_deleted(&self, cx: &App) -> bool {
@@ -1613,8 +1703,8 @@ impl ChatView {
                 }
             }
             Request::Send { text, attachments } => {
-                let mut pending =
-                    ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                let names = shown.authors.role_names(Role::User, None);
+                let mut pending = ChatMessage::pending(Role::User, text, display, names.as_ref());
                 pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
@@ -1625,8 +1715,8 @@ impl ChatView {
                 attachments,
             } => {
                 cut_before(&mut shown.messages, *node_id);
-                let mut pending =
-                    ChatMessage::pending(Role::User, text, display, shown.names.as_ref());
+                let names = shown.authors.role_names(Role::User, None);
+                let mut pending = ChatMessage::pending(Role::User, text, display, names.as_ref());
                 pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
@@ -1644,11 +1734,14 @@ impl ChatView {
         };
         let session_id = shown.id.clone();
         let before = shown.messages.clone();
+        let answerer = self.answerer(cx);
         self.error = None;
         self.retry = None;
         self.note = None;
         self.forget_draft();
-        self.draft = request.generates().then(String::new);
+        // A chain's reply row appears once its speaker is known.
+        self.draft =
+            (request.generates() && request.chain_start(answerer).is_none()).then(String::new);
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
@@ -1666,7 +1759,7 @@ impl ChatView {
             }
             let context = connection.read_context()?;
             let display = Arc::new(DisplaySettings::of_turn(&context));
-            run_request(&context, &session_id, &sent, blocking_stop)
+            run_request(&context, &session_id, &sent, answerer, blocking_stop)
                 .map(|started| (display, started))
         };
         // Every request waits for condensing: both store messages, so they never run side by
@@ -1711,6 +1804,17 @@ impl ChatView {
             });
             let mut generation = match started {
                 Ok(Started::Generating(generation)) => generation,
+                Ok(Started::Chain(mut chain)) => {
+                    while let Some(event) = chain.events.recv().await {
+                        let applied = this.update(cx, |view, cx| view.apply_chain(event, cx));
+                        if applied.is_err() {
+                            return;
+                        }
+                    }
+                    this.update(cx, |view, cx| view.ended_without_result(cx))
+                        .ok();
+                    return;
+                }
                 Ok(Started::Stored) => {
                     this.update(cx, |view, cx| {
                         view.forget_fixed_summary_failure(&made);
@@ -1927,27 +2031,122 @@ impl ChatView {
                 self.draft_reasoning = DraftReasoning::Finished { seconds };
                 cx.notify();
             }
-            ChatEvent::Finished { .. } => {
-                self.finish_generation(cx);
-                self.start_condensing(None, Vec::new(), cx);
-            }
+            ChatEvent::Finished { .. } => self.replies_complete(cx),
             ChatEvent::Stopped { .. } => self.finish_generation(cx),
             ChatEvent::Failed {
                 url,
                 status,
                 body_excerpt,
             } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
-            ChatEvent::EmptyReply => {
-                self.generation_failed("The model returned an empty reply", cx);
-            }
-            ChatEvent::ReplyRemovedByRules => {
-                self.generation_failed("The prompt receive rules removed the whole reply", cx);
-            }
+            ChatEvent::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
+            ChatEvent::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
             ChatEvent::StorageFailed { message, reply } => {
-                self.unsaved_reply = self.draft.is_some().then_some(reply);
-                self.generation_failed(format!("The reply could not be saved: {message}"), cx);
+                self.reply_not_saved(&message, Some(reply), cx);
             }
         }
+    }
+
+    /// Follows a group's turn chain: each reply streams under its speaker, is kept on screen
+    /// once stored, and the chain's end is reported as a solo reply's would be.
+    fn apply_chain(&mut self, event: ChainEvent, cx: &mut Context<Self>) {
+        match event {
+            ChainEvent::SpeakerStarted { speaker, name } => self.speaker_started(speaker, name, cx),
+            ChainEvent::Reply(event) => self.apply(event, cx),
+            ChainEvent::ReplyFinished { node_id } => self.reply_stored(node_id, cx),
+            ChainEvent::Ended(end) => self.chain_ended(end, cx),
+        }
+    }
+
+    fn speaker_started(&mut self, speaker: CharacterId, name: String, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown.as_mut() {
+            shown.authors.add_speaker(speaker.clone(), name.clone());
+        }
+        self.draft = Some(String::new());
+        self.reasoning.clear();
+        self.draft_reasoning = DraftReasoning::Thinking;
+        self.draft_reasoning_choice = None;
+        self.draft_speaker = Some(DraftSpeaker { id: speaker, name });
+        cx.notify();
+    }
+
+    /// Shows the reply streaming in as the message stored as `node_id`, as it streamed, until
+    /// the chain has ended and the session is shown as stored.
+    fn reply_stored(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        let speaker = self.draft_speaker.take().map(|speaker| speaker.id);
+        let names = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker.as_ref()));
+        let reply = self
+            .display
+            .shown_draft(names.as_ref(), &self.reasoning, &draft);
+        let thought_seconds = match self.draft_reasoning {
+            DraftReasoning::Finished { seconds } => seconds,
+            DraftReasoning::Thinking => None,
+        };
+        if let Some(open) = self.draft_reasoning_choice.take() {
+            self.reasoning_choices.insert(node_id, open);
+        }
+        self.reasoning.clear();
+        self.draft_reasoning = DraftReasoning::Thinking;
+        if let Some(shown) = self.shown.as_mut() {
+            shown.messages.push(ChatMessage {
+                node_id: Some(node_id),
+                role: Role::Assistant,
+                speaker,
+                sent_at: sent_label(&now_iso8601()),
+                text: reply.text,
+                matched_display_rules: reply.matched_display_rules,
+                reasoning: reply.reasoning,
+                thought_seconds,
+                stored_text: draft,
+                sibling_index: 0,
+                sibling_count: 1,
+                attachments: Vec::new(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn chain_ended(&mut self, end: ChainEnd, cx: &mut Context<Self>) {
+        match end {
+            ChainEnd::HandedBack
+            | ChainEnd::NoMemberEligible
+            | ChainEnd::TurnCap
+            | ChainEnd::TimeBudgetSpent => self.replies_complete(cx),
+            ChainEnd::Stopped { .. } => self.finish_generation(cx),
+            ChainEnd::StreamError {
+                url,
+                status,
+                body_excerpt,
+            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
+            ChainEnd::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
+            ChainEnd::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
+            ChainEnd::StorageFailed { message, reply } => {
+                self.reply_not_saved(&message, reply.map(|reply| *reply), cx);
+            }
+        }
+    }
+
+    /// Every reply asked for is stored: condensing runs if it is due.
+    fn replies_complete(&mut self, cx: &mut Context<Self>) {
+        self.finish_generation(cx);
+        self.start_condensing(None, Vec::new(), cx);
+    }
+
+    /// Storage failed with `message`. A `reply` that arrived stays on screen, marked unsaved,
+    /// with a Save that stores it.
+    fn reply_not_saved(
+        &mut self,
+        message: &str,
+        reply: Option<UnsavedReply>,
+        cx: &mut Context<Self>,
+    ) {
+        self.unsaved_reply = reply.filter(|_| self.draft.is_some());
+        self.generation_failed(format!("The reply could not be saved: {message}"), cx);
     }
 
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.
@@ -2474,6 +2673,7 @@ impl ChatView {
             shown,
             bodies,
             draft,
+            draft_speaker,
             draft_body,
             draft_shown,
             reasoning,
@@ -2489,8 +2689,11 @@ impl ChatView {
             body.show(&message.text, cx);
         }
         *draft_shown = draft.as_ref().map(|draft| {
-            let names = shown.as_ref().and_then(|shown| shown.names.as_ref());
-            display.shown_draft(names, reasoning, draft)
+            let speaker = draft_speaker.as_ref().map(|speaker| &speaker.id);
+            let names = shown
+                .as_ref()
+                .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker));
+            display.shown_draft(names.as_ref(), reasoning, draft)
         });
         if let Some(draft) = draft_shown {
             let text = if draft.text.is_empty() {
@@ -2668,7 +2871,6 @@ mod tests {
                     name: "Session".to_owned(),
                     message_count: messages.len(),
                     messages,
-                    names: None,
                     authors: MessageAuthors::default(),
                     role_problem: None,
                 }),

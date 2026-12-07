@@ -7,7 +7,7 @@ use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
-    Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
@@ -19,8 +19,8 @@ use gpui_kit_assets::IconName;
 use super::dock::CHARACTER_DELETED;
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    REPLYING_STATUS_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
+    STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
@@ -160,14 +160,25 @@ impl ChatView {
         if self.waits_for_summary() {
             return Some(CONDENSING_STATUS.to_owned());
         }
-        let writer = self.shown.as_ref().map_or_else(Default::default, |shown| {
-            shown.authors.author(Role::Assistant, None).name.to_owned()
-        });
+        let writer = match (&self.draft_speaker, &self.shown) {
+            (Some(speaker), _) => speaker.name.clone(),
+            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name.to_owned(),
+            (None, None) => String::new(),
+        };
         let elapsed = cx
             .background_executor()
             .now()
             .saturating_duration_since(generation.started_at);
         Some(writing_label(&writer, elapsed.as_secs()))
+    }
+
+    /// What a screen reader is told as each reply of a group's turn chain starts: "Name is
+    /// replying", while that reply streams.
+    pub fn replying_announcement(&self) -> Option<String> {
+        self.generation.as_ref()?;
+        self.draft_speaker
+            .as_ref()
+            .map(|speaker| format!("{} is replying", speaker.name))
     }
 
     /// [`Self::writing_status`] as the last frame drew it.
@@ -505,6 +516,15 @@ impl ChatView {
                     .bg(theme.success),
             )
             .child(div().min_w_0().truncate().child(status))
+            .when_some(self.replying_announcement(), |line, announcement| {
+                line.child(
+                    div()
+                        .id(REPLYING_STATUS_SELECTOR)
+                        .role(gpui::Role::Status)
+                        .aria_label(announcement)
+                        .debug_selector(|| REPLYING_STATUS_SELECTOR.to_owned()),
+                )
+            })
             .child(STATUS_SEPARATOR)
             .child(
                 div()

@@ -1,4 +1,4 @@
-//! The multiline text field of a summary prompt, which commits when it is left.
+//! The multiline text field of a prompt, which commits when it is left.
 
 use gpui::{App, AppContext as _, Context, Entity, Pixels, Subscription, Window, px};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};

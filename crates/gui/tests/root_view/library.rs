@@ -1757,12 +1757,6 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     assert_eq!(stored.template, "Hello {{}}");
 }
 
-const COPY_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-c"
-} else {
-    "ctrl-c"
-};
-
 #[gpui::test]
 async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     cx: &mut TestAppContext,

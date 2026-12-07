@@ -143,8 +143,10 @@ impl Row {
             Row::CondensingEnabled => "Condense long conversations",
             Row::Limit(LimitNumber::TriggerPercent) => "Trigger at % of context",
             Row::Limit(LimitNumber::KeptMessages) => "Messages kept verbatim",
+            Row::Limit(LimitNumber::MaxConsecutiveReplies) => "Max consecutive replies",
             Row::SummaryApiUrl => "Summary API URL",
             Row::Prompt(PromptKind::Conversation) => "Conversation summary prompt",
+            Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
             Row::OsSignIn => "Require OS sign-in to unlock",
@@ -185,6 +187,8 @@ impl Row {
             | Row::CondensingEnabled
             | Row::SummaryApiUrl
             | Row::Prompt(PromptKind::Conversation) => "Context",
+            Row::Limit(LimitNumber::MaxConsecutiveReplies)
+            | Row::Prompt(PromptKind::SpeakerNudge) => "Group chats",
             Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
             Row::BackUpNow
             | Row::Verify
@@ -236,8 +240,14 @@ impl Row {
             Row::Limit(LimitNumber::KeptMessages) => {
                 "Newest messages left word for word, at least 1"
             }
+            Row::Limit(LimitNumber::MaxConsecutiveReplies) => {
+                "Replies in a row before a group waits for you, 1 to 50"
+            }
             Row::SummaryApiUrl => "Empty uses the main API URL",
             Row::Prompt(PromptKind::Conversation) => "How the conversation is summarized",
+            Row::Prompt(PromptKind::SpeakerNudge) => {
+                "Sent before each group reply; empty sends none"
+            }
             Row::Passkey => "Encrypts everything in this data directory",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
             Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
@@ -310,8 +320,10 @@ impl Row {
             Row::CondensingEnabled => "condensing-enabled",
             Row::Limit(LimitNumber::TriggerPercent) => "trigger-percent",
             Row::Limit(LimitNumber::KeptMessages) => "kept-messages",
+            Row::Limit(LimitNumber::MaxConsecutiveReplies) => "max-consecutive-replies",
             Row::SummaryApiUrl => "summary-api-url",
             Row::Prompt(PromptKind::Conversation) => "conversation-summary-prompt",
+            Row::Prompt(PromptKind::SpeakerNudge) => "speaker-nudge",
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
             Row::OsSignIn => "os-sign-in",
@@ -381,6 +393,8 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             Row::Limit(LimitNumber::KeptMessages),
             Row::SummaryApiUrl,
             Row::Prompt(PromptKind::Conversation),
+            Row::Limit(LimitNumber::MaxConsecutiveReplies),
+            Row::Prompt(PromptKind::SpeakerNudge),
         ])
         .collect(),
         Section::DataSecurity => std::iter::once(Row::Passkey)
@@ -495,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn generation_ends_with_the_attachments_group_then_the_context_group() {
+    fn generation_ends_with_the_attachments_context_and_group_chats_groups() {
         let rows = section_rows(Section::Generation, NOTHING);
 
         let headings: Vec<_> = rows
@@ -508,7 +522,8 @@ mod tests {
                 "Default presets",
                 "Server template",
                 "Attachments",
-                "Context"
+                "Context",
+                "Group chats"
             ]
         );
         let server_template: Vec<_> = rows[3..5].iter().map(|row| row.title()).collect();
@@ -530,6 +545,8 @@ mod tests {
                 "Messages kept verbatim",
                 "Summary API URL",
                 "Conversation summary prompt",
+                "Max consecutive replies",
+                "Speaker nudge",
             ]
         );
     }

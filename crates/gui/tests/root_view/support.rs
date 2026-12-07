@@ -2406,6 +2406,12 @@ pub(crate) const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-a"
 };
 
+pub(crate) const COPY_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+
 /// Empties the composer.
 pub(crate) fn select_all_and_clear(visual: &mut VisualTestContext) {
     focus_composer(visual);

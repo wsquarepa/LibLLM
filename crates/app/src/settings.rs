@@ -11,7 +11,7 @@ use std::path::Path;
 use adamantine_config::ConfigError;
 use adamantine_core::config::{
     Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
-    ServerTemplateMatch, SummarizationConfig, resolve_auth,
+    GroupChatConfig, ServerTemplateMatch, SummarizationConfig, resolve_auth,
 };
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
@@ -394,7 +394,7 @@ impl RetentionNumber {
     }
 }
 
-/// A whole-number limit of `[files]` or `[summarization]`, typed as text.
+/// A whole-number limit of `[files]`, `[summarization]` or `[group_chat]`, typed as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitNumber {
     PerFileBytes,
@@ -402,16 +402,18 @@ pub enum LimitNumber {
     ContextSize,
     TriggerPercent,
     KeptMessages,
+    MaxConsecutiveReplies,
 }
 
 impl LimitNumber {
     /// Every limit, in the order of the variants.
-    pub const ALL: [LimitNumber; 5] = [
+    pub const ALL: [LimitNumber; 6] = [
         LimitNumber::PerFileBytes,
         LimitNumber::PerMessageBytes,
         LimitNumber::ContextSize,
         LimitNumber::TriggerPercent,
         LimitNumber::KeptMessages,
+        LimitNumber::MaxConsecutiveReplies,
     ];
 
     /// The setting's name in `config.toml` and in error messages.
@@ -422,6 +424,7 @@ impl LimitNumber {
             Self::ContextSize => "summarization.context_size",
             Self::TriggerPercent => "summarization.trigger_percent",
             Self::KeptMessages => "summarization.keep_last",
+            Self::MaxConsecutiveReplies => "group_chat.max_consecutive_turns",
         }
     }
 
@@ -432,6 +435,7 @@ impl LimitNumber {
             Self::ContextSize => config.summarization.context_size,
             Self::TriggerPercent => usize::from(config.summarization.trigger_percent),
             Self::KeptMessages => config.summarization.keep_last,
+            Self::MaxConsecutiveReplies => config.group_chat.max_consecutive_turns as usize,
         }
     }
 
@@ -439,6 +443,7 @@ impl LimitNumber {
     fn max(self) -> usize {
         match self {
             Self::TriggerPercent => 100,
+            Self::MaxConsecutiveReplies => GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT as usize,
             _ => usize::MAX,
         }
     }
@@ -456,29 +461,43 @@ impl LimitNumber {
                     })?;
             }
             Self::KeptMessages => config.summarization.keep_last = value,
+            Self::MaxConsecutiveReplies => {
+                config.group_chat.max_consecutive_turns =
+                    u32::try_from(value).map_err(|_| SettingsWriteError::Invalid {
+                        field: self.field(),
+                        reason: format!("{value} does not fit a reply count"),
+                    })?;
+            }
         }
         Ok(())
     }
 }
 
-/// A summary prompt of the config.
+/// A prompt template of the config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     /// `[files] summary_prompt`, which summarizes one attached file.
     File,
     /// `[summarization] prompt`, which condenses the conversation.
     Conversation,
+    /// `[group_chat] nudge_prompt`, sent before each group reply. Blank sends none.
+    SpeakerNudge,
 }
 
 impl PromptKind {
     /// Every prompt, in the order of the variants.
-    pub const ALL: [PromptKind; 2] = [PromptKind::File, PromptKind::Conversation];
+    pub const ALL: [PromptKind; 3] = [
+        PromptKind::File,
+        PromptKind::Conversation,
+        PromptKind::SpeakerNudge,
+    ];
 
     /// The setting's name in `config.toml` and in error messages.
     pub fn field(self) -> &'static str {
         match self {
             Self::File => "files.summary_prompt",
             Self::Conversation => "summarization.prompt",
+            Self::SpeakerNudge => "group_chat.nudge_prompt",
         }
     }
 
@@ -486,6 +505,7 @@ impl PromptKind {
         match self {
             Self::File => &config.files.summary_prompt,
             Self::Conversation => &config.summarization.prompt,
+            Self::SpeakerNudge => &config.group_chat.nudge_prompt,
         }
     }
 
@@ -494,6 +514,7 @@ impl PromptKind {
         match self {
             Self::File => FilesConfig::default().summary_prompt,
             Self::Conversation => SummarizationConfig::default().prompt,
+            Self::SpeakerNudge => GroupChatConfig::default().nudge_prompt,
         }
     }
 
@@ -501,6 +522,7 @@ impl PromptKind {
         match self {
             Self::File => &mut config.files.summary_prompt,
             Self::Conversation => &mut config.summarization.prompt,
+            Self::SpeakerNudge => &mut config.group_chat.nudge_prompt,
         }
     }
 }
@@ -550,12 +572,12 @@ pub enum SettingChange {
     /// Where summaries are requested; empty means the main URL. Nothing outside the file sets
     /// it, so it is never refused as overridden.
     SummaryApiUrl(String),
-    /// A limit as typed: a whole number of 1 or more, and at most 100 for the trigger,
-    /// surrounding spaces ignored. Nothing outside the file sets it, so it is never refused as
-    /// overridden.
+    /// A limit as typed: a whole number of 1 or more, at most 100 for the trigger and at most
+    /// 50 for the consecutive replies, surrounding spaces ignored. Nothing outside the file sets
+    /// it, so it is never refused as overridden.
     Limit(LimitNumber, String),
-    /// A summary prompt, which must not be blank. Nothing outside the file sets it, so it is
-    /// never refused as overridden.
+    /// A prompt template. A summary prompt must not be blank; a blank speaker nudge sends none.
+    /// Nothing outside the file sets it, so it is never refused as overridden.
     Prompt(PromptKind, String),
 }
 
@@ -672,7 +694,11 @@ fn checked_limit(number: LimitNumber, text: &str) -> Result<usize, SettingsWrite
 }
 
 fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingsWriteError> {
-    if text.trim().is_empty() {
+    let required = match kind {
+        PromptKind::File | PromptKind::Conversation => true,
+        PromptKind::SpeakerNudge => false,
+    };
+    if required && text.trim().is_empty() {
         return Err(SettingsWriteError::Invalid {
             field: kind.field(),
             reason: "the prompt cannot be empty; use Reset to default to restore it".to_owned(),

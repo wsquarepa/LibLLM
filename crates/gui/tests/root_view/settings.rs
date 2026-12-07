@@ -198,6 +198,8 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::Limit(LimitNumber::KeptMessages),
             Row::SummaryApiUrl,
             Row::Prompt(PromptKind::Conversation),
+            Row::Limit(LimitNumber::MaxConsecutiveReplies),
+            Row::Prompt(PromptKind::SpeakerNudge),
         ],
     ),
     (
@@ -412,6 +414,7 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
             "settings-heading-Server template",
             "settings-heading-Attachments",
             "settings-heading-Context",
+            "settings-heading-Group chats",
         ],
     ),
     (
@@ -1600,6 +1603,90 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
             "{text:?} was saved"
         );
     }
+}
+
+/// What the input at `selector` shows.
+fn input_text(visual: &mut VisualTestContext, selector: &'static str) -> String {
+    click(visual, selector);
+    keys(visual, SELECT_ALL_KEYS);
+    keys(visual, COPY_KEYS);
+    visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the input's text is copied")
+}
+
+#[gpui::test]
+async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let cap = limit_selector(LimitNumber::MaxConsecutiveReplies);
+    open_settings(&mut visual);
+    find_setting(&mut visual, "max consecutive replies");
+    assert_eq!(input_text(&mut visual, cap), "6");
+
+    for (typed, saved) in [("1", 1), (" 50 ", 50), ("12", 12)] {
+        type_into(&mut visual, cap, typed);
+        assert_eq!(saved_config().group_chat.max_consecutive_turns, saved);
+    }
+    for refused in ["0", "51", "-1", "many", ""] {
+        type_into(&mut visual, cap, refused);
+
+        let error = settings_error(&view, &visual).expect("the refusal is shown");
+        assert!(
+            error.contains("group_chat.max_consecutive_turns") && error.contains("1 to 50"),
+            "{refused:?}: {error}"
+        );
+        assert_eq!(saved_config().group_chat.max_consecutive_turns, 12);
+    }
+
+    keys(&mut visual, "escape");
+    open_settings(&mut visual);
+    find_setting(&mut visual, "max consecutive replies");
+    assert_eq!(input_text(&mut visual, cap), "12");
+}
+
+#[gpui::test]
+async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let nudge = prompt_selector(PromptKind::SpeakerNudge);
+    let shown = |visual: &VisualTestContext| {
+        settings_modal(&view, visual)
+            .read_with(visual, |s, cx| s.prompt_text(PromptKind::SpeakerNudge, cx))
+    };
+    open_settings(&mut visual);
+    find_setting(&mut visual, "speaker nudge");
+    activate_window(&mut visual);
+    assert_eq!(shown(&visual), "[Write the next reply only as {{char}}.]");
+
+    click(&mut visual, nudge);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_text(&mut visual, "[Only {{char}} speaks.]");
+    keys(&mut visual, filter_shortcut());
+    assert_eq!(
+        saved_config().group_chat.nudge_prompt,
+        "[Only {{char}} speaks.]"
+    );
+
+    click(&mut visual, nudge);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    keys(&mut visual, "escape");
+    assert_eq!(saved_config().group_chat.nudge_prompt, "");
+
+    open_settings(&mut visual);
+    find_setting(&mut visual, "speaker nudge");
+    assert_eq!(shown(&visual), "");
+    assert_eq!(settings_error(&view, &visual), None);
+
+    click(&mut visual, prompt_reset_selector(PromptKind::SpeakerNudge));
+    assert_eq!(
+        saved_config().group_chat.nudge_prompt,
+        "[Write the next reply only as {{char}}.]"
+    );
 }
 
 #[gpui::test]

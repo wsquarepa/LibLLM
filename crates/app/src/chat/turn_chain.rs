@@ -466,12 +466,15 @@ async fn stop_requested(stop: &StopHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use adamantine_core::character::{CharacterCard, CharacterId};
-    use adamantine_core::config::GroupChatConfig;
+    use adamantine_core::config::{Auth, CliOverrides, GroupChatConfig};
     use adamantine_core::group_chat::{ActionValueSnapshot, CharacterAttachment, ChatMode};
+    use adamantine_core::sampling::SamplingOverrides;
     use adamantine_core::session::{Message, Role, Session};
+    use adamantine_protocol::client::ApiClient;
     use adamantine_storage::db::Database;
     use tokio::time::timeout;
     use wiremock::matchers::{method, path};
@@ -480,8 +483,11 @@ mod tests {
     use super::*;
     use crate::chat::tests::{FAIL_HEAD_UPDATES, api_url, context_at, sse_body, stalled_stream};
     use crate::chat::{
-        ChatContext, ChatError, ChatEvent, StopHandle, TurnOverrides, store_unsaved_reply,
+        ChatConnection, ChatContext, ChatError, ChatEvent, ServerReports, StopHandle,
+        TurnOverrides, store_unsaved_reply, system_clock,
     };
+    use crate::presets::PresetLibrary;
+    use crate::settings::{Environment, LimitNumber, PromptKind, SettingChange, write_settings};
 
     const SESSION: &str = "group";
     const WAIT: Duration = Duration::from_secs(10);
@@ -600,14 +606,22 @@ mod tests {
         server
     }
 
-    async fn completions(server: &MockServer) -> usize {
+    async fn prompts_sent(server: &MockServer) -> Vec<String> {
         server
             .received_requests()
             .await
             .unwrap()
             .iter()
             .filter(|request| request.url.path() == "/v1/completions")
-            .count()
+            .map(|request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                body["prompt"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    async fn completions(server: &MockServer) -> usize {
+        prompts_sent(server).await.len()
     }
 
     async fn events_of(mut chain: Chain) -> Vec<ChainEvent> {
@@ -787,6 +801,76 @@ mod tests {
 
         assert_eq!(speakers(&events).len(), 2);
         assert_eq!(end(&events), &ChainEnd::TurnCap);
+    }
+
+    /// The context of the group's next turn once `change` is saved from Settings, read back from
+    /// `config.toml` as the desktop app reads it.
+    fn ctx_after_saving(group: &Group, api_url: &str, change: SettingChange) -> ChatContext {
+        let config_path = group.db.path().with_file_name("config.toml");
+        write_settings(
+            &config_path,
+            &Environment::default(),
+            &CliOverrides::default(),
+            &[change],
+        )
+        .unwrap();
+        let connection = ChatConnection {
+            config_path,
+            presets: Arc::new(PresetLibrary::builtin()),
+            client: ApiClient::new(api_url, false, Auth::None),
+            sampling_overrides: SamplingOverrides::default(),
+            database_path: group.db.path().to_owned(),
+            database_key: None,
+            server: ServerReports::default(),
+            clock: system_clock(),
+        };
+        connection.read_context().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cap_saved_from_settings_ends_the_next_chain() {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 0.0), (1.0, 0.0), (1.0, 0.0)],
+            &[],
+        );
+        let server = replying(&["Hi."]).await;
+        let ctx = ctx_after_saving(
+            &group,
+            &api_url(&server),
+            SettingChange::Limit(LimitNumber::MaxConsecutiveReplies, "1".to_owned()),
+        );
+
+        let events = run(&ctx, after("Hello")).await;
+
+        assert_eq!(speakers(&events).len(), 1);
+        assert_eq!(end(&events), &ChainEnd::TurnCap);
+    }
+
+    #[tokio::test]
+    async fn a_nudge_saved_from_settings_is_sent_by_the_next_chain_and_an_empty_one_is_not() {
+        for (typed, sent) in [("[{{char}} now.]", Some("[Alice now.]")), ("", None)] {
+            let group = group(ChatMode::RoundRobin, &[(0.5, 0.0), (0.5, 0.0)], &[]);
+            let server = replying(&["Hi."]).await;
+            let ctx = ctx_after_saving(
+                &group,
+                &api_url(&server),
+                SettingChange::Prompt(PromptKind::SpeakerNudge, typed.to_owned()),
+            );
+
+            run(&ctx, after("Hello")).await;
+
+            let prompts = prompts_sent(&server).await;
+            assert_eq!(prompts.len(), 1);
+            assert!(
+                !prompts[0].contains("Write the next reply only as"),
+                "{typed:?}: {}",
+                prompts[0]
+            );
+            if let Some(nudge) = sent {
+                assert!(prompts[0].contains(nudge), "{}", prompts[0]);
+            }
+        }
     }
 
     #[tokio::test]

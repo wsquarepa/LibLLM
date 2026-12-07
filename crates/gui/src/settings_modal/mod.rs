@@ -226,30 +226,34 @@ pub fn limit_selector(number: LimitNumber) -> &'static str {
         LimitNumber::ContextSize => "settings-context-size",
         LimitNumber::TriggerPercent => "settings-trigger-percent",
         LimitNumber::KeptMessages => "settings-kept-messages",
+        LimitNumber::MaxConsecutiveReplies => "settings-max-consecutive-replies",
     }
 }
 
-/// Names the text area of a summary prompt.
+/// Names the text area of a prompt.
 pub fn prompt_selector(kind: PromptKind) -> &'static str {
     match kind {
         PromptKind::File => "settings-file-summary-prompt",
         PromptKind::Conversation => "settings-conversation-summary-prompt",
+        PromptKind::SpeakerNudge => "settings-speaker-nudge",
     }
 }
 
-/// Names the button that expands or collapses a summary prompt.
+/// Names the button that expands or collapses a prompt.
 pub fn prompt_expand_selector(kind: PromptKind) -> &'static str {
     match kind {
         PromptKind::File => "settings-file-summary-prompt-expand",
         PromptKind::Conversation => "settings-conversation-summary-prompt-expand",
+        PromptKind::SpeakerNudge => "settings-speaker-nudge-expand",
     }
 }
 
-/// Names the button that restores the default of a summary prompt.
+/// Names the button that restores the default of a prompt.
 pub fn prompt_reset_selector(kind: PromptKind) -> &'static str {
     match kind {
         PromptKind::File => "settings-file-summary-prompt-reset",
         PromptKind::Conversation => "settings-conversation-summary-prompt-reset",
+        PromptKind::SpeakerNudge => "settings-speaker-nudge-reset",
     }
 }
 
@@ -591,6 +595,7 @@ struct LimitInputs {
     context_size: CommitInput,
     trigger_percent: CommitInput,
     kept_messages: CommitInput,
+    max_consecutive_replies: CommitInput,
 }
 
 impl LimitInputs {
@@ -602,6 +607,7 @@ impl LimitInputs {
             context_size: input(LimitNumber::ContextSize),
             trigger_percent: input(LimitNumber::TriggerPercent),
             kept_messages: input(LimitNumber::KeptMessages),
+            max_consecutive_replies: input(LimitNumber::MaxConsecutiveReplies),
         }
     }
 
@@ -612,14 +618,16 @@ impl LimitInputs {
             LimitNumber::ContextSize => &self.context_size,
             LimitNumber::TriggerPercent => &self.trigger_percent,
             LimitNumber::KeptMessages => &self.kept_messages,
+            LimitNumber::MaxConsecutiveReplies => &self.max_consecutive_replies,
         }
     }
 }
 
-/// The text area of each summary prompt.
+/// The text area of each prompt.
 struct PromptFields {
     file: PromptField,
     conversation: PromptField,
+    speaker_nudge: PromptField,
 }
 
 impl PromptFields {
@@ -628,6 +636,7 @@ impl PromptFields {
         Self {
             file: field(PromptKind::File),
             conversation: field(PromptKind::Conversation),
+            speaker_nudge: field(PromptKind::SpeakerNudge),
         }
     }
 
@@ -635,6 +644,7 @@ impl PromptFields {
         match kind {
             PromptKind::File => &self.file,
             PromptKind::Conversation => &self.conversation,
+            PromptKind::SpeakerNudge => &self.speaker_nudge,
         }
     }
 
@@ -642,6 +652,7 @@ impl PromptFields {
         match kind {
             PromptKind::File => &mut self.file,
             PromptKind::Conversation => &mut self.conversation,
+            PromptKind::SpeakerNudge => &mut self.speaker_nudge,
         }
     }
 }

@@ -346,6 +346,18 @@ In the desktop app, Settings › Generation has an **Attachments** group with Al
 
 `summary_prompt` is the instruction of a file summary: the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable". The `summarize_mode` setting of 3.x is ignored and dropped the next time the settings are saved.
 
+## Group Chats
+
+```toml
+[group_chat]
+max_consecutive_turns = 6
+nudge_prompt = "[Write the next reply only as {{char}}.]"
+```
+
+`max_consecutive_turns` is the most replies the characters of a group give in a row before the chat waits for you; a value outside 1 to 50 counts as the nearer bound. `nudge_prompt` is sent just before each group reply, with `{{char}}` standing for the speaker and `{{user}}` for your persona. An empty or blank value sends none.
+
+In the desktop app, Settings › Generation has a **Group chats** group with Max consecutive replies (a whole number from 1 to 50; Settings refuses anything else and keeps the saved value) and Speaker nudge, which has Expand and Reset to default. They save as soon as they are entered and apply to the next turn. No environment variable or flag overrides them.
+
 ## Backups
 
 Backups are enabled by default.

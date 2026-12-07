@@ -10,6 +10,7 @@ use std::process::{Command, Output};
 use adamantine_app::sessions;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::Session;
+use adamantine_storage::db::migrations::rewind::{OLDEST_REWINDABLE_VERSION, rewind_schema};
 use common::{client_bin, import_card, import_persona, temp_dir};
 
 fn workspace_with(chars: &[(&str, &str)], persona: Option<&str>) -> tempfile::TempDir {
@@ -252,5 +253,67 @@ async fn speaker_outside_the_cast_or_in_a_solo_chat_exits_2() {
         assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
         assert!(stderr.contains(expected), "stderr: {stderr}");
         assert!(output.stdout.is_empty());
+    }
+}
+
+/// Seeds `data` with a group chat as 3.1.x stored it: Ada Lovelace and Bob in the cast, and a
+/// reply from each of Ada and Gone Away, a member whose card no longer exists, holding its
+/// speaker's name as the 3.x engine prefixed it.
+fn seed_3x_group_with_prefixed_replies(data: &std::path::Path) {
+    let db_path = data.join("data.db");
+    drop(adamantine_storage::db::Database::open(&db_path, None).unwrap());
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    rewind_schema(&connection, OLDEST_REWINDABLE_VERSION).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO characters (slug, name, description, personality, scenario, first_mes,
+                 mes_example, system_prompt, post_history_instructions, alternate_greetings,
+                 created_at, updated_at)
+             VALUES
+                 ('ada-lovelace', 'Ada Lovelace', '', '', '', '', '', '', '', '[]', 'then', 'then'),
+                 ('bob', 'Bob', '', '', '', '', '', '', '', '[]', 'then', 'then');
+             INSERT INTO sessions (id, head_id, created_at, updated_at)
+             VALUES ('group', 2, 'then', 'then');
+             INSERT INTO session_characters (session_id, slug, attach_index) VALUES
+                 ('group', 'ada-lovelace', 0), ('group', 'Gone Away', 1), ('group', 'bob', 2);
+             INSERT INTO messages (id, session_id, parent_id, role, content, timestamp,
+                 speaker_slug)
+             VALUES
+                 (0, 'group', NULL, 'user', 'Hello, all.', 'then', NULL),
+                 (1, 'group', 0, 'assistant', 'Ada Lovelace: Hello there.', 'then',
+                     'ada-lovelace'),
+                 (2, 'group', 1, 'assistant', 'Gone Away: Farewell.', 'then', 'Gone Away');",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_3x_group_reply_is_sent_after_its_speakers_name_once() {
+    let ws = temp_dir();
+    seed_3x_group_with_prefixed_replies(ws.path());
+    let server = replying("Grr.").await;
+
+    let forced = run(
+        ws.path(),
+        &server,
+        &["--continue", "group", "--speaker", "bob", "-m", "and you?"],
+    )
+    .await;
+
+    assert!(
+        forced.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let requests = server.received_requests().await.unwrap();
+    let request = requests
+        .iter()
+        .find(|request| request.url.path() == "/completions")
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    let prompt = body["prompt"].as_str().unwrap();
+    for (name, reply) in [("Ada Lovelace", "Hello there."), ("Gone Away", "Farewell.")] {
+        assert!(prompt.contains(&format!("{name}: {reply}")), "{prompt}");
+        assert_eq!(prompt.matches(&format!("{name}: ")).count(), 1, "{prompt}");
     }
 }

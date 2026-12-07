@@ -9,7 +9,8 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 15] = [
+const UNDO: [(i64, &str); 16] = [
+    (27, ""),
     (
         26,
         "DROP INDEX idx_sampling_presets_name_key;

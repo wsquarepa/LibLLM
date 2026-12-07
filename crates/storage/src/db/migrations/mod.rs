@@ -28,6 +28,7 @@ mod v23;
 mod v24;
 mod v25;
 mod v26;
+mod v27;
 mod v3;
 mod v4;
 mod v5;
@@ -49,7 +50,7 @@ use crate::error::{DbError, Result};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
-pub const CURRENT_VERSION: i64 = v26::VERSION;
+pub const CURRENT_VERSION: i64 = v27::VERSION;
 
 /// Maps a SQLite failure to [`DbError::Query`] with `context`.
 fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
@@ -169,6 +170,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (v24::VERSION, |conn, _| v24::migrate(conn)),
     (v25::VERSION, v25::migrate),
     (v26::VERSION, |conn, _| v26::migrate(conn)),
+    (v27::VERSION, |conn, _| v27::migrate(conn)),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {

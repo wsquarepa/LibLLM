@@ -67,7 +67,8 @@ impl CharacterAttachment {
 /// It is stored as a JSON object from card UUID to action value. A finite value is a JSON number,
 /// the shape the identity migration wrote; JSON has no number for the values that are not finite,
 /// such as a muted member's infinite one, so those are the strings `"Infinity"`, `"-Infinity"`
-/// and `"NaN"`.
+/// and `"NaN"`. A snapshot written by 3.x or 4.0 holds `null` for a muted member instead, which
+/// decodes as positive infinity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionValueSnapshot(BTreeMap<CharacterId, f32>);
 
@@ -77,6 +78,9 @@ pub struct ActionValueSnapshot(BTreeMap<CharacterId, f32>);
 enum StoredActionValue {
     Finite(f32),
     NotFinite(NotFiniteActionValue),
+    /// What 3.x and 4.0 stored for a muted member: serde_json writes every value that is not
+    /// finite as `null`, and positive infinity is the only one their engine produced.
+    LegacyMuted,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,6 +110,7 @@ impl StoredActionValue {
             Self::NotFinite(NotFiniteActionValue::Infinity) => f32::INFINITY,
             Self::NotFinite(NotFiniteActionValue::NegativeInfinity) => f32::NEG_INFINITY,
             Self::NotFinite(NotFiniteActionValue::NaN) => f32::NAN,
+            Self::LegacyMuted => f32::INFINITY,
         }
     }
 }
@@ -149,8 +154,9 @@ impl ActionValueSnapshot {
         serde_json::to_string(&stored).expect("the snapshot serializes")
     }
 
-    /// The snapshot `stored` holds, in the form [`Self::encode`] writes. Errors with
-    /// [`ActionValueSnapshotError`] when it is not that form, such as a value of `null`.
+    /// The snapshot `stored` holds, in the form [`Self::encode`] writes or with a legacy `null`
+    /// value. Errors with [`ActionValueSnapshotError`] when it is neither, such as a value that is
+    /// a string other than the three [`Self::encode`] writes.
     pub fn decode(stored: &str) -> Result<Self, ActionValueSnapshotError> {
         let values: BTreeMap<CharacterId, StoredActionValue> = serde_json::from_str(stored)
             .map_err(|source| ActionValueSnapshotError {
@@ -383,6 +389,9 @@ pub enum ActionValueChange {
     /// `speaker` took an automatic turn lasting `elapsed` ([`Candidates::elapsed`]): every other
     /// member's action value goes down by it, and the speaker's becomes its base action value.
     Turn { speaker: CharacterId, elapsed: f32 },
+    /// A retried reply: every member the snapshot holds gets back the action value it records,
+    /// matched by card UUID; a member it does not hold keeps theirs.
+    Restore(ActionValueSnapshot),
 }
 
 impl ActionValueChange {
@@ -409,6 +418,13 @@ impl ActionValueChange {
                         member.action_points = base_action_value(member.talkativeness);
                     } else {
                         member.action_points -= elapsed;
+                    }
+                }
+            }
+            Self::Restore(snapshot) => {
+                for member in cast.iter_mut() {
+                    if let Some(value) = snapshot.get(&member.id) {
+                        member.action_points = value;
                     }
                 }
             }
@@ -825,12 +841,18 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_null_action_value_decodes_as_a_muted_members_infinite_one() {
+        let stored = format!("{{\"{}\": 0.5, \"{}\": null}}", id("a"), id("b"));
+
+        let decoded = ActionValueSnapshot::decode(&stored).unwrap();
+
+        assert_eq!(decoded.get(&id("a")), Some(0.5));
+        assert_eq!(decoded.get(&id("b")), Some(f32::INFINITY));
+    }
+
+    #[test]
     fn a_snapshot_that_is_not_an_object_of_action_values_is_refused() {
-        for stored in [
-            "[1]",
-            "{\"a\": \"soon\"}",
-            &format!("{{\"{}\": null}}", id("a")),
-        ] {
+        for stored in ["[1]", "{\"a\": \"soon\"}"] {
             let error = ActionValueSnapshot::decode(stored).unwrap_err();
             assert!(error.to_string().contains(stored), "{error}");
         }

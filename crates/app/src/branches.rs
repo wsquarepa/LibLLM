@@ -225,7 +225,7 @@ pub(crate) fn user_edit(
 }
 
 /// `original` with `text` in place of its text, written now.
-fn edited(original: &Message, text: &str) -> Message {
+pub(crate) fn edited(original: &Message, text: &str) -> Message {
     Message {
         timestamp: now_iso8601(),
         content: text.to_owned(),

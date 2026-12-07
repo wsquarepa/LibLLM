@@ -534,7 +534,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use adamantine_core::character::CharacterId;
-    use adamantine_core::group_chat::ChatMode;
+    use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::{DEEPSEEK_REASONING_PRESET_ID, builtin_reasoning_presets};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -804,6 +804,53 @@ mod tests {
             [Some("Bob"), Some("Ada")]
         );
         assert_eq!(cast.others, 0);
+    }
+
+    #[test]
+    fn a_fork_of_a_group_keeps_its_cast_in_order_with_talkativeness_and_action_values_its_mode_and_scenario()
+     {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let mut group = Session {
+            characters: vec![
+                CharacterAttachment {
+                    id: bob.clone(),
+                    talkativeness: 0.75,
+                    action_points: 1.25,
+                },
+                CharacterAttachment {
+                    id: ada.clone(),
+                    talkativeness: 0.0,
+                    action_points: f32::INFINITY,
+                },
+            ],
+            chat_mode: ChatMode::Directed,
+            scenario: Some("A shared workshop.".to_owned()),
+            ..Session::default()
+        };
+        let hello = group
+            .tree
+            .push(None, Message::new(Role::User, "Hello".to_owned()));
+        db.insert_session("group", &group).unwrap();
+
+        let fork = fork_session(&mut db, "group", hello).expect("the group forks");
+
+        let forked = open_session(&db, &fork).unwrap();
+        let cast: Vec<(CharacterId, f32, f32)> = forked
+            .characters
+            .iter()
+            .map(|member| {
+                (
+                    member.id.clone(),
+                    member.talkativeness,
+                    member.action_points,
+                )
+            })
+            .collect();
+        assert_eq!(cast, [(bob, 0.75, 1.25), (ada, 0.0, f32::INFINITY)]);
+        assert_eq!(forked.chat_mode, ChatMode::Directed);
+        assert_eq!(forked.scenario.as_deref(), Some("A shared workshop."));
     }
 
     #[test]

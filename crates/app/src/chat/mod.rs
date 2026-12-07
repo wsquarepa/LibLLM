@@ -23,7 +23,9 @@ use adamantine_core::config::{Config, FilesConfig, GroupChatConfig, Summarizatio
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
-use adamantine_core::group_chat::{ActionValueChange, ActionValueSnapshot};
+use adamantine_core::group_chat::{
+    ActionValueChange, ActionValueSnapshot, ActionValueSnapshotError,
+};
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
@@ -267,8 +269,6 @@ pub enum ChatError {
     NothingToRetry,
     #[error("There is no assistant reply to continue.")]
     NothingToContinue,
-    #[error("/continue is not available yet for group chats")]
-    GroupContinuation,
     #[error("message {id} does not exist in the session")]
     NodeNotFound { id: NodeId },
     #[error("message {node_id} is not a reply to a user message, so it cannot be regenerated")]
@@ -289,6 +289,13 @@ pub enum ChatError {
     /// A turn chain was asked of a chat that is not a group.
     #[error("session {id} is not a group chat, so it has no turn chain")]
     NotAGroup { id: String },
+    /// The action values a group reply records from before its turn cannot be read.
+    #[error("the action values recorded with message {node_id} cannot be read")]
+    UnreadableSnapshot {
+        node_id: NodeId,
+        #[source]
+        source: ActionValueSnapshotError,
+    },
     /// A forced turn named a character the group's cast does not hold.
     #[error("character {speaker} is not in this group's cast")]
     SpeakerNotInCast { speaker: CharacterId },
@@ -443,17 +450,18 @@ pub fn retry(
 /// Extends the head assistant reply and stores the combined text as a sibling. The original
 /// stays stored even if the generation is stopped or fails.
 ///
-/// Errors for an unknown or unreadable session, a group chat, or a head that is not an assistant
-/// reply. The returned generation shares the storage and stop rules of [`retry`].
+/// In a group the prompt is that of the member the speaker mode would most likely choose, and
+/// the reply keeps whatever speaker it records; a group reply by a recorded speaker is continued
+/// by them through [`turn_chain::continue_group_reply`].
+///
+/// Errors for an unknown or unreadable session, or a head that is not an assistant reply. The
+/// returned generation shares the storage and stop rules of [`retry`].
 pub fn continue_reply(
     ctx: &ChatContext,
     session_id: &str,
     stop: StopHandle,
 ) -> Result<Generation, ChatError> {
     let (db, session) = open_session(ctx, session_id)?;
-    if session.is_group() {
-        return Err(ChatError::GroupContinuation);
-    }
     let reply = session
         .tree
         .head()

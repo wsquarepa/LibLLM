@@ -14,6 +14,7 @@ use adamantine_core::group_chat::{
     ActionValueChange, ActionValueSnapshot, ChatMode, DEFAULT_TURN_TIME_BUDGET, Round,
     speaker_candidates,
 };
+use adamantine_core::preset::ReasoningPreset;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, NodeId, Role, Session};
 use adamantine_core::text::error_chain;
@@ -21,9 +22,11 @@ use adamantine_storage::db::Database;
 use tokio::sync::mpsc;
 
 use crate::attachments::Attachment;
+use crate::branches;
 use crate::chat::{
-    ChatContext, ChatError, ChatEvent, GroupReply, ReplyStorage, StopHandle, TurnOverrides,
-    UnsavedReply, load_turn_prompt, open_session, push_nodes, snapshot_messages, spawn_reply,
+    ChatContext, ChatError, ChatEvent, Generation, GroupReply, ReplyStorage, StopHandle,
+    TurnOverrides, UnsavedReply, load_turn_prompt, open_session, push_nodes, snapshot_messages,
+    spawn_reply,
 };
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -43,6 +46,13 @@ pub enum ChainStart<'a> {
     /// The message is posted, a new round starts, and the action values are renormalised so the
     /// lowest is zero; then the speaker mode chooses who replies.
     AfterMessage(UserMessage<'a>),
+    /// User message `node_id` is stored again as `message`, a new version of it placed as
+    /// [`branches::edit_user_message`] places it, and the chain runs on that new branch as it
+    /// does after any message.
+    AfterEdit {
+        node_id: NodeId,
+        message: UserMessage<'a>,
+    },
     /// A forced turn: `speaker` replies once, after `message` when there is one, whatever the
     /// speaker mode and muting say. No action value or round changes and no chain follows.
     Forced {
@@ -72,7 +82,7 @@ pub enum ChainEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainEnd {
     /// The turn is the user's again: Directed always hands it back, Round robin and Weighted
-    /// random after one reply, and a forced turn after its reply.
+    /// random after one reply, and a forced, retried or continued turn after its reply.
     HandedBack,
     /// No member is eligible to be chosen: each has spoken this round or is muted.
     NoMemberEligible,
@@ -109,13 +119,24 @@ pub struct Chain {
     pub events: mpsc::Receiver<ChainEvent>,
 }
 
+/// What regenerating a stored reply in a group runs.
+pub enum Regeneration {
+    /// The reply's recorded speaker writes again, reported as a chain of that one reply.
+    Chain(Chain),
+    /// The reply records no speaker, or no action values from before its turn, so it is
+    /// regenerated as a solo reply is.
+    Solo(Generation),
+}
+
 /// Starts a turn chain in the group `session_id`, as `start` asks, with `overrides` applied to
 /// every turn prompt. A message to post is stored, all or nothing, before this returns; the rest
 /// runs on the caller's tokio runtime, which must exist. A `stop` already requested ends the
 /// chain before anyone replies.
 ///
 /// Errors with [`ChatError::EmptyMessage`] for a blank message, [`ChatError::SessionNotFound`]
-/// for an unknown session, [`ChatError::NotAGroup`] for a session with fewer than two members,
+/// for an unknown session, [`ChatError::NodeNotFound`] and [`ChatError::NotEditable`] for an
+/// edit of a message that is not a stored user message, [`ChatError::NotAGroup`] for a session
+/// with fewer than two members,
 /// [`ChatError::SpeakerNotInCast`] for a forced speaker the cast does not hold, and
 /// [`ChatError::Storage`] when the database cannot be read or written; nothing is stored then.
 pub fn start_chain(
@@ -131,11 +152,15 @@ pub fn start_chain(
             id: session_id.to_owned(),
         });
     }
+    let renormalise = Some(ActionValueChange::Renormalise);
     let (posted, change, forced) = match start {
-        ChainStart::AfterMessage(message) => {
-            (Some(message), Some(ActionValueChange::Renormalise), None)
+        ChainStart::AfterMessage(message) => (Some((message, None)), renormalise, None),
+        ChainStart::AfterEdit { node_id, message } => {
+            (Some((message, Some(node_id))), renormalise, None)
         }
-        ChainStart::Forced { speaker, message } => (message, None, Some(speaker)),
+        ChainStart::Forced { speaker, message } => {
+            (message.map(|message| (message, None)), None, Some(speaker))
+        }
         ChainStart::Rerun => (None, None, None),
     };
     if let Some(speaker) = &forced
@@ -148,9 +173,143 @@ pub fn start_chain(
             speaker: speaker.clone(),
         });
     }
-    if let Some(message) = posted {
-        post(&mut db, session_id, &mut session, message, change.as_ref())?;
+    if let Some((message, edited)) = posted {
+        post(
+            &mut db,
+            session_id,
+            &mut session,
+            message,
+            edited,
+            change.as_ref(),
+        )?;
     }
+    let run = match forced {
+        Some(speaker) => Run::Forced(speaker),
+        None => Run::Automatic,
+    };
+    Ok(spawn_chain(ctx, session_id, overrides, stop, run))
+}
+
+/// Asks the speaker the group reply `reply` records for another reply in its place, stored as a
+/// new sibling of it, and restores every member's action value from the snapshot `reply`
+/// records, matching members by card UUID, as the new reply is stored. The new reply records
+/// the same speaker and snapshot, and the chain reports it as its one reply. The prompt is the
+/// branch down to `reply`'s parent, wherever the session's head is. Runs on the caller's tokio
+/// runtime, which must exist.
+///
+/// A reply that records no speaker or no snapshot is retried as a solo reply is
+/// ([`branches::retry_reply`]). Errors with [`ChatError::NodeNotFound`] for an unknown message,
+/// [`ChatError::NotRetryable`] for one that is not an assistant reply,
+/// [`ChatError::UnreadableSnapshot`] for a snapshot that cannot be decoded, plus the errors of
+/// [`start_chain`] and, for a solo retry, of [`branches::retry_reply`]; nothing is stored then.
+pub fn retry_group_reply(
+    ctx: &ChatContext,
+    session_id: &str,
+    reply: NodeId,
+    stop: StopHandle,
+) -> Result<Regeneration, ChatError> {
+    let (db, mut session) = open_session(ctx, session_id)?;
+    let node = session
+        .tree
+        .node(reply)
+        .ok_or(ChatError::NodeNotFound { id: reply })?;
+    if node.message.role != Role::Assistant {
+        return Err(ChatError::NotRetryable { node_id: reply });
+    }
+    let (Some(speaker), Some(stored)) = (
+        node.message.speaker.clone(),
+        node.message.pre_turn_action_points.as_deref(),
+    ) else {
+        return Ok(Regeneration::Solo(branches::retry_reply(
+            ctx, session_id, reply, stop,
+        )?));
+    };
+    let snapshot =
+        ActionValueSnapshot::decode(stored).map_err(|source| ChatError::UnreadableSnapshot {
+            node_id: reply,
+            source,
+        })?;
+    let parent = node.parent;
+    session.tree.set_head(parent);
+    let overrides = TurnOverrides::default();
+    let turn = read_turn(
+        ctx,
+        db,
+        session_id,
+        &session,
+        &overrides,
+        speaker,
+        Placement::Retry(snapshot),
+    )?;
+    Ok(Regeneration::Chain(spawn_chain(
+        ctx,
+        session_id,
+        overrides,
+        stop,
+        Run::One(Box::new(turn)),
+    )))
+}
+
+/// Extends the head reply of the group `session_id` as the speaker it records, storing the reply
+/// with what arrives added to it as a new sibling (v4-cleanup D-14) that keeps the speaker and
+/// snapshot it records; the original stays as it was, and no action value changes. The chain
+/// reports it as its one reply. Runs on the caller's tokio runtime, which must exist.
+///
+/// A head reply that records no speaker is continued as a solo reply is
+/// ([`super::continue_reply`]). Errors with [`ChatError::NothingToContinue`] when the head is
+/// not an assistant reply, plus the errors of [`start_chain`]; nothing is stored then.
+pub fn continue_group_reply(
+    ctx: &ChatContext,
+    session_id: &str,
+    stop: StopHandle,
+) -> Result<Regeneration, ChatError> {
+    let (db, session) = open_session(ctx, session_id)?;
+    let reply = session
+        .tree
+        .head()
+        .and_then(|head| session.tree.node(head))
+        .filter(|node| node.message.role == Role::Assistant)
+        .ok_or(ChatError::NothingToContinue)?;
+    let Some(speaker) = reply.message.speaker.clone() else {
+        return Ok(Regeneration::Solo(super::continue_reply(
+            ctx, session_id, stop,
+        )?));
+    };
+    let placement = Placement::Continue {
+        parent: reply.parent,
+        original: reply.message.clone(),
+    };
+    let overrides = TurnOverrides::default();
+    let turn = read_turn(
+        ctx, db, session_id, &session, &overrides, speaker, placement,
+    )?;
+    Ok(Regeneration::Chain(spawn_chain(
+        ctx,
+        session_id,
+        overrides,
+        stop,
+        Run::One(Box::new(turn)),
+    )))
+}
+
+/// What a started chain runs.
+enum Run {
+    /// Replies chosen by the speaker mode.
+    Automatic,
+    /// One reply by this speaker, changing no action value.
+    Forced(CharacterId),
+    /// This one turn, already read.
+    One(Box<PreparedTurn>),
+}
+
+/// Runs `run` on the caller's tokio runtime, reporting it as the returned chain's events.
+fn spawn_chain(
+    ctx: &ChatContext,
+    session_id: &str,
+    overrides: TurnOverrides,
+    stop: StopHandle,
+    run: Run,
+) -> Chain {
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
     let task = ChainTask {
         ctx: ctx.clone(),
@@ -160,35 +319,52 @@ pub fn start_chain(
         events: events_tx,
     };
     tokio::spawn(async move {
-        let end = match forced {
-            Some(speaker) => task.forced(speaker).await,
-            None => task.automatic().await,
+        let end = match run {
+            Run::Automatic => task.automatic().await,
+            Run::Forced(speaker) => task.forced(speaker).await,
+            Run::One(turn) => task.only(*turn).await,
         };
         // A receiver that is gone has nobody left to tell.
         task.events.send(ChainEvent::Ended(end)).await.ok();
     });
-    Ok(Chain { events })
+    Chain { events }
 }
 
-/// Stores `message` as the next messages of `session`'s visible branch, with `change` to the
-/// action values when there is one. Errors with [`ChatError::EmptyMessage`] for a blank message.
+/// Stores `message` as the next messages of `session`'s visible branch, or, when it is a new
+/// version of the stored user message `edited`, where [`branches::edit_user_message`] stores
+/// one; with `change` to the action values when there is one. Errors with
+/// [`ChatError::EmptyMessage`] for a blank message, and with [`ChatError::NodeNotFound`] and
+/// [`ChatError::NotEditable`] when `edited` is not a stored user message.
 fn post(
     db: &mut Database,
     session_id: &str,
     session: &mut Session,
     message: UserMessage<'_>,
+    edited: Option<NodeId>,
     change: Option<&ActionValueChange>,
 ) -> Result<(), ChatError> {
     if message.text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
-    let head = session.tree.head();
-    let (_, nodes) = push_nodes(
-        session,
-        head,
-        snapshot_messages(message.attachments),
-        Message::new(Role::User, message.text.to_owned()),
-    );
+    let (parent, snapshots, stored) = match edited {
+        None => (
+            session.tree.head(),
+            snapshot_messages(message.attachments),
+            Message::new(Role::User, message.text.to_owned()),
+        ),
+        Some(node_id) => {
+            let edit = branches::user_edit(session, node_id, message.attachments)?;
+            match (session.tree.node(edit.replaced), session.tree.node(node_id)) {
+                (Some(replaced), Some(original)) => (
+                    replaced.parent,
+                    edit.snapshots,
+                    branches::edited(&original.message, message.text),
+                ),
+                _ => return Err(ChatError::NodeNotFound { id: node_id }),
+            }
+        }
+    };
+    let (_, nodes) = push_nodes(session, parent, snapshots, stored);
     match change {
         Some(change) => db.append_nodes_changing_action_values(session_id, &nodes, change)?,
         None => db.append_nodes(session_id, &nodes)?,
@@ -260,10 +436,26 @@ fn next_turn(
 struct PreparedTurn {
     speaker: CharacterId,
     name: String,
-    elapsed: f32,
     storage: ReplyStorage,
     prompt: TurnPrompt,
+    reasoning: Option<ReasoningPreset>,
     sampling: SamplingParams,
+}
+
+/// Where a turn's reply goes and what it is stored with.
+enum Placement {
+    /// A new reply under the session's head, recording the action values as they stand and
+    /// stored with this change.
+    Next(Option<ActionValueChange>),
+    /// Another version of a reply, under the session's head, recording this snapshot of the
+    /// action values from before the reply it replaces and restoring them as it is stored.
+    Retry(ActionValueSnapshot),
+    /// The head reply `original`, with what arrives added to it, stored as a new sibling of it
+    /// under `parent`, changing no action value.
+    Continue {
+        parent: Option<NodeId>,
+        original: Message,
+    },
 }
 
 struct ChainTask {
@@ -291,11 +483,11 @@ impl ChainTask {
             let turn = self
                 .prepare(move |session| next_turn(session, &seen, cap, &mut rand::rng()))
                 .await;
-            let turn = match turn {
-                Ok(turn) => turn,
+            let (turn, elapsed) = match turn {
+                Ok(prepared) => prepared,
                 Err(end) => return end,
             };
-            let (speaker, elapsed) = (turn.speaker.clone(), turn.elapsed);
+            let speaker = turn.speaker.clone();
             if let Err(end) = self.reply(turn).await {
                 return end;
             }
@@ -315,11 +507,14 @@ impl ChainTask {
             elapsed: 0.0,
             change: None,
         };
-        let turn = self.prepare(move |_| Ok(forced)).await;
-        let turn = match turn {
-            Ok(turn) => turn,
-            Err(end) => return end,
-        };
+        match self.prepare(move |_| Ok(forced)).await {
+            Ok((turn, _)) => self.only(turn).await,
+            Err(end) => end,
+        }
+    }
+
+    /// `turn`'s reply, after which the turn is the user's again.
+    async fn only(&self, turn: PreparedTurn) -> ChainEnd {
         match self.reply(turn).await {
             Ok(()) => ChainEnd::HandedBack,
             Err(end) => end,
@@ -327,11 +522,11 @@ impl ChainTask {
     }
 
     /// Reads the session on the blocking pool, lets `choose` make the [`Choice`] from it, and
-    /// reads the chosen speaker's turn.
+    /// reads the chosen speaker's turn, which takes the time the choice says.
     async fn prepare(
         &self,
         choose: impl FnOnce(&Session) -> Result<Choice, ChainEnd> + Send + 'static,
-    ) -> Result<PreparedTurn, ChainEnd> {
+    ) -> Result<(PreparedTurn, f32), ChainEnd> {
         let (ctx, session_id, overrides) = (
             self.ctx.clone(),
             self.session_id.clone(),
@@ -339,8 +534,23 @@ impl ChainTask {
         );
         let prepared = tokio::task::spawn_blocking(move || {
             let (db, session) = open_session(&ctx, &session_id).map_err(unreadable)?;
-            let choice = choose(&session)?;
-            read_turn(&ctx, db, &session_id, &session, &overrides, choice).map_err(unreadable)
+            let Choice {
+                speaker,
+                elapsed,
+                change,
+            } = choose(&session)?;
+            let placement = Placement::Next(change);
+            read_turn(
+                &ctx,
+                db,
+                &session_id,
+                &session,
+                &overrides,
+                speaker,
+                placement,
+            )
+            .map(|turn| (turn, elapsed))
+            .map_err(unreadable)
         })
         .await;
         match prepared {
@@ -367,7 +577,7 @@ impl ChainTask {
             &self.ctx,
             turn.storage,
             turn.prompt,
-            self.ctx.reasoning_preset.clone(),
+            turn.reasoning,
             turn.sampling,
             self.stop.clone(),
         );
@@ -414,40 +624,63 @@ impl ChainTask {
     }
 }
 
-/// Reads the turn `choice` makes in `session`, whose reply goes under its head.
+/// Reads `speaker`'s turn in `session`, whose reply goes where `placement` says.
 fn read_turn(
     ctx: &ChatContext,
     db: Database,
     session_id: &str,
     session: &Session,
     overrides: &TurnOverrides,
-    choice: Choice,
+    speaker: CharacterId,
+    placement: Placement,
 ) -> Result<PreparedTurn, ChatError> {
-    let Choice {
-        speaker,
-        elapsed,
-        change,
-    } = choice;
     let prompt = load_turn_prompt(ctx, &db, session_id, session, Some(&speaker), overrides)?;
     let sampling = sampling_presets::resolve(&db, Some(session_id), &ctx.sampling_overrides)?;
     let name = db.load_character_name(&speaker)?;
+    let new_reply = |snapshot, change| GroupReply {
+        speaker: speaker.clone(),
+        snapshot,
+        change,
+    };
+    let (parent, original, group, prompt, reasoning) = match placement {
+        Placement::Next(change) => (
+            session.tree.head(),
+            None,
+            Some(new_reply(
+                ActionValueSnapshot::of(&session.characters),
+                change,
+            )),
+            prompt,
+            ctx.reasoning_preset.clone(),
+        ),
+        Placement::Retry(snapshot) => {
+            let restore = ActionValueChange::Restore(snapshot.clone());
+            (
+                session.tree.head(),
+                None,
+                Some(new_reply(snapshot, Some(restore))),
+                prompt,
+                ctx.reasoning_preset.clone(),
+            )
+        }
+        // The continued reply keeps the speaker and snapshot it records.
+        Placement::Continue { parent, original } => {
+            (parent, Some(original), None, prompt.continuing(), None)
+        }
+    };
     let storage = ReplyStorage {
         session_id: session_id.to_owned(),
-        parent: session.tree.head(),
-        original: None,
-        group: Some(GroupReply {
-            speaker: speaker.clone(),
-            snapshot: ActionValueSnapshot::of(&session.characters),
-            change,
-        }),
+        parent,
+        original,
+        group,
         db,
     };
     Ok(PreparedTurn {
         speaker,
         name,
-        elapsed,
         storage,
         prompt,
+        reasoning,
         sampling,
     })
 }
@@ -1247,6 +1480,316 @@ mod tests {
         );
         assert_eq!(speakers(&events).len(), 1);
         assert_eq!(group.branch(), [(Role::User, None, "Hello".to_owned())]);
+    }
+
+    /// The events of the one-reply chain `regeneration` runs, to its end.
+    async fn chain_of(regeneration: Regeneration) -> Vec<ChainEvent> {
+        match regeneration {
+            Regeneration::Chain(chain) => events_of(chain).await,
+            Regeneration::Solo(_) => panic!("the reply is regenerated as a solo reply"),
+        }
+    }
+
+    #[tokio::test]
+    async fn retrying_a_group_reply_adds_a_sibling_by_its_speaker_from_the_values_before_its_turn()
+    {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 1.0), (0.5, 1.4), (0.25, 4.0)],
+            &[],
+        );
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        run(&ctx, after("Hello all")).await;
+        let session = group.stored();
+        let bobs = session.tree.head().unwrap();
+        let alices = session.tree.node(bobs).unwrap().parent;
+        let server = replying(&["Again."]).await;
+        let ctx = group.ctx(&api_url(&server));
+
+        let events =
+            chain_of(retry_group_reply(&ctx, SESSION, bobs, StopHandle::default()).unwrap()).await;
+
+        assert_eq!(speakers(&events), ["Bob"]);
+        assert_eq!(end(&events), &ChainEnd::HandedBack);
+        let session = group.stored();
+        let retried = session.tree.head().unwrap();
+        assert_eq!(session.tree.node(retried).unwrap().parent, alices);
+        assert_eq!(session.tree.siblings_of(retried), [bobs, retried]);
+        assert_eq!(
+            group.branch()[2],
+            (Role::Assistant, Some("Bob".to_owned()), "Again.".to_owned())
+        );
+        close(&group.action_values(), &[1.0, 0.4, 3.0]);
+        let recorded = ActionValueSnapshot::decode(
+            session
+                .tree
+                .node(retried)
+                .unwrap()
+                .message
+                .pre_turn_action_points
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let recorded: Vec<f32> = group
+            .ids
+            .iter()
+            .map(|id| recorded.get(id).unwrap())
+            .collect();
+        close(&recorded, &[1.0, 0.4, 3.0]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_restores_the_members_its_snapshot_holds_by_card_uuid_and_keeps_the_rest() {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 5.0), (1.0, 7.0), (1.0, 8.0)],
+            &[
+                (Role::User, None, "Hi"),
+                (Role::Assistant, Some("Alice"), "A"),
+            ],
+        );
+        // Bob joined after the reply; Carol was muted then, as 3.x wrote it; Dan has left.
+        let snapshot = format!(
+            r#"{{"{}": 1.5, "{}": null, "{}": 9.0}}"#,
+            group.id("Alice"),
+            group.id("Carol"),
+            CharacterId::generate(),
+        );
+        group
+            .db
+            .execute_batch(&format!(
+                "UPDATE messages SET pre_turn_action_points = '{snapshot}' WHERE id = 1;"
+            ))
+            .unwrap();
+        let server = replying(&["Again."]).await;
+
+        let events = chain_of(
+            retry_group_reply(
+                &group.ctx(&api_url(&server)),
+                SESSION,
+                1,
+                StopHandle::default(),
+            )
+            .unwrap(),
+        )
+        .await;
+
+        assert_eq!(speakers(&events), ["Alice"]);
+        assert_eq!(group.action_values(), [1.5, 7.0, f32::INFINITY]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_a_speaker_or_a_snapshot_is_retried_as_a_solo_reply() {
+        for speaker in [None, Some("Alice")] {
+            let group = group(
+                ChatMode::ActionValue,
+                &[(1.0, 5.0), (1.0, 7.0)],
+                &[(Role::User, None, "Hi"), (Role::Assistant, speaker, "A")],
+            );
+            let server = replying(&["Again."]).await;
+
+            let regeneration = retry_group_reply(
+                &group.ctx(&api_url(&server)),
+                SESSION,
+                1,
+                StopHandle::default(),
+            )
+            .unwrap();
+            let Regeneration::Solo(mut generation) = regeneration else {
+                panic!("{speaker:?}: the reply is retried by its speaker");
+            };
+            while generation.events.recv().await.is_some() {}
+
+            assert_eq!(
+                group.branch(),
+                [
+                    (Role::User, None, "Hi".to_owned()),
+                    (Role::Assistant, None, "Again.".to_owned()),
+                ],
+                "{speaker:?}"
+            );
+            assert_eq!(group.action_values(), [5.0, 7.0], "{speaker:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn round_robin_after_a_retry_follows_the_retried_speaker() {
+        let group = group(
+            ChatMode::RoundRobin,
+            &[(0.5, 0.0), (0.5, 0.0), (0.5, 0.0)],
+            &[],
+        );
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        assert_eq!(speakers(&run(&ctx, after("one")).await), ["Alice"]);
+        let alices = group.stored().tree.head().unwrap();
+
+        let retried =
+            chain_of(retry_group_reply(&ctx, SESSION, alices, StopHandle::default()).unwrap())
+                .await;
+        let next = run(&ctx, after("two")).await;
+
+        assert_eq!(speakers(&retried), ["Alice"]);
+        assert_eq!(speakers(&next), ["Bob"]);
+    }
+
+    #[tokio::test]
+    async fn continuing_a_group_reply_adds_a_sibling_by_its_speaker_holding_both_parts() {
+        let group = group(ChatMode::RoundRobin, &[(0.5, 0.0), (0.5, 0.0)], &[]);
+        let server = replying(&["Hi."]).await;
+        run(&group.ctx(&api_url(&server)), after("Hello")).await;
+        let session = group.stored();
+        let original = session.tree.head().unwrap();
+        let recorded = session.tree.node(original).unwrap().message.clone();
+        let values = group.action_values();
+        let server = replying(&[" And more."]).await;
+
+        let events = chain_of(
+            continue_group_reply(
+                &group.ctx(&api_url(&server)),
+                SESSION,
+                StopHandle::default(),
+            )
+            .unwrap(),
+        )
+        .await;
+
+        assert_eq!(speakers(&events), ["Alice"]);
+        assert_eq!(end(&events), &ChainEnd::HandedBack);
+        let prompts = prompts_sent(&server).await;
+        assert!(
+            prompts[0].trim_end().ends_with("Alice: Hi."),
+            "{}",
+            prompts[0]
+        );
+        let session = group.stored();
+        let continued = session.tree.head().unwrap();
+        assert_eq!(session.tree.siblings_of(continued), [original, continued]);
+        let message = &session.tree.node(continued).unwrap().message;
+        assert_eq!(message.content, "Hi. And more.");
+        assert_eq!(message.speaker, recorded.speaker);
+        assert_eq!(
+            message.pre_turn_action_points,
+            recorded.pre_turn_action_points
+        );
+        assert_eq!(group.action_values(), values);
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_a_speaker_is_continued_as_a_solo_reply() {
+        let group = group(
+            ChatMode::RoundRobin,
+            &[(0.5, 0.0), (0.5, 0.0)],
+            &[(Role::User, None, "Hi"), (Role::Assistant, None, "Half")],
+        );
+        let server = replying(&[" done."]).await;
+
+        let regeneration = continue_group_reply(
+            &group.ctx(&api_url(&server)),
+            SESSION,
+            StopHandle::default(),
+        )
+        .unwrap();
+        let Regeneration::Solo(mut generation) = regeneration else {
+            panic!("a reply without a speaker is continued by a speaker");
+        };
+        while generation.events.recv().await.is_some() {}
+
+        assert_eq!(
+            group.branch()[1],
+            (Role::Assistant, None, "Half done.".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edited_user_message_is_a_new_version_whose_chain_records_its_speakers() {
+        let group = group(
+            ChatMode::RoundRobin,
+            &[(0.5, 0.0), (0.5, 0.0)],
+            &[
+                (Role::User, None, "Hi"),
+                (Role::Assistant, Some("Alice"), "A"),
+            ],
+        );
+        let server = replying(&["Hello."]).await;
+
+        let events = run(
+            &group.ctx(&api_url(&server)),
+            ChainStart::AfterEdit {
+                node_id: 0,
+                message: UserMessage {
+                    text: "Hi again",
+                    attachments: &[],
+                },
+            },
+        )
+        .await;
+
+        assert_eq!(speakers(&events), ["Alice"]);
+        assert_eq!(
+            group.branch(),
+            [
+                (Role::User, None, "Hi again".to_owned()),
+                (
+                    Role::Assistant,
+                    Some("Alice".to_owned()),
+                    "Hello.".to_owned()
+                ),
+            ]
+        );
+        let session = group.stored();
+        let edited = session.tree.current_branch_ids()[0];
+        assert_eq!(session.tree.siblings_of(edited), [0, edited]);
+    }
+
+    #[tokio::test]
+    async fn round_robin_in_a_fork_follows_the_last_speaker_it_copied() {
+        let group = group(
+            ChatMode::RoundRobin,
+            &[(0.5, 0.0), (0.5, 0.0), (0.5, 0.0)],
+            &[],
+        );
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        assert_eq!(speakers(&run(&ctx, after("one")).await), ["Alice"]);
+        let alices = group.stored().tree.head().unwrap();
+        let mut db = Database::open(group.db.path(), None).unwrap();
+        let fork = crate::sessions_store::fork_session(&mut db, SESSION, alices).unwrap();
+
+        let chain = start_chain(
+            &ctx,
+            &fork,
+            after("two"),
+            TurnOverrides::default(),
+            StopHandle::default(),
+        )
+        .unwrap();
+
+        assert_eq!(speakers(&events_of(chain).await), ["Bob"]);
+    }
+
+    #[tokio::test]
+    async fn editing_a_group_reply_changes_only_its_text() {
+        let group = group(ChatMode::RoundRobin, &[(0.5, 0.0), (0.5, 0.0)], &[]);
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        run(&ctx, after("Hello")).await;
+        let session = group.stored();
+        let reply = session.tree.head().unwrap();
+        let original = session.tree.node(reply).unwrap().message.clone();
+
+        let edited = branches::edit_reply(&ctx, SESSION, reply, "Hello there.").unwrap();
+
+        let session = group.stored();
+        let message = &session.tree.node(edited).unwrap().message;
+        assert_eq!(message.content, "Hello there.");
+        assert_eq!(message.speaker, original.speaker);
+        assert_eq!(
+            message.pre_turn_action_points,
+            original.pre_turn_action_points
+        );
     }
 
     #[tokio::test]

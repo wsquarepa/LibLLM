@@ -11,7 +11,6 @@
 // Conversation domain
 pub mod group_chat;
 pub mod session;
-pub mod side_character;
 pub mod thought;
 
 // Content and personas

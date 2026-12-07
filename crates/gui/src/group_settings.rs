@@ -349,9 +349,7 @@ impl GroupSettings {
                     form.step_mode(position, CursorDirection::Next, window, cx);
                 }))
                 .on_change(move |_, _, _, cx| {
-                    choosing
-                        .update(cx, |form, cx| form.set_mode(mode, cx))
-                        .ok();
+                    choosing.update(cx, |form, cx| form.set_mode(mode, cx)).ok();
                 })
                 .flex()
                 .items_center()

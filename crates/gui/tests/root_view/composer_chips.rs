@@ -400,7 +400,7 @@ async fn replacing_a_deleted_character_changes_the_session_and_the_next_prompt_c
                 id: Some(persona_id("Charles")),
                 name: Some("Charles".to_owned()),
             },
-            group: false,
+            group: None,
             deleted: false,
         })
     );

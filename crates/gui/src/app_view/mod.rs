@@ -8,6 +8,7 @@ mod characters;
 mod closing;
 mod database_loan;
 mod database_replace;
+mod edit_group;
 mod export;
 pub(crate) mod feedback;
 mod fork;
@@ -98,6 +99,7 @@ use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
 use crate::composer_chips::ChipEvent;
+use crate::edit_group::EditGroupDialog;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::{EditorStart, Library, MacroRequest, TurnPromptPreviewPane};
@@ -258,6 +260,9 @@ pub struct AppView {
     /// editor saves. Forgotten when the Library closes.
     preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
     _new_chat_subscription: Option<Subscription>,
+    /// The open group's Edit group… dialog, while it is open.
+    edit_group: Option<Entity<EditGroupDialog>>,
+    _edit_group_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
@@ -527,6 +532,8 @@ impl AppView {
             new_chat_config_reading: false,
             preset_for_wizard: None,
             _new_chat_subscription: None,
+            edit_group: None,
+            _edit_group_subscription: None,
             remember_device,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),

@@ -12,7 +12,7 @@ use adamantine_storage::error::optional;
 /// when a turn chain starts, as [`Candidates::likely`] gives it: the member who will speak when
 /// the choice is not left to chance. `None` for a session that is not a group, in Directed mode,
 /// and when no member is eligible.
-pub(crate) fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
+pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
     if !session.is_group() {
         return None;
     }
@@ -25,8 +25,8 @@ pub(crate) fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
     .map(|candidates| candidates.likely().clone())
 }
 
-/// The name of the member the speaker mode would most likely choose next, which the Cast menu
-/// marks "Next likely". Errors when the member's stored name cannot be read.
+/// The name of the member the speaker mode would most likely choose next, as
+/// [`likely_next_speaker`] gives it. Errors when the member's stored name cannot be read.
 pub fn predict_next_speaker(session: &Session, db: &Database) -> Result<Option<String>, DbError> {
     likely_next_speaker(session)
         .map(|speaker| db.load_character_name(&speaker))

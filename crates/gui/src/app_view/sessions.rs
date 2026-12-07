@@ -8,13 +8,14 @@ use std::sync::Arc;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
+use adamantine_app::sessions::likely_next_speaker;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
-use adamantine_core::session::NodeId;
+use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
@@ -23,7 +24,7 @@ use super::AppView;
 use super::roles::StoredPicture;
 use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
 use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
-use crate::composer_chips::{Chosen, ChosenRole};
+use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::new_chat::missing_default_persona;
 use crate::portrait::PortraitId;
 
@@ -75,7 +76,11 @@ fn load_open_session(
                 id: session.persona.clone(),
                 name: authors.persona_name().map(str::to_owned),
             },
-            group: session.is_group(),
+            group: session.is_group().then(|| ChosenGroup {
+                cast: chosen_cast(&session, &authors),
+                chat_mode: session.chat_mode,
+                next_likely: likely_next_speaker(&session),
+            }),
             deleted,
         },
         message_count: session.tree.node_count(),
@@ -84,6 +89,23 @@ fn load_open_session(
         speaker_mode: session.is_group().then_some(session.chat_mode),
         role_problem,
     })
+}
+
+/// The group's members in cast order, each with the name `authors` holds for it.
+fn chosen_cast(session: &Session, authors: &MessageAuthors) -> Vec<CastMember> {
+    let names = authors.cast_members();
+    session
+        .characters
+        .iter()
+        .map(|member| CastMember {
+            id: member.id.clone(),
+            name: names
+                .iter()
+                .find(|(id, _)| **id == member.id)
+                .map_or_else(String::new, |(_, name)| (*name).to_owned()),
+            talkativeness: member.talkativeness,
+        })
+        .collect()
 }
 
 /// The session the chat pane shows.

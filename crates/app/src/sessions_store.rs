@@ -524,9 +524,12 @@ pub fn edit_group(
         return Err(SessionStoreError::NotAGroup { id: id.to_owned() });
     }
     let edited = validate_cast(db, edit.members, edit.talkativeness)?;
-    db.replace_session_cast(id, edit.chat_mode, stored_scenario(edit.scenario), |stored| {
-        keep_action_values(stored, edited)
-    })?;
+    db.replace_session_cast(
+        id,
+        edit.chat_mode,
+        stored_scenario(edit.scenario),
+        |stored| keep_action_values(stored, edited),
+    )?;
     Ok(())
 }
 

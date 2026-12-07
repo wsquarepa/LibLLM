@@ -1,0 +1,291 @@
+//! The Cast chip of a group and its Edit group… dialog.
+
+use std::collections::HashMap;
+
+use adamantine_app::sessions_store::{self, GroupEdit};
+use adamantine_core::character::CharacterId;
+use adamantine_core::config::Config;
+use adamantine_core::group_chat::ChatMode;
+use adamantine_gui::app_view::AppView;
+use adamantine_gui::composer_chips::{
+    CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, ChipKind, cast_member_selector,
+    cast_next_likely_selector, cast_speaking_selector,
+};
+use adamantine_gui::edit_group::{
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
+    EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
+};
+use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::runtime::Runtime;
+
+use crate::support::*;
+
+const CYD: &str = "Cyd Marsh";
+
+/// Opens the app on the group of [`open_group_with`], set up as `setup`, with the card Cyd Marsh
+/// stored besides. Returns the session's id and the ids of Ada, Bob and Cyd.
+fn open_group_and_cyd(
+    cx: &mut TestAppContext,
+    api_url: &str,
+    setup: GroupSetup,
+) -> (Entity<AppView>, VisualTestContext, String, [CharacterId; 3]) {
+    let (view, visual, id) = open_group_with(cx, Config::default(), api_url, setup, &[], None);
+    let db = stored_database();
+    let cyd = import_card(&db, &BOB_CARD.replace(BOB_NAME, CYD));
+    let [ada, bob] = [ADA, BOB].map(|name| character_named(&db, name));
+    (view, visual, id, [ada, bob, cyd])
+}
+
+fn character_named(db: &adamantine_storage::db::Database, name: &str) -> CharacterId {
+    db.list_characters()
+        .expect("the cards are listed")
+        .into_iter()
+        .find_map(|(id, listed)| (listed == name).then_some(id))
+        .unwrap_or_else(|| panic!("{name} is stored"))
+}
+
+fn dialog(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Entity<EditGroupDialog>> {
+    view.read_with(visual, |view, _| view.edit_group_dialog().cloned())
+}
+
+fn dialog_value<T>(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    read: impl FnOnce(&EditGroupDialog, &gpui::App) -> T,
+) -> T {
+    dialog(view, visual)
+        .expect("Edit group… is open")
+        .read_with(visual, read)
+}
+
+/// Opens the Cast menu and takes its Edit group… row, then waits for the dialog to read the
+/// group.
+fn open_edit_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    activate_window(visual);
+    allow_library_reads(visual);
+    click(visual, CHARACTER_CHIP_SELECTOR);
+    click(visual, CAST_EDIT_GROUP_SELECTOR);
+    wait_until(visual, |visual| {
+        dialog(view, visual)
+            .is_some_and(|dialog| dialog.read_with(visual, |dialog, _| dialog.is_loaded()))
+    });
+}
+
+/// The dialog's cast, its speaker mode, its scenario and each member's talkativeness by name.
+fn dialog_choices(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> (Vec<CharacterId>, ChatMode, String, HashMap<String, f32>) {
+    dialog_value(view, visual, |dialog, cx| {
+        let settings = dialog.settings().read(cx);
+        (
+            dialog.members(),
+            settings.chat_mode(),
+            settings.scenario(cx),
+            settings.talkativeness(),
+        )
+    })
+}
+
+/// Each stored member with its talkativeness and action value, in cast order.
+fn stored_cast(id: &str) -> Vec<(CharacterId, f32, f32)> {
+    stored_session(id)
+        .characters
+        .iter()
+        .map(|member| {
+            (
+                member.id.clone(),
+                member.talkativeness,
+                member.action_points,
+            )
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn the_cast_chip_names_the_group_and_its_menu_marks_who_speaks(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["I am {{char}}", "And I am {{char}}"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [ada, bob, _]) =
+        open_group_and_cyd(cx, &replies.api_url, GroupSetup::default());
+
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Cast (2)");
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    for member in [&ada, &bob] {
+        let row = leak(cast_member_selector(member.uuid()));
+        assert!(rendered(&mut visual, row).is_some(), "{row}");
+    }
+    assert!(
+        rendered(&mut visual, leak(cast_next_likely_selector(ada.uuid()))).is_some(),
+        "Ada has the lowest action value"
+    );
+    assert!(rendered(&mut visual, leak(cast_next_likely_selector(bob.uuid()))).is_none());
+    assert!(rendered(&mut visual, "Speaker mode: Action value").is_some());
+    assert!(rendered(&mut visual, CAST_EDIT_GROUP_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(cast_speaking_selector(ada.uuid()))).is_none());
+
+    press(&mut visual, "escape");
+    send(&mut visual, "Hello both");
+    wait_for_draft(&view, &mut visual, "I am {{char}}");
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+
+    assert!(
+        rendered(&mut visual, leak(cast_speaking_selector(ada.uuid()))).is_some(),
+        "Ada's reply is streaming"
+    );
+    assert!(rendered(&mut visual, leak(cast_speaking_selector(bob.uuid()))).is_none());
+
+    press(&mut visual, "escape");
+    replies.release();
+    wait_for_draft(&view, &mut visual, "And I am {{char}}");
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn edit_group_adds_a_member_who_starts_fresh_while_the_others_keep_their_turn(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, [ada, bob, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    let persona = stored_session(&id).persona;
+    open_edit_group(&view, &mut visual);
+
+    assert_eq!(
+        dialog_value(&view, &visual, |d, _| d.members()),
+        [ada.clone(), bob.clone()]
+    );
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+    assert_eq!(
+        dialog_value(&view, &visual, |d, _| d.members()),
+        [ada.clone(), bob.clone(), cyd.clone()]
+    );
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert!(dialog(&view, &visual).is_none(), "Save closes the dialog");
+    assert_eq!(
+        stored_cast(&id),
+        [(ada, 1.0, 0.0), (bob, 1.0, 0.5), (cyd, 0.5, 2.0)]
+    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Cast (3)");
+    assert_eq!(stored_session(&id).persona, persona, "the persona stays");
+}
+
+#[gpui::test]
+async fn remove_is_disabled_at_two_members(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, [ada, bob, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    open_edit_group(&view, &mut visual);
+
+    assert!(!dialog_value(&view, &visual, |d, _| d.can_remove()));
+    click(&mut visual, leak(edit_group_remove_selector(ada.uuid())));
+    assert_eq!(
+        dialog_value(&view, &visual, |d, _| d.members()),
+        [ada.clone(), bob.clone()],
+        "a disabled Remove does nothing"
+    );
+
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+    assert!(dialog_value(&view, &visual, |d, _| d.can_remove()));
+    click(&mut visual, leak(edit_group_remove_selector(ada.uuid())));
+    assert_eq!(
+        dialog_value(&view, &visual, |d, _| d.members()),
+        [bob.clone(), cyd]
+    );
+    assert!(!dialog_value(&view, &visual, |d, _| d.can_remove()));
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    let stored: Vec<CharacterId> = stored_cast(&id).into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0], bob);
+}
+
+#[gpui::test]
+async fn cancel_restores_the_values_the_dialog_opened_with(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, [ada, bob, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    // An off-grid talkativeness, as `admc` may store, is shown as it is stored.
+    let talkativeness = HashMap::from([(ADA.to_owned(), 0.37), (BOB.to_owned(), 1.0)]);
+    sessions_store::edit_group(
+        &mut stored_database(),
+        &id,
+        &GroupEdit {
+            members: &[ada.clone(), bob.clone()],
+            talkativeness: &talkativeness,
+            chat_mode: ChatMode::WeightedRandom,
+            scenario: Some("A workshop."),
+        },
+    )
+    .expect("the group is edited");
+    let stored = stored_cast(&id);
+    let opening = (
+        vec![ada.clone(), bob.clone()],
+        ChatMode::WeightedRandom,
+        "A workshop.".to_owned(),
+        talkativeness,
+    );
+    open_edit_group(&view, &mut visual);
+    assert_eq!(dialog_choices(&view, &visual), opening);
+
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+    click(&mut visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    click(&mut visual, speaker_mode_selector(ChatMode::Directed));
+    click(&mut visual, SCENARIO_SELECTOR);
+    type_text(&mut visual, " At night.");
+    let (members, mode, scenario, _) = dialog_choices(&view, &visual);
+    assert_eq!(members.len(), 3);
+    assert_eq!(mode, ChatMode::Directed);
+    assert_ne!(scenario, "A workshop.");
+
+    click(&mut visual, EDIT_GROUP_CANCEL_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert!(dialog(&view, &visual).is_none(), "Cancel closes the dialog");
+    assert_eq!(stored_cast(&id), stored, "nothing is stored");
+    open_edit_group(&view, &mut visual);
+    assert_eq!(dialog_choices(&view, &visual), opening);
+}
+
+#[gpui::test]
+async fn an_edit_during_a_chain_applies_from_the_next_speaker_choice(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["I am {{char}}", "Never sent"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, _) = open_group_and_cyd(cx, &replies.api_url, GroupSetup::default());
+    send(&mut visual, "Hello both");
+    wait_for_draft(&view, &mut visual, "I am {{char}}");
+
+    open_edit_group(&view, &mut visual);
+    click(&mut visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    click(&mut visual, speaker_mode_selector(ChatMode::Directed));
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert!(dialog(&view, &visual).is_none());
+    assert!(
+        chat_value(&view, &visual, |chat, _| chat.is_generating()),
+        "the streaming reply goes on"
+    );
+    assert_eq!(stored_session(&id).chat_mode, ChatMode::Directed);
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned())],
+        "Directed mode chooses no one after Ada"
+    );
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello both", "I am Ada Lovelace"]
+    );
+}

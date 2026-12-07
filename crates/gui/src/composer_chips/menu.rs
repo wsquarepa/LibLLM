@@ -605,8 +605,23 @@ pub(super) fn new_row(
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
 ) -> Vec<AnyElement> {
+    vec![
+        divider(cx).into_any_element(),
+        action_row(selector, IconName::Plus, label, event, chips, cx),
+    ]
+}
+
+/// A full-width row under a menu's rows, `icon` then `label`, which reports `event`.
+pub(super) fn action_row(
+    selector: &'static str,
+    icon: impl Into<Icon>,
+    label: &'static str,
+    event: ChipEvent,
+    chips: &WeakEntity<ComposerChips>,
+    cx: &App,
+) -> AnyElement {
     let chips = chips.clone();
-    let row = div()
+    div()
         // As on a row's actions, Enter belongs to the focused button.
         .key_context(CHIP_ROW_ACTION_CONTEXT)
         .debug_selector(|| selector.to_owned())
@@ -622,7 +637,7 @@ pub(super) fn new_row(
                         .w_full()
                         .gap(NEW_ROW_GAP)
                         .child(
-                            Icon::new(IconName::Plus)
+                            icon.into()
                                 .size(ICON_SIZE)
                                 .text_color(cx.theme().foreground),
                         )
@@ -637,8 +652,8 @@ pub(super) fn new_row(
                 .on_click(move |_, window, cx| {
                     leave_for(&chips, event.clone(), window, cx);
                 }),
-        );
-    vec![divider(cx).into_any_element(), row.into_any_element()]
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

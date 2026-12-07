@@ -1726,7 +1726,7 @@ impl ChatView {
             .chips
             .read(cx)
             .chosen()
-            .is_some_and(|chosen| chosen.group)
+            .is_some_and(|chosen| chosen.group.is_some())
         {
             Answerer::Cast
         } else {
@@ -2868,6 +2868,12 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
+        let speaking = self
+            .draft_speaker
+            .as_ref()
+            .map(|speaker| speaker.id.clone());
+        self.chips
+            .update(cx, |chips, _| chips.set_speaking(speaking));
         // Each row, the streaming one included, has its own focus handle. A reply keeps the
         // handle it streamed under once it is stored.
         let row_count = self.row_count();

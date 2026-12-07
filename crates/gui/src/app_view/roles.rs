@@ -148,6 +148,7 @@ impl AppView {
                 self.open_character_editor(character, window, cx);
             }
             ChipEvent::NewCharacter => self.open_new_character_editor(window, cx),
+            ChipEvent::EditGroup => self.open_edit_group(&id, window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }

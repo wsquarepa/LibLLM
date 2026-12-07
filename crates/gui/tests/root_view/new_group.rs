@@ -253,8 +253,8 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
     keys(&mut visual, "up");
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
 
-    // Past the two modes below to the scenario.
-    keys(&mut visual, "tab tab tab");
+    // The speaker modes are one tab stop, so one Tab leaves them for the scenario.
+    keys(&mut visual, "tab");
     type_text(&mut visual, "A shared workshop.");
     keys(&mut visual, primary_enter());
 
@@ -317,11 +317,11 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
         click_slider_end(&mut visual, 0);
         assert_eq!(shares(&view, &visual), ["50%", "50%"], "{ignoring:?}");
     }
-    // Coming back to the step starts on the preset select, whose next stop is now the first
-    // radio button rather than a slider.
+    // Coming back to the step starts on the preset select, whose next stop is now the chosen
+    // mode, Directed, rather than a slider.
     click(&mut visual, WIZARD_BACK_SELECTOR);
     keys(&mut visual, primary_enter());
-    keys(&mut visual, "tab down");
+    keys(&mut visual, "tab up up");
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
 
     click_slider_end(&mut visual, 0);

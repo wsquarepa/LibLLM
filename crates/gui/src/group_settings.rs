@@ -1,9 +1,19 @@
 //! A group chat's settings: a talkativeness slider for each member, the speaker mode and the
 //! optional Scenario.
 //!
-//! [`GroupSettings`] is a view of its own, which the new-chat wizard embeds on its last step. The
-//! host gives it the cast with `set_members`, observes it to follow the Scenario field expanding,
-//! and reads the choices when it stores them. Nothing is stored from here.
+//! [`GroupSettings`] is a view of its own, which the new-chat wizard embeds on its last step and
+//! Edit group… on its Settings tab. The host gives it the cast with `set_members`, or the stored
+//! values with `seed`, observes it to follow the Scenario field expanding, and reads the choices
+//! when it stores them. Nothing is stored from here.
+//!
+//! A member's talkativeness is kept as given until the user moves that member's slider: the
+//! slider shows it at its nearest notch and the share beside it is worked out from the value
+//! itself. So a value off the notches, as `admc` may store or as a change in the number of
+//! members leaves one, is never changed by being shown, which in Edit group… would also restart
+//! the member's turns.
+//!
+//! The speaker modes are one radio group and one tab stop, the chosen mode, inside which the
+//! arrow keys move the choice and the focus together (ADR-0011).
 
 use std::collections::HashMap;
 
@@ -13,16 +23,17 @@ use adamantine_core::group_chat::{
     talkativeness_to_notch,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Render, Role, SharedString,
+    App, AppContext as _, Axis, Context, Entity, FocusHandle, Pixels, Render, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui_base::{Radio, RadioGroup};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::detail_panel::section_label;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, RADIO_CONTEXT, cursor_step};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
+use crate::theme;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const SCENARIO_SELECTOR: &str = "group-scenario";
@@ -48,6 +59,10 @@ const ROW_GAP: Pixels = px(8.);
 const NAME_WIDTH: Pixels = px(120.);
 const SHARE_WIDTH: Pixels = px(40.);
 const DISABLED_OPACITY: f32 = 0.5;
+const RADIO_GAP: Pixels = px(12.);
+const RADIO_LABEL_GAP: Pixels = px(8.);
+const RADIO_SIZE: Pixels = px(16.);
+const RADIO_DOT_SIZE: Pixels = px(6.);
 
 /// Names the slider of the member at `position` in the cast so headless tests can click it.
 pub fn talkativeness_slider_selector(position: usize) -> String {
@@ -64,7 +79,7 @@ pub fn speaker_mode_selector(mode: ChatMode) -> &'static str {
     }
 }
 
-fn mode_label(mode: ChatMode) -> &'static str {
+pub(crate) fn mode_label(mode: ChatMode) -> &'static str {
     match mode {
         ChatMode::ActionValue => "Action value",
         ChatMode::WeightedRandom => "Weighted random",
@@ -101,6 +116,8 @@ pub struct GroupSettings {
     /// In cast order.
     members: Vec<Member>,
     mode: ChatMode,
+    /// One per mode of [`MODES`], in order.
+    mode_focus: [FocusHandle; MODES.len()],
     scenario: Entity<LongTextField>,
     _resized: Subscription,
 }
@@ -118,9 +135,26 @@ impl GroupSettings {
         Self {
             members: Vec::new(),
             mode: ChatMode::default(),
+            mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             scenario,
             _resized: resized,
         }
+    }
+
+    /// Shows the stored settings of a group: each of `members`, in order, with its
+    /// talkativeness as stored, `chat_mode` and `scenario`.
+    pub(crate) fn seed(
+        &mut self,
+        members: Vec<(CharacterId, SharedString, f32)>,
+        chat_mode: ChatMode,
+        scenario: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_members(members, cx);
+        self.mode = chat_mode;
+        self.scenario
+            .update(cx, |field, cx| field.show(scenario, window, cx));
     }
 
     /// Shows a slider for each of `members`, in order. A member shown before keeps the
@@ -135,11 +169,26 @@ impl GroupSettings {
             .drain(..)
             .map(|member| (member.id, member.talkativeness))
             .collect();
-        let notches = talkativeness_notches(members.len());
-        self.members = members
+        let members = members
             .into_iter()
             .map(|(id, name)| {
                 let talkativeness = chosen.get(&id).copied().unwrap_or(DEFAULT_TALKATIVENESS);
+                (id, name, talkativeness)
+            })
+            .collect();
+        self.show_members(members, cx);
+    }
+
+    /// Shows a slider for each of `members`, in order, at its talkativeness.
+    fn show_members(
+        &mut self,
+        members: Vec<(CharacterId, SharedString, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let notches = talkativeness_notches(members.len());
+        self.members = members
+            .into_iter()
+            .map(|(id, name, talkativeness)| {
                 let slider = cx.new(|_| {
                     SliderState::new()
                         .min(0.)
@@ -191,7 +240,7 @@ impl GroupSettings {
     }
 
     /// Each member's talkativeness under its name.
-    pub(crate) fn talkativeness(&self) -> HashMap<String, f32> {
+    pub fn talkativeness(&self) -> HashMap<String, f32> {
         self.members
             .iter()
             .map(|member| (member.name.to_string(), member.talkativeness))
@@ -199,7 +248,7 @@ impl GroupSettings {
     }
 
     /// The scenario as typed, which may be blank.
-    pub(crate) fn scenario(&self, cx: &App) -> String {
+    pub fn scenario(&self, cx: &App) -> String {
         self.scenario.read(cx).value(cx)
     }
 
@@ -225,17 +274,14 @@ impl GroupSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(&mode) =
-            cursor_step(Some(from), MODES.len(), direction).and_then(|to| MODES.get(to))
-        else {
+        let Some(to) = cursor_step(Some(from), MODES.len(), direction) else {
             return;
         };
+        let (Some(&mode), Some(focus)) = (MODES.get(to), self.mode_focus.get(to)) else {
+            return;
+        };
+        window.focus(focus, cx);
         self.set_mode(mode, cx);
-        // The radio buttons are neighbours in the tab order.
-        match direction {
-            CursorDirection::Previous => window.focus_prev(cx),
-            CursorDirection::Next => window.focus_next(cx),
-        }
     }
 
     fn sliders(&self) -> impl IntoElement + use<> {
@@ -283,9 +329,17 @@ impl GroupSettings {
     }
 
     fn modes(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
         let radios = MODES.into_iter().enumerate().map(|(position, mode)| {
+            let checked = mode == self.mode;
+            let choosing = this.clone();
             Radio::new(mode.as_str())
-                .label(mode_label(mode))
+                .track_focus(&self.mode_focus[position])
+                // Only the chosen mode is a tab stop; the arrows reach the others.
+                .tab_stop(checked)
+                .checked(checked)
+                .set_position(position + 1, MODES.len())
+                .accessibility_label(mode_label(mode))
                 .debug_selector(move || speaker_mode_selector(mode).to_owned())
                 .key_context(RADIO_CONTEXT)
                 .on_action(cx.listener(move |form, _: &PreviousItem, window, cx| {
@@ -294,22 +348,50 @@ impl GroupSettings {
                 .on_action(cx.listener(move |form, _: &NextItem, window, cx| {
                     form.step_mode(position, CursorDirection::Next, window, cx);
                 }))
+                .on_change(move |_, _, _, cx| {
+                    choosing
+                        .update(cx, |form, cx| form.set_mode(mode, cx))
+                        .ok();
+                })
+                .flex()
+                .items_center()
+                .gap(RADIO_LABEL_GAP)
+                .rounded(cx.theme().radius)
+                .map(|radio| theme::focus_ring(radio, false, cx))
+                .focus_visible(|style| theme::focus_ring(style, true, cx))
+                .child(radio_indicator(checked, cx))
+                .child(mode_label(mode))
         });
-        div()
-            .id("group-speaker-mode")
-            .role(Role::Group)
+        RadioGroup::new("group-speaker-modes")
+            .axis(Axis::Horizontal)
             .aria_label(MODE_LABEL)
-            .child(
-                RadioGroup::horizontal("group-speaker-modes")
-                    .children(radios)
-                    .selected_index(MODES.iter().position(|mode| *mode == self.mode))
-                    .on_click(cx.listener(|form, position: &usize, _, cx| {
-                        if let Some(&mode) = MODES.get(*position) {
-                            form.set_mode(mode, cx);
-                        }
-                    })),
-            )
+            .flex()
+            .flex_wrap()
+            .gap(RADIO_GAP)
+            .children(radios)
     }
+}
+
+/// The circle of a radio button, filled with a dot when it is chosen.
+fn radio_indicator(checked: bool, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(RADIO_SIZE)
+        .flex_shrink_0()
+        .rounded_full()
+        .border_1()
+        .border_color(if checked { theme.primary } else { theme.input })
+        .when(checked, |circle| {
+            circle.bg(theme.primary).child(
+                div()
+                    .size(RADIO_DOT_SIZE)
+                    .rounded_full()
+                    .bg(theme.primary_foreground),
+            )
+        })
 }
 
 impl Render for GroupSettings {

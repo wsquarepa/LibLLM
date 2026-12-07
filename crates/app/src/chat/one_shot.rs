@@ -10,9 +10,7 @@ use adamantine_core::config::{CliOverrides, Config};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_reference_ranges};
-use adamantine_core::group_chat::{
-    CharacterAttachment, GroupChatValidationError, validate_group_chat_args,
-};
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
@@ -35,9 +33,13 @@ use crate::characters::{
     CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
     start_with_greetings,
 };
-use crate::chat::group_turn::{GroupTurnSettings, cast_member, group_reply, load_group_turn};
-use crate::chat::{ChatContext, StopHandle, estimating_token_counter, system_clock};
+use crate::chat::group_turn::cast_member;
+use crate::chat::turn_chain::{ChainEnd, ChainEvent, ChainStart, UserMessage, start_chain};
+use crate::chat::{
+    ChatContext, ChatError, StopHandle, TurnOverrides, estimating_token_counter, system_clock,
+};
 use crate::condensing::{self, CONDENSING_STATUS, Condensed};
+use crate::group_cast::{CastError, validate_cast};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::sessions_store::ChatRole;
@@ -63,7 +65,7 @@ pub struct OneShotRequest<'a> {
     pub sessionless_rules: Vec<RegexRule>,
     pub continue_session: Option<&'a str>,
     /// The cast member, by name in any case, who gives the reply: a forced turn, which only a
-    /// group has. `None` sends a solo turn.
+    /// group has. `None` runs a group's turn chain, or sends a solo turn.
     pub speaker: Option<&'a str>,
     pub save_mode: SaveMode,
     /// The key `db` was opened with, which condensing opens its own connection with.
@@ -131,8 +133,15 @@ pub enum OneShotError {
     },
     #[error(transparent)]
     Import(#[from] CharacterImportError),
+    /// The run's `-c` names more than one character, and the database they would be a group in
+    /// is not open.
+    #[error(
+        "a group chat is stored in the database; supply a passkey or use --no-encrypt for a \
+         plaintext directory"
+    )]
+    GroupWithoutDatabase,
     #[error(transparent)]
-    Group(#[from] GroupChatValidationError),
+    Cast(#[from] CastError),
     #[error(transparent)]
     Preset(#[from] UnknownInstructPreset),
     #[error(transparent)]
@@ -149,6 +158,32 @@ pub enum OneShotError {
         #[source]
         source: ApiError,
     },
+    /// The run's `--scenario` would change a continued group's scenario, which only Edit group…
+    /// changes.
+    #[error(
+        "session {id} is a group, whose scenario is changed only with Edit group… in the desktop \
+         app; leave out --scenario"
+    )]
+    ScenarioLocked { id: String },
+    #[error(transparent)]
+    Chain(#[from] ChatError),
+    /// A group reply's request did not complete. What the chain stored before it stays stored.
+    #[error(
+        "a reply in session {id} failed: the completion request to {url} {}",
+        match status {
+            Some(status) => format!("returned HTTP {status}: {body_excerpt}"),
+            None => format!("failed: {body_excerpt}"),
+        }
+    )]
+    GroupReply {
+        id: String,
+        url: String,
+        status: Option<u16>,
+        body_excerpt: String,
+    },
+    /// A group reply could not be stored.
+    #[error("a reply in session {id} could not be stored: {message}")]
+    GroupReplyNotStored { id: String, message: String },
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
@@ -167,12 +202,18 @@ pub enum OneShotError {
 /// as attachments, in that order, and stored as file snapshots above the message; the first
 /// refusal fails the turn with [`OneShotError::Attachment`].
 ///
-/// With `request.speaker` the turn is a forced group turn: that cast member replies through the
-/// turn prompt rendered for a group turn (see [`TurnPrompt::load`]), the reply is written after
-/// the member's name and `: ` and stored as its body with the member and the unchanged action
-/// values, and no action value changes. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the chat is not a
-/// group and [`OneShotError::SpeakerNotInCast`] when no member has that name, before anything is
-/// sent.
+/// In a group the message is posted and the turn chain runs once (see [`start_chain`]), and
+/// each finished reply is written as a line of the speaker's name, `: ` and the stored reply. A
+/// new group is stored before the chain starts, and what the chain stores stays stored when a
+/// later reply fails. In Directed mode no member replies, and a hint goes to `diagnostics`, as
+/// it does when no member is eligible. A continued group's scenario is not changed: `--scenario`
+/// is refused with [`OneShotError::ScenarioLocked`]. A solo reply is streamed into `writer` as it
+/// arrives, then a line break.
+///
+/// With `request.speaker` the turn is a forced group turn: that cast member replies once, with
+/// no action value changed. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the
+/// chat is not a group and [`OneShotError::SpeakerNotInCast`] when no member has that name,
+/// before anything is stored or sent.
 ///
 /// A continued session is condensed first, as the desktop app does (see
 /// [`condensing::plan`]), counting the file snapshots and text this turn adds. Its
@@ -226,6 +267,9 @@ pub async fn send_one_shot(
     }
     if let (Some(id), Some(db)) = (continue_session, db.as_deref()) {
         keep_continued_roles(id, &session, db, &mut overrides)?;
+        if session.is_group() && overrides.scenario.is_some() {
+            return Err(OneShotError::ScenarioLocked { id: id.to_owned() });
+        }
     }
     let instruct = match overrides.template.as_deref() {
         Some(name) => presets.instruct_named(name)?,
@@ -245,12 +289,6 @@ pub async fn send_one_shot(
     };
     let stored_id = continue_session.filter(|id| save_mode.id() == Some(*id));
 
-    let sampling = match db.as_deref() {
-        Some(db) => sampling_presets::resolve(db, stored_id, &overrides.sampling)?,
-        None => sessionless_sampling
-            .unwrap_or_default()
-            .with_overrides(&overrides.sampling),
-    };
     let settings = effective_settings(config, environment, &overrides);
     let client = settings.connection().build_client();
     let context_limit = config.summarization.context_size;
@@ -288,31 +326,68 @@ pub async fn send_one_shot(
         Some(db) => regex_rules::rules(db)?,
         None => sessionless_rules,
     };
+    let ctx = db.as_deref().map(|db| ChatContext {
+        database_path: db.path().to_owned(),
+        database_key: database_key.cloned(),
+        client: client.clone(),
+        instruct_preset: instruct.clone(),
+        reasoning_preset: Some(reasoning.clone()),
+        context_preset: presets.context(config).preset.clone(),
+        sampling_overrides: overrides.sampling.clone(),
+        worldbooks: config.worldbooks.clone(),
+        regex: rules.clone(),
+        files: config.files.clone(),
+        context_limit,
+        token_counter: counter.clone(),
+        clock: system_clock(),
+        summarization: config.summarization.clone(),
+        group_chat: config.group_chat.clone(),
+    });
     // Deliberately simplified: the trigger counts the session as stored, so this run's in-memory
     // overrides (persona, author's note, scenario, system prompt) are not in the count, and a run
     // that grows the prompt with them can send without condensing first. The upgrade path is to
     // give `condensing::plan` this run's overrides instead of having it read the stored session alone.
-    if let Some((id, db)) = condensable {
-        let ctx = ChatContext {
-            database_path: db.path().to_owned(),
-            database_key: database_key.cloned(),
-            client: client.clone(),
-            instruct_preset: instruct.clone(),
-            reasoning_preset: Some(reasoning.clone()),
-            context_preset: presets.context(config).preset.clone(),
-            sampling_overrides: overrides.sampling.clone(),
-            worldbooks: config.worldbooks.clone(),
-            regex: rules.clone(),
-            files: config.files.clone(),
-            context_limit,
-            token_counter: counter.clone(),
-            clock: system_clock(),
-            summarization: config.summarization.clone(),
-        };
-        if condense_before_send(&ctx, id, sent.clone(), diagnostics).await? {
-            session.tree = db.load_session(id)?.tree;
-        }
+    if let (Some((id, db)), Some(ctx)) = (condensable, &ctx)
+        && condense_before_send(ctx, id, sent.clone(), speaker.clone(), diagnostics).await?
+    {
+        session.tree = db.load_session(id)?.tree;
     }
+    if session.is_group() {
+        let (Some(db), Some(ctx), SaveMode::Database { id }) = (db, ctx, &save_mode) else {
+            return Err(OneShotError::GroupWithoutDatabase);
+        };
+        if stored_id.is_none() {
+            db.insert_session(id, &session)?;
+        }
+        let note = overrides.author_note.map(|note| {
+            AuthorNote::from_row_parts(
+                Some(note),
+                overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
+                overrides.author_note_at_top.unwrap_or_default(),
+            )
+        });
+        let run = GroupRun {
+            ctx: &ctx,
+            id,
+            message: UserMessage {
+                text: &text,
+                attachments: &attachments,
+            },
+            speaker,
+            overrides: TurnOverrides {
+                system_prompt: overrides.system_prompt,
+                author_note: note,
+            },
+        };
+        run_group_turns(run, db, writer, diagnostics).await?;
+        return Ok(save_mode);
+    }
+    let sampling = match db.as_deref() {
+        Some(db) => sampling_presets::resolve(db, stored_id, &overrides.sampling)?,
+        None => sessionless_sampling
+            .unwrap_or_default()
+            .with_overrides(&overrides.sampling),
+    };
     for message in sent {
         session.tree.push(session.tree.head(), message);
     }
@@ -337,43 +412,25 @@ pub async fn send_one_shot(
         reasoning: Some(reasoning),
         context: &presets.context(config).preset,
     };
-    let prompt = match &speaker {
-        Some((speaker, db)) => load_group_turn(
-            &session,
-            db,
-            speaker,
-            &GroupTurnSettings {
-                context: &context,
-                global_worldbooks: &global_worldbooks,
-                regex: &rules,
-                presets: turn_presets,
-                linked_prompt: &linked_prompt,
-                run_override: overrides.system_prompt.as_deref(),
-                nudge: &config.group_chat.nudge_prompt,
-            },
-        )?,
-        None => {
-            let card = match db.as_deref() {
-                Some(db) => session_card(&session, Some(db))?,
-                None => file_card,
-            };
-            TurnPrompt::load(
-                &session,
-                db.as_deref(),
-                &context,
-                &global_worldbooks,
-                &rules,
-                &turn_presets,
-                &SystemBlockInputs {
-                    linked_prompt: &linked_prompt,
-                    card: card.as_ref(),
-                    group: None,
-                    persona: None,
-                    run_override: overrides.system_prompt.as_deref(),
-                },
-            )?
-        }
+    let card = match db.as_deref() {
+        Some(db) => session_card(&session, Some(db))?,
+        None => file_card,
     };
+    let prompt = TurnPrompt::load(
+        &session,
+        db.as_deref(),
+        &context,
+        &global_worldbooks,
+        &rules,
+        &turn_presets,
+        &SystemBlockInputs {
+            linked_prompt: &linked_prompt,
+            card: card.as_ref(),
+            group: None,
+            persona: None,
+            run_override: overrides.system_prompt.as_deref(),
+        },
+    )?;
     let mut prompt = prompt.with_files(&config.files);
     if let Some(note) = overrides.author_note {
         prompt = prompt.with_session_note(AuthorNote::from_row_parts(
@@ -386,7 +443,6 @@ pub async fn send_one_shot(
     let fitted = prompt.fitted(&counter, context_limit).await;
     let stops = prompt.stop_sequences();
     let stops: Vec<_> = stops.iter().map(String::as_str).collect();
-    write!(writer, "{}", prompt.reply_prefix()).map_err(OneShotError::Output)?;
     let reply = client
         .stream_completion(&fitted.text, &stops, &sampling, writer)
         .await
@@ -401,16 +457,116 @@ pub async fn send_one_shot(
     if received.trim().is_empty() {
         return Err(OneShotError::ReplyRemovedByRules);
     }
-    let reply = match &speaker {
-        Some((speaker, _)) => group_reply(&session, speaker, received.into_owned()),
-        None => Message::new(Role::Assistant, received.into_owned()),
-    };
+    let reply = Message::new(Role::Assistant, received.into_owned());
     session.tree.push(session.tree.head(), reply);
     save_session_for_mode(&save_mode, &session, db)?;
+    writeln!(writer).map_err(OneShotError::Output)?;
     Ok(save_mode)
 }
 
+/// A group turn as `admc -m` runs it in the stored group `id`.
+struct GroupRun<'a> {
+    ctx: &'a ChatContext,
+    id: &'a str,
+    message: UserMessage<'a>,
+    /// The member a forced turn asks for; `None` runs the turn chain.
+    speaker: Option<CharacterId>,
+    overrides: TurnOverrides,
+}
+
+/// Posts `run`'s message and runs its chain or forced turn to its end, writing each finished
+/// reply to `writer` as `Name: text` on a line of its own, read from `db`. In Directed mode, and
+/// when no member is eligible, a hint goes to `diagnostics`. Errors when the chain cannot start,
+/// a reply fails, or `writer` or `diagnostics` cannot be written.
+async fn run_group_turns(
+    run: GroupRun<'_>,
+    db: &Database,
+    writer: &mut impl Write,
+    diagnostics: &mut impl Write,
+) -> Result<(), OneShotError> {
+    let start = match run.speaker {
+        Some(speaker) => ChainStart::Forced {
+            speaker,
+            message: Some(run.message),
+        },
+        None => ChainStart::AfterMessage(run.message),
+    };
+    let mut chain = start_chain(run.ctx, run.id, start, run.overrides, StopHandle::default())?;
+    let mut speaking = String::new();
+    let mut replies = 0;
+    while let Some(event) = chain.events.recv().await {
+        match event {
+            ChainEvent::SpeakerStarted { name, .. } => speaking = name,
+            ChainEvent::ReplyFinished { node_id } => {
+                let session = db.load_session(run.id)?;
+                let reply = session
+                    .tree
+                    .node(node_id)
+                    .ok_or_else(|| DbError::MessageNotFound {
+                        session_id: run.id.to_owned(),
+                        node_id,
+                    })?;
+                writeln!(writer, "{speaking}: {}", reply.message.content)
+                    .map_err(OneShotError::Output)?;
+                replies += 1;
+            }
+            ChainEvent::Reply(_) => {}
+            ChainEvent::Ended(end) => return chain_ended(run.id, end, replies, diagnostics),
+        }
+    }
+    Ok(())
+}
+
+/// What `admc` makes of a chain in session `id` that ended with `end` after `replies` replies.
+fn chain_ended(
+    id: &str,
+    end: ChainEnd,
+    replies: usize,
+    diagnostics: &mut impl Write,
+) -> Result<(), OneShotError> {
+    let hint = match end {
+        ChainEnd::HandedBack if replies == 0 => Some(
+            "This group is in Directed mode, so no member replies on their own; name one with \
+             --speaker.",
+        ),
+        ChainEnd::NoMemberEligible if replies == 0 => Some(
+            "No member of this group can reply on their own, since every member is muted; name \
+             one with --speaker.",
+        ),
+        ChainEnd::HandedBack
+        | ChainEnd::NoMemberEligible
+        | ChainEnd::TurnCap
+        | ChainEnd::TimeBudgetSpent
+        | ChainEnd::Stopped { .. } => None,
+        ChainEnd::StreamError {
+            url,
+            status,
+            body_excerpt,
+        } => {
+            return Err(OneShotError::GroupReply {
+                id: id.to_owned(),
+                url: redact_error_text(&url),
+                status,
+                body_excerpt: redact_error_text(&body_excerpt),
+            });
+        }
+        ChainEnd::EmptyReply => return Err(OneShotError::EmptyReply),
+        ChainEnd::ReplyRemovedByRules => return Err(OneShotError::ReplyRemovedByRules),
+        ChainEnd::StorageFailed { message, .. } => {
+            return Err(OneShotError::GroupReplyNotStored {
+                id: id.to_owned(),
+                message,
+            });
+        }
+    };
+    if let Some(hint) = hint {
+        writeln!(diagnostics, "{hint}").map_err(OneShotError::Diagnostics)?;
+    }
+    Ok(())
+}
+
 /// Condenses stored session `session_id` if sending `sent` after it would cross the trigger,
+/// measured as the turn prompt of `speaker` when a group member is asked for,
 /// telling `diagnostics` what happens. Whether a Summary was stored. A failure is a warning, not
 /// an error, so the send goes on with the oldest messages left out. Errors only when
 /// `diagnostics` cannot be written.
@@ -418,9 +574,10 @@ async fn condense_before_send(
     ctx: &ChatContext,
     session_id: &str,
     sent: Vec<Message>,
+    speaker: Option<CharacterId>,
     diagnostics: &mut impl Write,
 ) -> Result<bool, OneShotError> {
-    let outcome = match condensing::plan(ctx, session_id, None, sent).await {
+    let outcome = match condensing::plan(ctx, session_id, None, sent, speaker).await {
         Ok(None) => return Ok(false),
         Ok(Some(plan)) => {
             writeln!(diagnostics, "{CONDENSING_STATUS}").map_err(OneShotError::Diagnostics)?;
@@ -533,21 +690,20 @@ fn keep_continued_roles(
     Ok(())
 }
 
-/// The member of the group `session`'s cast named `name`, with the database the group is read
-/// from. Errors with [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which
+/// The member of the group `session`'s cast named `name`. Errors with [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which
 /// it never is without a database, and [`OneShotError::SpeakerNotInCast`] when no member is named
 /// `name`.
-fn resolve_speaker<'db>(
+fn resolve_speaker(
     session: &Session,
-    db: Option<&'db Database>,
+    db: Option<&Database>,
     name: &str,
-) -> Result<(CharacterId, &'db Database), OneShotError> {
+) -> Result<CharacterId, OneShotError> {
     let outside = || OneShotError::SpeakerOutsideGroup {
         name: name.to_owned(),
     };
     let db = db.filter(|_| session.is_group()).ok_or_else(outside)?;
     match cast_member(session, db, name)? {
-        Some(member) => Ok((member, db)),
+        Some(member) => Ok(member),
         None => Err(OneShotError::SpeakerNotInCast {
             name: name.to_owned(),
             cast: quoted_or_none(&cast_names(session, db)?),
@@ -616,42 +772,32 @@ fn apply_session_overrides(
 }
 
 /// Attaches the characters `overrides` names to `session` and returns the card of a single
-/// character, whose greetings start the session when it has no messages yet. A group starts with
-/// none. Without a database a card can only come from a file, and the returned card is the only
-/// place it is kept.
+/// character, whose greetings start the session when it has no messages yet. Two or more make a
+/// group, in the speaker mode `overrides` gives, whose cast [`validate_cast`] checks; a group
+/// starts with no greetings. Without a database a card can only come from a file, and the
+/// returned card is the only place it is kept. Errors with [`OneShotError::GroupWithoutDatabase`]
+/// for a group without a database.
 fn apply_characters(
     session: &mut Session,
     db: Option<&Database>,
     overrides: &CliOverrides,
 ) -> Result<Option<CharacterCard>, OneShotError> {
-    let cards = overrides
+    let mut cards = overrides
         .characters
         .iter()
         .map(|name| resolve_character(name, db))
         .collect::<Result<Vec<_>, _>>()?;
-    let names = overrides
-        .characters
-        .iter()
-        .cloned()
-        .zip(cards.iter().map(|(_, card)| card.name.clone()))
-        .collect();
-    validate_group_chat_args(&overrides.characters, &overrides.talkativeness, &names)?;
-    session.characters = overrides
-        .characters
-        .iter()
-        .zip(&cards)
-        .map(|(name, (id, _))| {
-            let mut attachment = CharacterAttachment::new(id.clone());
-            if let Some(value) = overrides.talkativeness.get(name) {
-                attachment.talkativeness = *value;
-            }
-            attachment
-        })
-        .collect();
-    session.chat_mode = overrides.chat_mode.unwrap_or_default();
-    let Ok([(id, card)]) = <[_; 1]>::try_from(cards) else {
+    if cards.len() > 1 {
+        let db = db.ok_or(OneShotError::GroupWithoutDatabase)?;
+        let members: Vec<CharacterId> = cards.into_iter().map(|(id, _)| id).collect();
+        session.characters = validate_cast(db, &members, &overrides.talkativeness)?;
+        session.chat_mode = overrides.chat_mode.unwrap_or_default();
+        return Ok(None);
+    }
+    let Some((id, card)) = cards.pop() else {
         return Ok(None);
     };
+    session.characters = vec![CharacterAttachment::new(id.clone())];
     session.character = Some(id);
     if session.tree.head().is_none() {
         start_with_greetings(&mut session.tree, &card);
@@ -918,7 +1064,14 @@ mod tests {
         let session = chat_started_with(&mut db, &["Ada", "Bob"]).await;
 
         let path = session.tree.current_branch_ids().to_vec();
-        assert_eq!(contents(&session, &path), ["the secret colour", "ok"]);
-        assert_eq!(session.tree.node_count(), 2);
+        let first = session.tree.node(path[0]).unwrap();
+        assert_eq!(first.message.content, "the secret colour");
+        assert_eq!(session.tree.siblings_of(path[0]), [path[0]]);
+        assert!(
+            path[1..]
+                .iter()
+                .all(|id| session.tree.node(*id).unwrap().message.speaker.is_some()),
+            "every later message is a member's reply"
+        );
     }
 }

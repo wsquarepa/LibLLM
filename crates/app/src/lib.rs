@@ -24,6 +24,7 @@ pub mod database_replace;
 pub mod display;
 pub mod export_file;
 pub mod file_summarizer;
+pub mod group_cast;
 pub mod import;
 pub mod macro_migration;
 pub mod macros;

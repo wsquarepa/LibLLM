@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use adamantine_core::character::CharacterId;
 use adamantine_core::files::{FileToSummarize, files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::text::error_chain;
@@ -18,7 +19,9 @@ use thiserror::Error;
 
 use crate::attachments::Attachment;
 use crate::branches::{UserEdit, user_edit};
-use crate::chat::{ChatContext, ChatError, StopHandle, load_turn_prompt, open_session};
+use crate::chat::{
+    ChatContext, ChatError, StopHandle, TurnOverrides, load_turn_prompt, open_session,
+};
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
 
@@ -146,7 +149,9 @@ pub struct CondensePlan {
 /// after that branch before asking for the reply, oldest first: a send's file snapshots then its
 /// user message, as [`crate::chat::sent_messages`] builds them for both the desktop app and
 /// `admc`, or an edited user message, or nothing. `sent` counts toward the trigger but is never
-/// condensed, so the range is the same as without it.
+/// condensed, so the range is the same as without it. In a group the prompt counted is the turn
+/// prompt of `speaker`, the member asked to reply, or without one of the member the speaker mode
+/// would most likely choose.
 ///
 /// `None` when condensing is off, when the next turn prompt (with `sent` stored) is within
 /// `trigger_percent` of the context limit, or when every message after the last Summary belongs
@@ -165,8 +170,9 @@ pub async fn plan(
     session_id: &str,
     replaced: Option<NodeId>,
     sent: Vec<Message>,
+    speaker: Option<CharacterId>,
 ) -> Result<Option<CondensePlan>, CondenseError> {
-    plan_turn(ctx, session_id, move |_| Ok((replaced, sent))).await
+    plan_turn(ctx, session_id, speaker, move |_| Ok((replaced, sent))).await
 }
 
 /// [`plan`] for the edit of user message `node_id` to `text` with `attachments`, as
@@ -181,7 +187,7 @@ pub async fn plan_edit(
     text: String,
     attachments: Vec<Attachment>,
 ) -> Result<Option<CondensePlan>, CondenseError> {
-    plan_turn(ctx, session_id, move |session| {
+    plan_turn(ctx, session_id, None, move |session| {
         let UserEdit {
             replaced,
             mut snapshots,
@@ -196,15 +202,17 @@ pub async fn plan_edit(
 async fn plan_turn(
     ctx: &ChatContext,
     session_id: &str,
+    speaker: Option<CharacterId>,
     turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError> + Send + 'static,
 ) -> Result<Option<CondensePlan>, CondenseError> {
     if !ctx.summarization.enabled {
         return Ok(None);
     }
     let (read_ctx, id) = (ctx.clone(), session_id.to_owned());
-    let (prompt, plan) = tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, turn))
-        .await
-        .map_err(CondenseError::Interrupted)??;
+    let (prompt, plan) =
+        tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, speaker.as_ref(), turn))
+            .await
+            .map_err(CondenseError::Interrupted)??;
     let Some(plan) = plan else {
         return Ok(None);
     };
@@ -263,10 +271,12 @@ pub async fn plan_regeneration(
 
 /// The next turn prompt of the branch [`plan`] reads, with `sent` stored, and the plan for
 /// condensing that branch as stored if any of it can be condensed. `turn` gives `replaced` and
-/// `sent` from the stored session.
+/// `sent` from the stored session. In a group the prompt is `speaker`'s turn prompt, as
+/// [`load_turn_prompt`] reads it.
 fn read_branch(
     ctx: &ChatContext,
     session_id: &str,
+    speaker: Option<&CharacterId>,
     turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError>,
 ) -> Result<(TurnPrompt, Option<CondensePlan>), CondenseError> {
     let (db, mut session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
@@ -293,7 +303,15 @@ fn read_branch(
         let head = session.tree.head();
         session.tree.push(head, message);
     }
-    Ok((load_turn_prompt(ctx, &db, session_id, &session)?, plan))
+    let prompt = load_turn_prompt(
+        ctx,
+        &db,
+        session_id,
+        &session,
+        speaker,
+        &TurnOverrides::default(),
+    )?;
+    Ok((prompt, plan))
 }
 
 #[expect(
@@ -542,7 +560,7 @@ mod tests {
         sent: Vec<Message>,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
-        match plan(ctx, session_id, replaced, sent).await? {
+        match plan(ctx, session_id, replaced, sent, None).await? {
             Some(plan) => plan.run(ctx, stop).await,
             None => Ok(Condensed::NotNeeded),
         }
@@ -788,8 +806,9 @@ mod tests {
         let server = summarizing_server("They traded fruit.").await;
         let mut ctx = condensing_context(&store, &server);
         let branch_tokens = {
-            let (prompt, _) = read_branch(&ctx, &store.session_id, |_| Ok((None, Vec::new())))
-                .expect("branch is read");
+            let (prompt, _) =
+                read_branch(&ctx, &store.session_id, None, |_| Ok((None, Vec::new())))
+                    .expect("branch is read");
             ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
         };
         ctx.context_limit = branch_tokens * 10;
@@ -827,7 +846,7 @@ mod tests {
         let server = summarizing_server("unused").await;
         let mut ctx = condensing_context(&store, &server);
         let above_the_snapshot = {
-            let (prompt, _) = read_branch(&ctx, &store.session_id, move |_| {
+            let (prompt, _) = read_branch(&ctx, &store.session_id, None, move |_| {
                 Ok((Some(first_snapshot), Vec::new()))
             })
             .expect("branch is read");

@@ -132,13 +132,11 @@ fn group_session_scenario_and_chat_mode_round_trip() {
                 id: alice,
                 talkativeness: 0.4,
                 action_points: 0.0,
-                spoke_this_round: false,
             },
             CharacterAttachment {
                 id: bob,
                 talkativeness: 0.6,
                 action_points: 0.0,
-                spoke_this_round: false,
             },
         ],
         chat_mode: ChatMode::ActionValue,
@@ -173,7 +171,6 @@ fn session_scenario_is_independent_of_card_scenario_after_save() {
             id: alice.clone(),
             talkativeness: 1.0,
             action_points: 0.0,
-            spoke_this_round: false,
         }],
         ..Default::default()
     };

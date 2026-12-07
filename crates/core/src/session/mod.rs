@@ -148,13 +148,11 @@ mod tests {
                     id: CharacterId::generate(),
                     talkativeness: 0.7,
                     action_points: 0.3,
-                    spoke_this_round: false,
                 },
                 crate::group_chat::CharacterAttachment {
                     id: CharacterId::generate(),
                     talkativeness: 0.4,
                     action_points: 0.0,
-                    spoke_this_round: false,
                 },
             ],
             chat_mode: crate::group_chat::ChatMode::WeightedRandom,

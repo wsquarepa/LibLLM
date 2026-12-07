@@ -10,16 +10,20 @@
 
 mod group_turn;
 pub mod one_shot;
+pub mod turn_chain;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{Config, FilesConfig, SummarizationConfig};
+use adamantine_core::author_note::AuthorNote;
+use adamantine_core::character::CharacterId;
+use adamantine_core::config::{Config, FilesConfig, GroupChatConfig, SummarizationConfig};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::build_snapshot_body;
+use adamantine_core::group_chat::{ActionValueChange, ActionValueSnapshot};
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
@@ -41,8 +45,10 @@ use tokio::sync::{Notify, mpsc};
 use crate::attachments::Attachment;
 use crate::branches;
 use crate::characters::{DeletedCast, deleted_cast};
+use crate::chat::group_turn::{GroupTurnSettings, group_reply, load_group_turn};
 use crate::presets::PresetLibrary;
 use crate::prompt::{Activation, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
+use crate::sessions::likely_next_speaker;
 use crate::{regex_rules, sampling_presets};
 
 const EVENT_BUFFER: usize = 64;
@@ -91,6 +97,8 @@ pub struct ChatContext {
     pub clock: Clock,
     /// The config's `[summarization]` section, which says when and how the branch is condensed.
     pub summarization: SummarizationConfig,
+    /// The config's `[group_chat]` section: the speaker nudge and the turn chain's cap.
+    pub group_chat: GroupChatConfig,
 }
 
 impl ChatContext {
@@ -174,6 +182,7 @@ impl ChatConnection {
                 .unwrap_or_else(estimating_token_counter),
             clock: self.clock.clone(),
             summarization: config.summarization.clone(),
+            group_chat: config.group_chat.clone(),
         }
     }
 }
@@ -276,6 +285,12 @@ pub enum ChatError {
     /// until another character is chosen for it.
     #[error("{0}")]
     CharacterDeleted(DeletedCast),
+    /// A turn chain was asked of a chat that is not a group.
+    #[error("session {id} is not a group chat, so it has no turn chain")]
+    NotAGroup { id: String },
+    /// A forced turn named a character the group's cast does not hold.
+    #[error("character {speaker} is not in this group's cast")]
+    SpeakerNotInCast { speaker: CharacterId },
     #[error("chat storage failed")]
     Storage(#[source] DbError),
     #[error("the settings could not be read")]
@@ -582,41 +597,97 @@ pub fn next_prompt(
     }
     Ok(NextPrompt::new(
         ctx,
-        load_turn_prompt(ctx, &db, session_id, &session)?,
+        load_turn_prompt(
+            ctx,
+            &db,
+            session_id,
+            &session,
+            None,
+            &TurnOverrides::default(),
+        )?,
     ))
+}
+
+/// What one run sets for its own turns alone, as `admc`'s `-r` and `--note` give it. The desktop
+/// app sets none.
+#[derive(Clone, Debug, Default)]
+pub struct TurnOverrides {
+    /// Replaces the system slot, winning over the card's own.
+    pub system_prompt: Option<String>,
+    /// Replaces the session's author's note: `Some(None)` sends none.
+    pub author_note: Option<Option<AuthorNote>>,
 }
 
 /// The one way a turn's prompt is read, for sending it and for counting it. `session` is the
 /// stored session `session_id` as the turn sees it, possibly with unsent messages added or its
 /// head moved.
+///
+/// In a group the prompt is the turn prompt of `speaker` (see [`load_group_turn`]). Without a
+/// speaker it is that of the member the speaker mode would most likely choose
+/// ([`likely_next_speaker`]), or, when the mode chooses none (Directed, or no member eligible),
+/// of the first member, which only counting and condensing ask for. Outside a group `speaker` is
+/// not read.
 pub(crate) fn load_turn_prompt(
     ctx: &ChatContext,
     db: &Database,
     session_id: &str,
     session: &Session,
+    speaker: Option<&CharacterId>,
+    overrides: &TurnOverrides,
 ) -> Result<TurnPrompt, DbError> {
     let linked = db.session_system_prompt(session_id)?;
-    let card = session_card(session, Some(db))?;
-    TurnPrompt::load(
-        session,
-        Some(db),
-        &ContextManager::new(ctx.context_limit),
-        &global_worldbook_ids(&ctx.worldbooks, db)?,
-        &ctx.regex,
-        &TurnPresets {
-            instruct: &ctx.instruct_preset,
-            reasoning: ctx.reasoning_preset.as_ref(),
-            context: &ctx.context_preset,
-        },
-        &SystemBlockInputs {
-            linked_prompt: &linked.content,
-            card: card.as_ref(),
-            group: None,
-            persona: None,
-            run_override: None,
-        },
-    )
-    .map(|prompt| prompt.with_files(&ctx.files))
+    let global_worldbooks = global_worldbook_ids(&ctx.worldbooks, db)?;
+    let context = ContextManager::new(ctx.context_limit);
+    let presets = TurnPresets {
+        instruct: &ctx.instruct_preset,
+        reasoning: ctx.reasoning_preset.as_ref(),
+        context: &ctx.context_preset,
+    };
+    let group_speaker = session.is_group().then(|| {
+        speaker
+            .cloned()
+            .or_else(|| likely_next_speaker(session))
+            .or_else(|| session.characters.first().map(|member| member.id.clone()))
+    });
+    let prompt = match group_speaker.flatten() {
+        Some(speaker) => load_group_turn(
+            session,
+            db,
+            &speaker,
+            &GroupTurnSettings {
+                context: &context,
+                global_worldbooks: &global_worldbooks,
+                regex: &ctx.regex,
+                presets,
+                linked_prompt: &linked.content,
+                run_override: overrides.system_prompt.as_deref(),
+                nudge: &ctx.group_chat.nudge_prompt,
+            },
+        )?,
+        None => {
+            let card = session_card(session, Some(db))?;
+            TurnPrompt::load(
+                session,
+                Some(db),
+                &context,
+                &global_worldbooks,
+                &ctx.regex,
+                &presets,
+                &SystemBlockInputs {
+                    linked_prompt: &linked.content,
+                    card: card.as_ref(),
+                    group: None,
+                    persona: None,
+                    run_override: overrides.system_prompt.as_deref(),
+                },
+            )?
+        }
+    };
+    let prompt = prompt.with_files(&ctx.files);
+    Ok(match &overrides.author_note {
+        Some(note) => prompt.with_session_note(note.clone()),
+        None => prompt,
+    })
 }
 
 pub(crate) fn open_session(
@@ -681,7 +752,14 @@ fn prepare_generation(
     if let Some(cast) = deleted_cast(session, db)? {
         return Err(ChatError::CharacterDeleted(cast));
     }
-    let prompt = load_turn_prompt(ctx, db, session_id, session)?;
+    let prompt = load_turn_prompt(
+        ctx,
+        db,
+        session_id,
+        session,
+        None,
+        &TurnOverrides::default(),
+    )?;
     let (prompt_head, parent, original, prompt, reasoning) = match target {
         ReplyTarget::Answer(head) => (head, Some(head), None, prompt, ctx.reasoning_preset.clone()),
         ReplyTarget::Continue {
@@ -709,30 +787,51 @@ fn start_prepared(
     prepared: PreparedGeneration,
     stop: StopHandle,
 ) -> Generation {
+    let storage = ReplyStorage {
+        db,
+        session_id: session_id.to_owned(),
+        parent: prepared.parent,
+        original: prepared.original,
+        group: None,
+    };
+    Generation {
+        events: spawn_reply(
+            ctx,
+            storage,
+            prepared.prompt,
+            prepared.reasoning,
+            prepared.sampling,
+            stop,
+        ),
+        prompt_head: prepared.prompt_head,
+    }
+}
+
+/// Streams the reply to `prompt` on the caller's tokio runtime, storing it through `storage`, and
+/// returns its events as [`send`] describes them.
+pub(crate) fn spawn_reply(
+    ctx: &ChatContext,
+    storage: ReplyStorage,
+    prompt: TurnPrompt,
+    reasoning: Option<ReasoningPreset>,
+    sampling: SamplingParams,
+    stop: StopHandle,
+) -> mpsc::Receiver<ChatEvent> {
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
     let task = GenerationTask {
-        storage: ReplyStorage {
-            db,
-            session_id: session_id.to_owned(),
-            parent: prepared.parent,
-            original: prepared.original,
-        },
-        prompt: prepared.prompt,
+        storage,
+        prompt,
         token_counter: ctx.token_counter.clone(),
         context_limit: ctx.context_limit,
         client: ctx.client.clone(),
-        instruct_preset: ctx.instruct_preset.clone(),
-        sampling: prepared.sampling,
-        reply: ReplyStream::new(prepared.reasoning),
+        sampling,
+        reply: ReplyStream::new(reasoning),
         clock: ctx.clock.clone(),
         events: events_tx,
         stop,
     };
     tokio::spawn(task.run());
-    Generation {
-        events,
-        prompt_head: prepared.prompt_head,
-    }
+    events
 }
 
 /// Pushes `message` under `parent` and stores the node, the branch choice at its parent, and the
@@ -826,11 +925,22 @@ pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<No
 }
 
 /// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
-struct ReplyStorage {
-    db: Database,
-    session_id: String,
-    parent: Option<NodeId>,
-    original: Option<Message>,
+pub(crate) struct ReplyStorage {
+    pub(crate) db: Database,
+    pub(crate) session_id: String,
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) original: Option<Message>,
+    /// Who gives a group reply, which the stored reply records, and how it changes the action
+    /// values; `None` for a reply in a chat that is not a group.
+    pub(crate) group: Option<GroupReply>,
+}
+
+/// A group reply as it is stored: by `speaker`, recording `snapshot`, the action values from
+/// before its turn, and stored together with `change`, which a forced turn does not make.
+pub(crate) struct GroupReply {
+    pub(crate) speaker: CharacterId,
+    pub(crate) snapshot: ActionValueSnapshot,
+    pub(crate) change: Option<ActionValueChange>,
 }
 
 impl ReplyStorage {
@@ -846,11 +956,14 @@ impl ReplyStorage {
                 timestamp: adamantine_core::session::now_iso8601(),
                 ..original.clone()
             },
-            None => Message::new(
-                Role::Assistant,
-                prompt.received_reply(&arrived).into_owned(),
-            )
-            .with_thought_seconds(reply.thought_seconds()),
+            None => {
+                let body = prompt.received_reply(&arrived).into_owned();
+                let message = match &self.group {
+                    Some(group) => group_reply(&group.speaker, &group.snapshot, body),
+                    None => Message::new(Role::Assistant, body),
+                };
+                message.with_thought_seconds(reply.thought_seconds())
+            }
         }
     }
 
@@ -866,6 +979,9 @@ impl ReplyStorage {
     /// started: condensing may have spliced a Summary in meanwhile, and the reply's id is the next
     /// free one only in the session read here. Errors with [`DbError::MessageNotFound`] when the
     /// message it answers is gone.
+    ///
+    /// A group reply's change to the action values is stored with it, applied to the action
+    /// values as they are stored then.
     fn append_reply(mut self, message: Message) -> Result<NodeId, DbError> {
         let mut session = self.db.load_session(&self.session_id)?;
         if let Some(parent) = self.parent
@@ -876,13 +992,16 @@ impl ReplyStorage {
                 node_id: parent,
             });
         }
-        append_message(
-            &mut self.db,
-            &self.session_id,
-            &mut session,
-            self.parent,
-            message,
-        )
+        let change = self.group.and_then(|group| group.change);
+        let (id, nodes) = push_nodes(&mut session, self.parent, Vec::new(), message);
+        match change {
+            Some(change) => {
+                self.db
+                    .append_nodes_changing_action_values(&self.session_id, &nodes, &change)?;
+            }
+            None => self.db.append_nodes(&self.session_id, &nodes)?,
+        }
+        Ok(id)
     }
 }
 
@@ -892,7 +1011,6 @@ struct GenerationTask {
     token_counter: TokenCounter,
     context_limit: usize,
     client: ApiClient,
-    instruct_preset: InstructPreset,
     sampling: SamplingParams,
     reply: ReplyStream,
     clock: Clock,
@@ -932,7 +1050,7 @@ impl GenerationTask {
 
     /// Reads the reply until the request ends, the generation is stopped, or nobody listens.
     async fn stream(&mut self) -> Outcome {
-        let stop_tokens = self.instruct_preset.stop_tokens();
+        let stop_tokens = self.prompt.stop_sequences();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
         let (token_tx, mut token_rx) = mpsc::channel(TOKEN_BUFFER);
         let client = self.client.clone();
@@ -1212,8 +1330,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn context(store: &Store, api_url: &str) -> ChatContext {
+        context_at(&store.path, api_url)
+    }
+
+    /// The context of turns in the plaintext database at `database_path`, against `api_url`.
+    pub(crate) fn context_at(database_path: &Path, api_url: &str) -> ChatContext {
         ChatContext {
-            database_path: store.path.clone(),
+            database_path: database_path.to_owned(),
             database_key: None,
             client: ApiClient::new(api_url, false, Auth::None),
             instruct_preset: InstructPreset::default(),
@@ -1227,6 +1350,7 @@ pub(crate) mod tests {
             token_counter: estimating_token_counter(),
             clock: system_clock(),
             summarization: SummarizationConfig::default(),
+            group_chat: GroupChatConfig::default(),
         }
     }
 
@@ -1301,7 +1425,7 @@ pub(crate) mod tests {
     /// Serves one streamed completion over a raw socket so a test controls when the body ends:
     /// the headers and `tokens` are sent, then the connection is held open. The receiver
     /// resolves when the client closes it.
-    async fn stalled_stream(tokens: &[&str]) -> (String, oneshot::Receiver<()>) {
+    pub(crate) async fn stalled_stream(tokens: &[&str]) -> (String, oneshot::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("port is bound");
@@ -3103,10 +3227,17 @@ pub(crate) mod tests {
         ));
         // Sending trims nothing when the prompt cannot be counted.
         ctx.context_limit = 300;
-        let whole = load_turn_prompt(&ctx, &store.reader, &store.session_id, &stored(&store))
-            .expect("the prompt loads")
-            .render(0)
-            .text;
+        let whole = load_turn_prompt(
+            &ctx,
+            &store.reader,
+            &store.session_id,
+            &stored(&store),
+            None,
+            &TurnOverrides::default(),
+        )
+        .expect("the prompt loads")
+        .render(0)
+        .text;
 
         let prompt =
             next_prompt(&ctx, &store.session_id, "", None).expect("the next prompt is read");

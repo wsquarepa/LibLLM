@@ -12,7 +12,7 @@ use adamantine_app::chat::{ChatContext, TokenizerState, system_clock};
 use adamantine_app::turn_prompt_preview::{
     PresetDraft, PreviewSource, TurnPromptPreview, read_preview,
 };
-use adamantine_core::config::{Auth, FilesConfig, SummarizationConfig};
+use adamantine_core::config::{Auth, FilesConfig, GroupChatConfig, SummarizationConfig};
 use adamantine_core::preset::{
     ContextPreset, InstructPreset, ReasoningPreset, builtin_context_presets,
 };
@@ -70,6 +70,7 @@ fn data_dir(turns: &[&str]) -> DataDir {
         )),
         clock: system_clock(),
         summarization: SummarizationConfig::default(),
+        group_chat: GroupChatConfig::default(),
     };
     DataDir { _dir: dir, context }
 }

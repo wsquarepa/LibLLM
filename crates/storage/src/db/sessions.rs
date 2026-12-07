@@ -9,7 +9,7 @@ use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::DEFAULT_TALKATIVENESS;
+use adamantine_core::group_chat::{ActionValueChange, DEFAULT_TALKATIVENESS};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
@@ -871,7 +871,6 @@ fn load_session_characters(
                 id,
                 talkativeness: talkativeness as f32,
                 action_points: action_points as f32,
-                spoke_this_round: false,
             })
         })
         .map_err(|source| DbError::Query {
@@ -892,7 +891,6 @@ fn load_session_characters(
             id: id.clone(),
             talkativeness: 1.0,
             action_points: 0.0,
-            spoke_this_round: false,
         });
     }
 
@@ -1333,6 +1331,49 @@ pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Resu
 /// [`DbError::MessageIdTaken`] when a message is already stored under the id of any of them.
 pub fn append_nodes(conn: &mut Connection, session_id: &str, nodes: &[Node]) -> Result<()> {
     let tx = begin_write(conn)?;
+    write_appended(&tx, session_id, nodes)?;
+    tx.commit().map_err(|source| DbError::Query {
+        context: "failed to commit append_nodes".to_owned(),
+        source,
+    })
+}
+
+/// Stores `nodes` as [`append_nodes`] does and, in the same transaction, applies `change` to the
+/// group's action values as they are stored at that moment, so a cast edit made since the change
+/// was decided is kept. All or nothing. Errors as [`append_nodes`] does.
+pub fn append_nodes_changing_action_values(
+    conn: &mut Connection,
+    session_id: &str,
+    nodes: &[Node],
+    change: &ActionValueChange,
+) -> Result<()> {
+    let tx = begin_write(conn)?;
+    write_appended(&tx, session_id, nodes)?;
+    let mut cast = load_session_characters(&tx, session_id, None)?;
+    change.apply(&mut cast);
+    for member in &cast {
+        tx.execute(
+            "UPDATE session_characters SET action_points = ?3
+             WHERE session_id = ?1 AND character_id = ?2",
+            params![
+                session_id,
+                member.id.to_string(),
+                member.action_points as f64
+            ],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to store the action value of {}", member.id),
+            source,
+        })?;
+    }
+    tx.commit().map_err(|source| DbError::Query {
+        context: "failed to commit append_nodes_changing_action_values".to_owned(),
+        source,
+    })
+}
+
+/// The writes of [`append_nodes`], inside the caller's transaction.
+fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Result<()> {
     for node in nodes {
         let taken: bool = tx
             .query_row(
@@ -1350,18 +1391,15 @@ pub fn append_nodes(conn: &mut Connection, session_id: &str, nodes: &[Node]) -> 
                 node_id: node.id,
             });
         }
-        insert_message(&tx, session_id, node)?;
+        insert_message(tx, session_id, node)?;
         if let Some(parent) = node.parent {
-            update_preferred_child(&tx, session_id, parent, node.id)?;
+            update_preferred_child(tx, session_id, parent, node.id)?;
         }
     }
     if let Some(last) = nodes.last() {
-        update_head(&tx, session_id, Some(last.id))?;
+        update_head(tx, session_id, Some(last.id))?;
     }
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit append_nodes".to_owned(),
-        source,
-    })
+    Ok(())
 }
 
 /// Stores `message` as node `id` between `parent` and the parent's children: those children move
@@ -2000,6 +2038,77 @@ mod tests {
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
     }
 
+    /// A stored group of Alice (talkativeness 0.5, action value 1.5) and Bob (0.25, 2.5) whose
+    /// branch is `make_session_with_messages`'s.
+    fn stored_group(conn: &mut Connection) {
+        use adamantine_core::group_chat::CharacterAttachment;
+        let member = |name: &str, talkativeness, action_points| CharacterAttachment {
+            id: character(name),
+            talkativeness,
+            action_points,
+        };
+        let session = Session {
+            characters: vec![member("alice", 0.5, 1.5), member("bob", 0.25, 2.5)],
+            ..make_session_with_messages()
+        };
+        insert_session(conn, "group", &session).unwrap();
+    }
+
+    fn action_values(conn: &Connection) -> Vec<f32> {
+        let loaded = load_session(conn, "group").unwrap();
+        loaded.characters.iter().map(|m| m.action_points).collect()
+    }
+
+    #[test]
+    fn a_turn_stored_with_its_reply_changes_the_stored_action_values() {
+        use adamantine_core::group_chat::ActionValueChange;
+        let mut conn = setup_db();
+        stored_group(&mut conn);
+        // Bob's action value changed after the turn was chosen: the change applies to it as stored.
+        conn.execute(
+            "UPDATE session_characters SET action_points = 3.5 WHERE character_id = ?1",
+            params![character("bob").to_string()],
+        )
+        .unwrap();
+
+        append_nodes_changing_action_values(
+            &mut conn,
+            "group",
+            &[reply_node(1)],
+            &ActionValueChange::Turn {
+                speaker: character("alice"),
+                elapsed: 1.5,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(action_values(&conn), [2.0, 2.0]);
+        let loaded = load_session(&conn, "group").unwrap();
+        assert_eq!(loaded.tree.head(), Some(2));
+    }
+
+    #[test]
+    fn a_change_whose_messages_are_refused_changes_no_action_value() {
+        use adamantine_core::group_chat::ActionValueChange;
+        let mut conn = setup_db();
+        stored_group(&mut conn);
+        let taken = Node {
+            id: 1,
+            ..reply_node(1)
+        };
+
+        let error = append_nodes_changing_action_values(
+            &mut conn,
+            "group",
+            &[taken],
+            &ActionValueChange::Renormalise,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, DbError::MessageIdTaken { .. }), "{error:?}");
+        assert_eq!(action_values(&conn), [1.5, 2.5]);
+    }
+
     fn branching_session(conn: &mut Connection) {
         insert_session(conn, "sess-branch", &make_session_with_messages()).unwrap();
         append_node(conn, "sess-branch", &reply_node(0)).unwrap();
@@ -2492,19 +2601,16 @@ mod tests {
                     id: character("alice"),
                     talkativeness: 0.7,
                     action_points: 0.3,
-                    spoke_this_round: false,
                 },
                 CharacterAttachment {
                     id: character("bob"),
                     talkativeness: 0.4,
                     action_points: 0.0,
-                    spoke_this_round: false,
                 },
                 CharacterAttachment {
                     id: character("charlie"),
                     talkativeness: 0.6,
                     action_points: 0.9,
-                    spoke_this_round: false,
                 },
             ],
             chat_mode: ChatMode::WeightedRandom,

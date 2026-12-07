@@ -123,7 +123,7 @@ impl ChatView {
             .await??;
             let plan = match request {
                 CondensingRequest::Automatic { replaced, sent } => {
-                    condensing::plan(&ctx, &session_id, replaced, sent).await?
+                    condensing::plan(&ctx, &session_id, replaced, sent, None).await?
                 }
                 CondensingRequest::Edit {
                     node_id,

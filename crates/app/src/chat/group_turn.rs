@@ -85,12 +85,16 @@ pub(crate) fn load_group_turn(
 }
 
 /// The reply `body` as a group reply by `speaker` is stored: the body alone, without the name the
-/// prompt opened it with, recording `speaker` and the [`ActionValueSnapshot`] of `session`'s
-/// cast as it stands before the turn.
-pub(crate) fn group_reply(session: &Session, speaker: &CharacterId, body: String) -> Message {
+/// prompt opened it with, recording `speaker` and `snapshot`, the action values of the cast as
+/// they stood before the turn.
+pub(crate) fn group_reply(
+    speaker: &CharacterId,
+    snapshot: &ActionValueSnapshot,
+    body: String,
+) -> Message {
     Message {
         speaker: Some(speaker.clone()),
-        pre_turn_action_points: Some(ActionValueSnapshot::of(&session.characters).encode()),
+        pre_turn_action_points: Some(snapshot.encode()),
         ..Message::new(Role::Assistant, body)
     }
 }
@@ -108,8 +112,9 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    use crate::chat::next_prompt;
     use crate::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
-    use crate::chat::tests::{api_url, sse_body};
+    use crate::chat::tests::{api_url, context_at, sse_body};
     use crate::presets::PresetLibrary;
     use crate::settings::Environment;
 
@@ -259,6 +264,19 @@ mod tests {
         Ok(String::from_utf8(stdout).unwrap())
     }
 
+    #[test]
+    fn the_next_prompt_of_a_group_is_the_turn_prompt_of_its_likely_speaker() {
+        let Group { _dir, db, .. } = group();
+        let ctx = context_at(db.path(), "http://127.0.0.1:9/v1");
+
+        let next = next_prompt(&ctx, SESSION, "And you, {{char}}?", None).unwrap();
+
+        let prompt = next.prompt.render(0).text;
+        position(&prompt, "[Description for Bob]\nA grumpy dwarf.");
+        position(&prompt, "And you, Alice?");
+        assert!(prompt.ends_with("Alice: "), "{prompt}");
+    }
+
     fn position(prompt: &str, needle: &str) -> usize {
         prompt
             .find(needle)
@@ -402,7 +420,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(printed, "Alice: Hi there.");
+        assert_eq!(printed, "Alice: Hi there.\n");
         let session = db.load_session(SESSION).unwrap();
         let path = session.tree.branch_path();
         assert_eq!(path[path.len() - 2].content, "And you, {{char}}?");

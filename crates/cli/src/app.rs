@@ -30,7 +30,7 @@ use crate::sessionless;
 use crate::update;
 use crate::validation::{self, KeyUse, ResolvedKeys, UnlockSources};
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 #[cfg(all(windows, debug_assertions))]
 use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
@@ -346,12 +346,14 @@ pub async fn run() -> anyhow::Result<()> {
     let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout, &mut io::stderr()).await
     {
         Ok(mode) => mode,
-        Err(OneShotError::Group(error)) => {
+        Err(OneShotError::Cast(error)) => {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
         Err(
             error @ (OneShotError::RoleLocked { .. }
+            | OneShotError::ScenarioLocked { .. }
+            | OneShotError::CharacterNotFound { .. }
             | OneShotError::SpeakerOutsideGroup { .. }
             | OneShotError::SpeakerNotInCast { .. }),
         ) => {
@@ -363,7 +365,6 @@ pub async fn run() -> anyhow::Result<()> {
         }
         Err(error) => return Err(error.into()),
     };
-    writeln!(stdout)?;
 
     match &save_mode {
         SaveMode::Database { id } => eprintln!("Session: {id}"),

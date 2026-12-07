@@ -22,13 +22,11 @@ fn rollback_provisional_group_clears_session_state() {
                 id: CharacterId::generate(),
                 talkativeness: 0.5,
                 action_points: 0.0,
-                spoke_this_round: false,
             },
             CharacterAttachment {
                 id: CharacterId::generate(),
                 talkativeness: 0.5,
                 action_points: 0.0,
-                spoke_this_round: false,
             },
         ],
         chat_mode: ChatMode::WeightedRandom,

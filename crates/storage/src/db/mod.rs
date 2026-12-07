@@ -11,6 +11,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::group_chat::ActionValueChange;
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::text::error_chain;
@@ -513,6 +514,17 @@ impl Database {
     /// session head, all or nothing.
     pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
         sessions::append_nodes(&mut self.conn, session_id, nodes)
+    }
+
+    /// Stores `nodes` as [`Self::append_nodes`] does and applies `change` to the group's action
+    /// values as stored, all or nothing.
+    pub fn append_nodes_changing_action_values(
+        &mut self,
+        session_id: &str,
+        nodes: &[Node],
+        change: &ActionValueChange,
+    ) -> Result<()> {
+        sessions::append_nodes_changing_action_values(&mut self.conn, session_id, nodes, change)
     }
 
     /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:

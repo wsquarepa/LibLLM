@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 use adamantine_app::sessions;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::session::Session;
+use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::db::migrations::rewind::{OLDEST_REWINDABLE_VERSION, rewind_schema};
 use common::{client_bin, import_card, import_persona, temp_dir};
 
@@ -33,7 +33,7 @@ fn talkativeness_for_an_unknown_character_fails() {
         .args(["--talkativeness", "ghost=0.5"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("ghost"),
         "expected 'ghost' in stderr: {}",
@@ -57,10 +57,10 @@ fn over_cap_characters_fail() {
         cmd.args(["-c", name.as_str()]);
     }
     let out = cmd.output().unwrap();
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("limited to"),
-        "expected 'limited to' in stderr: {}",
+        String::from_utf8_lossy(&out.stderr).contains("2 to 8 members"),
+        "expected '2 to 8 members' in stderr: {}",
         String::from_utf8_lossy(&out.stderr),
     );
 }
@@ -109,33 +109,51 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
 }
 
 #[test]
-fn next_speaker_skips_spoken_characters_and_breaks_ties_by_attachment_order() {
+fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member() {
     let dir = temp_dir();
     let db = adamantine_storage::db::Database::open(&dir.path().join("data.db"), None).unwrap();
+    let ids: Vec<_> = ["Alice", "Bob", "Carol"]
+        .into_iter()
+        .map(|name| {
+            db.insert_character(&common::simple_character(name, ""))
+                .unwrap()
+        })
+        .collect();
+    let member = |index: usize, talkativeness, action_points| CharacterAttachment {
+        id: ids[index].clone(),
+        talkativeness,
+        action_points,
+    };
     let mut session = Session {
-        characters: ["Alice", "Bob", "Carol"]
-            .into_iter()
-            .map(|name| {
-                CharacterAttachment::new(
-                    db.insert_character(&common::simple_character(name, ""))
-                        .unwrap(),
-                )
-            })
-            .collect(),
+        characters: vec![
+            member(0, 0.0, 0.0),
+            member(1, 0.5, 10.0),
+            member(2, 0.8, 5.0),
+        ],
         ..Session::default()
     };
-    session.characters[0].spoke_this_round = true;
-    session.characters[1].action_points = 10.0;
-    session.characters[2].action_points = 10.0;
     let next = |session: &Session| sessions::predict_next_speaker(session, &db).unwrap();
-    assert_eq!(next(&session).as_deref(), Some("Bob"));
-    session.characters[1].spoke_this_round = true;
-    assert_eq!(next(&session).as_deref(), Some("Carol"));
-    session.characters[2].spoke_this_round = true;
-    assert_eq!(next(&session), None);
+
+    assert_eq!(next(&session).as_deref(), Some("Carol"), "action value");
+    session.chat_mode = ChatMode::WeightedRandom;
+    assert_eq!(next(&session).as_deref(), Some("Carol"), "weighted random");
+    session.chat_mode = ChatMode::RoundRobin;
+    let asked = session
+        .tree
+        .push(None, Message::new(Role::User, "Hi".to_owned()));
+    session.tree.push(
+        Some(asked),
+        Message {
+            speaker: Some(ids[1].clone()),
+            ..Message::new(Role::Assistant, "Hello".to_owned())
+        },
+    );
+    assert_eq!(next(&session).as_deref(), Some("Carol"), "round robin");
+    session.chat_mode = ChatMode::Directed;
+    assert_eq!(next(&session), None, "directed");
+    session.chat_mode = ChatMode::ActionValue;
     session.characters.truncate(1);
-    session.characters[0].spoke_this_round = false;
-    assert_eq!(next(&session), None);
+    assert_eq!(next(&session), None, "one character");
 }
 
 /// A mock completions server whose every reply is `reply`.
@@ -316,4 +334,250 @@ async fn a_3x_group_reply_is_sent_after_its_speakers_name_once() {
         assert!(prompt.contains(&format!("{name}: {reply}")), "{prompt}");
         assert_eq!(prompt.matches(&format!("{name}: ")).count(), 1, "{prompt}");
     }
+}
+
+/// The stored session `id` of the plaintext data directory `data`.
+fn stored(data: &std::path::Path, id: &str) -> Session {
+    adamantine_storage::db::Database::open(&data.join("data.db"), None)
+        .unwrap()
+        .load_session(id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_message_to_a_new_group_runs_the_chain_and_prints_each_reply_after_its_speaker() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Grr.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &[
+            "-c",
+            "alice",
+            "-c",
+            "bob",
+            "-p",
+            "me",
+            "--talkativeness",
+            "alice=1,bob=0.5",
+            "-m",
+            "hello",
+        ],
+    )
+    .await;
+
+    let group = started_session(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Alice: Grr.\nBob: Grr.\n"
+    );
+    let session = stored(ws.path(), &group);
+    let path = session.tree.branch_path();
+    assert_eq!(
+        path.len(),
+        3,
+        "the message and two replies, with no greeting"
+    );
+    assert_eq!(path[0].content, "hello");
+}
+
+#[tokio::test]
+async fn continuing_a_round_robin_group_runs_the_chain_from_the_next_member() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Hi.").await;
+    let group = started_session(
+        &run(
+            ws.path(),
+            &server,
+            &[
+                "-c",
+                "alice",
+                "-c",
+                "bob",
+                "-p",
+                "me",
+                "--chat-mode",
+                "round-robin",
+                "-m",
+                "hello",
+            ],
+        )
+        .await,
+    );
+
+    let continued = run(
+        ws.path(),
+        &server,
+        &["--continue", &group, "-m", "and then?"],
+    )
+    .await;
+
+    assert_eq!(started_session(&continued), group);
+    assert_eq!(String::from_utf8_lossy(&continued.stdout), "Bob: Hi.\n");
+}
+
+#[tokio::test]
+async fn speaker_on_a_newly_launched_group_forces_that_member() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Me first.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &[
+            "-c",
+            "alice",
+            "-c",
+            "bob",
+            "-p",
+            "me",
+            "--speaker",
+            "bob",
+            "-m",
+            "who speaks?",
+        ],
+    )
+    .await;
+
+    started_session(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Bob: Me first.\n");
+}
+
+#[tokio::test]
+async fn directed_mode_without_a_speaker_posts_the_message_prints_no_reply_and_hints() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Hi.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &[
+            "-c",
+            "alice",
+            "-c",
+            "bob",
+            "-p",
+            "me",
+            "--chat-mode",
+            "directed",
+            "-m",
+            "hello",
+        ],
+    )
+    .await;
+
+    let group = started_session(&output);
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--speaker"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let session = stored(ws.path(), &group);
+    let contents: Vec<&str> = session
+        .tree
+        .branch_path()
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(contents, ["hello"]);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn continuing_a_group_with_another_cast_persona_or_scenario_exits_2_and_changes_nothing() {
+    let ws = workspace_with(
+        &[("alice", "Alice"), ("bob", "Bob"), ("carol", "Carol")],
+        Some("me"),
+    );
+    import_persona(ws.path(), "you");
+    let server = replying("Hi.").await;
+    let group = started_session(
+        &run(
+            ws.path(),
+            &server,
+            &[
+                "-c",
+                "alice",
+                "-c",
+                "bob",
+                "-p",
+                "me",
+                "--chat-mode",
+                "directed",
+                "-m",
+                "hello",
+            ],
+        )
+        .await,
+    );
+    let before = stored(ws.path(), &group).tree.node_count();
+
+    let recast = run(
+        ws.path(),
+        &server,
+        &[
+            "--continue",
+            &group,
+            "-c",
+            "alice",
+            "-c",
+            "carol",
+            "-p",
+            "me",
+            "-m",
+            "x",
+        ],
+    )
+    .await;
+    let repersona = run(
+        ws.path(),
+        &server,
+        &["--continue", &group, "-p", "you", "-m", "x"],
+    )
+    .await;
+    let rescene = run(
+        ws.path(),
+        &server,
+        &["--continue", &group, "--scenario", "A cave.", "-m", "x"],
+    )
+    .await;
+
+    for output in [&recast, &repersona, &rescene] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(stored(ws.path(), &group).tree.node_count(), before);
+}
+
+#[tokio::test]
+async fn an_invalid_group_cast_exits_2_naming_the_problem() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Hi.").await;
+    let group = |extra: &[&'static str]| {
+        let mut args = vec!["-p", "me", "-m", "hello"];
+        args.extend_from_slice(extra);
+        args
+    };
+
+    for (args, expected) in [
+        (group(&["-c", "alice", "-c", "ghost"]), "ghost"),
+        (group(&["-c", "alice", "-c", "ALICE"]), "Alice"),
+        (
+            group(&["-c", "alice", "-c", "bob", "--talkativeness", "bob=NaN"]),
+            "finite",
+        ),
+        (
+            group(&["-c", "alice", "-c", "bob", "--talkativeness", "bob=inf"]),
+            "finite",
+        ),
+    ] {
+        let output = run(ws.path(), &server, &args).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

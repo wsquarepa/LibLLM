@@ -318,11 +318,12 @@ pub enum Command {
 }
 
 /// Parses a `"name=value,name=value"` talkativeness override string into a map keyed by
-/// character as given with `-c`.
+/// member name.
 ///
-/// Each entry must be `name=f32`. The value is clamped to `[0.0, 1.0]`. An empty string
-/// returns an empty map. Malformed entries (missing `=`, empty name, empty value, or
-/// non-numeric value) return an error.
+/// Each entry must be `name=f32`; the values are kept as written, `NaN` and `inf` included, for
+/// the group's cast validation to check and clamp. An empty string returns an empty map.
+/// Malformed entries (missing `=`, empty name, empty value, or non-numeric value) return an
+/// error.
 pub fn parse_talkativeness(raw: &str) -> anyhow::Result<HashMap<String, f32>> {
     let mut out = HashMap::new();
     if raw.trim().is_empty() {
@@ -349,28 +350,9 @@ pub fn parse_talkativeness(raw: &str) -> anyhow::Result<HashMap<String, f32>> {
         let parsed: f32 = value
             .parse()
             .with_context(|| format!("invalid talkativeness value: {value}"))?;
-        if !parsed.is_finite() {
-            return Err(anyhow!(
-                "talkativeness must be a finite number in [0, 1], got: {value}"
-            ));
-        }
-        out.insert(name.to_owned(), parsed.clamp(0.0, 1.0));
+        out.insert(name.to_owned(), parsed);
     }
     Ok(out)
-}
-
-/// Validates that the group-chat arguments are self-consistent.
-///
-/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness key names a
-/// character in the `-c` list, every character has a matching card in `card_names` (keyed by the
-/// character as given with `-c`), and no two characters share a display name (case-insensitive).
-pub fn validate_group_chat_args(
-    characters: &[String],
-    talkativeness: &HashMap<String, f32>,
-    card_names: &HashMap<String, String>,
-) -> anyhow::Result<()> {
-    adamantine_core::group_chat::validate_group_chat_args(characters, talkativeness, card_names)
-        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[derive(Parser)]
@@ -479,7 +461,7 @@ pub struct Args {
     #[arg(long, value_name = "NAME", requires = "message")]
     pub speaker: Option<String>,
 
-    /// Override the session scenario (required to bypass the scenario gate when creating a group chat non-interactively)
+    /// Scenario of a new session; a group's is set only when it is created
     #[arg(long, value_name = "TEXT")]
     pub scenario: Option<String>,
 
@@ -579,13 +561,6 @@ mod tests {
     use super::*;
     use clap::Parser;
 
-    fn names(items: &[(&str, &str)]) -> HashMap<String, String> {
-        items
-            .iter()
-            .map(|(s, n)| ((*s).to_owned(), (*n).to_owned()))
-            .collect()
-    }
-
     #[test]
     fn parse_talkativeness_overrides_simple() {
         let m = parse_talkativeness("alice=0.3,bob=0.8").unwrap();
@@ -594,10 +569,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_talkativeness_clamps_out_of_range() {
-        let m = parse_talkativeness("alice=2.0,bob=-1.0").unwrap();
-        assert_eq!(m.get("alice"), Some(&1.0));
-        assert_eq!(m.get("bob"), Some(&0.0));
+    fn parse_talkativeness_keeps_values_for_the_cast_validation_to_check() {
+        let m = parse_talkativeness("alice=2.0,bob=-1.0,carol=inf").unwrap();
+        assert_eq!(m.get("alice"), Some(&2.0));
+        assert_eq!(m.get("bob"), Some(&-1.0));
+        assert_eq!(m.get("carol"), Some(&f32::INFINITY));
     }
 
     #[test]
@@ -612,53 +588,6 @@ mod tests {
     fn parse_talkativeness_empty_returns_empty_map() {
         let m = parse_talkativeness("").unwrap();
         assert!(m.is_empty());
-    }
-
-    #[test]
-    fn validate_rejects_over_cap() {
-        let chars: Vec<String> = (0..9).map(|i| format!("c{i}")).collect();
-        let card_names = chars
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.clone(), format!("N{i}")))
-            .collect();
-        let err = validate_group_chat_args(&chars, &Default::default(), &card_names).unwrap_err();
-        assert!(err.to_string().contains("limited to"));
-    }
-
-    #[test]
-    fn validate_rejects_unknown_talkativeness_name() {
-        let chars = vec!["alice".to_owned()];
-        let card_names = names(&[("alice", "Alice")]);
-        let mut talk = HashMap::new();
-        talk.insert("ghost".to_owned(), 0.5);
-        let err = validate_group_chat_args(&chars, &talk, &card_names).unwrap_err();
-        assert!(err.to_string().contains("ghost"));
-    }
-
-    #[test]
-    fn validate_rejects_missing_card() {
-        let chars = vec!["alice".to_owned(), "bob".to_owned()];
-        let card_names = names(&[("alice", "Alice")]);
-        let err = validate_group_chat_args(&chars, &Default::default(), &card_names).unwrap_err();
-        assert!(err.to_string().contains("bob"));
-    }
-
-    #[test]
-    fn validate_rejects_duplicate_display_names_case_insensitive() {
-        let chars = vec!["alice1".to_owned(), "alice2".to_owned()];
-        let card_names = names(&[("alice1", "Alice"), ("alice2", "alice")]);
-        let err = validate_group_chat_args(&chars, &Default::default(), &card_names).unwrap_err();
-        assert!(err.to_string().contains("share display name"));
-    }
-
-    #[test]
-    fn validate_accepts_valid_group() {
-        let chars = vec!["alice".to_owned(), "bob".to_owned()];
-        let card_names = names(&[("alice", "Alice"), ("bob", "Bob")]);
-        let mut talk = HashMap::new();
-        talk.insert("alice".to_owned(), 0.3);
-        validate_group_chat_args(&chars, &talk, &card_names).unwrap();
     }
 
     #[test]
@@ -714,24 +643,5 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(args.chat_mode, ChatModeArg::Directed));
-    }
-
-    #[test]
-    fn parse_talkativeness_rejects_nan() {
-        let err = parse_talkativeness("alice=NaN").unwrap_err();
-        assert!(
-            err.to_string().contains("finite"),
-            "expected 'finite' in error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn parse_talkativeness_rejects_inf() {
-        assert!(parse_talkativeness("alice=inf").is_err());
-    }
-
-    #[test]
-    fn parse_talkativeness_rejects_neg_inf() {
-        assert!(parse_talkativeness("alice=-inf").is_err());
     }
 }

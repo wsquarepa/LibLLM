@@ -1,32 +1,30 @@
-//! Group-chat runtime: per-session character attachments, Honkai-Star-Rail-style
-//! action-value turn-order engine (lower AV = sooner).
-//! Pure logic, no I/O.
+//! A group chat's cast and its speaker modes, as pure functions over the cast and the round.
 //!
-//! # Turn order
+//! # Action value
 //!
-//! Each character has a `talkativeness` value (treated as SPD) and an `action_points`
-//! value (the field name is historical; semantically it is an *action value*: time
-//! until the character's next turn). At each iteration of the cascade:
+//! Each member has a talkativeness (its speed) and an action value (`action_points`, a
+//! historical name): its time until its next automatic turn, lower being sooner. In Action value
+//! mode the member with the lowest action value among those still eligible speaks; the turn takes
+//! that member's action value in time, so every other member's action value advances by it, and
+//! the speaker's becomes its base action value, `BASE_ACTION_VALUE_NUMERATOR / talkativeness`
+//! ([`ActionValueChange::Turn`]). A user message renormalises the action values so the lowest is
+//! zero, which keeps their magnitude bounded ([`ActionValueChange::Renormalise`]).
 //!
-//! 1. The character with the lowest `action_points` among those that haven't yet
-//!    spoken this round is selected.
-//! 2. Every character's `action_points` decreases by that minimum (the active
-//!    character thus reaches zero).
-//! 3. The active character speaks, then their `action_points` is reset to their
-//!    base action value, `BASE_ACTION_VALUE_NUMERATOR / talkativeness`.
+//! # Round
 //!
-//! Characters who haven't spoken this round carry their reduced AVs into the next
-//! iteration; characters who already spoke have `spoke_this_round = true` and are
-//! filtered out until the user sends another message (which clears the flags and
-//! renormalizes AVs so the minimum is zero, which prevents long-term drift in
-//! magnitude).
+//! Each member speaks at most once automatically per round. The round, the set of members who
+//! spoke in it, is kept in memory by whoever runs the turn chain and never stored.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 
 use crate::character::CharacterId;
+use crate::session::{Message, Role};
+
+/// The fewest members a group has.
+pub const MIN_GROUP_SIZE: usize = 2;
 
 pub const MAX_GROUP_SIZE: usize = 8;
 pub const DEFAULT_TALKATIVENESS: f32 = 0.5;
@@ -51,11 +49,6 @@ pub struct CharacterAttachment {
     /// is action value, not action points. Migration v8 resets this column to zero on
     /// upgrade, so any old AP-threshold values do not contaminate the new ordering.
     pub action_points: f32,
-    /// Transient: set when this character has already spoken since the most recent user
-    /// message. Cleared in `push_user_segments`. Not persisted across session reload, so
-    /// reopening a chat starts a fresh round.
-    #[serde(default, skip)]
-    pub spoke_this_round: bool,
 }
 
 impl CharacterAttachment {
@@ -64,7 +57,6 @@ impl CharacterAttachment {
             id,
             talkativeness: DEFAULT_TALKATIVENESS,
             action_points: 0.0,
-            spoke_this_round: false,
         }
     }
 }
@@ -186,27 +178,6 @@ pub fn base_action_value(talkativeness: f32) -> f32 {
     }
 }
 
-/// Normalizes raw talkativeness values so they sum to 1.0. Negatives are clamped to 0.
-/// If all weights are zero, returns a uniform distribution so callers always have a
-/// well-defined relative ratio. Used for the percentage display in the settings
-/// dialog and as the tiebreak weight when multiple eligible speakers share the same
-/// AV under `WeightedRandom` policy.
-pub fn normalized_talkativeness(characters: &[CharacterAttachment]) -> Vec<f32> {
-    if characters.is_empty() {
-        return Vec::new();
-    }
-    let raw: Vec<f32> = characters
-        .iter()
-        .map(|c| c.talkativeness.max(0.0))
-        .collect();
-    let sum: f32 = raw.iter().sum();
-    if sum <= 0.0 {
-        let n = characters.len() as f32;
-        return vec![1.0 / n; characters.len()];
-    }
-    raw.into_iter().map(|w| w / sum).collect()
-}
-
 /// Snaps a talkativeness value to the nearest notch in `[0, notches]` for a slider with
 /// the given total notch count.
 pub fn talkativeness_to_notch(talkativeness: f32, notches: u8) -> u8 {
@@ -264,207 +235,176 @@ impl ChatMode {
     }
 }
 
-/// Error returned by `validate_group_chat_args`.
-#[derive(Debug, thiserror::Error)]
-pub enum GroupChatValidationError {
-    #[error("group chats are limited to {MAX_GROUP_SIZE} characters")]
-    TooManyCharacters,
-    #[error("--talkativeness names '{0}', which is not a character given with -c")]
-    UnknownTalkativeness(String),
-    #[error("character card not found: {0}")]
-    CardNotFound(String),
-    #[error(
-        "two characters in this group share display name '{name}'; pick distinct cards or rename one (characters: {first}, {second})"
-    )]
-    DuplicateName {
-        name: String,
-        first: String,
-        second: String,
-    },
-}
+/// How close two action values are to count as a tie, absorbing the rounding of repeated advances.
+const ACTION_VALUE_TIE: f32 = 1e-5;
 
-/// Validates that the group-chat arguments are self-consistent.
-///
-/// Checks: character count is within `MAX_GROUP_SIZE`, every talkativeness key names a
-/// character in the `-c` list, every character has a matching card in `card_names` (keyed by the
-/// character as given with `-c`), and no two characters share a display name (case-insensitive).
-pub fn validate_group_chat_args(
-    characters: &[String],
-    talkativeness: &HashMap<String, f32>,
-    card_names: &HashMap<String, String>,
-) -> Result<(), GroupChatValidationError> {
-    if characters.len() > MAX_GROUP_SIZE {
-        return Err(GroupChatValidationError::TooManyCharacters);
-    }
-
-    for named in talkativeness.keys() {
-        if !characters.iter().any(|c| c == named) {
-            return Err(GroupChatValidationError::UnknownTalkativeness(
-                named.clone(),
-            ));
-        }
-    }
-
-    for character in characters {
-        if !card_names.contains_key(character) {
-            return Err(GroupChatValidationError::CardNotFound(character.clone()));
-        }
-    }
-
-    let mut seen: HashMap<String, String> = HashMap::new();
-    for character in characters {
-        #[expect(
-            clippy::expect_used,
-            reason = "every character was checked against card_names in the loop above"
-        )]
-        let name = card_names.get(character).expect("checked above");
-        let key = name.to_lowercase();
-        if let Some(first) = seen.get(&key) {
-            return Err(GroupChatValidationError::DuplicateName {
-                name: name.clone(),
-                first: first.clone(),
-                second: character.clone(),
-            });
-        }
-        seen.insert(key, character.clone());
-    }
-    Ok(())
-}
-
-/// Default amount of conversation time that elapses for one user message. The fastest
-/// character (talkativeness 1.0, base AV 1.0) gets a turn each round; slower characters
-/// accumulate progress over multiple rounds and eventually speak.
+/// The time one user message gives the members to speak in Action value mode. The first reply of
+/// a turn chain is always allowed; each later one only while its turn fits in what is left.
 pub const DEFAULT_TURN_TIME_BUDGET: f32 = 1.0;
 
-#[derive(Debug)]
-pub struct TurnDecision {
-    pub speaker: CharacterId,
-    /// New action-value for every attached character after this turn fires. The chosen
-    /// speaker is reset to their base AV; everyone else has the minimum AV subtracted
-    /// from theirs (HSR-style time advance).
-    pub updated_action_points: Vec<(CharacterId, f32)>,
-    /// Pre-turn snapshot of every character's action_value, recorded for the per-message
-    /// diff dialog. Mirrors the field name on the stored snapshot (`pre_turn_action_points`).
-    pub snapshot_before: HashMap<CharacterId, f32>,
-    /// How much "conversation time" elapsed for this turn (i.e. the AV of the chosen
-    /// speaker before they acted). Callers subtract this from the per-cascade
-    /// remaining-time budget; when the next speaker's AV exceeds what's left, the
-    /// cascade yields to the user.
-    pub time_advanced: f32,
+/// The members who spoke automatically in the current round, by card UUID.
+pub type Round = HashSet<CharacterId>;
+
+/// The members a speaker mode may choose from for the next turn, each with its weight in the
+/// draw, and the time that turn takes. Never empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidates {
+    first: (CharacterId, f32),
+    rest: Vec<(CharacterId, f32)>,
+    elapsed: f32,
 }
 
-/// Picks the next speaker for the given `mode`.
-///
-/// - `ActionValue`: HSR-style turn order. The character(s) with the lowest `action_points`
-///   are candidates; ties are broken with a uniform-random draw. When `time_budget` is
-///   `Some(b)` and the minimum AV exceeds `b`, returns `None` (cascade yields to the user).
-///   Pass `None` for the forced first turn so at least one character always speaks per user
-///   message.
-/// - `RoundRobin`: picks the first character (by attach order) that has not yet spoken this
-///   round, ignoring action values entirely. `time_budget` is ignored.
-/// - `WeightedRandom`: picks uniformly-weighted by `talkativeness` among all eligible
-///   characters. `time_budget` is ignored.
-/// - `Directed`: always returns `None` because the user drives all turns explicitly.
-///
-/// Returns `None` when every attached character has already spoken this round (cascade
-/// complete) or the cascade should yield per the budget check above.
-pub fn decide_next_speaker(
-    characters: &[CharacterAttachment],
-    mode: ChatMode,
-    rng: &mut impl Rng,
-    time_budget: Option<f32>,
-) -> Option<TurnDecision> {
-    if characters.is_empty() {
-        return None;
-    }
-    if mode == ChatMode::Directed {
-        return None;
-    }
-
-    let eligible: Vec<usize> = characters
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.spoke_this_round)
-        .map(|(i, _)| i)
-        .collect();
-    if eligible.is_empty() {
-        return None;
-    }
-
-    let snapshot_before: HashMap<CharacterId, f32> = characters
-        .iter()
-        .map(|c| (c.id.clone(), c.action_points))
-        .collect();
-
-    let (chosen_idx, min_av_for_update): (usize, f32) = match mode {
-        ChatMode::Directed => unreachable!("handled above"),
-        ChatMode::RoundRobin => (eligible[0], 0.0),
-        ChatMode::WeightedRandom => {
-            let weights = normalized_talkativeness(characters);
-            (weighted_pick(&eligible, &weights, rng), 0.0)
-        }
-        ChatMode::ActionValue => {
-            let min_av = eligible
-                .iter()
-                .map(|&i| characters[i].action_points)
-                .fold(f32::INFINITY, f32::min);
-            if let Some(budget) = time_budget
-                && min_av > budget
-            {
-                return None;
-            }
-            if !min_av.is_finite() {
-                return None;
-            }
-            let tied: Vec<usize> = eligible
-                .iter()
-                .copied()
-                .filter(|&i| (characters[i].action_points - min_av).abs() < 1e-5)
-                .collect();
-            let pick = (rng.random::<f32>() * tied.len() as f32) as usize;
-            (tied[pick.min(tied.len() - 1)], min_av)
-        }
-    };
-
-    let updated: Vec<(CharacterId, f32)> = characters
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let new_av = if i == chosen_idx {
-                base_action_value(c.talkativeness)
-            } else {
-                c.action_points - min_av_for_update
-            };
-            (c.id.clone(), new_av)
+impl Candidates {
+    /// `members` with their weights, `None` when there are none.
+    fn new(members: Vec<(CharacterId, f32)>, elapsed: f32) -> Option<Self> {
+        let mut members = members.into_iter();
+        let first = members.next()?;
+        Some(Self {
+            first,
+            rest: members.collect(),
+            elapsed,
         })
-        .collect();
+    }
 
-    Some(TurnDecision {
-        speaker: characters[chosen_idx].id.clone(),
-        updated_action_points: updated,
-        snapshot_before,
-        time_advanced: min_av_for_update,
-    })
+    fn members(&self) -> impl Iterator<Item = &(CharacterId, f32)> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    /// The candidate most likely to be drawn: the heaviest, and of equally heavy ones the first
+    /// in cast order. It is the one a draw always gives when there is a single candidate.
+    pub fn likely(&self) -> &CharacterId {
+        let mut likely = &self.first;
+        for member in &self.rest {
+            if member.1 > likely.1 {
+                likely = member;
+            }
+        }
+        &likely.0
+    }
+
+    /// One candidate drawn at random in proportion to its weight.
+    pub fn draw(&self, rng: &mut impl Rng) -> &CharacterId {
+        let total: f32 = self.members().map(|(_, weight)| weight).sum();
+        let mut roll = rng.random::<f32>() * total;
+        let mut drawn = &self.first;
+        for member in self.members() {
+            drawn = member;
+            if roll < member.1 {
+                break;
+            }
+            roll -= member.1;
+        }
+        &drawn.0
+    }
+
+    /// The time the turn takes: in Action value mode the candidates' action value, by which every
+    /// other member advances, and otherwise zero.
+    pub fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "callers pass a non-empty candidate list; the loop always returns before the fallback unless float rounding leaves roll slightly above total"
-)]
-fn weighted_pick(candidates: &[usize], weights: &[f32], rng: &mut impl Rng) -> usize {
-    let candidate_weights: Vec<f32> = candidates.iter().map(|&i| weights[i].max(0.0)).collect();
-    let total: f32 = candidate_weights.iter().sum();
-    if total <= 0.0 {
-        return candidates[0];
-    }
-    let mut roll = rng.random::<f32>() * total;
-    for (k, w) in candidate_weights.iter().enumerate() {
-        if roll < *w {
-            return candidates[k];
+/// Who `mode` may choose to speak next in a group whose members are `cast`, in cast order, when
+/// `round` holds those who already spoke automatically in this round and `branch` is the branch
+/// path the reply follows. `None` when no member is eligible, and always for Directed.
+///
+/// - Action value: the members with the lowest finite action value, equally likely; a tie is
+///   broken at random.
+/// - Weighted random: every member, weighted by talkativeness.
+/// - Round robin: the member after the most recent assistant speaker on `branch` who is in the
+///   cast, in cast order and wrapping, or the first member when no reply on `branch` is by a
+///   member. Members who spoke this round are passed over.
+///
+/// A member who spoke this round is never a candidate, and in Action value and Weighted random
+/// neither is a member of talkativeness 0 or less, whatever its action value. Forcing a speaker
+/// is not a speaker mode's choice, so it ignores all of this.
+pub fn speaker_candidates(
+    cast: &[CharacterAttachment],
+    mode: ChatMode,
+    round: &Round,
+    branch: &[&Message],
+) -> Option<Candidates> {
+    let unspoken = || cast.iter().filter(|member| !round.contains(&member.id));
+    let voiced = || unspoken().filter(|member| member.talkativeness > 0.0);
+    match mode {
+        ChatMode::Directed => None,
+        ChatMode::WeightedRandom => Candidates::new(
+            voiced()
+                .map(|member| (member.id.clone(), member.talkativeness))
+                .collect(),
+            0.0,
+        ),
+        ChatMode::ActionValue => {
+            let lowest = voiced()
+                .map(|member| member.action_points)
+                .filter(|value| value.is_finite())
+                .reduce(f32::min)?;
+            Candidates::new(
+                voiced()
+                    .filter(|member| (member.action_points - lowest).abs() < ACTION_VALUE_TIE)
+                    .map(|member| (member.id.clone(), 1.0))
+                    .collect(),
+                lowest,
+            )
         }
-        roll -= w;
+        ChatMode::RoundRobin => {
+            let after = branch
+                .iter()
+                .rev()
+                .filter(|message| message.role == Role::Assistant)
+                .filter_map(|message| message.speaker.as_ref())
+                .find_map(|speaker| cast.iter().position(|member| member.id == *speaker))
+                .map_or(0, |position| position + 1);
+            let next = cast
+                .iter()
+                .cycle()
+                .skip(after)
+                .take(cast.len())
+                .find(|member| !round.contains(&member.id))?;
+            Candidates::new(vec![(next.id.clone(), 1.0)], 0.0)
+        }
     }
-    *candidates.last().expect("non-empty by guard")
+}
+
+/// A change to every member's action value, stored with the message it comes with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionValueChange {
+    /// A user message: every finite action value goes down by the lowest, which becomes zero.
+    Renormalise,
+    /// `speaker` took an automatic turn lasting `elapsed` ([`Candidates::elapsed`]): every other
+    /// member's action value goes down by it, and the speaker's becomes its base action value.
+    Turn { speaker: CharacterId, elapsed: f32 },
+}
+
+impl ActionValueChange {
+    /// Applies the change to the action values of `cast`. An infinite action value stays as it
+    /// is; a member not in `cast` is passed over.
+    pub fn apply(&self, cast: &mut [CharacterAttachment]) {
+        match self {
+            Self::Renormalise => {
+                let Some(lowest) = cast
+                    .iter()
+                    .map(|member| member.action_points)
+                    .filter(|value| value.is_finite())
+                    .reduce(f32::min)
+                else {
+                    return;
+                };
+                for member in cast.iter_mut() {
+                    member.action_points -= lowest;
+                }
+            }
+            Self::Turn { speaker, elapsed } => {
+                for member in cast.iter_mut() {
+                    if member.id == *speaker {
+                        member.action_points = base_action_value(member.talkativeness);
+                    } else {
+                        member.action_points -= elapsed;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Converts a character card's scenario string into a session-owned `Option<String>`.
@@ -478,36 +418,6 @@ pub fn inherit_card_scenario(scenario: &str) -> Option<String> {
     } else {
         Some(scenario.to_owned())
     }
-}
-
-/// Returns a new list of attachments with action values renormalized so the minimum
-/// across all (finite) characters is zero. Called when a new user message arrives (the
-/// start of a fresh cascade), to keep AV magnitudes bounded across many rounds.
-/// Preserves relative ordering and all other fields exactly (including spoke_this_round).
-/// For the empty list or when the min is already zero (or all non-finite), returns an
-/// equivalent list (cloned data).
-pub fn renormalize_action_values(characters: &[CharacterAttachment]) -> Vec<CharacterAttachment> {
-    if characters.is_empty() {
-        return Vec::new();
-    }
-    let min_av = characters
-        .iter()
-        .map(|c| c.action_points)
-        .filter(|av| av.is_finite())
-        .fold(f32::INFINITY, f32::min);
-    if !min_av.is_finite() || min_av == 0.0 {
-        return characters.to_vec();
-    }
-    characters
-        .iter()
-        .map(|c| {
-            let mut nc = c.clone();
-            if nc.action_points.is_finite() {
-                nc.action_points -= min_av;
-            }
-            nc
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -532,33 +442,260 @@ mod tests {
             id: id(label),
             talkativeness: talk,
             action_points: ap,
-            spoke_this_round: false,
         }
     }
 
-    fn att_spoken(label: &str, talk: f32, ap: f32) -> CharacterAttachment {
-        CharacterAttachment {
-            id: id(label),
-            talkativeness: talk,
-            action_points: ap,
-            spoke_this_round: true,
+    fn reply(speaker: &str) -> Message {
+        Message {
+            speaker: Some(id(speaker)),
+            ..Message::new(Role::Assistant, "...".to_owned())
+        }
+    }
+
+    fn candidates(
+        cast: &[CharacterAttachment],
+        mode: ChatMode,
+        spoke: &[&str],
+        branch: &[Message],
+    ) -> Option<Candidates> {
+        let round: Round = spoke.iter().map(|label| id(label)).collect();
+        let branch: Vec<&Message> = branch.iter().collect();
+        speaker_candidates(cast, mode, &round, &branch)
+    }
+
+    /// The only member `mode` can choose, panicking when there is not exactly one.
+    fn only(candidates: Option<Candidates>) -> CharacterId {
+        let candidates = candidates.expect("a member is eligible");
+        assert!(candidates.rest.is_empty(), "one candidate: {candidates:?}");
+        candidates.likely().clone()
+    }
+
+    /// How often each member of `cast` is drawn in 3000 draws.
+    fn draws(candidates: &Candidates, cast: &[CharacterAttachment]) -> Vec<u32> {
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut counts = vec![0; cast.len()];
+        for _ in 0..3000 {
+            let drawn = candidates.draw(&mut rng);
+            counts[cast.iter().position(|m| m.id == *drawn).unwrap()] += 1;
+        }
+        counts
+    }
+
+    #[test]
+    fn action_value_chooses_the_lowest_action_value_and_takes_that_long() {
+        let cast = [att("a", 0.5, 2.0), att("b", 0.5, 0.5)];
+
+        let chosen = candidates(&cast, ChatMode::ActionValue, &[], &[]).unwrap();
+
+        assert_eq!(chosen.likely(), &id("b"));
+        assert_eq!(chosen.elapsed(), 0.5);
+    }
+
+    #[test]
+    fn action_value_breaks_a_tie_at_random() {
+        let cast = [att("a", 0.5, 1.0), att("b", 0.5, 1.0), att("c", 0.5, 2.0)];
+
+        let tied = candidates(&cast, ChatMode::ActionValue, &[], &[]).unwrap();
+        let counts = draws(&tied, &cast);
+
+        assert_eq!(tied.likely(), &id("a"), "the first in cast order");
+        assert!(counts[0] > 1200 && counts[1] > 1200, "{counts:?}");
+        assert_eq!(counts[2], 0);
+    }
+
+    #[test]
+    fn action_value_never_chooses_a_muted_member_even_at_the_lowest_value() {
+        let cast = [att("muted", 0.0, 0.0), att("b", 0.5, 3.0)];
+
+        assert_eq!(
+            only(candidates(&cast, ChatMode::ActionValue, &[], &[])),
+            id("b")
+        );
+    }
+
+    #[test]
+    fn weighted_random_draws_in_proportion_to_talkativeness_and_never_a_muted_member() {
+        let cast = [
+            att("a", 0.25, 0.0),
+            att("b", 0.75, 0.0),
+            att("muted", 0.0, 0.0),
+        ];
+
+        let weighted = candidates(&cast, ChatMode::WeightedRandom, &[], &[]).unwrap();
+        let counts = draws(&weighted, &cast);
+
+        assert_eq!(weighted.likely(), &id("b"));
+        assert!(counts[1] > counts[0] * 2, "{counts:?}");
+        assert_eq!(counts[2], 0, "{counts:?}");
+        assert_eq!(weighted.elapsed(), 0.0);
+    }
+
+    #[test]
+    fn with_everyone_muted_no_member_is_eligible_in_action_value_or_weighted_random() {
+        let cast = [att("a", 0.0, 0.0), att("b", 0.0, f32::INFINITY)];
+
+        for mode in [ChatMode::ActionValue, ChatMode::WeightedRandom] {
+            assert_eq!(candidates(&cast, mode, &[], &[]), None, "{mode:?}");
         }
     }
 
     #[test]
-    fn normalized_talkativeness_sums_to_one() {
-        let cs = vec![att("a", 0.4, 0.0), att("b", 0.5, 0.0), att("c", 0.6, 0.0)];
-        let weights = normalized_talkativeness(&cs);
-        let sum: f32 = weights.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-5, "weights sum {} != 1.0", sum);
+    fn a_member_who_spoke_this_round_is_passed_over_in_every_mode() {
+        let cast = [att("a", 1.0, 0.0), att("b", 0.5, 4.0)];
+
+        for mode in [
+            ChatMode::ActionValue,
+            ChatMode::WeightedRandom,
+            ChatMode::RoundRobin,
+        ] {
+            assert_eq!(
+                only(candidates(&cast, mode, &["a"], &[])),
+                id("b"),
+                "{mode:?}"
+            );
+            assert_eq!(candidates(&cast, mode, &["a", "b"], &[]), None, "{mode:?}");
+        }
     }
 
     #[test]
-    fn normalized_talkativeness_zero_returns_uniform() {
-        let cs = vec![att("a", 0.0, 0.0), att("b", 0.0, 0.0)];
-        let weights = normalized_talkativeness(&cs);
-        assert!((weights[0] - 0.5).abs() < 1e-5);
-        assert!((weights[1] - 0.5).abs() < 1e-5);
+    fn directed_never_chooses() {
+        let cast = [att("a", 1.0, 0.0), att("b", 1.0, 0.0)];
+
+        assert_eq!(candidates(&cast, ChatMode::Directed, &[], &[]), None);
+    }
+
+    #[test]
+    fn round_robin_starts_with_the_first_member_when_no_member_has_replied() {
+        let cast = [att("a", 0.5, 9.0), att("b", 0.5, 0.0)];
+        let branch = [Message::new(Role::User, "hi".to_owned())];
+
+        assert_eq!(
+            only(candidates(&cast, ChatMode::RoundRobin, &[], &branch)),
+            id("a")
+        );
+    }
+
+    #[test]
+    fn round_robin_follows_the_most_recent_speaker_on_the_branch_in_cast_order() {
+        let cast = [att("a", 0.5, 0.0), att("b", 0.5, 0.0), att("c", 0.5, 0.0)];
+        let user = Message::new(Role::User, "hi".to_owned());
+
+        let after_b = [reply("a"), user.clone(), reply("b"), user.clone()];
+        let after_c = [reply("c"), user.clone()];
+
+        assert_eq!(
+            only(candidates(&cast, ChatMode::RoundRobin, &[], &after_b)),
+            id("c")
+        );
+        assert_eq!(
+            only(candidates(&cast, ChatMode::RoundRobin, &[], &after_c)),
+            id("a"),
+            "wraps to the first member"
+        );
+    }
+
+    #[test]
+    fn round_robin_looks_past_a_speaker_who_left_the_cast() {
+        let cast = [att("a", 0.5, 0.0), att("b", 0.5, 0.0)];
+        let branch = [reply("a"), reply("gone")];
+
+        assert_eq!(
+            only(candidates(&cast, ChatMode::RoundRobin, &[], &branch)),
+            id("b")
+        );
+    }
+
+    #[test]
+    fn round_robin_chooses_a_muted_member_in_turn() {
+        let cast = [att("a", 0.0, f32::INFINITY), att("b", 0.0, f32::INFINITY)];
+
+        assert_eq!(
+            only(candidates(&cast, ChatMode::RoundRobin, &[], &[reply("b")])),
+            id("a")
+        );
+    }
+
+    #[test]
+    fn a_turn_resets_the_speaker_to_its_base_action_value_and_advances_everyone_else() {
+        let mut cast = [
+            att("a", 0.5, 0.5),
+            att("b", 0.25, 2.0),
+            att("muted", 0.0, f32::INFINITY),
+        ];
+
+        ActionValueChange::Turn {
+            speaker: id("a"),
+            elapsed: 0.5,
+        }
+        .apply(&mut cast);
+
+        let values: Vec<f32> = cast.iter().map(|m| m.action_points).collect();
+        assert_eq!(values, [2.0, 1.5, f32::INFINITY]);
+    }
+
+    #[test]
+    fn renormalising_makes_the_lowest_finite_action_value_zero() {
+        let mut cast = [
+            att("a", 0.5, 4.0),
+            att("b", 0.5, 2.5),
+            att("muted", 0.0, f32::INFINITY),
+        ];
+
+        ActionValueChange::Renormalise.apply(&mut cast);
+
+        let values: Vec<f32> = cast.iter().map(|m| m.action_points).collect();
+        assert_eq!(values, [1.5, 0.0, f32::INFINITY]);
+    }
+
+    /// The speakers of `rounds` turn chains in Action value mode, each after a user message,
+    /// with the time budget and one turn per member per round.
+    fn action_value_chains(
+        cast: &mut [CharacterAttachment],
+        rounds: usize,
+    ) -> Vec<Vec<CharacterId>> {
+        let mut rng = StdRng::seed_from_u64(0);
+        (0..rounds)
+            .map(|_| {
+                ActionValueChange::Renormalise.apply(cast);
+                let mut round = Round::new();
+                let mut budget = DEFAULT_TURN_TIME_BUDGET;
+                let mut spoke = Vec::new();
+                while let Some(next) = speaker_candidates(cast, ChatMode::ActionValue, &round, &[])
+                {
+                    if !spoke.is_empty() && next.elapsed() > budget {
+                        break;
+                    }
+                    let speaker = next.draw(&mut rng).clone();
+                    budget -= next.elapsed();
+                    ActionValueChange::Turn {
+                        speaker: speaker.clone(),
+                        elapsed: next.elapsed(),
+                    }
+                    .apply(cast);
+                    round.insert(speaker.clone());
+                    spoke.push(speaker);
+                }
+                spoke
+            })
+            .collect()
+    }
+
+    #[test]
+    fn over_many_messages_members_speak_in_proportion_to_talkativeness() {
+        let mut cast = [
+            att("a", 1.0, 1.0),
+            att("b", 0.5, 2.0),
+            att("c", 1.0 / 6.0, 6.0),
+        ];
+
+        let chains = action_value_chains(&mut cast, 120);
+
+        let count = |label: &str| chains.iter().flatten().filter(|s| **s == id(label)).count();
+        let (a, b, c) = (count("a"), count("b"), count("c"));
+        assert!(a >= 100, "{a} {b} {c}");
+        assert!(b > c * 2 && b < a, "{a} {b} {c}");
+        let finite_max = cast.iter().map(|m| m.action_points).fold(0.0_f32, f32::max);
+        assert!(finite_max < 7.5, "action values stay bounded: {finite_max}");
     }
 
     #[test]
@@ -597,104 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn decide_next_returns_none_when_empty() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs: Vec<CharacterAttachment> = vec![];
-        assert!(decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).is_none());
-    }
-
-    #[test]
-    fn decide_next_picks_lowest_av_speaker() {
-        let mut rng = StdRng::seed_from_u64(0);
-        // a: AV=2 (waiting), b: AV=0.5 (sooner). b wins under ActionValue.
-        let cs = vec![att("a", 0.5, 2.0), att("b", 0.5, 0.5)];
-        let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker, id("b"));
-        // Time advance = 0.5. a: 2 - 0.5 = 1.5. b: reset to base = 1/0.5 = 2.
-        let new_a = d
-            .updated_action_points
-            .iter()
-            .find(|(s, _)| *s == id("a"))
-            .unwrap()
-            .1;
-        let new_b = d
-            .updated_action_points
-            .iter()
-            .find(|(s, _)| *s == id("b"))
-            .unwrap()
-            .1;
-        assert!((new_a - 1.5).abs() < 1e-4, "new_a={new_a}");
-        assert!((new_b - 2.0).abs() < 1e-4, "new_b={new_b}");
-    }
-
-    #[test]
-    fn decide_next_returns_none_when_all_eligible_spoke() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs = vec![att_spoken("a", 0.5, 0.0), att_spoken("b", 0.5, 1.0)];
-        let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None);
-        assert!(d.is_none(), "no eligible characters left in this round");
-    }
-
-    #[test]
-    fn decide_next_weighted_random_uses_talkativeness_at_ties() {
-        // Both at AV=0 (tied for next), but b has 3x talkativeness. Over many rolls,
-        // b should be picked roughly 3x as often.
-        let mut counts = (0u32, 0u32);
-        let mut rng = StdRng::seed_from_u64(7);
-        for _ in 0..3000 {
-            let cs = vec![att("a", 0.25, 0.0), att("b", 0.75, 0.0)];
-            let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            if d.speaker == id("a") {
-                counts.0 += 1;
-            } else {
-                counts.1 += 1;
-            }
-        }
-        assert!(
-            counts.1 > counts.0 * 2,
-            "expected b to win at least 2x: a={}, b={}",
-            counts.0,
-            counts.1,
-        );
-    }
-
-    #[test]
-    fn decide_next_zero_talkativeness_yields_to_others() {
-        // a is muted (talk=0 -> base AV=inf); b should be picked under ActionValue.
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs = vec![att("a", 0.0, f32::INFINITY), att("b", 0.5, 1.0)];
-        let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker, id("b"));
-    }
-
-    #[test]
-    fn decide_next_snapshot_before_captures_pre_advance_state() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs = vec![att("a", 0.5, 0.5), att("b", 0.5, 0.7)];
-        let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert!((d.snapshot_before[&id("a")] - 0.5).abs() < 1e-5);
-        assert!((d.snapshot_before[&id("b")] - 0.7).abs() < 1e-5);
-    }
-
-    #[test]
-    fn renormalize_action_values_subtracts_minimum() {
-        let cs = vec![att("a", 0.5, -4.0), att("b", 0.5, -2.0), att("c", 0.5, 6.0)];
-        let cs = renormalize_action_values(&cs);
-        assert!((cs[0].action_points - 0.0).abs() < 1e-5);
-        assert!((cs[1].action_points - 2.0).abs() < 1e-5);
-        assert!((cs[2].action_points - 10.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn renormalize_action_values_handles_infinity() {
-        let cs = vec![att("a", 0.0, f32::INFINITY), att("b", 0.5, 2.0)];
-        let cs = renormalize_action_values(&cs);
-        // Min is 2.0 (infinity ignored). a stays infinite, b drops to 0.
-        assert_eq!(cs[0].action_points, f32::INFINITY);
-        assert!((cs[1].action_points - 0.0).abs() < 1e-5);
-    }
-
-    #[test]
     fn chat_mode_serde_all_variants() {
         for (mode, label) in [
             (ChatMode::ActionValue, "\"action_value\""),
@@ -720,17 +759,12 @@ mod tests {
             id: id("alice"),
             talkativeness: 0.7,
             action_points: 0.3,
-            spoke_this_round: true,
         };
         let s = serde_json::to_string(&a).unwrap();
         let back: CharacterAttachment = serde_json::from_str(&s).unwrap();
         assert_eq!(back.id, id("alice"));
         assert!((back.talkativeness - 0.7).abs() < f32::EPSILON);
         assert!((back.action_points - 0.3).abs() < f32::EPSILON);
-        assert!(
-            !back.spoke_this_round,
-            "spoke_this_round must not persist across serde"
-        );
     }
 
     #[test]
@@ -744,314 +778,6 @@ mod tests {
             assert_eq!(ChatMode::from_db_str(v.as_db_str()), Some(v));
         }
         assert_eq!(ChatMode::from_db_str("bogus"), None);
-    }
-
-    /// Simulates `user_rounds` user messages. Within each round the cascade runs until
-    /// either every character has spoken once (cap=1/character) or `max_per_round` is
-    /// reached. Between rounds spoke_this_round is cleared and AVs are renormalized.
-    fn simulate(
-        characters: Vec<CharacterAttachment>,
-        mode: ChatMode,
-        user_rounds: usize,
-        max_per_round: usize,
-        seed: u64,
-    ) -> Vec<Vec<CharacterId>> {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let mut state = characters;
-        let mut rounds: Vec<Vec<CharacterId>> = Vec::new();
-        for _ in 0..user_rounds {
-            for c in &mut state {
-                c.spoke_this_round = false;
-            }
-            state = renormalize_action_values(&state);
-            let mut order = Vec::new();
-            for _ in 0..max_per_round {
-                let Some(d) = decide_next_speaker(&state, mode, &mut rng, None) else {
-                    break;
-                };
-                order.push(d.speaker.clone());
-                state = state
-                    .into_iter()
-                    .map(|mut c| {
-                        if let Some((_, av)) =
-                            d.updated_action_points.iter().find(|(s, _)| s == &c.id)
-                        {
-                            c.action_points = *av;
-                        }
-                        if c.id == d.speaker {
-                            c.spoke_this_round = true;
-                        }
-                        c
-                    })
-                    .collect();
-            }
-            rounds.push(order);
-        }
-        rounds
-    }
-
-    #[test]
-    fn cascade_caps_at_one_turn_per_character_per_round() {
-        let cs = vec![att("a", 0.5, 0.0), att("b", 0.5, 0.0), att("c", 0.5, 0.0)];
-        let rounds = simulate(cs, ChatMode::ActionValue, 3, 10, 0);
-        for (i, order) in rounds.iter().enumerate() {
-            let unique: std::collections::HashSet<&CharacterId> = order.iter().collect();
-            assert_eq!(unique.len(), order.len(), "round {i}: duplicate speaker");
-        }
-    }
-
-    #[test]
-    fn cascade_orders_by_speed_higher_first() {
-        // Loud character has high SPD (base AV 1), quiet has low (base AV 5).
-        // Both start at AV=0, so they tie; after the first speaks, the second always
-        // follows in the same round.
-        let cs = vec![att("loud", 1.0, 0.0), att("quiet", 0.2, 0.0)];
-        let rounds = simulate(cs, ChatMode::ActionValue, 1, 5, 0);
-        assert_eq!(rounds[0].len(), 2, "both should speak in one round");
-        assert!(
-            rounds[0].contains(&id("loud")) && rounds[0].contains(&id("quiet")),
-            "expected both speakers to appear: {:?}",
-            rounds[0],
-        );
-    }
-
-    #[test]
-    fn cascade_high_speed_dominates_across_many_rounds() {
-        // After the warm-up, loud should overwhelmingly take the first slot each round
-        // because its AV resets to 1.0 (vs. quiet's 5.0); time-advance never lets quiet
-        // catch up unless it has been waiting.
-        let cs = vec![att("loud", 1.0, 0.0), att("quiet", 0.2, 0.0)];
-        let rounds = simulate(cs, ChatMode::ActionValue, 20, 2, 0);
-        let first_slot_loud = rounds
-            .iter()
-            .filter(|r| r.first() == Some(&id("loud")))
-            .count();
-        assert!(
-            first_slot_loud >= 18,
-            "expected loud to take the first slot in nearly every round: {first_slot_loud}/20",
-        );
-    }
-
-    /// Drives the full per-user-round cascade: forced first turn, then budget-checked
-    /// subsequent turns; renormalizes AVs between rounds and clears `spoke_this_round`.
-    fn run_cascade(
-        state: &mut [CharacterAttachment],
-        mode: ChatMode,
-        rng: &mut StdRng,
-    ) -> Vec<CharacterId> {
-        let mut local: Vec<_> = state.to_vec();
-        for c in &mut local {
-            c.spoke_this_round = false;
-        }
-        local = renormalize_action_values(&local);
-        let mut order = Vec::new();
-        let mut budget = DEFAULT_TURN_TIME_BUDGET;
-        let mut first = true;
-        loop {
-            let tb = if first { None } else { Some(budget) };
-            let Some(d) = decide_next_speaker(&local, mode, rng, tb) else {
-                break;
-            };
-            order.push(d.speaker.clone());
-            budget -= d.time_advanced.max(0.0);
-            local = local
-                .into_iter()
-                .map(|mut c| {
-                    if let Some((_, av)) = d.updated_action_points.iter().find(|(s, _)| s == &c.id)
-                    {
-                        c.action_points = *av;
-                    }
-                    if c.id == d.speaker {
-                        c.spoke_this_round = true;
-                    }
-                    c
-                })
-                .collect();
-            first = false;
-        }
-        // Propagate final state (AVs + spoke flags) back to the caller's slice so that
-        // subsequent rounds in long-running simulations see the updated values. This
-        // preserves the original &mut contract of the test helper while keeping the
-        // renormalize/apply math pure.
-        for (dst, src) in state.iter_mut().zip(local.iter()) {
-            *dst = src.clone();
-        }
-        order
-    }
-
-    #[test]
-    fn cascade_with_budget_keeps_av_magnitudes_bounded() {
-        // Run many user-rounds. With the time-budget gate, slow characters skip rounds
-        // rather than being forced to speak every round; their AVs stay within
-        // base-AV range and don't drift.
-        let cs = vec![
-            att("a", 1.0, 0.0),
-            att("b", 0.5, 0.0),
-            att("c", 0.16667, 0.0),
-        ];
-        let mut state = cs;
-        let mut rng = StdRng::seed_from_u64(0);
-        for _ in 0..50 {
-            run_cascade(&mut state, ChatMode::ActionValue, &mut rng);
-        }
-        state = renormalize_action_values(&state);
-        let finite_min = state
-            .iter()
-            .map(|c| c.action_points)
-            .filter(|v| v.is_finite())
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            (finite_min - 0.0).abs() < 1e-3,
-            "min AV after renormalize: {finite_min}"
-        );
-        // Max base AV here is 6.0 (talk=1/6). With renormalize between rounds, max AV
-        // stays under (max base AV + 1 time advance).
-        let finite_max = state
-            .iter()
-            .map(|c| c.action_points)
-            .filter(|v| v.is_finite())
-            .fold(0.0_f32, f32::max);
-        assert!(
-            finite_max < 7.5,
-            "unexpected AV magnitude after 50 rounds: {finite_max}"
-        );
-    }
-
-    #[test]
-    fn cascade_long_run_speaks_proportional_to_speed() {
-        // Each user-round runs the cascade. Over many rounds the per-character turn
-        // count should track the SPD ratio (1.0 : 0.5 : 0.167 ≈ 6 : 3 : 1).
-        let cs = vec![
-            att("a", 1.0, 0.0),
-            att("b", 0.5, 0.0),
-            att("c", 0.16667, 0.0),
-        ];
-        let mut state = cs;
-        let mut rng = StdRng::seed_from_u64(0);
-        let mut counts = (0u32, 0u32, 0u32);
-        for _ in 0..120 {
-            let order = run_cascade(&mut state, ChatMode::ActionValue, &mut rng);
-            for speaker in order {
-                if speaker == id("a") {
-                    counts.0 += 1;
-                } else if speaker == id("b") {
-                    counts.1 += 1;
-                } else if speaker == id("c") {
-                    counts.2 += 1;
-                } else {
-                    panic!("unexpected speaker: {speaker:?}");
-                }
-            }
-        }
-        // Each user-round forces one speaker, so a (highest SPD) ≈ 120.
-        // b should be roughly half of a, c roughly a sixth.
-        assert!(counts.0 >= 100, "a underrepresented: {counts:?}");
-        assert!(counts.1 > counts.2 * 2, "expected b > 2*c: {counts:?}");
-        assert!(counts.1 < counts.0, "b should not exceed a: {counts:?}");
-    }
-
-    #[test]
-    fn decide_next_returns_none_when_av_exceeds_budget() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs = vec![att("a", 0.5, 2.0), att("b", 0.5, 3.0)];
-        // Lowest AV is 2.0, but budget is only 1.0. ActionValue respects the budget.
-        let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, Some(1.0));
-        assert!(d.is_none(), "AV 2.0 exceeds budget 1.0; should yield");
-    }
-
-    #[test]
-    fn decide_next_unconditional_when_budget_is_none() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let cs = vec![att("a", 0.5, 99.0), att("b", 0.5, 100.0)];
-        let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-        assert_eq!(d.speaker, id("a"), "no budget → always picks lowest AV");
-        assert!((d.time_advanced - 99.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn action_value_picks_min_ap_with_uniform_random_tiebreak() {
-        let cs = vec![
-            att("alice", 0.5, 1.0),
-            att("bob", 0.5, 1.0),
-            att("carol", 0.5, 2.0),
-        ];
-        let mut rng = StdRng::seed_from_u64(42);
-        for _ in 0..10 {
-            let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            assert!(d.speaker == id("alice") || d.speaker == id("bob"));
-            assert_ne!(d.speaker, id("carol"));
-        }
-    }
-
-    #[test]
-    fn action_value_tiebreak_is_uniformly_random_not_deterministic() {
-        let cs = vec![att("alice", 0.5, 1.0), att("bob", 0.5, 1.0)];
-        let mut rng = StdRng::seed_from_u64(42);
-        let mut saw_alice = false;
-        let mut saw_bob = false;
-        for _ in 0..100 {
-            let d = decide_next_speaker(&cs, ChatMode::ActionValue, &mut rng, None).unwrap();
-            if d.speaker == id("alice") {
-                saw_alice = true;
-            }
-            if d.speaker == id("bob") {
-                saw_bob = true;
-            }
-            if saw_alice && saw_bob {
-                break;
-            }
-        }
-        assert!(
-            saw_alice,
-            "alice should appear in at least one of 100 trials"
-        );
-        assert!(saw_bob, "bob should appear in at least one of 100 trials");
-    }
-
-    #[test]
-    fn directed_always_returns_none() {
-        let cs = vec![att("alice", 1.0, 0.0)];
-        let mut rng = StdRng::seed_from_u64(0);
-        assert!(decide_next_speaker(&cs, ChatMode::Directed, &mut rng, None).is_none());
-    }
-
-    #[test]
-    fn round_robin_picks_lowest_attach_index_not_spoken() {
-        let cs = vec![
-            CharacterAttachment {
-                id: id("alice"),
-                talkativeness: 0.0,
-                action_points: 99.0,
-                spoke_this_round: true,
-            },
-            att("bob", 0.0, 99.0),
-            att("carol", 0.0, 0.0),
-        ];
-        let mut rng = StdRng::seed_from_u64(0);
-        let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, None).unwrap();
-        assert_eq!(d.speaker, id("bob"));
-    }
-
-    #[test]
-    fn round_robin_ignores_time_budget() {
-        let cs = vec![att("alice", 0.5, 99.0), att("bob", 0.5, 100.0)];
-        let mut rng = StdRng::seed_from_u64(0);
-        let d = decide_next_speaker(&cs, ChatMode::RoundRobin, &mut rng, Some(0.001));
-        assert!(
-            d.is_some(),
-            "RoundRobin ignores time_budget; should still pick alice"
-        );
-        assert_eq!(d.unwrap().speaker, id("alice"));
-    }
-
-    #[test]
-    fn weighted_random_skips_zero_talkativeness() {
-        let cs = vec![att("silent", 0.0, 0.0), att("talker", 1.0, 0.0)];
-        let mut rng = StdRng::seed_from_u64(7);
-        for _ in 0..50 {
-            let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
-            assert_eq!(d.speaker, id("talker"));
-        }
     }
 
     #[test]
@@ -1112,52 +838,6 @@ mod tests {
     #[test]
     fn inherit_card_scenario_returns_none_for_whitespace_only() {
         assert_eq!(inherit_card_scenario("   \n  "), None);
-    }
-
-    #[test]
-    fn decide_next_all_muted_returns_none() {
-        let characters = vec![
-            CharacterAttachment {
-                id: id("alice"),
-                talkativeness: 0.0,
-                action_points: base_action_value(0.0), // f32::INFINITY
-                spoke_this_round: false,
-            },
-            CharacterAttachment {
-                id: id("bob"),
-                talkativeness: 0.0,
-                action_points: base_action_value(0.0), // f32::INFINITY
-                spoke_this_round: false,
-            },
-        ];
-        let mut rng = StdRng::seed_from_u64(0);
-        assert!(
-            decide_next_speaker(&characters, ChatMode::ActionValue, &mut rng, None).is_none(),
-            "all-muted ActionValue group must return None instead of panicking"
-        );
-    }
-
-    #[test]
-    fn decide_next_all_muted_round_robin_still_picks() {
-        let characters = vec![
-            CharacterAttachment {
-                id: id("alice"),
-                talkativeness: 0.0,
-                action_points: base_action_value(0.0),
-                spoke_this_round: false,
-            },
-            CharacterAttachment {
-                id: id("bob"),
-                talkativeness: 0.0,
-                action_points: base_action_value(0.0),
-                spoke_this_round: false,
-            },
-        ];
-        let mut rng = StdRng::seed_from_u64(0);
-        assert!(
-            decide_next_speaker(&characters, ChatMode::RoundRobin, &mut rng, None).is_some(),
-            "RoundRobin must still pick a speaker regardless of muted action values"
-        );
     }
 
     #[test]

@@ -329,8 +329,6 @@ impl Database {
         sessions::insert_session_as(&mut self.conn, id, session, name)
     }
 
-    /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
-    /// same transaction. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
     /// Stores `session` under the name derived from its characters' names, linked to the sampling
     /// preset `sampling_preset`. A missing preset is `SamplingPresetNotFound`, and nothing is
     /// stored.
@@ -343,6 +341,8 @@ impl Database {
         sessions::insert_session_sampled(&mut self.conn, id, session, sampling_preset)
     }
 
+    /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
+    /// same transaction. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
     pub fn insert_session_linked(
         &mut self,
         id: &str,

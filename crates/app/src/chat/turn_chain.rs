@@ -1568,13 +1568,14 @@ mod tests {
     async fn a_retry_restores_the_members_its_snapshot_holds_by_card_uuid_and_keeps_the_rest() {
         let group = group(
             ChatMode::ActionValue,
-            &[(1.0, 5.0), (1.0, 7.0), (1.0, 8.0)],
+            &[(1.0, 5.0), (1.0, 7.0), (0.0, 8.0)],
             &[
                 (Role::User, None, "Hi"),
                 (Role::Assistant, Some("Alice"), "A"),
             ],
         );
-        // Bob joined after the reply; Carol was muted then, as 3.x wrote it; Dan has left.
+        // Bob joined after the reply; Carol was muted then, as 3.x wrote it, and still is; Dan
+        // has left.
         let snapshot = format!(
             r#"{{"{}": 1.5, "{}": null, "{}": 9.0}}"#,
             group.id("Alice"),

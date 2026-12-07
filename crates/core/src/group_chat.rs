@@ -390,7 +390,9 @@ pub enum ActionValueChange {
     /// member's action value goes down by it, and the speaker's becomes its base action value.
     Turn { speaker: CharacterId, elapsed: f32 },
     /// A retried reply: every member the snapshot holds gets back the action value it records,
-    /// matched by card UUID; a member it does not hold keeps theirs.
+    /// matched by card UUID; a member it does not hold keeps theirs. A member the snapshot
+    /// records as muted (an infinite value) who has been unmuted since starts afresh at their
+    /// base action value instead, since an infinite value would keep them from ever being chosen.
     Restore(ActionValueSnapshot),
 }
 
@@ -423,9 +425,14 @@ impl ActionValueChange {
             }
             Self::Restore(snapshot) => {
                 for member in cast.iter_mut() {
-                    if let Some(value) = snapshot.get(&member.id) {
-                        member.action_points = value;
-                    }
+                    let Some(value) = snapshot.get(&member.id) else {
+                        continue;
+                    };
+                    member.action_points = if value.is_infinite() && member.talkativeness > 0.0 {
+                        base_action_value(member.talkativeness)
+                    } else {
+                        value
+                    };
                 }
             }
         }
@@ -803,6 +810,26 @@ mod tests {
             assert_eq!(ChatMode::from_db_str(v.as_db_str()), Some(v));
         }
         assert_eq!(ChatMode::from_db_str("bogus"), None);
+    }
+
+    #[test]
+    fn a_restore_gives_a_member_unmuted_since_the_snapshot_a_fresh_action_value() {
+        let snapshot = ActionValueSnapshot::of(&[
+            att("a", 0.0, f32::INFINITY),
+            att("b", 0.0, f32::INFINITY),
+            att("c", 0.5, 0.25),
+        ]);
+        // Since then a was unmuted at talkativeness 0.5, b stayed muted, and c spoke.
+        let mut cast = [
+            att("a", 0.5, 7.0),
+            att("b", 0.0, f32::INFINITY),
+            att("c", 0.5, 2.0),
+        ];
+
+        ActionValueChange::Restore(snapshot).apply(&mut cast);
+
+        let values: Vec<f32> = cast.iter().map(|member| member.action_points).collect();
+        assert_eq!(values, [2.0, f32::INFINITY, 0.25]);
     }
 
     #[test]

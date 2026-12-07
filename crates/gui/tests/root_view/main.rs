@@ -37,6 +37,7 @@ mod settings;
 mod sidebar;
 mod slash_commands;
 mod startup;
+mod steering;
 mod support;
 mod template_match;
 mod themes;

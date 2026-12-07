@@ -247,6 +247,9 @@ A per-session switch in the composer footer (character or cast, persona, samplin
 The list of slash commands docked above the composer, filtered by the command name being typed in the composer. Typing `/` at the start of the composer opens it; Ctrl/Cmd+K focuses the composer and types that `/` when the composer is empty.
 _Avoid_: command palette
 
+**Mention drawer**:
+The list of characters docked above the composer while an `@` and the start of a name are typed: a group's cast, or a one-character chat's character. Choosing a cast member puts a mention chip in the draft, which sends as that member's forced turn; choosing the one character types its name.
+
 **Docked banner**:
 A message about the open session shown directly above the composer, with actions.
 

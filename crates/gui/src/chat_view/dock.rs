@@ -1,9 +1,9 @@
 //! What rests on the composer card's top edge: the docked banner about the open session, which
-//! the command drawer covers while it is open.
+//! the command and mention drawers cover while they are open.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -61,13 +61,18 @@ pub(super) fn docked_surface() -> Div {
 
 impl ChatView {
     /// The banner that rests on the card, the one about a deleted character first, then the one
-    /// about a failed condensing, the one about the roles, and the one about the Server template
-    /// last. It stays in the flow while the command drawer floats over it.
+    /// about a failed condensing, the one about the roles, "Who speaks next?", and the one about
+    /// the Server template last. It stays in the flow while the command and mention drawers float
+    /// over it.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.deleted_character_banner(cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
+            .or_else(|| {
+                self.who_speaks_next_banner(cx)
+                    .map(IntoElement::into_any_element)
+            })
             .or_else(|| {
                 self.template_banner_element(cx)
                     .map(IntoElement::into_any_element)
@@ -158,15 +163,33 @@ impl ChatView {
 /// A docked banner reading `title` beside a warning sign, with `trailing` at the end of that
 /// line. The caller adds what goes under it.
 pub(super) fn banner(title: impl IntoElement, trailing: Option<Button>, cx: &App) -> Div {
+    banner_with_icon(
+        IconName::TriangleAlert,
+        cx.theme().warning,
+        title,
+        trailing,
+        cx,
+    )
+}
+
+/// A docked banner reading `title` beside `icon` in `icon_colour`, with `trailing` at the end of
+/// that line. The caller adds what goes under it.
+pub(super) fn banner_with_icon(
+    icon: IconName,
+    icon_colour: Hsla,
+    title: impl IntoElement,
+    trailing: Option<Button>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let title = h_flex()
         .gap(TITLE_GAP)
         .items_center()
         .child(
-            Icon::new(IconName::TriangleAlert)
+            Icon::new(icon)
                 .with_size(WARNING_ICON_SIZE)
                 .flex_shrink_0()
-                .text_color(theme.warning),
+                .text_color(icon_colour),
         )
         .child(
             div()
@@ -191,10 +214,13 @@ pub(super) fn banner(title: impl IntoElement, trailing: Option<Button>, cx: &App
 }
 
 /// An action button of a banner, labelled `label` and found by `selector`.
-pub(super) fn banner_button(selector: &'static str, label: impl Into<SharedString>) -> Button {
-    let label = label.into();
-    Button::new(selector)
-        .debug_selector(|| selector.to_owned())
+pub(super) fn banner_button(
+    selector: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Button {
+    let (selector, label) = (selector.into(), label.into());
+    Button::new(ElementId::Name(selector.clone()))
+        .debug_selector(move || selector.to_string())
         .h(BUTTON_HEIGHT)
         .px(BUTTON_PADDING_X)
         .rounded(BUTTON_RADIUS)

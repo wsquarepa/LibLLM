@@ -20,8 +20,9 @@ use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -101,9 +102,15 @@ pub(super) enum MacroListing {
     Failed(SharedString),
 }
 
-/// The layout every drawer row shares: an icon, the name, and a detail line that is cut short
-/// first when the drawer is narrow.
-fn row_layout(selector: String, icon: Option<IconName>, name: &str, detail: &str, cx: &App) -> Div {
+/// The layout every drawer row shares, the mention drawer's too: an icon, the name, and a
+/// detail line that is cut short first when the drawer is narrow.
+pub(super) fn row_layout(
+    selector: String,
+    icon: Option<IconName>,
+    name: &str,
+    detail: &str,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     h_flex()
         .debug_selector(move || selector)
@@ -134,6 +141,17 @@ fn row_layout(selector: String, icon: Option<IconName>, name: &str, detail: &str
                 .text_color(theme.muted_foreground)
                 .child(detail.to_owned()),
         )
+}
+
+/// A drawer row's frame, highlighted while it is `selected`.
+pub(super) fn drawer_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_shrink_0()
+        .h(ROW_HEIGHT)
+        .px(ROW_PADDING_X)
+        .rounded(ROW_RADIUS)
+        .when(selected, |row| row.bg(cx.theme().accent))
 }
 
 fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
@@ -403,15 +421,7 @@ impl ChatView {
         }
         let suggestions = self.suggestions.as_ref()?;
         let selected = suggestions.selected_index();
-        let row = |index: usize| {
-            h_flex()
-                .id(("command-drawer-row", index))
-                .flex_shrink_0()
-                .h(ROW_HEIGHT)
-                .px(ROW_PADDING_X)
-                .rounded(ROW_RADIUS)
-                .when(index == selected, |row| row.bg(cx.theme().accent))
-        };
+        let row = |index: usize| drawer_row(("command-drawer-row", index), index == selected, cx);
         let (label, rows) = match suggestions.entries() {
             Entries::Commands(items) => {
                 let rows = items
@@ -442,28 +452,45 @@ impl ChatView {
                 (MACRO_HEADING, rows)
             }
         };
-        let rows = v_flex()
-            .id("command-drawer-rows")
+        let rows = self.drawer_rows("command-drawer-rows", rows);
+        Some(self.drawer_surface(label, rows, cx))
+    }
+
+    /// The scrolling list of a drawer's `rows`, which keeps the highlighted one in view.
+    pub(super) fn drawer_rows(&self, id: &'static str, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+        v_flex()
+            .id(id)
             .max_h(LIST_MAX_HEIGHT)
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.drawer_scroll)
-            .children(rows);
-        Some(self.drawer_surface(label, rows, cx))
+            .children(rows)
     }
 
-    /// The drawer's frame, with `label` as its heading over `body`. It is out of the flow, rises
-    /// from the card's top edge as far as the chat pane's top (as the card was last painted), and
-    /// keeps the pointer from reaching the messages behind it.
     fn drawer_surface(
         &self,
         label: &'static str,
         body: impl IntoElement,
         cx: &App,
     ) -> Stateful<Div> {
+        self.floating_drawer(COMMAND_DRAWER_SELECTOR, TITLE, label, body, cx)
+    }
+
+    /// A drawer's frame, named `selector` and called `title` to assistive technology, with
+    /// `label` as its heading over `body`. It is out of the flow, rises from the card's top edge
+    /// as far as the chat pane's top (as the card was last painted), and keeps the pointer from
+    /// reaching the messages behind it.
+    pub(super) fn floating_drawer(
+        &self,
+        selector: &'static str,
+        title: &'static str,
+        label: &'static str,
+        body: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
         let room = self.chat_top.get().zip(self.card_top.get());
         docked_surface()
-            .id("command-drawer")
+            .id(selector)
             .absolute()
             .bottom_full()
             .left_0()
@@ -472,9 +499,9 @@ impl ChatView {
             .when_some(room, |surface, (chat_top, card_top)| {
                 surface.max_h(card_top - chat_top)
             })
-            .debug_selector(|| COMMAND_DRAWER_SELECTOR.to_owned())
+            .debug_selector(move || selector.to_owned())
             .role(gpui::Role::Group)
-            .aria_label(TITLE)
+            .aria_label(title)
             .bg(cx.theme().popover)
             .border_color(cx.theme().border)
             .p(PADDING)

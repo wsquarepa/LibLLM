@@ -12,6 +12,7 @@ use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
@@ -80,6 +81,7 @@ fn load_open_session(
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
         authors,
+        speaker_mode: session.is_group().then_some(session.chat_mode),
         role_problem,
     })
 }
@@ -91,6 +93,7 @@ pub(super) struct OpenSession {
     message_count: usize,
     messages: Vec<ChatMessage>,
     authors: MessageAuthors,
+    speaker_mode: Option<ChatMode>,
     role_problem: Option<String>,
 }
 
@@ -518,6 +521,7 @@ impl AppView {
                     message_count: open.message_count,
                     messages: open.messages.clone(),
                     authors: open.authors.clone(),
+                    speaker_mode: open.speaker_mode,
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });

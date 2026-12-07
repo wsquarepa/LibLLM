@@ -1,7 +1,6 @@
 //! The command drawer and the banner docked on the composer card.
 
 use adamantine_app::sampling_presets;
-use adamantine_core::commands::COMMANDS;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
@@ -65,7 +64,7 @@ async fn the_drawer_opens_on_top_of_the_composer_and_lists_every_command(cx: &mu
     let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
     assert!(drawer.bottom() <= composer.top(), "{drawer:?} {composer:?}");
     assert!(drawer.left() >= chat.left() && drawer.right() <= chat.right());
-    assert_eq!(drawer_commands(&view, &visual).len(), COMMANDS.len());
+    assert_eq!(drawer_commands(&view, &visual).len(), solo_commands().len());
     assert_eq!(
         composer_text(&view, &visual),
         "/",
@@ -424,7 +423,7 @@ async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
     let first = leak(drawer_row_selector(drawer_commands(&view, &visual)[0]));
     assert!(heading.bottom() <= bounds_of(&mut visual, first).top());
 
-    for command in COMMANDS {
+    for command in solo_commands() {
         replace_composer_text(&mut visual, command.name);
 
         let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
@@ -520,7 +519,7 @@ async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAp
     assert!(drawer.top() >= chat.top(), "{drawer:?} {chat:?}");
     assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
 
-    for command in COMMANDS {
+    for command in solo_commands() {
         replace_composer_text(&mut visual, command.name);
 
         let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
@@ -707,7 +706,7 @@ async fn a_slash_in_an_empty_composer_opens_the_drawer(cx: &mut TestAppContext) 
         "the slash stays in the composer"
     );
     assert!(composer_focused(&view, &mut visual));
-    assert_eq!(drawer_commands(&view, &visual).len(), COMMANDS.len());
+    assert_eq!(drawer_commands(&view, &visual).len(), solo_commands().len());
 
     type_into_focus(&mut visual, "ret");
     assert_eq!(drawer_commands(&view, &visual).first(), Some(&"/retry"));

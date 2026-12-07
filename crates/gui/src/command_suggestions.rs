@@ -80,6 +80,33 @@ impl Suggestions {
         })
     }
 
+    /// These suggestions without the commands `listed` refuses, or `None` when that leaves none.
+    /// The selection goes back to the first command. Macros are kept as they are.
+    pub fn keeping(self, listed: impl Fn(&CommandInfo) -> bool) -> Option<Self> {
+        let entries = match self.entries {
+            Entries::Commands(items) => {
+                let kept: Vec<_> = items
+                    .into_iter()
+                    .filter(|command| listed(command))
+                    .collect();
+                if kept.is_empty() {
+                    return None;
+                }
+                Entries::Commands(kept)
+            }
+            macros @ Entries::Macros(_) => {
+                return Some(Self {
+                    entries: macros,
+                    ..self
+                });
+            }
+        };
+        Some(Self {
+            entries,
+            selected: 0,
+        })
+    }
+
     /// The Macros of `stored`, which is sorted by name, whose names start with the partial name
     /// in `text` (see [`macro_name_prefix`]), ignoring case, in that order. With no Macros at all
     /// the one entry is [`MacroEntry::New`]. `None` when `text` has no partial name or none
@@ -231,6 +258,19 @@ mod tests {
             Some(&"/continue"),
             "/cont is an alias of /continue"
         );
+    }
+
+    #[test]
+    fn keeping_drops_the_commands_refused_and_nothing_when_none_is_left() {
+        let all = Suggestions::for_text("/").expect("suggestions");
+        let kept = all
+            .keeping(|command| command.name != "/next")
+            .expect("some are kept");
+        assert_eq!(kept.commands().len(), commands::COMMANDS.len() - 1);
+        assert!(!names(&kept).contains(&"/next"));
+
+        let next = Suggestions::for_text("/nex").expect("/next matches");
+        assert_eq!(next.keeping(|command| command.name != "/next"), None);
     }
 
     #[test]

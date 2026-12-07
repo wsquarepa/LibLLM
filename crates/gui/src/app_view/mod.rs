@@ -678,6 +678,7 @@ impl AppView {
             Action::Macro => self
                 .chat
                 .update(cx, |chat, cx| chat.start_macro_entry(window, cx)),
+            Action::Next => self.chat.update(cx, |chat, cx| chat.next_round(window, cx)),
         }
     }
 

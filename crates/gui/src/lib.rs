@@ -26,6 +26,7 @@ pub mod line_breaks;
 pub mod links;
 mod long_text;
 mod markdown;
+mod mention_suggestions;
 pub mod new_chat;
 pub(crate) mod ordered_list;
 pub mod panes;

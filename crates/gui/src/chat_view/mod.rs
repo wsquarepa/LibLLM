@@ -28,6 +28,7 @@ use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, CommandInfo, Input};
 use adamantine_core::config::{ChatWidth, FilesConfig};
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -60,11 +61,14 @@ use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit
 use self::condensing::{ActiveCondensing, CondensingRequest};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+pub use self::mention_drawer::{MENTION_DRAWER_SELECTOR, mention_row_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 pub(crate) use self::prompt_reads::PromptReads;
+use self::steering::{ForcedMessage, WhoSpeaksNext};
+pub use self::steering::{NEXT_ROUND_SELECTOR, SpeakerChoices, speaker_choice_selector};
 pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_SAVE_WAITS, summary_failure_selector,
     summary_regenerate_selector, summary_toggle_selector,
@@ -75,6 +79,7 @@ use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
+use crate::mention_suggestions::MentionSuggestions;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::slash_commands::{self, Action};
@@ -92,6 +97,7 @@ mod condensing;
 mod dock;
 mod external_files;
 mod file_rows;
+mod mention_drawer;
 mod message_actions;
 mod message_row;
 mod pending_attachments;
@@ -99,6 +105,7 @@ mod pending_write;
 mod portrait_viewer;
 mod prompt_rail;
 mod prompt_reads;
+mod steering;
 mod summary_row;
 mod template_banner;
 mod turn_prompt_preview;
@@ -392,6 +399,8 @@ pub struct ShownSession {
     pub messages: Vec<ChatMessage>,
     /// Who the message headers name, and the names that fill each message's macros.
     pub authors: MessageAuthors,
+    /// How a group picks its next speaker; `None` for a session that is not a group.
+    pub(crate) speaker_mode: Option<ChatMode>,
     pub(crate) role_problem: Option<SharedString>,
 }
 
@@ -549,6 +558,13 @@ enum Request {
         text: String,
         attachments: Vec<Attachment>,
     },
+    /// A forced turn in a group: `speaker` replies once, after `message` when there is one.
+    Forced {
+        speaker: CharacterId,
+        message: Option<ForcedMessage>,
+    },
+    /// The turn chain of a group again from the head, in a new round, posting nothing.
+    Next,
     /// Edits a Summary in place or stores an edited reply as a sibling, from the message's row.
     /// Neither asks for a reply, and `role` is never [`Role::User`].
     Edit {
@@ -572,7 +588,14 @@ impl Request {
             (Self::Send { text, attachments }, Answerer::Cast) => {
                 Some(ChainStart::AfterMessage(UserMessage { text, attachments }))
             }
-            (Self::Retry, Answerer::Cast) => Some(ChainStart::Rerun),
+            (Self::Retry | Self::Next, Answerer::Cast) => Some(ChainStart::Rerun),
+            (Self::Forced { speaker, message }, Answerer::Cast) => Some(ChainStart::Forced {
+                speaker: speaker.clone(),
+                message: message.as_ref().map(|message| UserMessage {
+                    text: &message.text,
+                    attachments: &message.attachments,
+                }),
+            }),
             _ => None,
         }
     }
@@ -586,7 +609,16 @@ impl Request {
             Self::Send { text, attachments } => {
                 automatic(None, chat::sent_messages(text, attachments))
             }
-            Self::Retry | Self::Continue => automatic(None, Vec::new()),
+            Self::Forced {
+                message: Some(message),
+                ..
+            } => automatic(
+                None,
+                chat::sent_messages(&message.text, &message.attachments),
+            ),
+            Self::Retry | Self::Continue | Self::Next | Self::Forced { message: None, .. } => {
+                automatic(None, Vec::new())
+            }
             Self::RetryReply(node_id) => automatic(Some(*node_id), Vec::new()),
             Self::EditUser {
                 node_id,
@@ -606,6 +638,11 @@ impl Request {
         match self {
             Self::RetryReply(node_id) => Self::RetryReply(*node_id),
             Self::Continue => Self::Continue,
+            Self::Next => Self::Next,
+            Self::Forced { speaker, .. } => Self::Forced {
+                speaker: speaker.clone(),
+                message: None,
+            },
             Self::Send { .. } | Self::Retry | Self::EditUser { .. } | Self::Edit { .. } => {
                 Self::Retry
             }
@@ -682,6 +719,12 @@ fn run_solo_request(
             branches::edit_reply(ctx, session_id, *node_id, text)?;
             Started::Stored
         }
+        Request::Forced { .. } | Request::Next => {
+            return Err(ChatError::NotAGroup {
+                id: session_id.to_owned(),
+            }
+            .into());
+        }
     })
 }
 
@@ -696,6 +739,8 @@ struct ActiveGeneration {
     started_at: Instant,
     /// Whether the request still waits for condensing, which Stop then cancels instead.
     awaits_condensing: bool,
+    /// How many replies a group's turn chain has stored so far.
+    chain_replies: usize,
     /// The condensing the request asks for once the condensing it waits for has ended, unless
     /// Stop cancels the wait first.
     condense_after_wait: Option<CondensingRequest>,
@@ -841,6 +886,10 @@ pub struct ChatView {
     suggestions: Option<Suggestions>,
     /// The Macros the command drawer lists while the composer holds a Macro name being typed.
     macro_listing: MacroListing,
+    /// The characters matching the mention being typed, which the mention drawer lists.
+    mentions: Option<MentionSuggestions>,
+    /// Whether the "Who speaks next?" banner is shown.
+    who_speaks_next: WhoSpeaksNext,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
     /// Where the chat pane's top edge was painted, which bounds the drawer's height.
@@ -943,7 +992,10 @@ impl ChatView {
                     view.submit_composer(window, cx);
                 }
                 InputEvent::Change => view.draft_changed(cx),
-                InputEvent::Focus => view.list_commands_for_draft(cx),
+                InputEvent::Focus => {
+                    view.list_commands_for_draft(cx);
+                    view.list_mentions_for_draft(cx);
+                }
                 // Switching to another window reports a blur too, and the drawer is still wanted
                 // on the way back.
                 InputEvent::Blur if window.is_window_active() => view.close_command_list(cx),
@@ -992,6 +1044,8 @@ impl ChatView {
             template_suggestion: None,
             suggestions: None,
             macro_listing: MacroListing::default(),
+            mentions: None,
+            who_speaks_next: WhoSpeaksNext::Hidden,
             drawer_scroll: ScrollHandle::new(),
             chat_top: Rc::default(),
             card_top: Rc::default(),
@@ -1410,6 +1464,7 @@ impl ChatView {
             self.error = None;
             self.retry = None;
             self.note = None;
+            self.who_speaks_next = WhoSpeaksNext::Hidden;
             self.message_focus.clear();
             self.portrait_focus.clear();
             self.chip_focus.clear();
@@ -1513,7 +1568,10 @@ impl ChatView {
             return;
         }
         match commands::parse_input(&text) {
-            Input::Message(body) => self.send_message(body.to_owned(), window, cx),
+            Input::Message(body) => {
+                let mention = self.draft_mention(&text, body, cx);
+                self.send_message(body.to_owned(), mention, window, cx);
+            }
             Input::Command { .. } if self.composer_edit.is_some() => {
                 self.forget_command_listing();
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
@@ -1523,6 +1581,12 @@ impl ChatView {
                     && !args.is_empty() =>
             {
                 cx.emit(ChatViewEvent::RunMacro(text));
+            }
+            Input::Command { command, args }
+                if slash_commands::group_only(command) && !args.is_empty() =>
+            {
+                self.forget_command_listing();
+                self.show_note(steering::NEXT_TAKES_NO_NAME, cx);
             }
             Input::Command { command, .. } => {
                 self.clear_composer(window, cx);
@@ -1541,6 +1605,7 @@ impl ChatView {
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.forget_command_listing();
+        self.mentions = None;
         self.note = None;
         self.recount_prompt(cx);
         cx.notify();
@@ -1548,8 +1613,16 @@ impl ChatView {
 
     /// Sends `text`, which is stored as given, when a reply can be asked for and no attached
     /// file is still being read. During an edit the text and files are the edited message's
-    /// new version, and the draft the edit set aside comes back.
-    fn send_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// new version, and the draft the edit set aside comes back. A `mention` chip in the draft
+    /// makes the send a forced turn of its member, which posts nothing when the chip is all the
+    /// text there is; the files attached then stay in the composer.
+    fn send_message(
+        &mut self,
+        text: String,
+        mention: Option<mention_drawer::DraftMention>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.generation.is_some()
             || self.attachments.is_reading()
             || self.awaiting_reload
@@ -1559,9 +1632,9 @@ impl ChatView {
         {
             return;
         }
-        let attachments = self.attachments.take();
-        let request = match self.composer_edit_node() {
-            Some(node_id) => {
+        let request = match (self.composer_edit_node(), mention) {
+            (Some(node_id), _) => {
+                let attachments = self.attachments.take();
                 self.end_composer_edit(window, cx);
                 Request::EditUser {
                     node_id,
@@ -1569,7 +1642,20 @@ impl ChatView {
                     attachments,
                 }
             }
-            None => {
+            (None, Some(mention)) => {
+                let message = mention.posts.then(|| ForcedMessage {
+                    text,
+                    attachments: self.attachments.take(),
+                    mention: mention.range,
+                });
+                self.clear_composer(window, cx);
+                Request::Forced {
+                    speaker: mention.speaker,
+                    message,
+                }
+            }
+            (None, None) => {
+                let attachments = self.attachments.take();
                 self.clear_composer(window, cx);
                 Request::Send { text, attachments }
             }
@@ -1702,7 +1788,14 @@ impl ChatView {
                     self.draft = Some(original.stored_text);
                 }
             }
-            Request::Send { text, attachments } => {
+            Request::Send { text, attachments }
+            | Request::Forced {
+                message:
+                    Some(ForcedMessage {
+                        text, attachments, ..
+                    }),
+                ..
+            } => {
                 let names = shown.authors.role_names(Role::User, None);
                 let mut pending = ChatMessage::pending(Role::User, text, display, names.as_ref());
                 pending.attachments = attachments.iter().map(AttachedFile::of).collect();
@@ -1720,7 +1813,10 @@ impl ChatView {
                 pending.attachments = attachments.iter().map(AttachedFile::of).collect();
                 shown.messages.push(pending);
             }
-            Request::Retry | Request::Edit { .. } => {}
+            Request::Retry
+            | Request::Next
+            | Request::Forced { message: None, .. }
+            | Request::Edit { .. } => {}
         }
     }
 
@@ -1738,6 +1834,7 @@ impl ChatView {
         self.error = None;
         self.retry = None;
         self.note = None;
+        self.who_speaks_next = WhoSpeaksNext::Hidden;
         self.forget_draft();
         // A chain's reply row appears once its speaker is known.
         self.draft =
@@ -1847,6 +1944,7 @@ impl ChatView {
             before,
             started_at: cx.background_executor().now(),
             awaits_condensing,
+            chain_replies: 0,
             condense_after_wait,
             _events: events,
             _tick: tick,
@@ -1901,7 +1999,14 @@ impl ChatView {
         }
         match request {
             Request::Send { text, attachments } => {
-                self.return_refused_send(text, attachments, window, cx);
+                self.return_refused_send(text, attachments, None, window, cx);
+            }
+            Request::Forced {
+                speaker,
+                message: Some(message),
+            } => {
+                let chip = Some((speaker, message.mention.clone()));
+                self.return_refused_send(&message.text, &message.attachments, chip, window, cx);
             }
             Request::EditUser {
                 node_id,
@@ -1929,7 +2034,11 @@ impl ChatView {
                 };
                 self.return_refused_row_edit(held, window, cx);
             }
-            Request::Retry | Request::Continue | Request::RetryReply(_) => {}
+            Request::Retry
+            | Request::Continue
+            | Request::RetryReply(_)
+            | Request::Next
+            | Request::Forced { message: None, .. } => {}
         }
         self.error = Some(message.into());
         self.finish_generation(cx);
@@ -1937,11 +2046,13 @@ impl ChatView {
 
     /// Puts a refused message back in the composer with its files, ahead of those attached
     /// meanwhile, or in the draft an open edit set aside. Its text goes back only where the
-    /// draft is empty, so nothing typed meanwhile is lost.
+    /// draft is empty, so nothing typed meanwhile is lost, with the mention `chip` of a forced
+    /// turn, its member and where its name is, as it was typed.
     fn return_refused_send(
         &mut self,
         text: &str,
         attachments: &[Attachment],
+        chip: Option<(&CharacterId, std::ops::Range<usize>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1956,8 +2067,9 @@ impl ChatView {
             return;
         }
         if self.composer.read(cx).value().is_empty() {
+            let content = mention_drawer::with_chip(text, chip);
             self.composer
-                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+                .update(cx, |composer, cx| composer.set_value(content, window, cx));
             self.draft_changed(cx);
         }
         self.attachments.restore(
@@ -2072,6 +2184,9 @@ impl ChatView {
     /// Shows the reply streaming in as the message stored as `node_id`, as it streamed, until
     /// the chain has ended and the session is shown as stored.
     fn reply_stored(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if let Some(generation) = self.generation.as_mut() {
+            generation.chain_replies += 1;
+        }
         let Some(draft) = self.draft.take() else {
             return;
         };
@@ -2112,6 +2227,7 @@ impl ChatView {
     }
 
     fn chain_ended(&mut self, end: ChainEnd, cx: &mut Context<Self>) {
+        self.ask_who_speaks_after(&end);
         match end {
             ChainEnd::HandedBack
             | ChainEnd::NoMemberEligible
@@ -2422,6 +2538,8 @@ impl ChatView {
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_commands_for_draft(cx);
+        self.list_mentions_for_draft(cx);
+        self.hide_who_speaks_next_for_typing(cx);
         self.recount_prompt(cx);
     }
 
@@ -2433,15 +2551,20 @@ impl ChatView {
             self.macro_suggestions(&text, cx)
         } else {
             self.macro_listing = MacroListing::Idle;
-            Suggestions::for_text(&text)
+            let answerer = self.answerer(cx);
+            Suggestions::for_text(&text).and_then(|suggestions| {
+                suggestions.keeping(|command| {
+                    answerer == Answerer::Cast || !slash_commands::group_only(command)
+                })
+            })
         };
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
     }
 
-    /// Closes the command drawer and leaves the composer's text as it is.
+    /// Closes the command and mention drawers and leaves the composer's text as it is.
     fn close_command_list(&mut self, cx: &mut Context<Self>) {
-        if self.suggestions.take().is_some() {
+        if self.suggestions.take().is_some() | self.mentions.take().is_some() {
             cx.notify();
         }
     }
@@ -2546,6 +2669,9 @@ impl ChatView {
 
     /// Moves the selected suggestion; keeps the key for the composer when none are shown.
     fn move_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.move_mention(delta, cx) {
+            return;
+        }
         if let Some(suggestions) = self.suggestions.as_mut() {
             suggestions.move_selection(delta);
             self.drawer_scroll
@@ -2589,14 +2715,15 @@ impl ChatView {
         });
     }
 
-    /// The key that sends completes a partial command name, and otherwise submits the
-    /// composer.
+    /// The key that sends chooses the highlighted mention, completes a partial command name,
+    /// and otherwise submits the composer.
     fn enter_in_composer(&mut self, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         let sends = !enter.secondary && enter.shift != self.send_with_enter;
         if !sends {
             return;
         }
-        if self.hold_submit_while_reading()
+        if self.take_selected_mention(window, cx)
+            || self.hold_submit_while_reading()
             || !matches!(
                 self.accept_suggestion(AcceptKey::Submit, window, cx),
                 None | Some(Acceptance::Run)
@@ -2622,16 +2749,17 @@ impl ChatView {
     }
 
     fn tab_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .accept_suggestion(AcceptKey::Fill, window, cx)
-            .is_some()
+        if self.take_selected_mention(window, cx)
+            || self
+                .accept_suggestion(AcceptKey::Fill, window, cx)
+                .is_some()
         {
             cx.stop_propagation();
         }
     }
 
     fn close_suggestions(&mut self, cx: &mut Context<Self>) {
-        if self.suggestions.take().is_some() {
+        if self.suggestions.take().is_some() | self.mentions.take().is_some() {
             cx.stop_propagation();
             cx.notify();
         }
@@ -2872,6 +3000,7 @@ mod tests {
                     message_count: messages.len(),
                     messages,
                     authors: MessageAuthors::default(),
+                    speaker_mode: None,
                     role_problem: None,
                 }),
                 window,

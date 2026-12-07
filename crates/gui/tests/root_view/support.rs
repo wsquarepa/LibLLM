@@ -36,6 +36,7 @@ use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeChoice,
 };
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
@@ -3653,4 +3654,117 @@ pub(crate) fn capture_log_messages() -> (
     let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(LoggedMessages(Arc::clone(&messages)));
     (messages, tracing::subscriber::set_default(subscriber))
+}
+
+// Group chats.
+
+pub(crate) const ADA: &str = "Ada Lovelace";
+pub(crate) const BOB: &str = "Bob Builder";
+
+/// How a stored group of Ada Lovelace then Bob Builder is set up.
+pub(crate) struct GroupSetup {
+    pub(crate) mode: ChatMode,
+    /// Ada's then Bob's (talkativeness, action value).
+    pub(crate) members: [(f32, f32); 2],
+}
+
+impl Default for GroupSetup {
+    /// Action value mode, where Ada speaks before Bob and both speak once a round.
+    fn default() -> Self {
+        Self {
+            mode: ChatMode::ActionValue,
+            members: [(1.0, 0.0), (1.0, 0.5)],
+        }
+    }
+}
+
+/// Opens the app, configured by `config` and pointed at `api_url`, on a stored group set up as
+/// `setup`, as Charles. Its branch is `messages`, each reply by the member it names, and a theme
+/// file holds `theme` when given. Returns the session's id.
+pub(crate) fn open_group_with(
+    cx: &mut TestAppContext,
+    config: Config,
+    api_url: &str,
+    setup: GroupSetup,
+    messages: &[(Role, Option<&str>, &str)],
+    theme: Option<Value>,
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let ada = import_card(&db, ADA_CARD);
+    let bob = import_card(&db, BOB_CARD);
+    let charles = import_persona(&db, "Charles", "An inventor of engines.");
+    let [ada_values, bob_values] = setup.members;
+    let member =
+        |id: &CharacterId, (talkativeness, action_points): (f32, f32)| CharacterAttachment {
+            talkativeness,
+            action_points,
+            ..CharacterAttachment::new(id.clone())
+        };
+    let mut session = Session {
+        characters: vec![member(&ada, ada_values), member(&bob, bob_values)],
+        chat_mode: setup.mode,
+        persona: Some(charles),
+        ..Session::default()
+    };
+    let mut parent = None;
+    for (role, speaker, text) in messages {
+        let speaker = speaker.map(|name| match name {
+            ADA => ada.clone(),
+            BOB => bob.clone(),
+            other => panic!("no member is named {other:?}"),
+        });
+        let message = adamantine_core::session::Message {
+            speaker,
+            ..adamantine_core::session::Message::new(*role, (*text).to_owned())
+        };
+        parent = Some(session.tree.push(parent, message));
+    }
+    let id = adamantine_core::session::generate_session_id();
+    db.insert_session(&id, &session).expect("session is stored");
+    sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
+    drop(db);
+    if let Some(theme) = theme {
+        write_theme(theme);
+    }
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, visual) = open_chatting_configured(cx, config, api_url, startup);
+    (view, visual, id)
+}
+
+/// The names of the speakers the stored branch's replies record, in order.
+pub(crate) fn stored_speakers(id: &str) -> Vec<Option<String>> {
+    let db = stored_database();
+    stored_session(id)
+        .tree
+        .branch_path()
+        .into_iter()
+        .filter(|message| message.role == Role::Assistant)
+        .map(|message| {
+            message
+                .speaker
+                .as_ref()
+                .map(|speaker| db.load_character_name(speaker).expect("the name is read"))
+        })
+        .collect()
+}
+
+/// Every member's stored action value, in cast order.
+pub(crate) fn stored_action_values(id: &str) -> Vec<f32> {
+    stored_session(id)
+        .characters
+        .iter()
+        .map(|member| member.action_points)
+        .collect()
+}
+
+/// The commands the command drawer lists in a one-character chat: all but those that only steer
+/// a group's turns.
+pub(crate) fn solo_commands() -> Vec<&'static adamantine_core::commands::CommandInfo> {
+    adamantine_core::commands::COMMANDS
+        .iter()
+        .filter(|command| !adamantine_gui::slash_commands::group_only(command))
+        .collect()
 }

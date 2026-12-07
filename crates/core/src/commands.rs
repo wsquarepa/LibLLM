@@ -30,6 +30,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &["/m"],
         description: "Run a user-defined macro",
     },
+    CommandInfo {
+        name: "/next",
+        aliases: &[],
+        description: "Let the cast speak again in a new round",
+    },
 ];
 
 /// Looks a command up by its canonical name or one of its aliases, both with the leading slash.
@@ -129,9 +134,28 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_the_four_commands_the_chat_runs() {
+    fn the_list_is_the_five_commands_the_chat_runs() {
         let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
-        assert_eq!(names, ["/clear", "/retry", "/continue", "/macro"]);
+        assert_eq!(names, ["/clear", "/retry", "/continue", "/macro", "/next"]);
+    }
+
+    #[test]
+    fn next_is_found_by_its_name_and_by_its_description() {
+        assert_eq!(find("/next").map(|c| c.name), Some("/next"));
+        assert_eq!(matched_names("/ne"), ["/next"]);
+        assert_eq!(matched_names("ROUND"), ["/next"]);
+    }
+
+    #[test]
+    fn next_takes_no_argument_and_keeps_whatever_follows_it_as_arguments() {
+        let Input::Command { command, args } = parse_input("/next") else {
+            panic!("/next is a command");
+        };
+        assert_eq!((command.name, args), ("/next", ""));
+        let Input::Command { command, args } = parse_input("/next Ada") else {
+            panic!("/next is a command");
+        };
+        assert_eq!((command.name, args), ("/next", "Ada"));
     }
 
     #[test]

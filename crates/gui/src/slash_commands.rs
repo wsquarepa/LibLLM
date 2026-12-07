@@ -9,6 +9,7 @@
 //! | `/retry` | asks again for the last reply |
 //! | `/continue` (`/cont`) | extends the last assistant reply as a new branch in a single-character chat |
 //! | `/macro` (`/m`) | expands a stored Macro and sends the result; bare, it fills `/macro ` and lists the Macros in the command drawer |
+//! | `/next` | in a group, starts a new round and runs the turn chain again from the head; listed only in a group |
 
 use adamantine_core::commands::CommandInfo;
 use gpui_kit_assets::IconName;
@@ -19,6 +20,7 @@ pub enum Action {
     Retry,
     Continue,
     Macro,
+    Next,
 }
 
 /// The operation behind `command`, or `None` for a command that is not in
@@ -29,8 +31,15 @@ pub fn action_for(command: &CommandInfo) -> Option<Action> {
         "/retry" => Some(Action::Retry),
         "/continue" => Some(Action::Continue),
         "/macro" => Some(Action::Macro),
+        "/next" => Some(Action::Next),
         _ => None,
     }
+}
+
+/// Whether `command` only steers a group's turns, so that the command drawer lists it only in a
+/// group chat.
+pub fn group_only(command: &CommandInfo) -> bool {
+    action_for(command) == Some(Action::Next)
 }
 
 const SESSION: &str = "Session";
@@ -50,6 +59,7 @@ pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
         "/retry" => (IconName::RotateCcw, SESSION),
         "/continue" => (IconName::StepForward, SESSION),
         "/macro" => (IconName::SquareTerminal, "Macros"),
+        "/next" => (IconName::SkipForward, "Group"),
         _ => return None,
     };
     Some(Listing { icon, category })
@@ -80,6 +90,16 @@ mod tests {
         for command in COMMANDS {
             assert!(action_for(command).is_some(), "{}", command.name);
         }
+    }
+
+    #[test]
+    fn only_next_is_for_groups_alone() {
+        let group_only: Vec<&str> = COMMANDS
+            .iter()
+            .filter(|command| group_only(command))
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(group_only, ["/next"]);
     }
 
     #[test]

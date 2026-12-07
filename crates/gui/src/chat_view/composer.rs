@@ -237,7 +237,7 @@ impl ChatView {
             return;
         }
         match expansion {
-            Ok(text) => self.send_message(text, window, cx),
+            Ok(text) => self.send_message(text, None, window, cx),
             Err(error) => self.show_note(error_chain(error.as_ref()), cx),
         }
     }
@@ -292,7 +292,8 @@ impl ChatView {
                                 card_top.set(bounds.first().map(|bounds| bounds.top()));
                             })
                             .child(self.composer_card(cx))
-                            .children(self.drawer_element(cx)),
+                            .children(self.drawer_element(cx))
+                            .children(self.mention_drawer_element(cx)),
                     ),
             )
             .child(self.context_strip_row(cx))

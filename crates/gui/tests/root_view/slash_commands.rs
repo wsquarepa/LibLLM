@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use adamantine_core::commands::COMMANDS;
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
@@ -341,7 +340,7 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     visual.simulate_keystrokes("backspace");
     visual.run_until_parked();
     assert_eq!(composer_text(&view, &visual), "/");
-    let all: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
+    let all: Vec<&str> = solo_commands().iter().map(|command| command.name).collect();
     let mut listed = drawer_commands(&view, &visual);
     listed.sort_unstable();
     let mut expected = all.clone();

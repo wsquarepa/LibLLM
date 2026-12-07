@@ -1,12 +1,8 @@
 //! Group turns: sending in a group runs the turn chain, each reply under its speaker's header.
 
-use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
-use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::session::{Message, Role, Session, generate_session_id};
+use adamantine_core::session::Role;
 use adamantine_gui::chat_view::{ChatView, STOP_SELECTOR};
-use adamantine_gui::launch::{self, Target};
 use gpui::{App, Entity, Hsla, TestAppContext, VisualTestContext, rgb};
 use gpui_component::ActiveTheme as _;
 use serde_json::json;
@@ -17,12 +13,8 @@ use adamantine_gui::app_view::AppView;
 
 use crate::support::*;
 
-const ADA: &str = "Ada Lovelace";
-const BOB: &str = "Bob Builder";
-
-/// Opens the app, configured by `config` and pointed at `api_url`, on a stored group of Ada
-/// Lovelace then Bob Builder, as Charles, in Action value mode, where Ada speaks before Bob. Its
-/// branch is `messages`, each reply by the member it names. Returns the session's id.
+/// Opens the app on a stored group of Ada Lovelace then Bob Builder in Action value mode, where
+/// Ada speaks before Bob (see [`open_group_with`]).
 fn open_group(
     cx: &mut TestAppContext,
     config: Config,
@@ -30,46 +22,7 @@ fn open_group(
     messages: &[(Role, Option<&str>, &str)],
     theme: Option<serde_json::Value>,
 ) -> (Entity<AppView>, VisualTestContext, String) {
-    let dir = adamantine_config::data_dir();
-    let mut db = set_up_plaintext(&dir)
-        .expect("plaintext database is created")
-        .database;
-    let ada = import_card(&db, ADA_CARD);
-    let bob = import_card(&db, BOB_CARD);
-    let charles = import_persona(&db, "Charles", "An inventor of engines.");
-    let member = |id: &_, action_points| CharacterAttachment {
-        action_points,
-        ..CharacterAttachment::new(Clone::clone(id))
-    };
-    let mut session = Session {
-        characters: vec![member(&ada, 0.0), member(&bob, 0.5)],
-        chat_mode: ChatMode::ActionValue,
-        persona: Some(charles),
-        ..Session::default()
-    };
-    let mut parent = None;
-    for (role, speaker, text) in messages {
-        let speaker = speaker.map(|name| match name {
-            ADA => ada.clone(),
-            BOB => bob.clone(),
-            other => panic!("no member is named {other:?}"),
-        });
-        let message = Message {
-            speaker,
-            ..Message::new(*role, (*text).to_owned())
-        };
-        parent = Some(session.tree.push(parent, message));
-    }
-    let id = generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
-    sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
-    drop(db);
-    if let Some(theme) = theme {
-        write_theme(theme);
-    }
-    let startup = launch::acquire(&Target::explicit(&dir));
-    let (view, visual) = open_chatting_configured(cx, config, api_url, startup);
-    (view, visual, id)
+    open_group_with(cx, config, api_url, GroupSetup::default(), messages, theme)
 }
 
 /// The name and its colour in the header of row `index`.
@@ -98,23 +51,6 @@ fn chat_reads<T>(
 /// The colour a member at cast position 0 and 1 takes in a theme that sets no speaker colour.
 fn default_speaker_colours(visual: &mut VisualTestContext) -> [Hsla; 2] {
     visual.update(|_, cx| [cx.theme().colors.blue, cx.theme().colors.magenta])
-}
-
-/// The names of the speakers the stored branch's replies record, in order.
-fn stored_speakers(id: &str) -> Vec<Option<String>> {
-    let db = stored_database();
-    stored_session(id)
-        .tree
-        .branch_path()
-        .into_iter()
-        .filter(|message| message.role == Role::Assistant)
-        .map(|message| {
-            message
-                .speaker
-                .as_ref()
-                .map(|speaker| db.load_character_name(speaker).expect("the name is read"))
-        })
-        .collect()
 }
 
 #[gpui::test]

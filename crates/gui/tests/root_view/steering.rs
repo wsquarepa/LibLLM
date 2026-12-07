@@ -1,0 +1,414 @@
+//! Steering a group's turns: `@Name` forced turns, `/next`, and the "Who speaks next?" banner.
+
+use adamantine_core::config::{Config, GroupChatConfig};
+use adamantine_core::group_chat::ChatMode;
+use adamantine_core::session::Role;
+use adamantine_gui::app_view::AppView;
+use adamantine_gui::chat_view::{
+    COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR, NEXT_ROUND_SELECTOR,
+    SpeakerChoices, mention_row_selector, speaker_choice_selector,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::runtime::Runtime;
+
+use crate::support::*;
+
+const DIRECTED_NEXT: &str = "In Directed mode nobody speaks until you choose: type @ and a name.";
+const NEXT_OUTSIDE_A_GROUP: &str = "/next works only in a group chat.";
+
+fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    chat_value(view, visual, |chat, _| chat.mention_drawer_names())
+}
+
+fn mention_chip(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    chat_value(view, visual, |chat, cx| chat.composer_mention(cx))
+}
+
+fn who_speaks_next(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<SpeakerChoices> {
+    chat_value(view, visual, |chat, _| chat.who_speaks_next())
+}
+
+fn choices(members: &[&str], next: bool) -> Option<SpeakerChoices> {
+    Some(SpeakerChoices {
+        members: members.iter().map(|name| (*name).to_owned()).collect(),
+        next,
+    })
+}
+
+fn directed() -> GroupSetup {
+    GroupSetup {
+        mode: ChatMode::Directed,
+        ..GroupSetup::default()
+    }
+}
+
+/// Lets every reply of `replies` end as it is asked for, until the chat is idle.
+fn release_until_idle(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    replies: &ScriptedReplies,
+) {
+    wait_until(visual, |visual| {
+        replies.release();
+        !is_generating(view, visual)
+    });
+    settle_stored_work(visual);
+}
+
+#[gpui::test]
+async fn in_directed_mode_the_banner_asks_who_speaks_and_a_member_button_forces_one_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Bob here."]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(replies.requests(), 0, "Directed never picks a speaker");
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
+
+    click(&mut visual, leak(speaker_choice_selector(1)));
+    assert_eq!(who_speaks_next(&view, &visual), None, "sending hides it");
+    release_until_idle(&view, &mut visual, &replies);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello both".to_owned()),
+            (Role::Assistant, "Bob here.".to_owned()),
+        ]
+    );
+    assert_eq!(stored_speakers(&id), [Some(BOB.to_owned())]);
+    assert_eq!(
+        who_speaks_next(&view, &visual),
+        None,
+        "a forced reply is an answer"
+    );
+}
+
+#[gpui::test]
+async fn once_everyone_has_spoken_the_banner_offers_next_which_runs_a_new_round(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1", "A2", "B2"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    send(&mut visual, "Hello both");
+    release_until_idle(&view, &mut visual, &replies);
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
+
+    click(&mut visual, NEXT_ROUND_SELECTOR);
+    release_until_idle(&view, &mut visual, &replies);
+
+    let mut spoke = stored_speakers(&id);
+    spoke.sort_unstable();
+    let (ada, bob) = (Some(ADA.to_owned()), Some(BOB.to_owned()));
+    assert_eq!(spoke, [ada.clone(), ada, bob.clone(), bob]);
+    assert_eq!(stored_messages(&id).len(), 5, "Next posts nothing");
+}
+
+#[gpui::test]
+async fn the_drawers_float_over_the_banner_and_typing_a_message_hides_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    type_message(&mut visual, "@");
+
+    assert_eq!(mentions_listed(&view, &visual), [ADA, BOB]);
+    let drawer = bounds_of(&mut visual, MENTION_DRAWER_SELECTOR);
+    let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert!(banner.bottom() <= card.top(), "{banner:?} {card:?}");
+    assert!(drawer.bottom() <= card.top(), "{drawer:?} {card:?}");
+    assert!(
+        drawer.top() < banner.top(),
+        "the drawer covers the banner: {drawer:?} {banner:?}"
+    );
+
+    press(&mut visual, "backspace");
+    type_into_focus(&mut visual, "/");
+    assert!(drawer_open(&view, &visual));
+    assert!(who_speaks_next(&view, &visual).is_some());
+
+    press(&mut visual, "backspace");
+    type_into_focus(&mut visual, "Never mind");
+    assert_eq!(who_speaks_next(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_chain_ended_by_the_turn_cap_shows_no_banner(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1"]);
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        group_chat: GroupChatConfig {
+            max_consecutive_turns: 1,
+            ..GroupChatConfig::default()
+        },
+        ..Config::default()
+    };
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        config,
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+
+    send(&mut visual, "Hello both");
+    release_until_idle(&view, &mut visual, &replies);
+
+    assert_eq!(stored_speakers(&id), [Some(ADA.to_owned())]);
+    assert_eq!(who_speaks_next(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_mention_with_text_posts_it_under_the_plain_name_and_that_muted_member_replies_once(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Bob here.", "Never asked"]);
+    let _data_dir = isolated_data_dir();
+    let muted_bob = GroupSetup {
+        members: [(1.0, 0.0), (0.0, 0.5)],
+        ..GroupSetup::default()
+    };
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        muted_bob,
+        &[],
+        None,
+    );
+
+    type_message(&mut visual, "@b");
+    assert_eq!(mentions_listed(&view, &visual), [BOB]);
+    assert!(rendered(&mut visual, leak(mention_row_selector(BOB))).is_some());
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(mention_chip(&view, &visual).as_deref(), Some(BOB));
+    assert_eq!(composer_text(&view, &visual), "Bob Builder ");
+    assert!(mentions_listed(&view, &visual).is_empty());
+
+    type_into_focus(&mut visual, "hi @A");
+    assert!(
+        mentions_listed(&view, &visual).is_empty(),
+        "a later @ is plain text"
+    );
+    press_enter(&mut visual);
+    release_until_idle(&view, &mut visual, &replies);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Bob Builder hi @A".to_owned()),
+            (Role::Assistant, "Bob here.".to_owned()),
+        ]
+    );
+    assert_eq!(stored_speakers(&id), [Some(BOB.to_owned())]);
+    assert_eq!(replies.requests(), 1, "no chain follows");
+    assert_eq!(stored_action_values(&id), [0.0, 0.5]);
+    assert_eq!(mention_chip(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_mention_alone_has_that_member_reply_and_posts_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Ada again."]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[(Role::User, None, "Hi")],
+        None,
+    );
+
+    type_message(&mut visual, "@");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(mention_chip(&view, &visual).as_deref(), Some(ADA));
+    press_enter(&mut visual);
+    release_until_idle(&view, &mut visual, &replies);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hi".to_owned()),
+            (Role::Assistant, "Ada again.".to_owned()),
+        ]
+    );
+    assert_eq!(stored_speakers(&id), [Some(ADA.to_owned())]);
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn in_a_one_character_chat_choosing_the_mention_inserts_the_plain_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA), None);
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+
+    type_message(&mut visual, "Hi @");
+    assert_eq!(mentions_listed(&view, &visual), [ADA]);
+    assert!(rendered(&mut visual, MENTION_DRAWER_SELECTOR).is_some());
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(composer_text(&view, &visual), "Hi Ada Lovelace ");
+    assert_eq!(mention_chip(&view, &visual), None);
+    assert!(mentions_listed(&view, &visual).is_empty());
+}
+
+#[gpui::test]
+async fn next_is_listed_in_the_command_drawer_of_a_group(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+
+    type_message(&mut visual, "/");
+
+    assert!(drawer_commands(&view, &visual).contains(&"/next"));
+}
+
+#[gpui::test]
+async fn next_is_not_listed_in_the_command_drawer_of_a_one_character_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+
+    type_message(&mut visual, "/");
+
+    assert!(!drawer_commands(&view, &visual).is_empty());
+    assert!(!drawer_commands(&view, &visual).contains(&"/next"));
+}
+
+#[gpui::test]
+async fn next_is_refused_inline_in_a_one_character_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
+
+    submit(&mut visual, "/next");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some(NEXT_OUTSIDE_A_GROUP)
+    );
+    assert_eq!(stored_messages(&id).len(), 1);
+    assert!(!is_generating(&view, &visual));
+}
+
+#[gpui::test]
+async fn next_is_refused_in_directed_mode_with_a_hint_to_use_a_mention(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[(Role::User, None, "Hi")],
+        None,
+    );
+
+    submit(&mut visual, "/next");
+
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(DIRECTED_NEXT));
+    assert!(!is_generating(&view, &visual));
+    assert_eq!(replies.requests(), 0);
+}
+
+#[gpui::test]
+async fn next_in_a_group_reruns_the_chain_from_the_head(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[(Role::User, None, "Hi")],
+        None,
+    );
+
+    submit(&mut visual, "/next");
+    release_until_idle(&view, &mut visual, &replies);
+
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+    assert_eq!(stored_messages(&id).len(), 3, "nothing is posted");
+}
+
+#[gpui::test]
+async fn next_with_a_name_is_refused_with_a_hint_to_use_a_mention(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[(Role::User, None, "Hi")],
+        None,
+    );
+
+    submit(&mut visual, "/next Bob");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some("/next takes no name: type @ and a name to choose who speaks.")
+    );
+    assert_eq!(
+        composer_text(&view, &visual),
+        "/next Bob",
+        "the text is kept"
+    );
+    assert_eq!(replies.requests(), 0);
+}

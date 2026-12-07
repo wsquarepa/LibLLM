@@ -6,12 +6,14 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self};
 use adamantine_core::config::Config;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::chat_view::next_selector;
 use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
+use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::Kind;
@@ -86,7 +88,7 @@ fn wizard_cards(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<Strin
 
 fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard| {
-        wizard.chosen_character().map(|id| {
+        wizard.chosen_characters().first().map(|id| {
             stored_database()
                 .load_character_name(id)
                 .expect("the name is read")
@@ -689,6 +691,11 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     );
     assert_eq!(rendered(&mut visual, WIZARD_DETAIL_SELECTOR), None);
     assert_eq!(rendered(&mut visual, WIZARD_FILTER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, SCENARIO_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, speaker_mode_selector(ChatMode::ActionValue)),
+        None
+    );
     let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
     let back = bounds_of(&mut visual, WIZARD_BACK_SELECTOR);
     let summary = bounds_of(&mut visual, WIZARD_SUMMARY_SELECTOR);
@@ -702,43 +709,27 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn a_second_character_is_not_added_and_the_wizard_says_why(cx: &mut TestAppContext) {
+async fn space_picks_and_drops_a_character_and_the_footer_counts_them(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     open_wizard(&view, &mut visual);
-    let ada = leak(new_chat_card(ADA_NAME));
-    let bob = leak(new_chat_card(BOB_NAME));
-    let note = Some("Group chats are not available yet".to_owned());
-    let one_selected = Some("1 character selected".to_owned());
     assert_eq!(
         wizard_summary(&view, &visual).as_deref(),
         Some("Choose a character to continue")
     );
-    click(&mut visual, ada);
-    assert_eq!(wizard_note(&view, &visual), None);
-    assert_eq!(wizard_summary(&view, &visual), one_selected);
-    assert!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR).is_some());
 
-    click(&mut visual, bob);
-
-    assert_eq!(chosen_character(&view, &visual).as_deref(), Some(ADA_NAME));
-    assert_eq!(wizard_summary(&view, &visual), one_selected);
-    assert_eq!(wizard_note(&view, &visual), note);
-    assert!(rendered(&mut visual, WIZARD_NOTE_SELECTOR).is_some());
-
-    keys(&mut visual, "space");
+    keys(&mut visual, "tab space");
     assert_eq!(chosen_character(&view, &visual).as_deref(), Some(ADA_NAME));
     assert_eq!(
-        wizard_note(&view, &visual),
-        note,
-        "Space on the focused second card is refused too"
+        wizard_summary(&view, &visual).as_deref(),
+        Some("1 character selected")
     );
-    keys(&mut visual, "left space");
+    assert!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR).is_some());
+
+    keys(&mut visual, "space");
+
     assert_eq!(chosen_character(&view, &visual), None, "Space toggles off");
     assert_eq!(wizard_note(&view, &visual), None);
-
-    click(&mut visual, bob);
-    assert_eq!(chosen_character(&view, &visual).as_deref(), Some(BOB_NAME));
 }
 
 #[gpui::test]

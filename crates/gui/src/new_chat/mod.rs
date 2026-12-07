@@ -1,5 +1,5 @@
-//! The new-chat wizard: a modal that starts a chat in three steps, which choose a character, a
-//! persona and a sampling preset.
+//! The new-chat wizard: a modal that starts a chat in three steps, which choose the characters, a
+//! persona, and a sampling preset with, for a group of two or more characters, its settings.
 //!
 //! The view owns what it displays and the choices made so far, and reports what it needs as a
 //! `WizardEvent`. [`AppView`](crate::app_view::AppView) opens it in a dialog, reads what it
@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{CharacterEntry, LibraryEntry, PersonaEntry};
 use adamantine_core::character::CharacterId;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::SamplingPreset;
 use gpui::{
@@ -27,7 +28,7 @@ use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
 use self::character_step::CharacterStep;
-use self::finalize_step::FinalizeStep;
+use self::finalize_step::{FinalizeStep, Subject};
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
@@ -77,7 +78,6 @@ const PICKER_PADDING: Pixels = px(16.);
 const PICKER_GAP: Pixels = px(12.);
 const CARD_WIDTH: Pixels = px(104.);
 
-const ONE_CHARACTER_SELECTED: &str = "1 character selected";
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
 const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
 
@@ -116,13 +116,29 @@ pub(crate) struct NewChatOffer {
 /// The chat the user asked for on the last step.
 #[derive(Clone, Debug)]
 pub(crate) struct ChosenChat {
-    pub(crate) character: CharacterId,
+    pub(crate) cast: ChosenCast,
     pub(crate) persona: Option<PersonaId>,
     pub(crate) sampling_preset: Uuid,
 }
 
+/// Who the chat the user asked for is with.
+#[derive(Clone, Debug)]
+pub(crate) enum ChosenCast {
+    Character(CharacterId),
+    Group {
+        /// In cast order.
+        members: Vec<CharacterId>,
+        /// By member name.
+        talkativeness: HashMap<String, f32>,
+        chat_mode: ChatMode,
+        scenario: String,
+    },
+}
+
 pub(crate) enum WizardEvent {
     LoadPictures(Vec<PictureRequest>),
+    /// Whether these characters can make a group. Answered by [`NewChatWizard::cast_checked`].
+    CheckCast(Vec<CharacterId>),
     /// Answered by closing the wizard, or by [`NewChatWizard::fail`].
     Create(ChosenChat),
     /// Answered by [`NewChatWizard::preset_saved`] once the editor saves a new preset.
@@ -294,12 +310,14 @@ impl NewChatWizard {
         self.step.announcement()
     }
 
-    /// The error shown inline: why the chat could not be stored, or on the persona step, why
-    /// the default persona is not preselected.
+    /// The error shown inline: why the chat could not be stored, or else on the character step,
+    /// why the characters cannot make a group, and on the persona step, why the default persona
+    /// is not preselected.
     pub fn error(&self) -> Option<&str> {
         self.failure.as_deref().or_else(|| match self.step {
+            Step::Character => self.character.problem(),
             Step::Persona => self.persona.problem(),
-            Step::Character | Step::Finalize => None,
+            Step::Finalize => None,
         })
     }
 
@@ -307,23 +325,31 @@ impl NewChatWizard {
     /// on the last step what finishing creates. A step with nothing chosen says what to do.
     pub fn summary(&self) -> Option<String> {
         match self.step {
-            Step::Character => Some(
-                match self.chosen_character() {
-                    Some(_) => ONE_CHARACTER_SELECTED,
-                    None => CHOOSE_A_CHARACTER,
-                }
-                .to_owned(),
-            ),
+            Step::Character => Some(match self.chosen_characters().len() {
+                0 => CHOOSE_A_CHARACTER.to_owned(),
+                1 => "1 character selected".to_owned(),
+                count => format!("{count} characters selected"),
+            }),
             Step::Persona => Some(match self.persona() {
                 PersonaPick::Undecided => CHOOSE_A_PERSONA.to_owned(),
                 PersonaPick::Without => persona_step::WITHOUT_LABEL.to_owned(),
                 PersonaPick::Persona(_) => self.persona.chosen_name(self.personas())?.to_owned(),
             }),
             Step::Finalize => {
-                let character = self.chosen_entry()?;
                 let persona = self.persona.chosen_name(self.personas());
-                Some(finalize_step::summary(&character.name, persona))
+                Some(finalize_step::summary(self.subject()?, persona))
             }
+        }
+    }
+
+    /// Who the last step says the chat is with.
+    fn subject(&self) -> Option<Subject<'_>> {
+        match self.chosen_entries().as_slice() {
+            [] => None,
+            [character] => Some(Subject::Character(&character.name)),
+            members => Some(Subject::Group {
+                members: members.len(),
+            }),
         }
     }
 
@@ -347,7 +373,7 @@ impl NewChatWizard {
         match self.step {
             Step::Character => self.character.filter_focus(cx),
             Step::Persona => self.persona.filter_focus(cx),
-            Step::Finalize => self.finalize.focus(cx),
+            Step::Finalize => self.finalize_focus(cx),
         }
     }
 
@@ -355,13 +381,18 @@ impl NewChatWizard {
         self.step = step;
         self.failure = None;
         self.note = None;
+        if step == Step::Finalize {
+            self.prepare_finalize(cx);
+        }
         window.focus(&self.step_focus(cx), cx);
         cx.notify();
     }
 
     fn can_advance(&self) -> bool {
         match self.step {
-            Step::Character => self.chosen_character().is_some(),
+            Step::Character => {
+                !self.chosen_characters().is_empty() && self.character.problem().is_none()
+            }
             Step::Persona => *self.persona() != PersonaPick::Undecided,
             Step::Finalize => self.loaded().is_some(),
         }
@@ -380,8 +411,18 @@ impl NewChatWizard {
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        let Some(character) = self.chosen_character() else {
-            return;
+        let cast = match self.chosen_characters() {
+            [] => return,
+            [character] => ChosenCast::Character(character.clone()),
+            members => {
+                let group = self.group_settings().read(cx);
+                ChosenCast::Group {
+                    members: members.to_vec(),
+                    talkativeness: group.talkativeness(),
+                    chat_mode: group.chat_mode(),
+                    scenario: group.scenario(cx),
+                }
+            }
         };
         let persona = match self.persona() {
             PersonaPick::Undecided => return,
@@ -389,7 +430,7 @@ impl NewChatWizard {
             PersonaPick::Persona(persona) => Some(persona.clone()),
         };
         let chosen = ChosenChat {
-            character: character.clone(),
+            cast,
             persona,
             sampling_preset: self.sampling_preset(),
         };
@@ -447,9 +488,9 @@ impl NewChatWizard {
                 Some(SharedString::from(self.summary()?).into_any_element())
             }
             Step::Finalize => {
-                let character = &self.chosen_entry()?.name;
                 let persona = self.persona.chosen_name(self.personas());
-                Some(finalize_step::styled_summary(character, persona, cx).into_any_element())
+                let summary = finalize_step::styled_summary(self.subject()?, persona, cx);
+                Some(summary.into_any_element())
             }
         }
     }

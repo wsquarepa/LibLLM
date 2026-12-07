@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 
 use adamantine_app::characters;
+use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sampling_presets;
-use adamantine_app::sessions_store::{self, NewChat, SessionStoreError};
+use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -17,7 +19,9 @@ use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
 use crate::dialog_controls::modal_frame;
 use crate::library::{EditorStart, PresetDraft};
-use crate::new_chat::{ChosenChat, DIALOG_MINIMUM_SIZE, NewChatOffer, NewChatWizard, WizardEvent};
+use crate::new_chat::{
+    ChosenCast, ChosenChat, DIALOG_MINIMUM_SIZE, NewChatOffer, NewChatWizard, WizardEvent,
+};
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
@@ -31,12 +35,34 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
 }
 
 fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionStoreError> {
-    let chat = NewChat {
-        character: &chosen.character,
-        persona: chosen.persona.as_ref(),
-        sampling_preset: chosen.sampling_preset,
-    };
-    sessions_store::create_chat(db, &chat)
+    let persona = chosen.persona.as_ref();
+    let sampling_preset = chosen.sampling_preset;
+    match &chosen.cast {
+        ChosenCast::Character(character) => {
+            let chat = NewChat {
+                character,
+                persona,
+                sampling_preset,
+            };
+            sessions_store::create_chat(db, &chat)
+        }
+        ChosenCast::Group {
+            members,
+            talkativeness,
+            chat_mode,
+            scenario,
+        } => {
+            let group = NewGroup {
+                members,
+                talkativeness,
+                chat_mode: *chat_mode,
+                scenario: Some(scenario),
+                persona,
+                sampling_preset,
+            };
+            sessions_store::create_group(db, &group)
+        }
+    }
 }
 
 impl AppView {
@@ -97,6 +123,9 @@ impl AppView {
                     view.load_card_pictures(wizard, requests.clone(), cx)
                         .detach();
                 }
+                WizardEvent::CheckCast(members) => {
+                    view.check_wizard_cast(wizard, members.clone(), cx);
+                }
                 WizardEvent::Create(chosen) => {
                     view.create_chosen_chat(wizard, chosen, window, cx);
                 }
@@ -135,6 +164,35 @@ impl AppView {
                     .ok();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the cards of `members` off the foreground and tells the wizard whether they can
+    /// make a group.
+    fn check_wizard_cast(
+        &mut self,
+        wizard: &Entity<NewChatWizard>,
+        members: Vec<CharacterId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(location) = self.database_location() else {
+            return;
+        };
+        let checked = members.clone();
+        let checking = read_database(cx, location, move |db| {
+            validate_cast(db, &checked, &HashMap::new())?;
+            Ok::<_, SessionStoreError>(())
+        });
+        let wizard = wizard.downgrade();
+        cx.spawn(async move |_, cx| {
+            let problem = checking.await.err().map(|error| {
+                tracing::warn!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
+                format!("{error:#}")
+            });
+            wizard
+                .update(cx, |wizard, cx| wizard.cast_checked(&members, problem, cx))
+                .ok();
         })
         .detach();
     }

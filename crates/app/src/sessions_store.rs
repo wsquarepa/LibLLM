@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use adamantine_core::character::{CharacterCard, CharacterId};
-use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::characters::{character_picture_key, require_character, start_with_greetings};
 use crate::display::DisplaySettings;
+use crate::group_cast::{CastError, validate_cast};
 use crate::prompt::{RoleNames, persona_name};
 
 /// The most of a preview that is kept, which is more than a row can show and spares it laying
@@ -62,6 +63,8 @@ pub enum SessionStoreError {
          cannot be changed; start a new chat to use another {role}"
     )]
     RoleLocked { id: String, role: ChatRole },
+    #[error(transparent)]
+    Cast(#[from] CastError),
     #[error("session storage failed")]
     Storage(#[source] DbError),
 }
@@ -409,6 +412,45 @@ fn character_session(
     session
 }
 
+/// What a new group chat starts with.
+#[derive(Debug, Clone, Copy)]
+pub struct NewGroup<'a> {
+    /// The cast, in order.
+    pub members: &'a [CharacterId],
+    /// Talkativeness by member name, as [`validate_cast`] takes it.
+    pub talkativeness: &'a HashMap<String, f32>,
+    pub chat_mode: ChatMode,
+    /// The shared situation. A blank one is stored as none.
+    pub scenario: Option<&'a str>,
+    pub persona: Option<&'a PersonaId>,
+    pub sampling_preset: Uuid,
+}
+
+/// Stores a group session linked to its sampling preset and to the Roleplay system prompt, and
+/// returns its id. It has no messages and is listed under its members' names.
+///
+/// Errors with [`SessionStoreError::Cast`] for a cast [`validate_cast`] refuses, with
+/// [`SessionStoreError::PersonaNotFound`] for an unknown persona, and with
+/// [`SessionStoreError::Storage`] for an unknown sampling preset. Nothing is stored on any error.
+pub fn create_group(db: &mut Database, group: &NewGroup<'_>) -> Result<String, SessionStoreError> {
+    if let Some(persona) = group.persona {
+        db.load_persona(persona)?;
+    }
+    let session = Session {
+        characters: validate_cast(db, group.members, group.talkativeness)?,
+        chat_mode: group.chat_mode,
+        scenario: group
+            .scenario
+            .filter(|scenario| !scenario.trim().is_empty())
+            .map(str::to_owned),
+        persona: group.persona.cloned(),
+        ..Session::default()
+    };
+    let id = generate_session_id();
+    db.insert_session_sampled(&id, &session, group.sampling_preset)?;
+    Ok(id)
+}
+
 /// Stores a new session holding the branch path from the first message down to `node_id` of the
 /// session `id`, and returns its id. The fork has the original's character, persona, presets and
 /// other settings, and is named "<the original's name> (fork)". The original is not changed.
@@ -454,6 +496,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use adamantine_core::character::CharacterId;
+    use adamantine_core::group_chat::ChatMode;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::{DEEPSEEK_REASONING_PRESET_ID, builtin_reasoning_presets};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
@@ -666,6 +709,87 @@ mod tests {
             db.session_system_prompt(&id).expect("the link is read").id,
             ASSISTANT_SYSTEM_PROMPT_ID
         );
+    }
+
+    #[test]
+    fn a_new_group_is_stored_empty_with_its_cast_mode_scenario_persona_and_preset() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "Hi from Ada");
+        let bob = import_card(&db, "Bob", "", "Hi from Bob");
+        let persona = import_persona(&db, "Charles", "A friend.");
+        let warm = sampling_presets::create(&db, "Warm", &SamplingParams::default()).unwrap();
+
+        let id = create_group(
+            &mut db,
+            &NewGroup {
+                members: &[bob.clone(), ada.clone()],
+                talkativeness: &HashMap::from([("Ada".to_owned(), 0.25)]),
+                chat_mode: ChatMode::WeightedRandom,
+                scenario: Some("A shared workshop."),
+                persona: Some(&persona),
+                sampling_preset: warm,
+            },
+        )
+        .expect("the group is created");
+
+        let stored = open_session(&db, &id).expect("session opens");
+        let cast: Vec<(CharacterId, f32, f32)> = stored
+            .characters
+            .iter()
+            .map(|member| {
+                (
+                    member.id.clone(),
+                    member.talkativeness,
+                    member.action_points,
+                )
+            })
+            .collect();
+        assert_eq!(cast, [(bob, 0.5, 2.0), (ada, 0.25, 4.0)]);
+        assert_eq!(stored.character, None);
+        assert_eq!(stored.chat_mode, ChatMode::WeightedRandom);
+        assert_eq!(stored.scenario.as_deref(), Some("A shared workshop."));
+        assert_eq!(stored.persona, Some(persona));
+        assert_eq!(stored.tree.node_count(), 0, "a group posts no greetings");
+        assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, warm);
+        assert_eq!(
+            db.session_system_prompt(&id).unwrap().id,
+            ROLEPLAY_SYSTEM_PROMPT_ID
+        );
+        assert_eq!(list_sessions(&db, &plain()).unwrap()[0].name, "Bob, Ada");
+    }
+
+    #[test]
+    fn a_blank_scenario_is_none_and_a_refused_group_stores_nothing() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let talkativeness = HashMap::new();
+        let group = |members| NewGroup {
+            members,
+            talkativeness: &talkativeness,
+            chat_mode: ChatMode::default(),
+            scenario: Some("  \n"),
+            persona: None,
+            sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+        };
+
+        let twice = [ada.clone(), ada.clone()];
+        let pair = [ada.clone(), bob];
+
+        let refused = create_group(&mut db, &group(&twice))
+            .expect_err("two members with one name are refused");
+        let unlisted = list_sessions(&db, &plain()).unwrap();
+        let id = create_group(&mut db, &group(&pair)).unwrap();
+
+        assert!(
+            matches!(
+                &refused,
+                SessionStoreError::Cast(CastError::DuplicateName { name }) if name == "Ada"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(unlisted, Vec::new());
+        assert_eq!(open_session(&db, &id).unwrap().scenario, None);
     }
 
     #[test]

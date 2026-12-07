@@ -1,12 +1,14 @@
-//! Step 3: the sampling preset, with Default preselected, and the summary of what finishing
-//! creates.
+//! Step 3: the sampling preset, with Default preselected, for a group its
+//! [`GroupSettings`], and the summary of what finishing creates.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
+use adamantine_core::group_chat::MIN_GROUP_SIZE;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
-    App, Context, FocusHandle, Focusable as _, FontWeight, HighlightStyle, Pixels, StyledText,
-    Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
+    Pixels, StyledText, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
@@ -19,12 +21,15 @@ use super::{
 };
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
+use crate::group_settings::GroupSettings;
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 
 const PRESET_LABEL: &str = "Sampling preset";
 const NEW_PRESET_LABEL: &str = "+ New preset";
 const PADDING: Pixels = px(20.);
 const LABEL_GAP: Pixels = px(8.);
+/// Between the preset and a group's settings.
+const SECTION_GAP: Pixels = px(16.);
 const SELECT_WIDTH: Pixels = px(240.);
 /// From the select's outer edge to its icon.
 const SELECT_ICON_LEFT: Pixels = px(10.);
@@ -36,41 +41,58 @@ const SELECT_BORDER: Pixels = px(1.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Emphasis {
     Plain,
-    Character,
+    Cast,
     Persona,
 }
 
-/// The footer's account of the chat, for the character and persona named, in runs.
-fn summary_runs<'a>(character: &'a str, persona: Option<&'a str>) -> Vec<(&'a str, Emphasis)> {
-    let mut runs = vec![
-        ("Creating a session with ", Emphasis::Plain),
-        (character, Emphasis::Character),
-    ];
+/// Who the new chat is with.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Subject<'a> {
+    Character(&'a str),
+    Group { members: usize },
+}
+
+/// The footer's account of the chat, for its subject and the persona named, in runs.
+fn summary_runs<'a>(
+    subject: Subject<'a>,
+    persona: Option<&'a str>,
+) -> Vec<(Cow<'a, str>, Emphasis)> {
+    let (opening, cast) = match subject {
+        Subject::Character(name) => ("Creating a session with ", Cow::from(name)),
+        Subject::Group { members } => (
+            "Creating a group chat with ",
+            Cow::from(format!("{members} characters")),
+        ),
+    };
+    let mut runs = vec![(opening.into(), Emphasis::Plain), (cast, Emphasis::Cast)];
     match persona {
-        Some(persona) => runs.extend([(" as ", Emphasis::Plain), (persona, Emphasis::Persona)]),
-        None => runs.push((" without a persona", Emphasis::Plain)),
+        Some(persona) => runs.extend([
+            (" as ".into(), Emphasis::Plain),
+            (persona.into(), Emphasis::Persona),
+        ]),
+        None => runs.push((" without a persona".into(), Emphasis::Plain)),
     }
     runs
 }
 
 /// The footer's account of the chat as plain text.
-pub(super) fn summary(character: &str, persona: Option<&str>) -> String {
-    summary_runs(character, persona)
+pub(super) fn summary(subject: Subject<'_>, persona: Option<&str>) -> String {
+    summary_runs(subject, persona)
         .into_iter()
         .map(|(text, _)| text)
         .collect()
 }
 
 /// [`summary`] with the names in it standing out.
-pub(super) fn styled_summary(character: &str, persona: Option<&str>, cx: &App) -> StyledText {
+pub(super) fn styled_summary(subject: Subject<'_>, persona: Option<&str>, cx: &App) -> StyledText {
     let mut text = String::new();
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    for (run, emphasis) in summary_runs(character, persona) {
+    for (run, emphasis) in summary_runs(subject, persona) {
         let start = text.len();
-        text.push_str(run);
+        text.push_str(&run);
         let color = match emphasis {
             Emphasis::Plain => continue,
-            Emphasis::Character => cx.theme().foreground,
+            Emphasis::Cast => cx.theme().foreground,
             Emphasis::Persona => cx.theme().link,
         };
         let style = HighlightStyle {
@@ -93,7 +115,8 @@ enum PresetOption {
 pub(super) struct FinalizeStep {
     select: ChoiceSelect<PresetOption>,
     chosen: Uuid,
-    _select_subscription: Subscription,
+    group: Entity<GroupSettings>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl FinalizeStep {
@@ -111,10 +134,14 @@ impl FinalizeStep {
                 }
                 cx.notify();
             });
+        let group = cx.new(|cx| GroupSettings::new(window, cx));
+        // The step lays itself out around the settings, whose Scenario field can expand.
+        let group_changed = cx.observe(&group, |_, _, cx| cx.notify());
         Self {
             select,
             chosen: DEFAULT_SAMPLING_PRESET_ID,
-            _select_subscription: subscription,
+            group,
+            _subscriptions: [subscription, group_changed],
         }
     }
 
@@ -153,7 +180,7 @@ impl FinalizeStep {
         self.load(presets, window, cx);
     }
 
-    pub(super) fn focus(&self, cx: &App) -> FocusHandle {
+    fn focus(&self, cx: &App) -> FocusHandle {
         self.select.read(cx).focus_handle(cx)
     }
 }
@@ -164,7 +191,46 @@ impl NewChatWizard {
         self.finalize.chosen
     }
 
-    pub(super) fn finalize_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The settings of the group being created, which the step shows once two or more
+    /// characters are chosen.
+    pub fn group_settings(&self) -> &Entity<GroupSettings> {
+        &self.finalize.group
+    }
+
+    fn makes_group(&self) -> bool {
+        self.chosen_characters().len() >= MIN_GROUP_SIZE
+    }
+
+    /// Whether the group's Scenario field is expanded over the rest of the step.
+    fn scenario_expanded(&self, cx: &App) -> bool {
+        self.makes_group() && self.finalize.group.read(cx).is_expanded(cx)
+    }
+
+    /// The control the step starts on.
+    pub(super) fn finalize_focus(&self, cx: &App) -> FocusHandle {
+        if self.scenario_expanded(cx) {
+            self.finalize.group.read(cx).scenario_focus(cx)
+        } else {
+            self.finalize.focus(cx)
+        }
+    }
+
+    /// Gives the group's settings the chosen characters, which the step is about to show.
+    pub(super) fn prepare_finalize(&mut self, cx: &mut Context<Self>) {
+        if !self.makes_group() {
+            return;
+        }
+        let members = self
+            .chosen_entries()
+            .into_iter()
+            .map(|entry| (entry.id.clone(), entry.name.clone().into()))
+            .collect();
+        self.finalize
+            .group
+            .update(cx, |group, cx| group.set_members(members, cx));
+    }
+
+    fn preset_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let select = Select::new(&self.finalize.select)
             .accessibility_label(PRESET_LABEL)
             .text_base()
@@ -181,8 +247,7 @@ impl NewChatWizard {
                     .text_color(cx.theme().muted_foreground),
             );
         v_flex()
-            .size_full()
-            .p(PADDING)
+            .flex_shrink_0()
             .items_start()
             .gap(LABEL_GAP)
             .child(section_label("SAMPLING PRESET", cx))
@@ -196,29 +261,45 @@ impl NewChatWizard {
                     .child(icon),
             )
     }
+
+    pub(super) fn finalize_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let expanded = self.scenario_expanded(cx);
+        v_flex()
+            .id("new-chat-finalize")
+            .size_full()
+            .p(PADDING)
+            .gap(SECTION_GAP)
+            // An expanded field fills the step and scrolls within itself.
+            .when(!expanded, |step| {
+                step.overflow_y_scroll().child(self.preset_section(cx))
+            })
+            .when(self.makes_group(), |step| {
+                step.child(self.finalize.group.clone())
+            })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Emphasis, summary_runs};
+    use super::{Emphasis, Subject, summary_runs};
 
     #[test]
     fn the_summary_makes_the_names_stand_out_and_says_when_there_is_no_persona() {
         assert_eq!(
-            summary_runs("Mira", Some("Wanderer")),
+            summary_runs(Subject::Character("Mira"), Some("Wanderer")),
             [
-                ("Creating a session with ", Emphasis::Plain),
-                ("Mira", Emphasis::Character),
-                (" as ", Emphasis::Plain),
-                ("Wanderer", Emphasis::Persona),
+                ("Creating a session with ".into(), Emphasis::Plain),
+                ("Mira".into(), Emphasis::Cast),
+                (" as ".into(), Emphasis::Plain),
+                ("Wanderer".into(), Emphasis::Persona),
             ]
         );
         assert_eq!(
-            summary_runs("Mira", None),
+            summary_runs(Subject::Group { members: 3 }, None),
             [
-                ("Creating a session with ", Emphasis::Plain),
-                ("Mira", Emphasis::Character),
-                (" without a persona", Emphasis::Plain),
+                ("Creating a group chat with ".into(), Emphasis::Plain),
+                ("3 characters".into(), Emphasis::Cast),
+                (" without a persona".into(), Emphasis::Plain),
             ]
         );
     }

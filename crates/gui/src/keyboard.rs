@@ -43,6 +43,8 @@ pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
 pub(crate) const ROLE_MENU_CONTEXT: &str = "RoleMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
+/// One radio button that holds the focus.
+pub(crate) const RADIO_CONTEXT: &str = "RadioButton";
 
 /// Makes a new object in the focused list: a Library object, a chat, or, from a chip's menu, a
 /// sampling preset, a character or a persona.
@@ -228,6 +230,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", EditChoice, Some(ROLE_MENU_CONTEXT)),
         KeyBinding::new(NEW_ITEM_KEYS, NewChoice, Some(ROLE_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
+        KeyBinding::new("up", PreviousItem, Some(RADIO_CONTEXT)),
+        KeyBinding::new("left", PreviousItem, Some(RADIO_CONTEXT)),
+        KeyBinding::new("down", NextItem, Some(RADIO_CONTEXT)),
+        KeyBinding::new("right", NextItem, Some(RADIO_CONTEXT)),
     ]);
     // Only macOS shows the app menu that Quit is in.
     if cfg!(target_os = "macos") {

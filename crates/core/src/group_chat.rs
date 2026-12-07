@@ -206,6 +206,15 @@ pub enum ChatMode {
 }
 
 impl ChatMode {
+    /// Whether the mode takes talkativeness into account when it picks a speaker. Round robin
+    /// and Directed ignore it.
+    pub fn uses_talkativeness(&self) -> bool {
+        match self {
+            Self::ActionValue | Self::WeightedRandom => true,
+            Self::RoundRobin | Self::Directed => false,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ActionValue => "action-value",

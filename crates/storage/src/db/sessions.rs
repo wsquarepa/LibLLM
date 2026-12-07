@@ -433,6 +433,18 @@ pub fn insert_session_linked(
     insert(conn, id, session, name, Some(sampling_preset))
 }
 
+/// Like [`insert_session`], linked to the sampling preset `sampling_preset` instead of Default.
+/// A missing preset is `SamplingPresetNotFound`, and nothing is stored.
+pub fn insert_session_sampled(
+    conn: &mut Connection,
+    id: &str,
+    session: &Session,
+    sampling_preset: Uuid,
+) -> Result<()> {
+    let name = derived_name(conn, session)?;
+    insert(conn, id, session, &name, Some(sampling_preset))
+}
+
 fn insert(
     conn: &mut Connection,
     id: &str,

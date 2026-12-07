@@ -22,6 +22,7 @@ mod import;
 mod library;
 mod messages;
 mod new_chat;
+mod new_group;
 mod os_sign_in;
 mod passkey;
 mod personas;

@@ -202,7 +202,7 @@ pub(crate) fn estimating_token_counter() -> TokenCounter {
 }
 
 /// What a generation reports, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
     /// The server accepted the prompt, fitted to the context: `activations` are its Active
     /// entries, in injection order. Comes once, before the reply's first fragment, and never for
@@ -240,13 +240,14 @@ pub enum ChatEvent {
     },
 }
 
-/// A reply that arrived but could not be stored: the message as it would have been stored and
-/// where in its session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A reply that arrived but could not be stored: the message as it would have been stored, where
+/// in its session, and the change to the action values a group reply is stored with.
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnsavedReply {
     session_id: String,
     parent: Option<NodeId>,
     message: Message,
+    change: Option<ActionValueChange>,
 }
 
 /// Which neighbour of a message to move to.
@@ -903,7 +904,9 @@ enum Outcome {
 }
 
 /// Stores `reply` where it would have been stored, as the next message under the one it
-/// answers, and makes it the session's head. Blocks on the database, so call it off the UI thread.
+/// answers, and makes it the session's head; a group reply's change to the action values is
+/// applied with it, to the values as stored then. Blocks on the database, so call it off the UI
+/// thread.
 ///
 /// Errors with [`ChatError::SessionNotFound`] when its session is gone,
 /// [`ChatError::NodeNotFound`] when the message it answers is gone, and [`ChatError::Storage`]
@@ -915,13 +918,19 @@ pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<No
     {
         return Err(ChatError::NodeNotFound { id: parent });
     }
-    Ok(append_message(
-        &mut db,
-        &reply.session_id,
+    let (id, nodes) = push_nodes(
         &mut session,
         reply.parent,
+        Vec::new(),
         reply.message.clone(),
-    )?)
+    );
+    match &reply.change {
+        Some(change) => {
+            db.append_nodes_changing_action_values(&reply.session_id, &nodes, change)?;
+        }
+        None => db.append_nodes(&reply.session_id, &nodes)?,
+    }
+    Ok(id)
 }
 
 /// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
@@ -972,6 +981,7 @@ impl ReplyStorage {
             session_id: self.session_id.clone(),
             parent: self.parent,
             message,
+            change: self.group.as_ref().and_then(|group| group.change.clone()),
         }
     }
 
@@ -2908,7 +2918,7 @@ pub(crate) mod tests {
         );
     }
 
-    const FAIL_HEAD_UPDATES: &str = "CREATE TRIGGER fail_head_updates BEFORE UPDATE OF head_id ON sessions \
+    pub(crate) const FAIL_HEAD_UPDATES: &str = "CREATE TRIGGER fail_head_updates BEFORE UPDATE OF head_id ON sessions \
          BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;";
 
     #[tokio::test]

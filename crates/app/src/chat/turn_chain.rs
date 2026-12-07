@@ -55,7 +55,7 @@ pub enum ChainStart<'a> {
 }
 
 /// What a chain reports, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChainEvent {
     /// `speaker`, named `name`, is about to reply.
     SpeakerStarted { speaker: CharacterId, name: String },
@@ -69,7 +69,7 @@ pub enum ChainEvent {
 }
 
 /// Why a chain ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChainEnd {
     /// The turn is the user's again: Directed always hands it back, Round robin and Weighted
     /// random after one reply, and a forced turn after its reply.
@@ -95,8 +95,7 @@ pub enum ChainEnd {
     /// The prompt receive rules removed the whole reply; nothing is stored.
     ReplyRemovedByRules,
     /// The session could not be read to choose the next speaker, or a reply could not be stored:
-    /// `reply`, when there is one, can still be stored with [`super::store_unsaved_reply`],
-    /// which keeps its speaker and snapshot but not its change to the action values.
+    /// `reply`, when there is one, can still be stored with [`super::store_unsaved_reply`].
     StorageFailed {
         message: String,
         reply: Option<Box<UnsavedReply>>,
@@ -479,8 +478,10 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::chat::tests::{api_url, context_at, sse_body, stalled_stream};
-    use crate::chat::{ChatContext, ChatError, ChatEvent, StopHandle, TurnOverrides};
+    use crate::chat::tests::{FAIL_HEAD_UPDATES, api_url, context_at, sse_body, stalled_stream};
+    use crate::chat::{
+        ChatContext, ChatError, ChatEvent, StopHandle, TurnOverrides, store_unsaved_reply,
+    };
 
     const SESSION: &str = "group";
     const WAIT: Duration = Duration::from_secs(10);
@@ -1033,6 +1034,47 @@ mod tests {
         assert_eq!(branch.len(), 2);
         assert_eq!(branch[1].2, "Half a");
         assert!(branch[1].1.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_could_not_be_stored_changes_the_action_values_once_it_is_stored() {
+        // Alice speaks first, her turn taking no time: her action value becomes 1.
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let (url, _closed) = stalled_stream(&["Half a"]).await;
+        let stop = StopHandle::default();
+        let ctx = group.ctx(&url);
+        let mut chain = start_chain(
+            &ctx,
+            SESSION,
+            after("Hello"),
+            TurnOverrides::default(),
+            stop.clone(),
+        )
+        .unwrap();
+        loop {
+            let event = timeout(WAIT, chain.events.recv()).await.unwrap().unwrap();
+            if matches!(event, ChainEvent::Reply(ChatEvent::Token(_))) {
+                break;
+            }
+        }
+        group.db.execute_batch(FAIL_HEAD_UPDATES).unwrap();
+        stop.stop();
+        let events = events_of(chain).await;
+        let ChainEnd::StorageFailed {
+            reply: Some(reply), ..
+        } = end(&events)
+        else {
+            panic!("the reply is not stored: {events:?}");
+        };
+        group
+            .db
+            .execute_batch("DROP TRIGGER fail_head_updates;")
+            .unwrap();
+
+        store_unsaved_reply(&ctx, reply).unwrap();
+
+        assert_eq!(group.branch()[1].1.as_deref(), Some("Alice"));
+        close(&group.action_values(), &[1.0, 0.5]);
     }
 
     #[tokio::test]

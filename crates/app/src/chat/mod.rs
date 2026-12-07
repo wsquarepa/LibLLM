@@ -296,6 +296,10 @@ pub enum ChatError {
         #[source]
         source: ActionValueSnapshotError,
     },
+    /// The character who wrote a group reply was deleted, so the reply cannot be retried or
+    /// continued by them.
+    #[error("{name:?}, who wrote this reply, was deleted, so they cannot write it again")]
+    SpeakerDeleted { name: String },
     /// A forced turn named a character the group's cast does not hold.
     #[error("character {speaker} is not in this group's cast")]
     SpeakerNotInCast { speaker: CharacterId },

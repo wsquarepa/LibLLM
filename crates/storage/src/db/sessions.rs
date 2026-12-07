@@ -9,7 +9,9 @@ use super::sampling_presets;
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::{ActionValueChange, DEFAULT_TALKATIVENESS};
+use adamantine_core::group_chat::{
+    ActionValueChange, CharacterAttachment, ChatMode, DEFAULT_TALKATIVENESS,
+};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{Message, MessageTree, Node, NodeId, Role, Session, now_iso8601};
 use adamantine_core::system_prompt::{CharacterPresence, built_in_for};
@@ -361,7 +363,11 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
     Ok(())
 }
 
-fn write_session_characters(conn: &Connection, id: &str, session: &Session) -> Result<()> {
+fn write_session_characters(
+    conn: &Connection,
+    id: &str,
+    characters: &[CharacterAttachment],
+) -> Result<()> {
     // Wipe-and-rewrite: callers do not pre-delete (unlike messages/session_worldbooks
     // which are cleared in save_session before the corresponding writer is called).
     conn.execute(
@@ -373,7 +379,7 @@ fn write_session_characters(conn: &Connection, id: &str, session: &Session) -> R
         source,
     })?;
 
-    for (idx, attachment) in session.characters.iter().enumerate() {
+    for (idx, attachment) in characters.iter().enumerate() {
         conn.execute(
             "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -466,7 +472,7 @@ fn insert(
             let tx = begin_write(conn)?;
             insert_session_row(&tx, id, session, name)?;
             write_messages_and_worldbooks(&tx, id, session)?;
-            write_session_characters(&tx, id, session)?;
+            write_session_characters(&tx, id, &session.characters)?;
             if let Some(preset) = sampling_preset {
                 sampling_presets::link_session(&tx, id, preset)?;
             }
@@ -505,7 +511,7 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
                 source,
             })?;
             write_messages_and_worldbooks(&tx, id, session)?;
-            write_session_characters(&tx, id, session)?;
+            write_session_characters(&tx, id, &session.characters)?;
             tx.commit().map_err(|source| DbError::Query {
                 context: "failed to commit session save".to_owned(),
                 source,
@@ -513,6 +519,42 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
             Ok(())
         }
     )
+}
+
+/// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast` makes
+/// it from the cast as stored, in one transaction, so that `cast` sees action values a running
+/// turn chain stored a moment before. The session is listed under the name derived from its new
+/// cast. The messages, the solo character and the persona are not touched. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists, and nothing is stored.
+pub fn replace_session_cast(
+    conn: &mut Connection,
+    id: &str,
+    chat_mode: ChatMode,
+    scenario: Option<&str>,
+    cast: impl FnOnce(&[CharacterAttachment]) -> Vec<CharacterAttachment>,
+) -> Result<()> {
+    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.replace_cast", session_id = id ; {
+        let tx = begin_write(conn)?;
+        let affected = tx
+            .execute(
+                "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
+                params![chat_mode.as_db_str(), scenario, id],
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to store the speaker mode and scenario of session {id}"),
+                source,
+            })?;
+        if affected == 0 {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        let stored = load_session_characters(&tx, id, None)?;
+        write_session_characters(&tx, id, &cast(&stored))?;
+        store_derived_name(&tx, id)?;
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit replace_session_cast".to_owned(),
+            source,
+        })
+    })
 }
 
 pub fn ids_matching_name(conn: &Connection, substring: &str) -> Result<Vec<String>> {

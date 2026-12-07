@@ -11,7 +11,7 @@ use crate::error::{DbError, Result};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::group_chat::ActionValueChange;
+use adamantine_core::group_chat::{ActionValueChange, CharacterAttachment, ChatMode};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::text::error_chain;
@@ -360,6 +360,18 @@ impl Database {
         binding: Option<&CharacterBinding>,
     ) -> Result<()> {
         sessions::set_session_character(&mut self.conn, id, binding)
+    }
+
+    /// Stores the group's speaker mode and scenario and rewrites its cast as `cast` makes it from
+    /// the cast as stored, all or nothing. See [`sessions::replace_session_cast`].
+    pub fn replace_session_cast(
+        &mut self,
+        id: &str,
+        chat_mode: ChatMode,
+        scenario: Option<&str>,
+        cast: impl FnOnce(&[CharacterAttachment]) -> Vec<CharacterAttachment>,
+    ) -> Result<()> {
+        sessions::replace_session_cast(&mut self.conn, id, chat_mode, scenario, cast)
     }
 
     /// The file this database was opened from.

@@ -63,6 +63,8 @@ pub enum SessionStoreError {
          cannot be changed; start a new chat to use another {role}"
     )]
     RoleLocked { id: String, role: ChatRole },
+    #[error("session {id} is not a group chat, so it has no cast to edit")]
+    NotAGroup { id: String },
     #[error(transparent)]
     Cast(#[from] CastError),
     #[error("session storage failed")]
@@ -477,16 +479,71 @@ pub fn create_group(db: &mut Database, group: &NewGroup<'_>) -> Result<String, S
     let session = Session {
         characters: validate_cast(db, group.members, group.talkativeness)?,
         chat_mode: group.chat_mode,
-        scenario: group
-            .scenario
-            .filter(|scenario| !scenario.trim().is_empty())
-            .map(str::to_owned),
+        scenario: stored_scenario(group.scenario).map(str::to_owned),
         persona: group.persona.cloned(),
         ..Session::default()
     };
     let id = generate_session_id();
     db.insert_session_sampled(&id, &session, group.sampling_preset)?;
     Ok(id)
+}
+
+/// A scenario as it is stored: a blank one is none.
+fn stored_scenario(scenario: Option<&str>) -> Option<&str> {
+    scenario.filter(|scenario| !scenario.trim().is_empty())
+}
+
+/// What Edit group… stores for an existing group.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupEdit<'a> {
+    /// The cast, in order.
+    pub members: &'a [CharacterId],
+    /// Talkativeness by member name, as [`validate_cast`] takes it.
+    pub talkativeness: &'a HashMap<String, f32>,
+    pub chat_mode: ChatMode,
+    /// The shared situation. A blank one is stored as none.
+    pub scenario: Option<&'a str>,
+}
+
+/// Stores `edit` as the cast, speaker mode and scenario of the group `id`, the cast rows in one
+/// transaction. A member who joins, or whose talkativeness changes, starts at action value
+/// 1 / talkativeness; every other member keeps its action value as stored, so an edit made while
+/// a turn chain runs applies from the chain's next speaker choice. The persona, the messages and
+/// their recorded speakers are not touched, so removing a member relabels no reply.
+///
+/// Errors with [`SessionStoreError::NotFound`] for an unknown session,
+/// [`SessionStoreError::NotAGroup`] for a session that is not a group, which never becomes one,
+/// and [`SessionStoreError::Cast`] for a cast [`validate_cast`] refuses, among them one of fewer
+/// than two members. Nothing is stored on any error.
+pub fn edit_group(
+    db: &mut Database,
+    id: &str,
+    edit: &GroupEdit<'_>,
+) -> Result<(), SessionStoreError> {
+    if !db.load_session_cast(id)?.is_group() {
+        return Err(SessionStoreError::NotAGroup { id: id.to_owned() });
+    }
+    let edited = validate_cast(db, edit.members, edit.talkativeness)?;
+    db.replace_session_cast(id, edit.chat_mode, stored_scenario(edit.scenario), |stored| {
+        keep_action_values(stored, edited)
+    })?;
+    Ok(())
+}
+
+/// `edited`, in which each member `stored` holds at the same talkativeness keeps its stored
+/// action value instead of the fresh one.
+fn keep_action_values(
+    stored: &[CharacterAttachment],
+    mut edited: Vec<CharacterAttachment>,
+) -> Vec<CharacterAttachment> {
+    for member in &mut edited {
+        if let Some(kept) = stored.iter().find(|kept| {
+            kept.id == member.id && kept.talkativeness.to_bits() == member.talkativeness.to_bits()
+        }) {
+            member.action_points = kept.action_points;
+        }
+    }
+    edited
 }
 
 /// Stores a new session holding the branch path from the first message down to `node_id` of the
@@ -804,6 +861,146 @@ mod tests {
             [Some("Bob"), Some("Ada")]
         );
         assert_eq!(cast.others, 0);
+    }
+
+    /// A stored group of Ada (talkativeness 1) and Bob (0.5) as Charles, whose action values a
+    /// few turns moved to 0.75 and 1.5.
+    fn played_group(db: &mut Database) -> (String, [CharacterId; 2], PersonaId) {
+        let ada = import_card(db, "Ada", "", "");
+        let bob = import_card(db, "Bob", "", "");
+        let persona = import_persona(db, "Charles", "A friend.");
+        let id = create_group(
+            db,
+            &NewGroup {
+                members: &[ada.clone(), bob.clone()],
+                talkativeness: &HashMap::from([("Ada".to_owned(), 1.0), ("Bob".to_owned(), 0.5)]),
+                chat_mode: ChatMode::ActionValue,
+                scenario: None,
+                persona: Some(&persona),
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("the group is created");
+        let mut session = open_session(db, &id).unwrap();
+        session.characters[0].action_points = 0.75;
+        session.characters[1].action_points = 1.5;
+        db.save_session(&id, &session).unwrap();
+        (id, [ada, bob], persona)
+    }
+
+    fn stored_cast(db: &Database, id: &str) -> Vec<(CharacterId, f32, f32)> {
+        open_session(db, id)
+            .unwrap()
+            .characters
+            .iter()
+            .map(|member| {
+                (
+                    member.id.clone(),
+                    member.talkativeness,
+                    member.action_points,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_cast_edit_resets_only_joining_and_retuned_members_and_keeps_the_persona() {
+        let (_dir, mut db) = database();
+        let (id, [ada, bob], persona) = played_group(&mut db);
+        let cyd = import_card(&db, "Cyd", "", "");
+
+        edit_group(
+            &mut db,
+            &id,
+            &GroupEdit {
+                members: &[bob.clone(), ada.clone(), cyd.clone()],
+                talkativeness: &HashMap::from([
+                    ("Ada".to_owned(), 1.0),
+                    ("Bob".to_owned(), 0.25),
+                    ("Cyd".to_owned(), 0.5),
+                ]),
+                chat_mode: ChatMode::WeightedRandom,
+                scenario: Some("A shared workshop."),
+            },
+        )
+        .expect("the cast is edited");
+
+        assert_eq!(
+            stored_cast(&db, &id),
+            [(bob, 0.25, 4.0), (ada, 1.0, 0.75), (cyd, 0.5, 2.0)],
+            "Ada keeps her action value; Bob's slider moved and Cyd joined"
+        );
+        let stored = open_session(&db, &id).unwrap();
+        assert_eq!(stored.persona, Some(persona));
+        assert_eq!(stored.character, None);
+        assert_eq!(stored.chat_mode, ChatMode::WeightedRandom);
+        assert_eq!(stored.scenario.as_deref(), Some("A shared workshop."));
+        assert_eq!(
+            list_sessions(&db, &plain()).unwrap()[0].name,
+            "Bob, Ada, Cyd"
+        );
+    }
+
+    #[test]
+    fn a_cast_edit_below_two_members_is_refused_and_stores_nothing() {
+        let (_dir, mut db) = database();
+        let (id, [ada, bob], _) = played_group(&mut db);
+        let talkativeness = HashMap::new();
+
+        let error = edit_group(
+            &mut db,
+            &id,
+            &GroupEdit {
+                members: std::slice::from_ref(&ada),
+                talkativeness: &talkativeness,
+                chat_mode: ChatMode::RoundRobin,
+                scenario: Some("Alone."),
+            },
+        )
+        .expect_err("a group of one is refused");
+
+        assert!(
+            matches!(error, SessionStoreError::Cast(CastError::Size { count: 1 })),
+            "{error:?}"
+        );
+        assert_eq!(stored_cast(&db, &id), [(ada, 1.0, 0.75), (bob, 0.5, 1.5)]);
+        let stored = open_session(&db, &id).unwrap();
+        assert_eq!(stored.chat_mode, ChatMode::ActionValue);
+        assert_eq!(stored.scenario, None);
+    }
+
+    #[test]
+    fn a_cast_edit_of_a_one_character_chat_is_refused() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let id = create_chat(
+            &mut db,
+            &NewChat {
+                character: &ada,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .unwrap();
+
+        let error = edit_group(
+            &mut db,
+            &id,
+            &GroupEdit {
+                members: &[ada.clone(), bob],
+                talkativeness: &HashMap::new(),
+                chat_mode: ChatMode::ActionValue,
+                scenario: None,
+            },
+        )
+        .expect_err("a one-character chat never becomes a group");
+
+        assert!(
+            matches!(&error, SessionStoreError::NotAGroup { id: refused } if *refused == id),
+            "{error:?}"
+        );
+        assert_eq!(open_session(&db, &id).unwrap().character, Some(ada));
     }
 
     #[test]

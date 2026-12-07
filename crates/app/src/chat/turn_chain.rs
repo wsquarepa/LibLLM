@@ -350,8 +350,12 @@ impl ChainTask {
     }
 
     /// Streams `turn`'s reply, forwarding its events. Ok once it is stored; otherwise the end of
-    /// the chain it caused.
+    /// the chain it caused. A stop asked for while the turn was read ends the chain before its
+    /// speaker is announced.
     async fn reply(&self, turn: PreparedTurn) -> Result<(), ChainEnd> {
+        if stop_requested(&self.stop).await {
+            return Err(ChainEnd::Stopped { node_id: None });
+        }
         let started = ChainEvent::SpeakerStarted {
             speaker: turn.speaker,
             name: turn.name,
@@ -1118,6 +1122,36 @@ mod tests {
         assert_eq!(branch.len(), 2);
         assert_eq!(branch[1].2, "Half a");
         assert!(branch[1].1.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_next_speaker_is_prepared_starts_no_one() {
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let server = replying(&["Hi."]).await;
+        let stop = StopHandle::default();
+        let mut chain = start_chain(
+            &group.ctx(&api_url(&server)),
+            SESSION,
+            after("Hello"),
+            TurnOverrides::default(),
+            stop.clone(),
+        )
+        .unwrap();
+        // The chain reads the next speaker's turn on the blocking pool once the first reply is
+        // stored, so on this single-threaded runtime the stop lands while it does.
+        loop {
+            let event = timeout(WAIT, chain.events.recv()).await.unwrap().unwrap();
+            if matches!(event, ChainEvent::ReplyFinished { .. }) {
+                break;
+            }
+        }
+
+        stop.stop();
+        let events = events_of(chain).await;
+
+        assert!(speakers(&events).is_empty(), "{events:?}");
+        assert_eq!(end(&events), &ChainEnd::Stopped { node_id: None });
+        assert_eq!(completions(&server).await, 1);
     }
 
     #[tokio::test]

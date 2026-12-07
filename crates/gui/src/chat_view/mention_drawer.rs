@@ -22,7 +22,7 @@ use gpui_component::input::{InlineToken, InlineTokenError, InputContent};
 use gpui_kit_assets::IconName;
 
 use super::ChatView;
-use super::command_drawer::{drawer_row, row_layout};
+use super::command_drawer::{DrawerOption, drawer_row, row_layout};
 use crate::mention_suggestions::{Mention, MentionSuggestions};
 
 pub const MENTION_DRAWER_SELECTOR: &str = "mention-drawer";
@@ -48,6 +48,14 @@ pub(super) struct DraftMention {
     pub(super) range: Range<usize>,
     /// Whether the draft holds text besides the chip, which is then posted.
     pub(super) posts: bool,
+}
+
+/// What a row says choosing `mention` does.
+fn detail_of(mention: &Mention) -> &'static str {
+    match mention.speaker {
+        Some(_) => CHIP_DETAIL,
+        None => NAME_DETAIL,
+    }
 }
 
 /// The mention chip of `speaker`, whose text is the plain `name`.
@@ -82,6 +90,22 @@ impl ChatView {
                 .mentions()
                 .iter()
                 .map(|mention| mention.name.clone())
+                .collect()
+        })
+    }
+
+    /// The rows of the mention drawer as assistive technology hears them, in the order shown:
+    /// each name with what choosing it does. Empty while it is closed.
+    pub fn mention_drawer_options(&self) -> Vec<DrawerOption> {
+        self.mentions.as_ref().map_or_else(Vec::new, |mentions| {
+            let selected = mentions.selected_index();
+            mentions
+                .mentions()
+                .iter()
+                .enumerate()
+                .map(|(index, mention)| {
+                    DrawerOption::new(&mention.name, detail_of(mention), index == selected)
+                })
                 .collect()
         })
     }
@@ -232,17 +256,14 @@ impl ChatView {
 
     pub(super) fn mention_drawer_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let mentions = self.mentions.as_ref()?;
-        let selected = mentions.selected_index();
+        let options = self.mention_drawer_options();
         let rows = mentions
             .mentions()
             .iter()
+            .zip(options)
             .enumerate()
-            .map(|(index, mention)| {
-                let detail = match mention.speaker {
-                    Some(_) => CHIP_DETAIL,
-                    None => NAME_DETAIL,
-                };
-                drawer_row(("mention-drawer-row", index), index == selected, cx)
+            .map(|(index, (mention, option))| {
+                drawer_row(("mention-drawer-row", index), option, cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.choose_mention(index, window, cx);
                     }))
@@ -250,7 +271,7 @@ impl ChatView {
                         mention_row_selector(&mention.name),
                         Some(IconName::UserRound),
                         &mention.name,
-                        detail,
+                        detail_of(mention),
                         cx,
                     ))
             })

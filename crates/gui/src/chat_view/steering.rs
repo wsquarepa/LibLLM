@@ -7,14 +7,19 @@ use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::turn_chain::ChainEnd;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
-use gpui::{Context, Div, ParentElement as _, Styled as _, Window};
+use gpui::{
+    Context, Div, InteractiveElement as _, ParentElement as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::dock::{BANNER_GAP, banner_button, banner_with_icon};
 use super::{ChatView, Request};
 
+/// Names the live region that holds the "Who speaks next?" banner, which announces it.
+pub const WHO_SPEAKS_NEXT_STATUS_SELECTOR: &str = "who-speaks-next-status";
 /// Names the banner's Next button.
 pub const NEXT_ROUND_SELECTOR: &str = "who-speaks-next-next";
 
@@ -88,6 +93,11 @@ impl ChatView {
         })
     }
 
+    /// What assistive technology is told as the banner appears, while it is shown.
+    pub fn who_speaks_next_announcement(&self) -> Option<&'static str> {
+        self.who_speaks_next().map(|_| TITLE)
+    }
+
     /// Shows the banner when the turn chain that ended with `end` leaves the choice of the next
     /// speaker to the user.
     pub(super) fn ask_who_speaks_after(&mut self, end: &ChainEnd) {
@@ -143,7 +153,9 @@ impl ChatView {
         );
     }
 
-    pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The banner in a live region, so that its appearing is announced.
+    pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let announcement = self.who_speaks_next_announcement()?;
         let choices = self.who_speaks_next()?;
         let shown = self.shown.as_ref()?;
         let members = shown
@@ -166,14 +178,20 @@ impl ChatView {
                 .on_click(cx.listener(|view, _, window, cx| view.next_round(window, cx)))
         });
         let icon_colour = cx.theme().muted_foreground;
+        let banner = banner_with_icon(IconName::Users, icon_colour, TITLE, None, cx).child(
+            h_flex()
+                .flex_wrap()
+                .gap(BANNER_GAP)
+                .children(members)
+                .children(next),
+        );
         Some(
-            banner_with_icon(IconName::Users, icon_colour, TITLE, None, cx).child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(BANNER_GAP)
-                    .children(members)
-                    .children(next),
-            ),
+            v_flex()
+                .id(WHO_SPEAKS_NEXT_STATUS_SELECTOR)
+                .debug_selector(|| WHO_SPEAKS_NEXT_STATUS_SELECTOR.to_owned())
+                .role(gpui::Role::Status)
+                .aria_label(announcement)
+                .child(banner),
         )
     }
 }

@@ -1177,3 +1177,33 @@ async fn the_library_closing_reads_the_macros_again_for_a_list_that_was_loaded(
     assert!(library_closed(&view, &visual));
     assert_eq!(macro_list(&view, &visual), ["first", "second"]);
 }
+
+#[gpui::test]
+async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_takes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let options = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, _| {
+            chat.command_drawer_options()
+                .into_iter()
+                .map(|option| (option.label, option.selected))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    type_message(&mut visual, "/c");
+
+    let continue_row = "/continue, Continue the last assistant response".to_owned();
+    let clear_row = "/clear, Start a new, empty session".to_owned();
+    assert_eq!(
+        options(&view, &visual)[..2],
+        [(continue_row.clone(), true), (clear_row.clone(), false)]
+    );
+    press(&mut visual, "down");
+    assert_eq!(
+        options(&view, &visual)[..2],
+        [(continue_row, false), (clear_row, true)]
+    );
+}

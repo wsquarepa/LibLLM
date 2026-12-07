@@ -80,6 +80,25 @@ pub fn drawer_macro_row_selector(name: &str) -> String {
     format!("command-drawer-macro-{name}")
 }
 
+/// One row of a drawer as assistive technology hears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawerOption {
+    /// The row's name and what it does.
+    pub label: String,
+    /// Whether it is the highlighted row, which Tab or Enter takes.
+    pub selected: bool,
+}
+
+impl DrawerOption {
+    /// The row reading `name` and `detail`, highlighted when `selected`.
+    pub(super) fn new(name: &str, detail: &str, selected: bool) -> Self {
+        Self {
+            label: format!("{name}, {detail}"),
+            selected,
+        }
+    }
+}
+
 /// Whether the key that sends was pressed while the Macro list was being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SubmitWaiting {
@@ -143,15 +162,23 @@ pub(super) fn row_layout(
         )
 }
 
-/// A drawer row's frame, highlighted while it is `selected`.
-pub(super) fn drawer_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+/// A drawer row's frame: an option of the drawer's list box, announced as `option` says and
+/// highlighted while it is selected.
+pub(super) fn drawer_row(
+    id: impl Into<ElementId>,
+    option: DrawerOption,
+    cx: &App,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(option.label)
+        .aria_selected(option.selected)
         .flex_shrink_0()
         .h(ROW_HEIGHT)
         .px(ROW_PADDING_X)
         .rounded(ROW_RADIUS)
-        .when(selected, |row| row.bg(cx.theme().accent))
+        .when(option.selected, |row| row.bg(cx.theme().accent))
 }
 
 fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
@@ -242,6 +269,37 @@ impl ChatView {
                 })
                 .collect()
         })
+    }
+
+    /// The rows of the command drawer as assistive technology hears them, in the order shown.
+    /// Empty while it is closed.
+    pub fn command_drawer_options(&self) -> Vec<DrawerOption> {
+        let Some(suggestions) = self.suggestions.as_ref() else {
+            return Vec::new();
+        };
+        let selected = suggestions.selected_index();
+        match suggestions.entries() {
+            Entries::Commands(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, command)| {
+                    DrawerOption::new(command.name, command.description, index == selected)
+                })
+                .collect(),
+            Entries::Macros(entries) => entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let (name, detail) = match entry {
+                        MacroEntry::Stored { name, first_line } => {
+                            (name.as_str(), first_line.as_str())
+                        }
+                        MacroEntry::New => (NEW_MACRO_LABEL, NEW_MACRO_HINT),
+                    };
+                    DrawerOption::new(name, detail, index == selected)
+                })
+                .collect(),
+        }
     }
 
     /// The highlighted command, which Tab or Enter would take.
@@ -420,8 +478,9 @@ impl ChatView {
             return Some(self.drawer_surface(MACRO_HEADING, failure, cx));
         }
         let suggestions = self.suggestions.as_ref()?;
-        let selected = suggestions.selected_index();
-        let row = |index: usize| drawer_row(("command-drawer-row", index), index == selected, cx);
+        let options = self.command_drawer_options();
+        let row =
+            |index: usize| drawer_row(("command-drawer-row", index), options[index].clone(), cx);
         let (label, rows) = match suggestions.entries() {
             Entries::Commands(items) => {
                 let rows = items
@@ -456,10 +515,11 @@ impl ChatView {
         Some(self.drawer_surface(label, rows, cx))
     }
 
-    /// The scrolling list of a drawer's `rows`, which keeps the highlighted one in view.
+    /// The scrolling list box of a drawer's `rows`, which keeps the highlighted one in view.
     pub(super) fn drawer_rows(&self, id: &'static str, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
         v_flex()
             .id(id)
+            .role(gpui::Role::ListBox)
             .max_h(LIST_MAX_HEIGHT)
             .min_h_0()
             .overflow_y_scroll()

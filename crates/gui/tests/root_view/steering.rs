@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR, NEXT_ROUND_SELECTOR,
-    SpeakerChoices, mention_row_selector, speaker_choice_selector,
+    SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, mention_row_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -22,6 +22,23 @@ fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<St
 
 fn mention_chip(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, cx| chat.composer_mention(cx))
+}
+
+/// What assistive technology hears for each mention drawer row, and which row is selected.
+fn mention_options(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<(String, bool)> {
+    chat_value(view, visual, |chat, _| {
+        chat.mention_drawer_options()
+            .into_iter()
+            .map(|option| (option.label, option.selected))
+            .collect()
+    })
+}
+
+fn who_speaks_next_announcement(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<&'static str> {
+    chat_value(view, visual, |chat, _| chat.who_speaks_next_announcement())
 }
 
 fn who_speaks_next(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<SpeakerChoices> {
@@ -411,4 +428,73 @@ async fn next_with_a_name_is_refused_with_a_hint_to_use_a_mention(cx: &mut TestA
         "the text is kept"
     );
     assert_eq!(replies.requests(), 0);
+}
+
+#[gpui::test]
+async fn the_mention_drawer_announces_each_row_and_which_one_enter_takes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+
+    type_message(&mut visual, "@");
+
+    let options = |selected_ada: bool| {
+        vec![
+            ("Ada Lovelace, Replies next".to_owned(), selected_ada),
+            ("Bob Builder, Replies next".to_owned(), !selected_ada),
+        ]
+    };
+    assert_eq!(mention_options(&view, &visual), options(true));
+    press(&mut visual, "down");
+    assert_eq!(mention_options(&view, &visual), options(false));
+}
+
+#[gpui::test]
+async fn the_one_characters_mention_row_announces_that_it_inserts_the_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA), None);
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+
+    type_message(&mut visual, "@");
+
+    assert_eq!(
+        mention_options(&view, &visual),
+        [("Ada Lovelace, Inserts the name".to_owned(), true)]
+    );
+}
+
+#[gpui::test]
+async fn the_who_speaks_next_banner_is_announced_while_it_shows(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+    assert_eq!(who_speaks_next_announcement(&view, &visual), None);
+
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        who_speaks_next_announcement(&view, &visual),
+        Some("Who speaks next?")
+    );
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
+    type_into_focus(&mut visual, "Never mind");
+    assert_eq!(who_speaks_next_announcement(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
 }

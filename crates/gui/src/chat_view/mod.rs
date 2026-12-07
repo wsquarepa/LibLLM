@@ -53,9 +53,9 @@ pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::command_drawer::MacroListing;
 pub use self::command_drawer::{
-    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, MACRO_LIST_FAILURE_SELECTOR,
-    NEW_MACRO_ROW_SELECTOR, drawer_category_selector, drawer_macro_row_selector,
-    drawer_row_selector,
+    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, DrawerOption,
+    MACRO_LIST_FAILURE_SELECTOR, NEW_MACRO_ROW_SELECTOR, drawer_category_selector,
+    drawer_macro_row_selector, drawer_row_selector,
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
 use self::condensing::{ActiveCondensing, CondensingRequest};
@@ -68,7 +68,9 @@ pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 pub(crate) use self::prompt_reads::PromptReads;
 use self::steering::{ForcedMessage, WhoSpeaksNext};
-pub use self::steering::{NEXT_ROUND_SELECTOR, SpeakerChoices, speaker_choice_selector};
+pub use self::steering::{
+    NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
+};
 pub use self::summary_row::{
     NOT_SENT_DIVIDER_SELECTOR, SUMMARY_SAVE_WAITS, summary_failure_selector,
     summary_regenerate_selector, summary_toggle_selector,

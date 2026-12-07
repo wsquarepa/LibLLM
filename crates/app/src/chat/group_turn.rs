@@ -1,10 +1,9 @@
 //! One group turn: the turn prompt of the cast member who speaks, rendered through the single
 //! render path with per-speaker inputs, and the reply it stores (ADR-0019).
 
-use std::collections::BTreeMap;
-
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::context::ContextManager;
+use adamantine_core::group_chat::ActionValueSnapshot;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::system_block::{GroupCast, SystemBlockInputs};
@@ -86,36 +85,22 @@ pub(crate) fn load_group_turn(
 }
 
 /// The reply `body` as a group reply by `speaker` is stored: the body alone, without the name the
-/// prompt opened it with, recording `speaker` and every member's action value in `session` as
-/// it stands before the turn, keyed by card UUID. A value that is not finite, which a muted
-/// member's can be, is stored as `null`.
-#[expect(
-    clippy::expect_used,
-    reason = "a map keyed by UUID strings with float values always serializes"
-)]
+/// prompt opened it with, recording `speaker` and the [`ActionValueSnapshot`] of `session`'s
+/// cast as it stands before the turn.
 pub(crate) fn group_reply(session: &Session, speaker: &CharacterId, body: String) -> Message {
-    let snapshot: BTreeMap<&CharacterId, f32> = session
-        .characters
-        .iter()
-        .map(|member| (&member.id, member.action_points))
-        .collect();
     Message {
         speaker: Some(speaker.clone()),
-        pre_turn_action_points: Some(
-            serde_json::to_string(&snapshot).expect("the snapshot serializes"),
-        ),
+        pre_turn_action_points: Some(ActionValueSnapshot::of(&session.characters).encode()),
         ..Message::new(Role::Assistant, body)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use adamantine_core::author_note::AuthorNote;
     use adamantine_core::character::{CharacterCard, CharacterId};
     use adamantine_core::config::{CliOverrides, Config, GroupChatConfig};
-    use adamantine_core::group_chat::CharacterAttachment;
+    use adamantine_core::group_chat::{ActionValueSnapshot, CharacterAttachment};
     use adamantine_core::persona::PersonaFile;
     use adamantine_core::session::{Message, Role, SaveMode, Session};
     use adamantine_core::worldinfo::{Entry, WorldBook};
@@ -426,11 +411,11 @@ mod tests {
             (reply.role, reply.content.as_str(), reply.speaker.as_ref()),
             (Role::Assistant, "Hi there.", Some(&alice))
         );
-        let snapshot: HashMap<CharacterId, f32> =
-            serde_json::from_str(reply.pre_turn_action_points.as_deref().unwrap()).unwrap();
+        let snapshot =
+            ActionValueSnapshot::decode(reply.pre_turn_action_points.as_deref().unwrap()).unwrap();
         assert_eq!(
-            snapshot,
-            HashMap::from([(alice.clone(), 0.25), (bob.clone(), 0.75)])
+            [snapshot.get(&alice), snapshot.get(&bob)],
+            [Some(0.25), Some(0.75)]
         );
         let action_values: Vec<(CharacterId, f32)> = session
             .characters

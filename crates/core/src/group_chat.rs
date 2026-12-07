@@ -21,7 +21,7 @@
 //! renormalizes AVs so the minimum is zero, which prevents long-term drift in
 //! magnitude).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,111 @@ impl CharacterAttachment {
             action_points: 0.0,
             spoke_this_round: false,
         }
+    }
+}
+
+/// Every member's action value from before a group turn, keyed by card UUID, as the reply it
+/// produced records it (`pre_turn_action_points`).
+///
+/// It is stored as a JSON object from card UUID to action value. A finite value is a JSON number,
+/// the shape the identity migration wrote; JSON has no number for the values that are not finite,
+/// such as a muted member's infinite one, so those are the strings `"Infinity"`, `"-Infinity"`
+/// and `"NaN"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionValueSnapshot(BTreeMap<CharacterId, f32>);
+
+/// An action value as a snapshot stores it.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredActionValue {
+    Finite(f32),
+    NotFinite(NotFiniteActionValue),
+}
+
+#[derive(Serialize, Deserialize)]
+enum NotFiniteActionValue {
+    Infinity,
+    #[serde(rename = "-Infinity")]
+    NegativeInfinity,
+    NaN,
+}
+
+impl StoredActionValue {
+    fn of(value: f32) -> Self {
+        if value.is_finite() {
+            Self::Finite(value)
+        } else if value.is_nan() {
+            Self::NotFinite(NotFiniteActionValue::NaN)
+        } else if value > 0.0 {
+            Self::NotFinite(NotFiniteActionValue::Infinity)
+        } else {
+            Self::NotFinite(NotFiniteActionValue::NegativeInfinity)
+        }
+    }
+
+    fn value(self) -> f32 {
+        match self {
+            Self::Finite(value) => value,
+            Self::NotFinite(NotFiniteActionValue::Infinity) => f32::INFINITY,
+            Self::NotFinite(NotFiniteActionValue::NegativeInfinity) => f32::NEG_INFINITY,
+            Self::NotFinite(NotFiniteActionValue::NaN) => f32::NAN,
+        }
+    }
+}
+
+/// A stored snapshot that is not a JSON object from card UUID to action value.
+#[derive(Debug, thiserror::Error)]
+#[error("the action value snapshot {stored} is not an object of action values by card UUID")]
+pub struct ActionValueSnapshotError {
+    stored: String,
+    #[source]
+    source: serde_json::Error,
+}
+
+impl ActionValueSnapshot {
+    /// The action values `members` hold now.
+    pub fn of(members: &[CharacterAttachment]) -> Self {
+        Self(
+            members
+                .iter()
+                .map(|member| (member.id.clone(), member.action_points))
+                .collect(),
+        )
+    }
+
+    /// The action value the snapshot holds for `member`, `None` when it holds none.
+    pub fn get(&self, member: &CharacterId) -> Option<f32> {
+        self.0.get(member).copied()
+    }
+
+    /// The snapshot as it is stored, described on [`ActionValueSnapshot`].
+    #[expect(
+        clippy::expect_used,
+        reason = "a map from UUID strings to numbers and plain strings always serializes"
+    )]
+    pub fn encode(&self) -> String {
+        let stored: BTreeMap<&CharacterId, StoredActionValue> = self
+            .0
+            .iter()
+            .map(|(member, value)| (member, StoredActionValue::of(*value)))
+            .collect();
+        serde_json::to_string(&stored).expect("the snapshot serializes")
+    }
+
+    /// The snapshot `stored` holds, in the form [`Self::encode`] writes. Errors with
+    /// [`ActionValueSnapshotError`] when it is not that form, such as a value of `null`.
+    pub fn decode(stored: &str) -> Result<Self, ActionValueSnapshotError> {
+        let values: BTreeMap<CharacterId, StoredActionValue> = serde_json::from_str(stored)
+            .map_err(|source| ActionValueSnapshotError {
+                stored: stored.to_owned(),
+                source,
+            })?;
+        Ok(Self(
+            values
+                .into_iter()
+                .map(|(member, value)| (member, value.value()))
+                .collect(),
+        ))
     }
 }
 
@@ -946,6 +1051,53 @@ mod tests {
         for _ in 0..50 {
             let d = decide_next_speaker(&cs, ChatMode::WeightedRandom, &mut rng, None).unwrap();
             assert_eq!(d.speaker, id("talker"));
+        }
+    }
+
+    #[test]
+    fn a_snapshot_keeps_a_muted_members_infinite_action_value() {
+        let members = [att("a", 0.5, 0.25), att("b", 0.0, f32::INFINITY)];
+
+        let snapshot = ActionValueSnapshot::of(&members);
+        let decoded = ActionValueSnapshot::decode(&snapshot.encode()).unwrap();
+
+        assert_eq!(decoded, snapshot);
+        assert_eq!(decoded.get(&id("a")), Some(0.25));
+        assert_eq!(decoded.get(&id("b")), Some(f32::INFINITY));
+    }
+
+    #[test]
+    fn a_snapshot_of_finite_values_is_a_json_object_of_numbers() {
+        let encoded = ActionValueSnapshot::of(&[att("a", 0.5, 0.25)]).encode();
+
+        assert_eq!(encoded, format!("{{\"{}\":0.25}}", id("a")));
+    }
+
+    #[test]
+    fn a_snapshot_as_the_identity_migration_wrote_it_decodes() {
+        let stored = format!("{{\"{}\": 0.5, \"{}\": 0.75}}", id("a"), id("b"));
+
+        let decoded = ActionValueSnapshot::decode(&stored).unwrap();
+
+        assert_eq!(
+            [
+                decoded.get(&id("a")),
+                decoded.get(&id("b")),
+                decoded.get(&id("c"))
+            ],
+            [Some(0.5), Some(0.75), None]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_that_is_not_an_object_of_action_values_is_refused() {
+        for stored in [
+            "[1]",
+            "{\"a\": \"soon\"}",
+            &format!("{{\"{}\": null}}", id("a")),
+        ] {
+            let error = ActionValueSnapshot::decode(stored).unwrap_err();
+            assert!(error.to_string().contains(stored), "{error}");
         }
     }
 

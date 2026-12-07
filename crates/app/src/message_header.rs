@@ -57,8 +57,9 @@ pub struct MessageAuthors {
     character_deleted: bool,
     /// The characters that messages record as their speaker, live or deleted, by id.
     speakers: BTreeMap<CharacterId, ResolvedCharacter>,
-    /// A group's members in cast order; empty for a session that is not a group.
-    cast: Vec<CharacterId>,
+    /// A group's members in cast order, each with its stored name; empty for a session that is
+    /// not a group.
+    cast: Vec<Member<CharacterId>>,
 }
 
 impl MessageAuthors {
@@ -98,8 +99,17 @@ impl MessageAuthors {
             session
                 .characters
                 .iter()
-                .map(|member| member.id.clone())
-                .collect()
+                .map(|member| {
+                    let name = match speakers.get(&member.id) {
+                        Some(speaker) => speaker.name.clone(),
+                        None => db.resolve_character(&member.id)?.name,
+                    };
+                    Ok(Member {
+                        id: member.id.clone(),
+                        name,
+                    })
+                })
+                .collect::<Result<_, DbError>>()?
         } else {
             Vec::new()
         };
@@ -127,7 +137,16 @@ impl MessageAuthors {
     /// Where `id` stands in the group's current cast, counting from 0. `None` outside a group
     /// and for a character no longer in its cast.
     pub fn cast_position(&self, id: &CharacterId) -> Option<usize> {
-        self.cast.iter().position(|member| member == id)
+        self.cast.iter().position(|member| member.id == *id)
+    }
+
+    /// A group's members in cast order, each with the name stored for it, live or deleted. Empty
+    /// for a session that is not a group.
+    pub fn cast_members(&self) -> Vec<(&CharacterId, &str)> {
+        self.cast
+            .iter()
+            .map(|member| (&member.id, member.name.as_str()))
+            .collect()
     }
 
     /// The name stored for the solo character, live or deleted. `None` for a session without one.
@@ -242,6 +261,7 @@ mod tests {
 
     use super::*;
     use crate::characters::tests::import_card;
+    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::session::Message;
 
     fn two_hours_east(timestamp: &str) -> DateTime<FixedOffset> {
@@ -298,6 +318,38 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_group_names_its_whole_cast_in_order_even_members_who_never_spoke() {
+        let (_dir, db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let session = Session {
+            characters: vec![
+                CharacterAttachment::new(bob.clone()),
+                CharacterAttachment::new(ada.clone()),
+            ],
+            ..Session::default()
+        };
+
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        assert_eq!(authors.cast_members(), [(&bob, "Bob"), (&ada, "Ada")]);
+    }
+
+    #[test]
+    fn a_one_character_session_has_no_cast() {
+        let (_dir, db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let session = Session {
+            character: Some(ada),
+            ..Session::default()
+        };
+
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        assert!(authors.cast_members().is_empty());
     }
 
     #[test]

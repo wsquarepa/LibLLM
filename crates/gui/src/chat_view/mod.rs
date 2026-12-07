@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
 use adamantine_app::chat::turn_chain::{
-    Chain, ChainEnd, ChainEvent, ChainStart, UserMessage, start_chain,
+    self, Chain, ChainEnd, ChainEvent, ChainStart, Regeneration, UserMessage, start_chain,
 };
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
@@ -590,6 +590,17 @@ impl Request {
             (Self::Send { text, attachments }, Answerer::Cast) => {
                 Some(ChainStart::AfterMessage(UserMessage { text, attachments }))
             }
+            (
+                Self::EditUser {
+                    node_id,
+                    text,
+                    attachments,
+                },
+                Answerer::Cast,
+            ) => Some(ChainStart::AfterEdit {
+                node_id: *node_id,
+                message: UserMessage { text, attachments },
+            }),
             (Self::Retry | Self::Next, Answerer::Cast) => Some(ChainStart::Rerun),
             (Self::Forced { speaker, message }, Answerer::Cast) => Some(ChainStart::Forced {
                 speaker: speaker.clone(),
@@ -660,8 +671,18 @@ enum Started {
     Stored,
 }
 
+impl From<Regeneration> for Started {
+    fn from(regeneration: Regeneration) -> Self {
+        match regeneration {
+            Regeneration::Chain(chain) => Self::Chain(chain),
+            Regeneration::Solo(generation) => Self::Generating(generation),
+        }
+    }
+}
+
 /// Starts `request` in the session `session_id`, answered by `answerer`. In a group a message,
-/// and another try at the answer to the user's last one, run the turn chain.
+/// an edited one, and another try at the answer to the user's last one run the turn chain, and
+/// a reply is retried or continued by the member it records.
 fn run_request(
     ctx: &ChatContext,
     session_id: &str,
@@ -669,15 +690,23 @@ fn run_request(
     answerer: Answerer,
     stop: StopHandle,
 ) -> anyhow::Result<Started> {
-    Ok(match request.chain_start(answerer) {
-        Some(start) => Started::Chain(start_chain(
-            ctx,
-            session_id,
-            start,
-            TurnOverrides::default(),
-            stop,
-        )?),
-        None => run_solo_request(ctx, session_id, request, stop)?,
+    Ok(match (request, answerer) {
+        (Request::RetryReply(node_id), Answerer::Cast) => {
+            turn_chain::retry_group_reply(ctx, session_id, *node_id, stop)?.into()
+        }
+        (Request::Continue, Answerer::Cast) => {
+            turn_chain::continue_group_reply(ctx, session_id, stop)?.into()
+        }
+        _ => match request.chain_start(answerer) {
+            Some(start) => Started::Chain(start_chain(
+                ctx,
+                session_id,
+                start,
+                TurnOverrides::default(),
+                stop,
+            )?),
+            None => run_solo_request(ctx, session_id, request, stop)?,
+        },
     })
 }
 
@@ -1716,14 +1745,7 @@ impl ChatView {
 
     /// Extends the current reply as a new branch (the /continue command).
     pub fn continue_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .chips
-            .read(cx)
-            .chosen()
-            .is_some_and(|chosen| chosen.group)
-        {
-            self.show_note("/continue is not available yet for group chats", cx);
-        } else if !self
+        if !self
             .messages()
             .last()
             .is_some_and(|message| message.role == Role::Assistant)
@@ -2175,7 +2197,8 @@ impl ChatView {
         if let Some(shown) = self.shown.as_mut() {
             shown.authors.add_speaker(speaker.clone(), name.clone());
         }
-        self.draft = Some(String::new());
+        // A continued reply streams after its stored text.
+        self.draft.get_or_insert_with(String::new);
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
         self.draft_reasoning_choice = None;

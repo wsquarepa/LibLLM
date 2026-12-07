@@ -1,0 +1,162 @@
+//! Branch operations in a group: retry, `/continue` and editing a user message keep each reply's
+//! speaker and the turn balance.
+
+use adamantine_core::config::Config;
+use adamantine_core::group_chat::base_action_value;
+use adamantine_core::session::Role;
+use adamantine_gui::app_view::AppView;
+use adamantine_gui::chat_view::{edit_selector, previous_selector, retry_row_selector};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::runtime::Runtime;
+use wiremock::MockServer;
+
+use crate::support::*;
+
+/// A mocked server answering with `replies` in turn, and the app opened on a stored group of Ada
+/// Lovelace then Bob Builder in Action value mode, where Ada speaks before Bob, whose branch is
+/// `messages`.
+fn open_group(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+    replies: &[&str],
+    messages: &[(Role, Option<&str>, &str)],
+) -> (MockServer, Entity<AppView>, VisualTestContext, String) {
+    let server = start_mock_backend(runtime);
+    mount_replies(runtime, &server, replies);
+    cx.executor().allow_parking();
+    let (view, visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &mock_backend_url(&server),
+        GroupSetup::default(),
+        messages,
+        None,
+    );
+    (server, view, visual, id)
+}
+
+/// The name in the header of row `index`.
+fn author(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> String {
+    chat_value(view, visual, |chat, cx| {
+        chat.message_header(index, cx)
+            .unwrap_or_else(|| panic!("row {index} has a header"))
+            .name
+    })
+}
+
+#[gpui::test]
+async fn retrying_a_group_reply_asks_its_speaker_again_and_restores_the_action_values(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (_server, view, mut visual, id) =
+        open_group(cx, &runtime, &["Ada here", "Bob here", "Bob again"], &[]);
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello both", "Ada here", "Bob here"]
+    );
+
+    click(&mut visual, leak(retry_row_selector(2)));
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello both", "Ada here", "Bob again"]
+    );
+    assert_eq!(author(&view, &visual, 2), BOB);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, None, Some("2/2".to_owned())]
+    );
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+    // As they were before Bob's turn: Ada had taken hers, Bob had not.
+    assert_eq!(stored_action_values(&id), [base_action_value(1.0), 0.5]);
+    assert_eq!(chat_error(&view, &visual), None);
+
+    click(&mut visual, leak(previous_selector(2)));
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello both", "Ada here", "Bob here"]
+    );
+    assert_eq!(author(&view, &visual, 2), BOB);
+}
+
+#[gpui::test]
+async fn slash_continue_extends_a_group_reply_as_its_speaker_in_a_new_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (server, view, mut visual, id) = open_group(
+        cx,
+        &runtime,
+        &[" and whole."],
+        &[
+            (Role::User, None, "Hello both"),
+            (Role::Assistant, Some(BOB), "Half"),
+        ],
+    );
+
+    submit(&mut visual, "/continue");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello both", "Half and whole."]
+    );
+    assert_eq!(author(&view, &visual, 1), BOB);
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [None, Some("2/2".to_owned())]
+    );
+    assert_eq!(stored_speakers(&id), [Some(BOB.to_owned())]);
+    let prompts = completion_prompts(&runtime, &server);
+    assert!(
+        prompts[0].trim_end().ends_with("Bob Builder: Half"),
+        "{}",
+        prompts[0]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn an_edited_user_message_in_a_group_is_answered_by_the_turn_chain(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (_server, view, mut visual, id) = open_group(
+        cx,
+        &runtime,
+        &["Ada again", "Bob too"],
+        &[
+            (Role::User, None, "Hello"),
+            (Role::Assistant, Some(ADA), "Hi"),
+        ],
+    );
+
+    click(&mut visual, leak(edit_selector(0)));
+    visual.simulate_input(" again");
+    visual.run_until_parked();
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Hello again", "Ada again", "Bob too"]
+    );
+    assert_eq!(
+        branch_labels(&view, &visual),
+        [Some("2/2".to_owned()), None, None]
+    );
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+}

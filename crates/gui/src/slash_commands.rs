@@ -7,7 +7,7 @@
 //! |---------|--------------|
 //! | `/clear` | opens a new, empty chat |
 //! | `/retry` | asks again for the last reply |
-//! | `/continue` (`/cont`) | extends the last assistant reply as a new branch in a single-character chat |
+//! | `/continue` (`/cont`) | extends the last assistant reply as a new branch, in a group as the member it records |
 //! | `/macro` (`/m`) | expands a stored Macro and sends the result; bare, it fills `/macro ` and lists the Macros in the command drawer |
 //! | `/next` | in a group, starts a new round and runs the turn chain again from the head; listed only in a group |
 

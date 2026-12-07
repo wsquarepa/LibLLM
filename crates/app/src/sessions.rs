@@ -3,7 +3,7 @@
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{Round, speaker_candidates};
 use adamantine_core::persona::PersonaFile;
-use adamantine_core::session::{MessageTree, Session};
+use adamantine_core::session::Session;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
@@ -56,12 +56,4 @@ pub fn load_active_card_author_note(
         return Ok(None);
     };
     Ok(db.load_character(character)?.author_note)
-}
-
-/// Cancels provisional group creation by resetting the session's group fields and message tree.
-pub fn roll_back_provisional_group(session: &mut Session) {
-    session.tree = MessageTree::new();
-    session.characters.clear();
-    session.chat_mode = adamantine_core::group_chat::ChatMode::default();
-    session.scenario = None;
 }

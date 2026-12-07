@@ -1,61 +1,12 @@
 use crate::common;
-use adamantine_core::character::CharacterId;
 
 use std::sync::Arc;
 
-use adamantine_app::sessions::roll_back_provisional_group;
 use adamantine_app::{probes, sessions};
-use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::session::{Message, Role, Session};
+use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::session::Session;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-// ---------------------------------------------------------------------------
-// Group chat creation rollback
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rollback_provisional_group_clears_session_state() {
-    let mut session = Session {
-        characters: vec![
-            CharacterAttachment {
-                id: CharacterId::generate(),
-                talkativeness: 0.5,
-                action_points: 0.0,
-            },
-            CharacterAttachment {
-                id: CharacterId::generate(),
-                talkativeness: 0.5,
-                action_points: 0.0,
-            },
-        ],
-        chat_mode: ChatMode::WeightedRandom,
-        scenario: Some("partial".into()),
-        ..Session::default()
-    };
-    session
-        .tree
-        .push(None, Message::new(Role::User, "hello".to_owned()));
-    assert!(
-        session.tree.head().is_some(),
-        "precondition: tree must be non-empty before rollback"
-    );
-    roll_back_provisional_group(&mut session);
-    assert!(
-        session.characters.is_empty(),
-        "rollback must clear character attachments"
-    );
-    assert_eq!(
-        session.chat_mode,
-        ChatMode::default(),
-        "rollback must reset chat mode to default"
-    );
-    assert_eq!(session.scenario, None, "rollback must clear the scenario");
-    assert!(
-        session.tree.head().is_none(),
-        "rollback must clear the message tree"
-    );
-}
 
 #[test]
 fn session_metadata_loads_without_interface_state() {

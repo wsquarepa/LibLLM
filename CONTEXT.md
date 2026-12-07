@@ -34,7 +34,7 @@ The complete text assembled for one model request from the branch path, system p
 A session in which several characters take turns replying.
 
 **Cast**:
-The characters attached to a group chat, two to eight, in order.
+The characters attached to a group chat, two to eight, in order. Unlike a one-character chat's character, it can be changed after creation.
 _Avoid_: members list, roster
 
 **Speaker**:

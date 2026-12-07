@@ -10,4 +10,5 @@ Round-robin order is derived, not stored: the next speaker follows the most rece
 
 - Text-handling code never needs to know whether a message belongs to a group.
 - A reply's speaker cannot be changed by editing its text; retry keeps the speaker and `@Name` asks someone else.
+- A group's cast can change after creation without relabelling its history, so it is exempt from the lock that fixes a one-character chat's character at creation. The persona stays locked in both.
 - Replies with no recorded speaker keep any prefix they were stored with. A deleted character keeps its name (ADR-0018), so its replies are stripped like any other.

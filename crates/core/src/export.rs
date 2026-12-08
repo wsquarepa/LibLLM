@@ -58,9 +58,26 @@ pub struct ExportAttachment {
 }
 
 impl ExportAttachment {
-    fn line(&self) -> String {
-        format!("Attached: {} ({})", self.name, format_size(self.size))
+    /// The line that lists the file, its name rendered as `name`.
+    fn line(&self, name: &str) -> String {
+        format!("Attached: {name} ({})", format_size(self.size))
     }
+}
+
+/// The characters that CommonMark gives a meaning inline (emphasis, code, links, HTML, entities)
+/// or GitHub's dialect does (strikethrough).
+const MARKDOWN_METACHARACTERS: &[char] = &['\\', '`', '*', '_', '[', ']', '<', '>', '~', '&'];
+
+/// `text` with each Markdown metacharacter backslash-escaped, so a name renders as typed.
+fn markdown_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if MARKDOWN_METACHARACTERS.contains(&ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// The messages of `messages` that are part of the conversation: all but the "File" rows.
@@ -107,10 +124,23 @@ impl<'a> ExportMeta<'a> {
     }
 
     fn title(&self) -> String {
+        self.title_with(str::to_owned)
+    }
+
+    fn markdown_title(&self) -> String {
+        self.title_with(markdown_escape)
+    }
+
+    /// The title, each name in it rendered by `render`.
+    fn title_with(&self, render: impl Fn(&str) -> String) -> String {
         if self.persona.is_none() && !self.has_character() {
             "Conversation".to_owned()
         } else {
-            format!("{} & {}", self.persona_label(), self.character_label())
+            format!(
+                "{} & {}",
+                render(self.persona_label()),
+                render(&self.character_label())
+            )
         }
     }
 }
@@ -179,7 +209,7 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
 fn markdown_metadata_block(meta: &ExportMeta, messages: &[ExportMessage]) -> String {
     let mut lines: Vec<String> = export_fields(meta, messages)
         .into_iter()
-        .map(|(label, value)| format!("- **{label}:** {value}"))
+        .map(|(label, value)| format!("- **{label}:** {}", markdown_escape(&value)))
         .collect();
     if let Some((first, last)) = period_range(messages) {
         if first == last {
@@ -203,7 +233,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
     let _span = tracing::info_span!("export.markdown", row_count = messages.len()).entered();
     let mut out = String::new();
 
-    out.push_str(&format!("# {}\n\n", meta.title()));
+    out.push_str(&format!("# {}\n\n", meta.markdown_title()));
     out.push_str(&markdown_metadata_block(meta, messages));
     out.push_str("\n\n---\n\n");
 
@@ -219,7 +249,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         let attached: Vec<String> = msg
             .attachments
             .iter()
-            .map(|file| format!("*{}*", file.line()))
+            .map(|file| format!("*{}*", file.line(&markdown_escape(&file.name))))
             .collect();
         let sections: Vec<String> = [
             (msg.kind == RowKind::Message).then_some(body),
@@ -230,7 +260,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         .collect();
         out.push_str(&format!(
             "## {} · {}{}\n\n{}\n\n---\n\n",
-            msg.speaker,
+            markdown_escape(&msg.speaker),
             msg.timestamp,
             if idx < *condensed {
                 " · condensed"
@@ -294,7 +324,7 @@ pub fn render_html(description: &ExportDescription) -> String {
                 .map(|file| {
                     format!(
                         "          <div class=\"attached\">{}</div>\n",
-                        html_escape(&file.line())
+                        html_escape(&file.line(&file.name))
                     )
                 })
                 .collect::<String>(),
@@ -929,7 +959,7 @@ mod tests {
         let messages = with_files();
         let out = render_markdown(&described(meta_blank(), &messages, None));
         assert!(
-            out.contains("\n\nlook\n\n*Attached: a<b.txt (2.0 KB)*\n\n---"),
+            out.contains("\n\nlook\n\n*Attached: a\\<b.txt (2.0 KB)*\n\n---"),
             "{out}"
         );
         assert!(
@@ -1030,6 +1060,36 @@ mod tests {
             worldbooks: &[],
             exported_at: "2026-05-05T12:00:00Z",
         }
+    }
+
+    #[test]
+    fn markdown_escapes_the_metacharacters_of_names() {
+        let messages = [ExportMessage {
+            attachments: vec![attachment(
+                "my_`notes`*.md",
+                7,
+                "STORED",
+                "2026-01-15T09:59:00Z",
+            )],
+            ..exported(Role::User, "*Bo_b`", "hi", "2026-01-15T10:00:00Z")
+        }];
+        let meta = meta_with("A*l_i`ce", "*Bo_b`");
+
+        let out = render_markdown(&described(meta, &messages, None));
+
+        assert!(
+            out.starts_with("# \\*Bo\\_b\\` & A\\*l\\_i\\`ce\n"),
+            "{out}"
+        );
+        assert!(out.contains("- **Character:** A\\*l\\_i\\`ce\n"), "{out}");
+        assert!(
+            out.contains("## \\*Bo\\_b\\` · 2026-01-15T10:00:00Z\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("*Attached: my\\_\\`notes\\`\\*.md (7 B)*"),
+            "{out}"
+        );
     }
 
     #[test]

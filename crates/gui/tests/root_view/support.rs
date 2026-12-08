@@ -1537,7 +1537,6 @@ pub(crate) fn wait_for_verify_result(
     verify_result(view, visual).expect("the result is shown")
 }
 
-#[cfg(unix)]
 pub(crate) fn operation_progress(
     view: &Entity<AppView>,
     visual: &VisualTestContext,

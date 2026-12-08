@@ -184,6 +184,14 @@ pub enum OneShotError {
     /// A group reply could not be stored.
     #[error("a reply in session {id} could not be stored: {message}")]
     GroupReplyNotStored { id: String, message: String },
+    /// A group reply's request completed without reply text. What the chain stored before it
+    /// stays stored.
+    #[error("the model returned an empty reply in session {id}, so nothing of it is stored")]
+    GroupReplyEmpty { id: String },
+    /// The prompt receive rules removed the whole of a group reply. What the chain stored before
+    /// it stays stored.
+    #[error("the prompt receive rules removed the whole of a reply in session {id}")]
+    GroupReplyRemovedByRules { id: String },
     /// A group's session, or the turn of the member chosen to reply, could not be read.
     #[error("session {id} could not be read for its next reply: {message}")]
     GroupTurnUnreadable { id: String, message: String },
@@ -197,9 +205,10 @@ pub enum OneShotError {
 /// A continued session keeps the character and persona it was created with. `-c` and `-p` are
 /// accepted when they name those (by name, in any case, and they change nothing), and refused
 /// with [`OneShotError::RoleLocked`] when they name anything else, or a session that has none.
-/// The one exception is the characters of a session whose characters were all deleted. Invalid inputs, a refused attachment, request and writer
-/// failures, empty replies, and database errors store none of the turn's messages; a Summary that
-/// condensing stored before such a failure stays stored.
+/// The one exception is the characters of a session whose characters were all deleted. In a solo
+/// turn, invalid inputs, a refused attachment, request and writer failures, empty replies, and
+/// database errors store none of the turn's messages; a Summary that condensing stored before
+/// such a failure stays stored. A group keeps what it stored, as below.
 ///
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
@@ -208,7 +217,7 @@ pub enum OneShotError {
 /// In a group the message is posted and the turn chain runs once (see [`start_chain`]), and
 /// each finished reply is written as a line of the speaker's name, `: ` and the stored reply. A
 /// new group is stored before the chain starts, and what the chain stores stays stored when a
-/// later reply fails. In Directed mode no member replies, and a hint goes to `diagnostics`, as
+/// later reply fails; the error of a failed reply names the session. In Directed mode no member replies, and a hint goes to `diagnostics`, as
 /// it does when no member is eligible. A continued group's scenario is not changed: `--scenario`
 /// is refused with [`OneShotError::ScenarioLocked`]. A solo reply is streamed into `writer` as it
 /// arrives, then a line break.
@@ -552,8 +561,10 @@ fn chain_ended(
                 body_excerpt: redact_error_text(&body_excerpt),
             });
         }
-        ChainEnd::EmptyReply => return Err(OneShotError::EmptyReply),
-        ChainEnd::ReplyRemovedByRules => return Err(OneShotError::ReplyRemovedByRules),
+        ChainEnd::EmptyReply => return Err(OneShotError::GroupReplyEmpty { id: id.to_owned() }),
+        ChainEnd::ReplyRemovedByRules => {
+            return Err(OneShotError::GroupReplyRemovedByRules { id: id.to_owned() });
+        }
         ChainEnd::Unreadable { message } => {
             return Err(OneShotError::GroupTurnUnreadable {
                 id: id.to_owned(),

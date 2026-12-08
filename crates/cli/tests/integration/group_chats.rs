@@ -383,6 +383,35 @@ async fn a_message_to_a_new_group_runs_the_chain_and_prints_each_reply_after_its
 }
 
 #[tokio::test]
+async fn an_empty_first_reply_in_a_new_group_names_the_session_that_keeps_the_message() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &["-c", "alice", "-c", "bob", "-p", "me", "-m", "hello"],
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let sessions = adamantine_storage::db::Database::open(&ws.path().join("data.db"), None)
+        .unwrap()
+        .list_sessions()
+        .unwrap();
+    let [group] = sessions.as_slice() else {
+        panic!("one stored group, not {}", sessions.len());
+    };
+    assert!(stderr.contains(&group.id), "{stderr}");
+    assert!(stderr.contains("empty"), "{stderr}");
+    assert_eq!(
+        stored(ws.path(), &group.id).tree.branch_path()[0].content,
+        "hello"
+    );
+}
+
+#[tokio::test]
 async fn continuing_a_round_robin_group_runs_the_chain_from_the_next_member() {
     let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
     let server = replying("Hi.").await;

@@ -428,6 +428,8 @@ impl LimitNumber {
         }
     }
 
+    /// The value in effect: the consecutive replies cap as the turn chain clamps it, every other
+    /// limit as stored.
     pub fn value(self, config: &Config) -> usize {
         match self {
             Self::PerFileBytes => config.files.per_file_bytes,
@@ -435,7 +437,11 @@ impl LimitNumber {
             Self::ContextSize => config.summarization.context_size,
             Self::TriggerPercent => usize::from(config.summarization.trigger_percent),
             Self::KeptMessages => config.summarization.keep_last,
-            Self::MaxConsecutiveReplies => config.group_chat.max_consecutive_turns as usize,
+            Self::MaxConsecutiveReplies => config
+                .group_chat
+                .max_consecutive_turns
+                .clamp(1, GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT)
+                as usize,
         }
     }
 
@@ -1205,6 +1211,19 @@ mod tests {
         ] {
             let refused = apply(number, text).unwrap_err().to_string();
             assert!(refused.contains(number.field()), "{text:?}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_hand_edited_consecutive_replies_cap_shows_as_the_cap_in_effect() {
+        let mut config = Config::default();
+        for (stored, shown) in [(0, 1), (12, 12), (99, 50)] {
+            config.group_chat.max_consecutive_turns = stored;
+            assert_eq!(
+                LimitNumber::MaxConsecutiveReplies.value(&config),
+                shown,
+                "{stored}"
+            );
         }
     }
 

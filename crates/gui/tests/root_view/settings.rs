@@ -1649,6 +1649,21 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
 }
 
 #[gpui::test]
+async fn a_hand_edited_cap_above_50_shows_as_the_50_the_chain_uses(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.group_chat.max_consecutive_turns = 99;
+    let startup = plaintext_startup();
+    adamantine_config::save(&config).expect("config is saved");
+    let (_, mut visual) = open_visual_app_with_config(cx, config, startup);
+    let cap = limit_selector(LimitNumber::MaxConsecutiveReplies);
+    open_settings(&mut visual);
+    find_setting(&mut visual, "max consecutive replies");
+
+    assert_eq!(input_text(&mut visual, cap), "50");
+}
+
+#[gpui::test]
 async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

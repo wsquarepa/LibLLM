@@ -13,7 +13,7 @@ use adamantine_app::message_header::AuthoredHit;
 use adamantine_app::sessions_store::age_label_since;
 use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
     prelude::FluentBuilder as _, px,
@@ -27,6 +27,7 @@ use super::{
 };
 use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
 use crate::theme;
+use crate::theme::app_colours::search_hit_colour;
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
 /// How long the query rests after the last keystroke before the messages are searched.
@@ -118,6 +119,23 @@ struct HeadLine {
 pub struct SnippetLine {
     pub text: String,
     pub bold: Vec<Range<usize>>,
+}
+
+/// The colours a hit row's snippet is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnippetColours {
+    /// The snippet's text, its matched pieces included.
+    pub text: Hsla,
+    /// What the matched pieces are drawn on, the theme's `adamantine.search_hit`.
+    pub matched_background: Hsla,
+}
+
+/// The colours a hit row's snippet is drawn in under the installed theme.
+pub fn snippet_colours(cx: &App) -> SnippetColours {
+    SnippetColours {
+        text: cx.theme().muted_foreground,
+        matched_background: search_hit_colour(cx),
+    }
 }
 
 /// What a hit row shows.
@@ -431,12 +449,18 @@ impl Sidebar {
             sidebar.error = None;
         };
         let on_key = open.clone();
-        let bold = HighlightStyle {
+        let colours = snippet_colours(cx);
+        let matched = HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
+            background_color: Some(colours.matched_background),
             ..HighlightStyle::default()
         };
-        let snippet = StyledText::new(row.snippet.text.clone())
-            .with_highlights(row.snippet.bold.iter().map(|range| (range.clone(), bold)));
+        let snippet = StyledText::new(row.snippet.text.clone()).with_highlights(
+            row.snippet
+                .bold
+                .iter()
+                .map(|range| (range.clone(), matched)),
+        );
         let element_id: ElementId = SharedString::from(format!("message-hit-{index}")).into();
         div()
             .id(element_id)
@@ -506,7 +530,7 @@ impl Sidebar {
                         div()
                             .truncate()
                             .text_size(SECONDARY_SIZE)
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(colours.text)
                             .child(snippet),
                     ),
             )

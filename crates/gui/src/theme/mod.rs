@@ -1,7 +1,7 @@
 //! The configured theme and shared focus styling.
 
 pub(crate) mod app_colours;
-mod contrast;
+pub mod contrast;
 mod install;
 
 use std::collections::HashMap;

@@ -123,7 +123,8 @@ const SOURCE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 /// Files are compared by identity (device and inode, or the platform's file index), never by
 /// name: a hard link, a symlink or a differently cased name of the database on a file system
 /// that ignores case is refused, and a distinct file whose name differs only in case is not. A
-/// `destination` that does not exist, or is not a regular file, cannot be the database. When
+/// `destination` that is not a regular file cannot be the database, and one that does not exist
+/// is refused only at the exact path of a WAL file SQLite would create beside it. When
 /// `source` is a symlink, the WAL files beside the file it points to, where SQLite keeps them,
 /// are checked too. Errors:
 /// - [`DbError::ExportOntoSource`] when `destination` is the database or one of its WAL files;
@@ -134,24 +135,29 @@ pub fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result
         context: format!("failed to inspect {}", path.display()),
         source: error,
     };
+    let refusal = || DbError::ExportOntoSource {
+        destination: destination.to_path_buf(),
+    };
+    let target = source.canonicalize().ok();
+    let bases = || std::iter::once(source).chain(target.as_deref());
     match std::fs::metadata(destination) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            for base in bases() {
+                if is_absent_wal_slot(base, destination) {
+                    return Err(refusal());
+                }
+            }
+            return Ok(());
+        }
         Err(error) => return Err(inspect_error(destination, error)),
     }
-    let target = source.canonicalize().ok();
-    for base in std::iter::once(source).chain(target.as_deref()) {
+    for base in bases() {
         for suffix in SOURCE_FILE_SUFFIXES {
-            let mut file = OsString::from(base.as_os_str());
-            file.push(suffix);
-            let file = PathBuf::from(file);
+            let file = with_suffix(base, suffix);
             match same_file::is_same_file(&file, destination) {
-                Ok(true) => {
-                    return Err(DbError::ExportOntoSource {
-                        destination: destination.to_path_buf(),
-                    });
-                }
+                Ok(true) => return Err(refusal()),
                 Ok(false) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(inspect_error(&file, error)),
@@ -159,6 +165,31 @@ pub fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result
         }
     }
     Ok(())
+}
+
+fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut file = OsString::from(base.as_os_str());
+    file.push(suffix);
+    PathBuf::from(file)
+}
+
+/// Whether a `destination` that does not exist is where SQLite would create a WAL file of the
+/// database at `base`: the same directory, by identity, and exactly that file name. SQLite
+/// discards a WAL or shared-memory file whose header it does not recognise, so a copy renamed
+/// there would be lost.
+fn is_absent_wal_slot(base: &Path, destination: &Path) -> bool {
+    let directory = |path: &Path| match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let same_directory =
+        same_file::is_same_file(directory(base), directory(destination)).unwrap_or(false);
+    same_directory
+        && SOURCE_FILE_SUFFIXES[1..].iter().any(|suffix| {
+            base.file_name()
+                .map(|name| with_suffix(Path::new(name), suffix))
+                == destination.file_name().map(PathBuf::from)
+        })
 }
 
 fn temp_path(destination: &Path) -> PathBuf {

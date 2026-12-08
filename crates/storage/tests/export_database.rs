@@ -350,6 +350,30 @@ fn a_destination_that_is_the_source_or_its_wal_files_is_refused_and_nothing_is_w
     assert_eq!(entries(source_dir.path()), listed);
 }
 
+#[test]
+fn the_absent_wal_files_of_a_closed_source_are_refused_and_nothing_is_written() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    std::fs::create_dir(source_dir.path().join("sub")).unwrap();
+    let listed = entries(source_dir.path());
+
+    for destination in [
+        source_dir.path().join("data.db-wal"),
+        source_dir.path().join("sub").join("..").join("data.db-shm"),
+    ] {
+        assert!(!destination.exists(), "{}", destination.display());
+
+        let exported = export_database(&source, None, &destination, &ExportCancel::default());
+
+        assert!(
+            matches!(&exported, Err(DbError::ExportOntoSource { destination: refused }) if *refused == destination),
+            "{}: {exported:?}",
+            destination.display()
+        );
+    }
+    assert_eq!(entries(source_dir.path()), listed);
+}
+
 /// Linux file systems tell names apart by case, so a name differing from the database's only
 /// in case is another file.
 #[cfg(target_os = "linux")]

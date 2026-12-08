@@ -1,25 +1,45 @@
 //! Session and character export to Markdown, HTML, and JSONL formats.
 
 use crate::preset::ReasoningPreset;
-use crate::session::{self, Message, Role};
-use crate::template;
+use crate::session::{self, Role};
 use crate::thought;
 
-/// Conversation-wide metadata threaded through Markdown and HTML exports.
+/// What a conversation export shows, with every name already resolved, so the renderers name
+/// and substitute nothing themselves.
+pub struct ExportDescription<'a> {
+    pub meta: ExportMeta<'a>,
+    /// The exported messages in order.
+    pub messages: &'a [ExportMessage],
+    /// Splits an assistant message's thinking from its reply in Markdown and HTML. `None` leaves
+    /// thinking markers in the text.
+    pub reasoning: Option<&'a ReasoningPreset>,
+}
+
+/// One exported message, its speaker and text resolved the way the chat view resolves them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportMessage {
+    pub role: Role,
+    /// The label the message is exported under in every format, the JSONL `name` included.
+    pub speaker: String,
+    /// The text as exported: name placeholders already filled where the chat fills them, and left
+    /// raw where it leaves them.
+    pub content: String,
+    pub timestamp: String,
+    pub thought_seconds: Option<u32>,
+}
+
+/// The conversation-wide metadata of an export.
 ///
-/// Holds borrowed names so callers retain ownership of their session strings.
-/// `character` and `persona` are `None` when the conversation is a plain
-/// assistant chat with no roleplay identities configured; the renderer omits
-/// those fields from the metadata block and substitutes neutral defaults
-/// ("Assistant" / "User") only where a label is structurally required
-/// (per-message speaker, `{{char}}` / `{{user}}` template vars).
+/// `character` and `persona` are `None` when the conversation has no such identity, or when its
+/// reference no longer resolves; the renderer omits those fields from the metadata block and
+/// falls back to "Assistant" and "User" only where the title needs a word.
 pub struct ExportMeta<'a> {
     pub character: Option<&'a str>,
     pub persona: Option<&'a str>,
     pub model: Option<&'a str>,
     pub template: Option<&'a str>,
-    /// The names of the session's World books, resolved from its UUIDs when the export is made,
-    /// so a renamed book shows its current name.
+    /// The names of the World books that apply to the session, resolved from their UUIDs when
+    /// the export is made, so a renamed book shows its current name. Empty omits the field.
     pub worldbooks: &'a [String],
     pub exported_at: &'a str,
 }
@@ -49,15 +69,7 @@ fn thought_label(seconds: Option<u32>) -> String {
     }
 }
 
-fn role_label<'a>(role: &Role, char_name: &'a str, user_name: &'a str) -> &'a str {
-    match role {
-        Role::User => user_name,
-        Role::Assistant => char_name,
-        Role::System | Role::Summary => "System",
-    }
-}
-
-fn period_range(messages: &[&Message]) -> Option<(String, String)> {
+fn period_range(messages: &[ExportMessage]) -> Option<(String, String)> {
     let first = messages.first()?.timestamp.clone();
     let last = messages.last()?.timestamp.clone();
     Some((first, last))
@@ -65,7 +77,7 @@ fn period_range(messages: &[&Message]) -> Option<(String, String)> {
 
 fn markdown_format_assistant_body(
     content: &str,
-    msg: &Message,
+    msg: &ExportMessage,
     preset: Option<&ReasoningPreset>,
 ) -> String {
     let split = thought::split_first_think_block(content, preset);
@@ -86,7 +98,7 @@ fn markdown_format_assistant_body(
     }
 }
 
-fn export_fields(meta: &ExportMeta, messages: &[&Message]) -> Vec<(&'static str, String)> {
+fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static str, String)> {
     let mut fields = Vec::new();
     fields.push(("Exported", meta.exported_at.to_owned()));
     if let Some(model) = meta.model {
@@ -108,7 +120,7 @@ fn export_fields(meta: &ExportMeta, messages: &[&Message]) -> Vec<(&'static str,
     fields
 }
 
-fn markdown_metadata_block(meta: &ExportMeta, messages: &[&Message]) -> String {
+fn markdown_metadata_block(meta: &ExportMeta, messages: &[ExportMessage]) -> String {
     let mut lines: Vec<String> = export_fields(meta, messages)
         .into_iter()
         .map(|(label, value)| format!("- **{label}:** {value}"))
@@ -123,56 +135,53 @@ fn markdown_metadata_block(meta: &ExportMeta, messages: &[&Message]) -> String {
     lines.join("\n")
 }
 
-pub fn render_markdown(
-    messages: &[&Message],
-    meta: &ExportMeta,
-    reasoning_preset: Option<&ReasoningPreset>,
-) -> String {
+/// `description` as a Markdown document: the title, the metadata, then one section per message
+/// headed by its speaker and timestamp, an assistant message's closed thinking folded away.
+pub fn render_markdown(description: &ExportDescription) -> String {
+    let ExportDescription {
+        meta,
+        messages,
+        reasoning,
+    } = description;
     let _span = tracing::info_span!("export.markdown", message_count = messages.len()).entered();
     let mut out = String::new();
-
-    let character_label = meta.character_label();
-    let persona_label = meta.persona_label();
 
     out.push_str(&format!("# {}\n\n", meta.title()));
     out.push_str(&markdown_metadata_block(meta, messages));
     out.push_str("\n\n---\n\n");
 
-    for msg in messages {
-        let role = role_label(&msg.role, character_label, persona_label);
-        let content = template::apply_template_vars(&msg.content, character_label, persona_label);
+    for msg in *messages {
         let body = if msg.role == Role::Assistant {
-            markdown_format_assistant_body(&content, msg, reasoning_preset)
+            markdown_format_assistant_body(&msg.content, msg, *reasoning)
         } else {
-            content
+            msg.content.clone()
         };
         out.push_str(&format!(
-            "## {role} · {}\n\n{body}\n\n---\n\n",
-            msg.timestamp
+            "## {} · {}\n\n{body}\n\n---\n\n",
+            msg.speaker, msg.timestamp
         ));
     }
     tracing::info!(phase = "done", output_bytes = out.len(), "export.markdown");
     out
 }
 
-pub fn render_html(
-    messages: &[&Message],
-    meta: &ExportMeta,
-    reasoning_preset: Option<&ReasoningPreset>,
-) -> String {
+/// `description` as a self-contained HTML page with no external resources: the title, the
+/// metadata, then one turn per message under its speaker, an assistant message's closed thinking
+/// folded away.
+pub fn render_html(description: &ExportDescription) -> String {
+    let ExportDescription {
+        meta,
+        messages,
+        reasoning,
+    } = description;
     let _span = tracing::info_span!("export.html", message_count = messages.len()).entered();
-
-    let character_label = meta.character_label();
-    let persona_label = meta.persona_label();
 
     let mut turns = String::new();
     for (idx, msg) in messages.iter().enumerate() {
-        let role = role_label(&msg.role, character_label, persona_label);
-        let content = template::apply_template_vars(&msg.content, character_label, persona_label);
         let formatted = if msg.role == Role::Assistant {
-            html_format_assistant_body(&content, msg, reasoning_preset)
+            html_format_assistant_body(&msg.content, msg, *reasoning)
         } else {
-            html_format_content(&content)
+            html_format_content(&msg.content)
         };
         let class = match msg.role {
             Role::User => "user",
@@ -187,7 +196,7 @@ pub fn render_html(
              \x20         <time>{}</time>\n\
              \x20       </div>\n\
              \x20     </li>\n",
-            html_escape(role),
+            html_escape(&msg.speaker),
             html_escape(&msg.timestamp),
         ));
     }
@@ -521,7 +530,7 @@ fn render_masthead(meta: &ExportMeta, title_escaped: &str) -> String {
     }
 }
 
-fn render_dossier(meta: &ExportMeta, messages: &[&Message]) -> String {
+fn render_dossier(meta: &ExportMeta, messages: &[ExportMessage]) -> String {
     let mut out = String::new();
     for (label, value) in export_fields(meta, messages) {
         out.push_str(&format!(
@@ -533,7 +542,7 @@ fn render_dossier(meta: &ExportMeta, messages: &[&Message]) -> String {
     out
 }
 
-fn render_dateline(messages: &[&Message]) -> String {
+fn render_dateline(messages: &[ExportMessage]) -> String {
     let count = messages.len();
     let exchange_word = if count == 1 { "exchange" } else { "exchanges" };
     match period_range(messages) {
@@ -623,7 +632,7 @@ pub fn html_format_content(content: &str) -> String {
 
 fn html_format_assistant_body(
     content: &str,
-    msg: &Message,
+    msg: &ExportMessage,
     preset: Option<&ReasoningPreset>,
 ) -> String {
     let split = thought::split_first_think_block(content, preset);
@@ -647,29 +656,26 @@ fn html_format_assistant_body(
     }
 }
 
-pub fn render_jsonl(messages: &[&Message], char_name: &str, user_name: &str) -> String {
+/// The SillyTavern chat-log lines of `description`: a header naming the persona and character
+/// (or "User" and "Assistant" without them), then one line per message. Reasoning is not split.
+pub fn render_jsonl(description: &ExportDescription) -> String {
+    let ExportDescription { meta, messages, .. } = description;
     let _span = tracing::info_span!("export.jsonl", message_count = messages.len()).entered();
     let mut lines = Vec::new();
 
     let header = serde_json::json!({
-        "user_name": user_name,
-        "character_name": char_name,
+        "user_name": meta.persona_label(),
+        "character_name": meta.character_label(),
         "create_date": session::now_compact(),
     });
     lines.push(serde_json::to_string(&header).unwrap_or_default());
 
-    for msg in messages {
-        let content = template::apply_template_vars(&msg.content, char_name, user_name);
-        let name = match msg.role {
-            Role::User => user_name,
-            Role::Assistant => char_name,
-            Role::System | Role::Summary => "System",
-        };
+    for msg in *messages {
         let entry = serde_json::json!({
-            "name": name,
+            "name": msg.speaker,
             "is_user": msg.role == Role::User,
             "is_system": msg.role == Role::System,
-            "mes": content,
+            "mes": msg.content,
             "send_date": msg.timestamp,
         });
         lines.push(serde_json::to_string(&entry).unwrap_or_default());
@@ -684,18 +690,44 @@ pub fn render_jsonl(messages: &[&Message], char_name: &str, user_name: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Message, Role};
 
-    fn user_msg(content: &str) -> Message {
-        Message::new(Role::User, content.to_string())
+    fn exported(role: Role, speaker: &str, content: &str, timestamp: &str) -> ExportMessage {
+        ExportMessage {
+            role,
+            speaker: speaker.to_owned(),
+            content: content.to_owned(),
+            timestamp: timestamp.to_owned(),
+            thought_seconds: None,
+        }
     }
 
-    fn assistant_msg(content: &str) -> Message {
-        Message::new(Role::Assistant, content.to_string())
+    fn user_msg(content: &str) -> ExportMessage {
+        exported(Role::User, "User", content, "2026-01-15T10:00:00Z")
     }
 
-    fn system_msg(content: &str) -> Message {
-        Message::new(Role::System, content.to_string())
+    fn assistant_msg(content: &str) -> ExportMessage {
+        exported(
+            Role::Assistant,
+            "Assistant",
+            content,
+            "2026-01-15T10:00:05Z",
+        )
+    }
+
+    fn system_msg(content: &str) -> ExportMessage {
+        exported(Role::System, "System", content, "2026-01-15T10:00:05Z")
+    }
+
+    fn described<'a>(
+        meta: ExportMeta<'a>,
+        messages: &'a [ExportMessage],
+        reasoning: Option<&'a ReasoningPreset>,
+    ) -> ExportDescription<'a> {
+        ExportDescription {
+            meta,
+            messages,
+            reasoning,
+        }
     }
 
     fn deepseek() -> ReasoningPreset {
@@ -712,10 +744,9 @@ mod tests {
             system_msg("rules"),
             user_msg("hi"),
             assistant_msg("hello"),
-            Message::new(Role::Summary, "earlier".to_owned()),
+            exported(Role::Summary, "Summary", "earlier", "2026-01-15T10:00:05Z"),
         ];
-        let refs: Vec<&Message> = messages.iter().collect();
-        let flags: Vec<bool> = render_jsonl(&refs, "Alice", "Bob")
+        let flags: Vec<bool> = render_jsonl(&described(meta_blank(), &messages, None))
             .lines()
             .skip(1)
             .map(|line| {
@@ -726,24 +757,17 @@ mod tests {
         assert_eq!(flags, [true, false, false, false]);
     }
 
-    fn test_messages() -> Vec<Message> {
+    /// Bob's message and Alice's reply, each naming the other through a placeholder the
+    /// description leaves raw.
+    fn test_messages() -> Vec<ExportMessage> {
         vec![
-            Message {
-                role: Role::User,
-                content: "Hello {{char}}".to_owned(),
-                timestamp: "2026-01-15T10:00:00Z".to_owned(),
-                thought_seconds: None,
-                speaker: None,
-                pre_turn_action_points: None,
-            },
-            Message {
-                role: Role::Assistant,
-                content: "Hi {{user}}!".to_owned(),
-                timestamp: "2026-01-15T10:00:05Z".to_owned(),
-                thought_seconds: None,
-                speaker: None,
-                pre_turn_action_points: None,
-            },
+            exported(Role::User, "Bob", "Hello {{char}}", "2026-01-15T10:00:00Z"),
+            exported(
+                Role::Assistant,
+                "Alice",
+                "Hi {{user}}!",
+                "2026-01-15T10:00:05Z",
+            ),
         ]
     }
 
@@ -772,9 +796,8 @@ mod tests {
     #[test]
     fn markdown_emits_title_and_metadata() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.starts_with("# Bob & Alice\n\n"));
         assert!(result.contains("- **Exported:** 2026-05-05T12:00:00Z"));
         assert!(result.contains("- **Character:** Alice"));
@@ -784,19 +807,17 @@ mod tests {
     }
 
     #[test]
-    fn markdown_messages_use_role_and_timestamp_heading() {
+    fn markdown_headings_carry_each_messages_speaker_and_timestamp_over_its_text_as_given() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
-        let meta = meta_with("Alice", "Bob");
-        let result = render_markdown(&refs, &meta, None);
-        assert!(result.contains("## Bob · 2026-01-15T10:00:00Z\n\nHello Alice"));
-        assert!(result.contains("## Alice · 2026-01-15T10:00:05Z\n\nHi Bob!"));
+        let meta = meta_with("Carol", "Dan");
+        let result = render_markdown(&described(meta, &msgs, None));
+        assert!(result.contains("## Bob · 2026-01-15T10:00:00Z\n\nHello {{char}}\n"));
+        assert!(result.contains("## Alice · 2026-01-15T10:00:05Z\n\nHi {{user}}!\n"));
     }
 
     #[test]
     fn markdown_includes_optional_metadata_when_present() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let worldbooks = vec!["Lore".to_owned(), "Settings".to_owned()];
         let meta = ExportMeta {
             character: Some("Alice"),
@@ -806,7 +827,7 @@ mod tests {
             worldbooks: &worldbooks,
             exported_at: "2026-05-05T12:00:00Z",
         };
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.contains("- **Model:** gpt-test"));
         assert!(result.contains("- **Template:** chatml"));
         assert!(result.contains("- **Worldbooks:** Lore, Settings"));
@@ -815,9 +836,8 @@ mod tests {
     #[test]
     fn markdown_omits_optional_metadata_when_absent() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(!result.contains("- **Model:**"));
         assert!(!result.contains("- **Template:**"));
         assert!(!result.contains("- **Worldbooks:**"));
@@ -826,20 +846,17 @@ mod tests {
     #[test]
     fn markdown_omits_character_and_persona_when_unset() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_blank();
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.starts_with("# Conversation\n\n"));
         assert!(!result.contains("- **Character:**"));
         assert!(!result.contains("- **Persona:**"));
-        assert!(result.contains("## User · 2026-01-15T10:00:00Z\n\nHello Assistant"));
-        assert!(result.contains("## Assistant · 2026-01-15T10:00:05Z\n\nHi User!"));
+        assert!(result.contains("## Bob · 2026-01-15T10:00:00Z\n\nHello {{char}}\n"));
     }
 
     #[test]
     fn markdown_includes_character_only_when_persona_unset() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = ExportMeta {
             character: Some("Alice"),
             persona: None,
@@ -848,7 +865,7 @@ mod tests {
             worldbooks: &[],
             exported_at: "2026-05-05T12:00:00Z",
         };
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.starts_with("# User & Alice\n\n"));
         assert!(result.contains("- **Character:** Alice"));
         assert!(!result.contains("- **Persona:**"));
@@ -857,18 +874,17 @@ mod tests {
     #[test]
     fn markdown_system_message() {
         let msgs = [system_msg("You are helpful.")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.contains("## System · "));
         assert!(result.contains("You are helpful."));
     }
 
     #[test]
     fn markdown_empty_still_renders_header() {
-        let refs: Vec<&Message> = vec![];
+        let msgs = [];
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.starts_with("# User & Char\n\n"));
         assert!(result.contains("- **Character:** Char"));
         assert!(result.contains("- **Persona:** User"));
@@ -880,9 +896,8 @@ mod tests {
     #[test]
     fn markdown_recorded_when_single_message() {
         let msgs = [user_msg("Hello")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(result.contains("- **Recorded:** "));
         assert!(!result.contains("- **Period:**"));
     }
@@ -890,9 +905,8 @@ mod tests {
     #[test]
     fn html_escapes_content() {
         let msgs = [user_msg("<script>alert('xss')</script>")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("&lt;script&gt;"));
         assert!(!result.contains("<script>alert"));
     }
@@ -900,9 +914,8 @@ mod tests {
     #[test]
     fn html_has_structure() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.starts_with("<!DOCTYPE html>"));
         assert!(result.contains("class=\"transcript\""));
         assert!(result.contains("class=\"masthead\""));
@@ -916,7 +929,6 @@ mod tests {
     #[test]
     fn html_dossier_includes_optional_metadata() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let worldbooks = vec!["Lore".to_owned()];
         let meta = ExportMeta {
             character: Some("Alice"),
@@ -926,7 +938,7 @@ mod tests {
             worldbooks: &worldbooks,
             exported_at: "2026-05-05T12:00:00Z",
         };
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<dt>Model</dt><dd>gpt-test</dd>"));
         assert!(result.contains("<dt>Template</dt><dd>chatml</dd>"));
         assert!(result.contains("<dt>Worldbooks</dt><dd>Lore</dd>"));
@@ -939,9 +951,8 @@ mod tests {
     #[test]
     fn html_dossier_omits_absent_optional_metadata() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(!result.contains("<dt>Model</dt>"));
         assert!(!result.contains("<dt>Template</dt>"));
         assert!(!result.contains("<dt>Worldbooks</dt>"));
@@ -950,24 +961,22 @@ mod tests {
     #[test]
     fn html_omits_character_and_persona_when_unset() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_blank();
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<title>Conversation — Transcript</title>"));
         assert!(result.contains("<h1>Conversation</h1>"));
         assert!(!result.contains("<dt>Character</dt>"));
         assert!(!result.contains("<dt>Persona</dt>"));
         assert!(!result.contains("class=\"ampersand\""));
-        assert!(result.contains("<div class=\"speaker\">User</div>"));
-        assert!(result.contains("<div class=\"speaker\">Assistant</div>"));
+        assert!(result.contains("<div class=\"speaker\">Bob</div>"));
+        assert!(result.contains("<div class=\"speaker\">Alice</div>"));
     }
 
     #[test]
     fn html_dateline_includes_period_and_count() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("2026-01-15T10:00:00Z"));
         assert!(result.contains("2026-01-15T10:00:05Z"));
         assert!(result.contains("2 exchanges"));
@@ -976,29 +985,27 @@ mod tests {
     #[test]
     fn html_uses_stagger_index_per_turn() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("style=\"--i: 0;\""));
         assert!(result.contains("style=\"--i: 1;\""));
     }
 
     #[test]
-    fn html_applies_template_vars() {
+    fn html_renders_each_message_under_its_speaker_with_its_text_as_given() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
-        let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
-        assert!(result.contains("Hello Alice"));
-        assert!(result.contains("Hi Bob!"));
+        let meta = meta_with("Carol", "Dan");
+        let result = render_html(&described(meta, &msgs, None));
+        assert!(result.contains("<div class=\"speaker\">Bob</div>"));
+        assert!(result.contains("Hello {{char}}"));
+        assert!(result.contains("Hi {{user}}!"));
     }
 
     #[test]
     fn html_formats_bold() {
         let msgs = [user_msg("This is **bold** text")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<strong>bold</strong>"));
         assert!(!result.contains("**bold**"));
     }
@@ -1006,9 +1013,8 @@ mod tests {
     #[test]
     fn html_formats_italic() {
         let msgs = [user_msg("This is *italic* text")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<em>italic</em>"));
         assert!(!result.contains("*italic*"));
     }
@@ -1016,18 +1022,16 @@ mod tests {
     #[test]
     fn html_formats_dialogue() {
         let msgs = [assistant_msg("She said \"hello there\" softly")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<q>hello there</q>"));
     }
 
     #[test]
     fn html_formats_mixed_markdown() {
         let msgs = [user_msg("**bold** and *italic* and \"dialogue\"")];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(result.contains("<strong>bold</strong>"));
         assert!(result.contains("<em>italic</em>"));
         assert!(result.contains("<q>dialogue</q>"));
@@ -1036,8 +1040,7 @@ mod tests {
     #[test]
     fn jsonl_has_header() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
-        let result = render_jsonl(&refs, "Alice", "Bob");
+        let result = render_jsonl(&described(meta_with("Alice", "Bob"), &msgs, None));
         let first_line = result.lines().next().unwrap();
         let header: serde_json::Value = serde_json::from_str(first_line).unwrap();
         assert_eq!(header["user_name"], "Bob");
@@ -1046,30 +1049,38 @@ mod tests {
     }
 
     #[test]
-    fn jsonl_message_fields() {
+    fn jsonl_header_names_user_and_assistant_without_a_persona_or_character() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
-        let result = render_jsonl(&refs, "Alice", "Bob");
+        let result = render_jsonl(&described(meta_blank(), &msgs, None));
+        let header: serde_json::Value =
+            serde_json::from_str(result.lines().next().unwrap()).unwrap();
+        assert_eq!(header["user_name"], "User");
+        assert_eq!(header["character_name"], "Assistant");
+    }
+
+    #[test]
+    fn jsonl_message_fields_carry_each_speaker_and_text_as_given() {
+        let msgs = test_messages();
+        let result = render_jsonl(&described(meta_with("Carol", "Dan"), &msgs, None));
         let lines: Vec<&str> = result.lines().collect();
         assert_eq!(lines.len(), 3);
 
         let user_entry: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(user_entry["name"], "Bob");
         assert_eq!(user_entry["is_user"], true);
-        assert_eq!(user_entry["mes"], "Hello Alice");
+        assert_eq!(user_entry["mes"], "Hello {{char}}");
         assert_eq!(user_entry["send_date"], "2026-01-15T10:00:00Z");
 
         let asst_entry: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
         assert_eq!(asst_entry["name"], "Alice");
         assert_eq!(asst_entry["is_user"], false);
-        assert_eq!(asst_entry["mes"], "Hi Bob!");
+        assert_eq!(asst_entry["mes"], "Hi {{user}}!");
     }
 
     #[test]
     fn jsonl_system_message() {
         let msgs = [system_msg("System prompt")];
-        let refs: Vec<&Message> = msgs.iter().collect();
-        let result = render_jsonl(&refs, "Char", "User");
+        let result = render_jsonl(&described(meta_with("Char", "User"), &msgs, None));
         let lines: Vec<&str> = result.lines().collect();
         let sys_entry: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(sys_entry["name"], "System");
@@ -1077,14 +1088,10 @@ mod tests {
         assert_eq!(sys_entry["is_system"], true);
     }
 
-    fn assistant_thought_msg(content: &str, thought_seconds: Option<u32>) -> Message {
-        Message {
-            role: Role::Assistant,
-            content: content.to_owned(),
-            timestamp: "2026-01-15T10:00:05Z".to_owned(),
+    fn assistant_thought_msg(content: &str, thought_seconds: Option<u32>) -> ExportMessage {
+        ExportMessage {
             thought_seconds,
-            speaker: None,
-            pre_turn_action_points: None,
+            ..assistant_msg(content)
         }
     }
 
@@ -1094,10 +1101,9 @@ mod tests {
             "<think>planning</think>Answer",
             Some(12),
         )];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, Some(&preset));
+        let result = render_markdown(&described(meta, &msgs, Some(&preset)));
         assert!(result.contains("<details>\n<summary>Thought for 12 seconds</summary>"));
         assert!(result.contains("\n\nplanning\n\n"));
         assert!(result.contains("</details>\n\nAnswer"));
@@ -1107,10 +1113,9 @@ mod tests {
     #[test]
     fn markdown_uses_moment_label_when_duration_unknown() {
         let msgs = [assistant_thought_msg("<think>musing</think>Answer", None)];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, Some(&preset));
+        let result = render_markdown(&described(meta, &msgs, Some(&preset)));
         assert!(result.contains("<summary>Thought for a moment</summary>"));
         assert!(result.contains("</details>\n\nAnswer"));
     }
@@ -1118,10 +1123,9 @@ mod tests {
     #[test]
     fn markdown_content_without_opener_is_not_collapsed() {
         let msgs = [assistant_thought_msg("musing</think>Answer", Some(5))];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, Some(&preset));
+        let result = render_markdown(&described(meta, &msgs, Some(&preset)));
         assert!(!result.contains("<details>"));
         assert!(result.contains("musing</think>Answer"));
     }
@@ -1129,10 +1133,9 @@ mod tests {
     #[test]
     fn markdown_unclosed_explicit_thought_drops_opening_marker() {
         let msgs = [assistant_thought_msg("<think>still thinking", None)];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, Some(&preset));
+        let result = render_markdown(&described(meta, &msgs, Some(&preset)));
         assert!(!result.contains("<think>"));
         assert!(!result.contains("<details>"));
         assert!(result.contains("still thinking"));
@@ -1144,10 +1147,9 @@ mod tests {
             "<think>a</think>code: <think>b</think>",
             Some(3),
         )];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, Some(&preset));
+        let result = render_markdown(&described(meta, &msgs, Some(&preset)));
         assert!(result.contains("</details>\n\ncode: <think>b</think>"));
     }
 
@@ -1157,9 +1159,8 @@ mod tests {
             "<think>planning</think>Answer",
             Some(12),
         )];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Char", "User");
-        let result = render_markdown(&refs, &meta, None);
+        let result = render_markdown(&described(meta, &msgs, None));
         assert!(!result.contains("<details>"));
         assert!(result.contains("<think>planning</think>Answer"));
     }
@@ -1167,10 +1168,9 @@ mod tests {
     #[test]
     fn html_collapses_explicit_thought_block() {
         let msgs = [assistant_thought_msg("<think>planning</think>Hi!", Some(7))];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, Some(&preset));
+        let result = render_html(&described(meta, &msgs, Some(&preset)));
         assert!(
             result.contains("<details class=\"thought\"><summary>Thought for 7 seconds</summary>")
         );
@@ -1181,10 +1181,9 @@ mod tests {
     #[test]
     fn html_assistant_without_thought_is_unaffected() {
         let msgs = [assistant_thought_msg("Just an answer", None)];
-        let refs: Vec<&Message> = msgs.iter().collect();
         let preset = deepseek();
         let meta = meta_with("Char", "User");
-        let result = render_html(&refs, &meta, Some(&preset));
+        let result = render_html(&described(meta, &msgs, Some(&preset)));
         assert!(!result.contains("<details"));
         assert!(result.contains("Just an answer"));
     }
@@ -1192,9 +1191,8 @@ mod tests {
     #[test]
     fn html_has_no_external_links() {
         let msgs = test_messages();
-        let refs: Vec<&Message> = msgs.iter().collect();
         let meta = meta_with("Alice", "Bob");
-        let result = render_html(&refs, &meta, None);
+        let result = render_html(&described(meta, &msgs, None));
         assert!(!result.contains("fonts.googleapis.com"));
         assert!(!result.contains("fonts.gstatic.com"));
         assert!(!result.contains("preconnect"));

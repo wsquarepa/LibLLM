@@ -164,6 +164,12 @@ impl MessageAuthors {
             .map(|character| character.name.as_str())
     }
 
+    /// The name of the solo character while it is live. `None` for a session without one or with
+    /// a deleted character.
+    pub fn live_character_name(&self) -> Option<&str> {
+        self.character_name().filter(|_| !self.character_deleted)
+    }
+
     /// The name of the session's persona. `None` for a session without one.
     pub fn persona_name(&self) -> Option<&str> {
         self.persona.as_ref().map(|persona| persona.name.as_str())

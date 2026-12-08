@@ -12,15 +12,19 @@ use adamantine_app::conversation_export::{
 };
 use adamantine_app::export_file::{ExportFile, WriteMode};
 use adamantine_app::regex_rules;
+use adamantine_core::character::CharacterCard;
 use adamantine_core::config::Config;
 use adamantine_core::files::build_snapshot_body;
+use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID,
 };
 use adamantine_core::regex_rules::{RegexRule, Scope, Target};
 use adamantine_core::session::{Message, NodeId, Role, Session, generate_session_id};
+use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 const SENT_AT: &str = "2026-03-01T10:00:00Z";
 const ANSWERED_AT: &str = "2026-03-01T10:01:00Z";
@@ -391,5 +395,349 @@ fn a_range_ending_at_a_message_the_session_lacks_is_refused() {
     assert!(
         matches!(&refused, Err(ConversationExportError::MessageNotFound { session_id, node_id }) if *session_id == id && *node_id == missing),
         "{refused:?}"
+    );
+}
+
+fn card(name: &str) -> CharacterCard {
+    CharacterCard {
+        name: name.to_owned(),
+        ..CharacterCard::default()
+    }
+}
+
+fn persona(name: &str) -> PersonaFile {
+    PersonaFile {
+        name: name.to_owned(),
+        persona: String::new(),
+    }
+}
+
+/// A user message and a reply that both name `{{char}}` and `{{user}}`, then a System message.
+fn placeholders() -> [Message; 3] {
+    [
+        message(Role::User, "Hi {{char}}, I am {{user}}", SENT_AT),
+        message(
+            Role::Assistant,
+            "Hello {{user}}, I am {{char}}",
+            ANSWERED_AT,
+        ),
+        message(Role::System, "{{char}} rests", ANSWERED_AT),
+    ]
+}
+
+/// Stores `session` holding `messages` one under the other as "Named", and returns its id.
+fn store_session(db: &mut Database, mut session: Session, messages: &[Message]) -> String {
+    let mut parent = None;
+    for message in messages {
+        parent = Some(session.tree.push(parent, message.clone()));
+    }
+    let id = generate_session_id();
+    db.insert_session_as(&id, &session, "Named").unwrap();
+    id
+}
+
+/// The `name` of each message line of a JSONL export, after its header line.
+fn jsonl_names(file: &ExportFile) -> Vec<String> {
+    text(file)
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["name"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_card_session_names_its_persona_and_character_and_fills_their_placeholders() {
+    let (_dir, mut db) = database();
+    let session = Session {
+        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let html = text(&export(&db, &config, &id, ExportFormat::Html, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(markdown.starts_with("# Ben & Ada\n"), "{markdown}");
+    assert!(markdown.contains("- **Character:** Ada\n"), "{markdown}");
+    assert!(markdown.contains("- **Persona:** Ben\n"), "{markdown}");
+    assert!(
+        markdown.contains(&format!("## Ben · {SENT_AT}\n\nHi Ada, I am Ben\n")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("## Ada · {ANSWERED_AT}\n\nHello Ben, I am Ada\n")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("## System · {ANSWERED_AT}\n\nAda rests\n")),
+        "{markdown}"
+    );
+    assert!(html.contains("<div class=\"speaker\">Ben</div>"), "{html}");
+    assert!(html.contains("<div class=\"speaker\">Ada</div>"), "{html}");
+    assert!(html.contains("Hello Ben, I am Ada"), "{html}");
+    assert_eq!(jsonl_names(&jsonl), ["Ben", "Ada", "System"]);
+    assert_eq!(
+        jsonl_messages(&jsonl),
+        ["Hi Ada, I am Ben", "Hello Ben, I am Ada", "Ada rests"]
+    );
+}
+
+#[test]
+fn a_session_without_a_card_keeps_its_placeholders_raw_under_neutral_labels() {
+    let (_dir, mut db) = database();
+    let session = Session {
+        persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let html = text(&export(&db, &config, &id, ExportFormat::Html, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(markdown.starts_with("# Ben & Assistant\n"), "{markdown}");
+    assert!(!markdown.contains("- **Character:**"), "{markdown}");
+    assert!(
+        markdown.contains(&format!(
+            "## Ben · {SENT_AT}\n\nHi {{{{char}}}}, I am {{{{user}}}}\n"
+        )),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!(
+            "## Assistant · {ANSWERED_AT}\n\nHello {{{{user}}}}, I am {{{{char}}}}\n"
+        )),
+        "{markdown}"
+    );
+    assert!(html.contains("Hello {{user}}, I am {{char}}"), "{html}");
+    assert_eq!(jsonl_names(&jsonl), ["Ben", "Assistant", "System"]);
+    assert_eq!(
+        jsonl_messages(&jsonl),
+        [
+            "Hi {{char}}, I am {{user}}",
+            "Hello {{user}}, I am {{char}}",
+            "{{char}} rests"
+        ]
+    );
+}
+
+#[test]
+fn a_session_with_neither_card_nor_persona_is_a_conversation() {
+    let (_dir, mut db) = database();
+    let id = store_session(&mut db, Session::default(), &placeholders());
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(!markdown.contains("- **Persona:**"), "{markdown}");
+    assert!(
+        markdown.contains(&format!(
+            "## User · {SENT_AT}\n\nHi {{{{char}}}}, I am {{{{user}}}}\n"
+        )),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_card_without_a_persona_fills_user_as_user() {
+    let (_dir, mut db) = database();
+    let session = Session {
+        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(markdown.starts_with("# User & Ada\n"), "{markdown}");
+    assert!(!markdown.contains("- **Persona:**"), "{markdown}");
+    assert!(
+        markdown.contains(&format!("## User · {SENT_AT}\n\nHi Ada, I am User\n")),
+        "{markdown}"
+    );
+    assert_eq!(jsonl_names(&jsonl), ["User", "Ada", "System"]);
+    assert_eq!(
+        jsonl_messages(&jsonl),
+        ["Hi Ada, I am User", "Hello User, I am Ada", "Ada rests"]
+    );
+}
+
+fn worldbook(db: &Database, name: &str) -> Uuid {
+    db.insert_worldbook(&WorldBook {
+        name: name.to_owned(),
+        entries: Vec::new(),
+    })
+    .unwrap()
+}
+
+/// The value of the Markdown metadata field `label`, if the export has it.
+fn markdown_field(markdown: &str, label: &str) -> Option<String> {
+    let prefix = format!("- **{label}:** ");
+    markdown
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::to_owned)
+}
+
+#[test]
+fn renamed_references_are_exported_under_their_current_names() {
+    let (_dir, mut db) = database();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    let ben = db.insert_persona(&persona("Ben")).unwrap();
+    let lore = worldbook(&db, "Lore");
+    let session = Session {
+        character: Some(ada.clone()),
+        persona: Some(ben.clone()),
+        worldbooks: vec![lore],
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    db.update_character(&ada, &card("Adele")).unwrap();
+    db.update_persona(&ben, &persona("Benedict"), None).unwrap();
+    db.rename_worldbook(lore, "Legends").unwrap();
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(markdown.starts_with("# Benedict & Adele\n"), "{markdown}");
+    assert_eq!(
+        markdown_field(&markdown, "Character").as_deref(),
+        Some("Adele")
+    );
+    assert_eq!(
+        markdown_field(&markdown, "Persona").as_deref(),
+        Some("Benedict")
+    );
+    assert_eq!(
+        markdown_field(&markdown, "Worldbooks").as_deref(),
+        Some("Legends")
+    );
+    assert!(
+        markdown.contains(&format!(
+            "## Adele · {ANSWERED_AT}\n\nHello Benedict, I am Adele\n"
+        )),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn the_world_books_are_the_global_ones_then_the_sessions_own_each_once() {
+    let (_dir, mut db) = database();
+    let maps = worldbook(&db, "Maps");
+    let dragons = worldbook(&db, "Dragons");
+    let lore = worldbook(&db, "Lore");
+    worldbook(&db, "Unused");
+    let session = Session {
+        worldbooks: vec![lore, maps],
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    let config = Config {
+        worldbooks: vec![dragons.to_string(), maps.to_string()],
+        ..Config::default()
+    };
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+
+    assert_eq!(
+        markdown_field(&markdown, "Worldbooks").as_deref(),
+        Some("Dragons, Maps, Lore")
+    );
+}
+
+#[test]
+fn deleted_references_are_left_out_of_the_metadata() {
+    let (_dir, mut db) = database();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    let ben = db.insert_persona(&persona("Ben")).unwrap();
+    let lore = worldbook(&db, "Lore");
+    let gone = worldbook(&db, "Gone");
+    let session = Session {
+        character: Some(ada.clone()),
+        persona: Some(ben.clone()),
+        worldbooks: vec![gone],
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    db.delete_character(&ada).unwrap();
+    db.delete_persona(&ben).unwrap();
+    db.delete_worldbook(gone).unwrap();
+    db.delete_worldbook(lore).unwrap();
+    let config = Config {
+        worldbooks: vec![lore.to_string()],
+        ..Config::default()
+    };
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    for label in ["Character", "Persona", "Worldbooks"] {
+        assert_eq!(markdown_field(&markdown, label), None, "{markdown}");
+    }
+    assert_eq!(
+        jsonl_names(&jsonl),
+        ["User", "Ada", "System"],
+        "a deleted character's reply keeps the name the chat shows it under"
+    );
+    assert_eq!(
+        jsonl_messages(&jsonl),
+        [
+            "Hi {{char}}, I am {{user}}",
+            "Hello {{user}}, I am {{char}}",
+            "{{char}} rests"
+        ],
+        "the chat leaves a deleted character's placeholders raw"
+    );
+}
+
+#[test]
+fn a_failed_read_of_a_name_fails_the_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+    let mut db = Database::open(&path, None).unwrap();
+    let session = Session {
+        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
+        ..Session::default()
+    };
+    let id = store_session(&mut db, session, &placeholders());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE personas RENAME TO personas_unreadable")
+        .unwrap();
+
+    let failed = export_conversation(
+        &db,
+        &Config::default(),
+        &id,
+        RangeEnd::Head,
+        ExportFormat::Markdown,
+        None,
+    );
+
+    assert!(
+        matches!(failed, Err(ConversationExportError::Storage(_))),
+        "{failed:?}"
     );
 }

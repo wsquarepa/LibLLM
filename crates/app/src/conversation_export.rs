@@ -1,25 +1,30 @@
 //! Exporting a Session's Branch path to a file (ADR-0020): the formats, and the one entry point
 //! that walks the path, applies the export-scope Regex rules, resolves the metadata and renders.
 
+use std::collections::HashMap;
+
 use adamantine_core::config::Config;
-use adamantine_core::export::{ExportMeta, render_html, render_jsonl, render_markdown};
-use adamantine_core::regex_rules::{self as rules, Scope};
+use adamantine_core::export::{
+    ExportDescription, ExportMessage, ExportMeta, render_html, render_jsonl, render_markdown,
+};
+use adamantine_core::regex_rules::{self as rules, CompiledRule, Scope};
 use adamantine_core::session::{Message, NodeId, Session, now_iso8601};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::export_file::{ExportFile, WriteMode, export_file_name};
+use crate::message_header::MessageAuthors;
 use crate::presets::PresetLibrary;
+use crate::prompt::global_worldbook_ids;
 use crate::regex_rules;
+use crate::sessions::load_active_persona;
 use crate::sessions_store::{SessionStoreError, open_session};
+use crate::worldbooks::applying_ids;
 
 /// The stem of the suggested file name of a Session whose title leaves none.
 const FALLBACK_STEM: &str = "Conversation";
-
-/// What a speaker label falls back to while names are not resolved.
-const ASSISTANT_LABEL: &str = "Assistant";
-const USER_LABEL: &str = "User";
 
 /// A format a conversation is exported in. The menu item the user picks is the format, so no
 /// name is ever parsed into one.
@@ -78,13 +83,19 @@ pub enum ConversationExportError {
 /// owner-only file suggested under the Session's title.
 ///
 /// Export-scope Regex rules rewrite each message their targets name, file snapshots excepted.
-/// The metadata names the instruct preset `config` chooses as the Template, and the reasoning
-/// preset it chooses splits the thinking. The Model is the Session's own, else `loaded_model`,
-/// which the caller passes only for the open Session, else none.
+/// Each message is then named and has its `{{char}}` and `{{user}}` filled exactly as the chat
+/// view names and fills it ([`MessageAuthors`]), so a Session without a Character card keeps its
+/// placeholders raw. The metadata names the live Character, the Persona and the World books that
+/// apply to the Session (the configuration's global ones, then its own), each by its current
+/// name; a deleted Character, a Persona that no longer exists and a World book that no longer
+/// exists are left out. It names the instruct preset `config` chooses as the Template, and the
+/// reasoning preset it chooses splits the thinking. The Model is the Session's own, else
+/// `loaded_model`, which the caller passes only for the open Session, else none.
 ///
 /// Errors with [`ConversationExportError::EmptyBranchPath`] when the range holds no message,
 /// `MessageNotFound` for an `end` the Session does not have, and a session store or database
-/// error when the Session, its rules or the presets cannot be read.
+/// error when the Session, its rules, its names or the presets cannot be read: a failed read is
+/// never taken for a reference that does not resolve.
 pub fn export_conversation(
     db: &Database,
     config: &Config,
@@ -99,34 +110,35 @@ pub fn export_conversation(
     let title = db.session_name(session_id)?;
     let path = range(&session, session_id, end)?;
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
-    let messages: Vec<Message> = path
+    let authors = MessageAuthors::of(&session, db)?;
+    let messages: Vec<ExportMessage> = path
         .into_iter()
-        .map(|message| Message {
-            content: rules::apply(&compiled, Scope::Export, message.role, &message.content)
-                .into_owned(),
-            ..message.clone()
-        })
+        .map(|message| exported(message, &compiled, &authors))
         .collect();
-    let messages: Vec<&Message> = messages.iter().collect();
+    let persona = load_active_persona(&session, Some(db))?;
+    let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
-    let reasoning = &presets.reasoning(config).preset;
     let model = [session.model.as_deref(), loaded_model]
         .into_iter()
         .flatten()
         .find(|model| !model.is_empty());
     let exported_at = now_iso8601();
-    let meta = ExportMeta {
-        character: None,
-        persona: None,
-        model,
-        template: Some(&presets.instruct(config).preset.name),
-        worldbooks: &[],
-        exported_at: &exported_at,
+    let description = ExportDescription {
+        meta: ExportMeta {
+            character: authors.live_character_name(),
+            persona: persona.as_ref().map(|persona| persona.name.as_str()),
+            model,
+            template: Some(&presets.instruct(config).preset.name),
+            worldbooks: &worldbooks,
+            exported_at: &exported_at,
+        },
+        messages: &messages,
+        reasoning: Some(&presets.reasoning(config).preset),
     };
     let rendered = match format {
-        ExportFormat::Html => render_html(&messages, &meta, Some(reasoning)),
-        ExportFormat::Markdown => render_markdown(&messages, &meta, Some(reasoning)),
-        ExportFormat::Jsonl => render_jsonl(&messages, ASSISTANT_LABEL, USER_LABEL),
+        ExportFormat::Html => render_html(&description),
+        ExportFormat::Markdown => render_markdown(&description),
+        ExportFormat::Jsonl => render_jsonl(&description),
     };
     Ok(ExportFile {
         file_name: export_file_name(&title, FALLBACK_STEM, format.extension()),
@@ -134,6 +146,53 @@ pub fn export_conversation(
         contents: rendered.into_bytes(),
         mode: WriteMode::OwnerOnly,
     })
+}
+
+/// `message` as exported: rewritten by the export-scope rules in `compiled`, then labelled and
+/// filled with the names `authors` gives it, as the chat view shows it.
+fn exported(
+    message: &Message,
+    compiled: &[CompiledRule],
+    authors: &MessageAuthors,
+) -> ExportMessage {
+    let ruled = rules::apply(compiled, Scope::Export, message.role, &message.content);
+    let content = match authors.role_names(message.role, message.speaker.as_ref()) {
+        Some(names) => names.fill(&ruled),
+        None => ruled.into_owned(),
+    };
+    ExportMessage {
+        role: message.role,
+        speaker: authors
+            .author(message.role, message.speaker.as_ref())
+            .name
+            .to_owned(),
+        content,
+        timestamp: message.timestamp.clone(),
+        thought_seconds: message.thought_seconds,
+    }
+}
+
+/// The current names of the World books that apply to `session`, in the order the chat scans
+/// them, leaving out each UUID no stored book has. Errors when the books or a 3.x name in the
+/// configuration's list cannot be read.
+fn worldbook_names(
+    db: &Database,
+    config: &Config,
+    session: &Session,
+) -> Result<Vec<String>, DbError> {
+    let applying = applying_ids(
+        &global_worldbook_ids(&config.worldbooks, db)?,
+        &session.worldbooks,
+    );
+    let mut stored: HashMap<Uuid, String> = db
+        .list_worldbooks()?
+        .into_iter()
+        .map(|book| (book.id, book.name))
+        .collect();
+    Ok(applying
+        .into_iter()
+        .filter_map(|id| stored.remove(&id))
+        .collect())
 }
 
 /// The messages from the Session's first to `end`, in order.

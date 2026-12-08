@@ -1962,6 +1962,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_world_book_key_matches_the_characters_name_a_message_writes_as_char() {
+        let mut store = store();
+        let session_id = character_session(&mut store, &ada());
+        let lore = store
+            .reader
+            .insert_worldbook(&WorldBook {
+                name: "Names".to_owned(),
+                entries: vec![
+                    keyed_entry("Ada", "Lovelace", "LOVELACE-LORE"),
+                    keyed_entry("Char", "{{char}}", "MACRO-LORE"),
+                ],
+            })
+            .expect("World book is stored");
+
+        let prompt = prompt_sent(&store, &session_id, "Good morning, {{char}}", |ctx| {
+            ctx.worldbooks = vec![lore.to_string()];
+        })
+        .await;
+
+        assert!(prompt.contains("LOVELACE-LORE"), "prompt: {prompt}");
+        assert!(!prompt.contains("MACRO-LORE"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
     async fn the_prompt_carries_the_card_author_note_at_its_depth() {
         let mut store = store();
         let card = CharacterCard {

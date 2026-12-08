@@ -1604,6 +1604,87 @@ mod tests {
         assert_eq!(group.branch(), [(Role::User, None, "Hello".to_owned())]);
     }
 
+    /// Asserts that `events` end the chain after Alice, who speaks first, alone, and that the
+    /// group stores only the message, its action values unchanged.
+    fn assert_first_reply_ends_the_chain(group: &Group, events: &[ChainEvent]) {
+        assert_eq!(speakers(events), ["Alice"]);
+        assert_eq!(group.branch(), [(Role::User, None, "Hello".to_owned())]);
+        close(&group.action_values(), &[0.0, 0.5]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_reply_ends_the_chain_and_stores_nothing_of_it() {
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let server = replying(&["  "]).await;
+
+        let events = run(&group.ctx(&api_url(&server)), after("Hello")).await;
+
+        assert_eq!(end(&events), &ChainEnd::EmptyReply);
+        assert_first_reply_ends_the_chain(&group, &events);
+        assert_eq!(completions(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_receive_rules_remove_ends_the_chain_and_stores_nothing_of_it() {
+        use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let server = replying(&["<junk>"]).await;
+        let mut ctx = group.ctx(&api_url(&server));
+        ctx.regex = vec![RegexRule {
+            name: "junk".to_owned(),
+            pattern: "<junk>".to_owned(),
+            replacement: String::new(),
+            scopes: [Scope::PromptRecv].into_iter().collect(),
+            targets: [Target::Assistant].into_iter().collect(),
+            enabled: true,
+        }];
+
+        let events = run(&ctx, after("Hello")).await;
+
+        assert_eq!(end(&events), &ChainEnd::ReplyRemovedByRules);
+        assert_first_reply_ends_the_chain(&group, &events);
+        assert_eq!(completions(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_finished_reply_that_cannot_be_stored_ends_the_chain_and_can_be_stored_later() {
+        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        let chain = start_chain(
+            &ctx,
+            SESSION,
+            after("Hello"),
+            TurnOverrides::default(),
+            StopHandle::default(),
+        )
+        .unwrap();
+        // The message is posted before `start_chain` returns; the reply is stored only after
+        // this test first awaits, so the failure catches the reply and nothing else.
+        group.db.execute_batch(FAIL_HEAD_UPDATES).unwrap();
+
+        let events = events_of(chain).await;
+
+        let ChainEnd::StorageFailed {
+            reply: Some(reply), ..
+        } = end(&events)
+        else {
+            panic!("the finished reply is handed back: {events:?}");
+        };
+        assert_first_reply_ends_the_chain(&group, &events);
+        assert_eq!(completions(&server).await, 1);
+        group
+            .db
+            .execute_batch("DROP TRIGGER fail_head_updates;")
+            .unwrap();
+        store_unsaved_reply(&ctx, reply).unwrap();
+        assert_eq!(
+            group.branch()[1],
+            (Role::Assistant, Some("Alice".to_owned()), "Hi.".to_owned())
+        );
+    }
+
     /// The events of the one-reply chain `regeneration` runs, to its end.
     async fn chain_of(regeneration: Regeneration) -> Vec<ChainEvent> {
         match regeneration {

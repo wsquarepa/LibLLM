@@ -274,10 +274,11 @@ async fn speaker_outside_the_cast_or_in_a_solo_chat_exits_2() {
     }
 }
 
-/// Seeds `data` with a group chat as 3.1.x stored it: Ada Lovelace and Bob in the cast, and a
-/// reply from each of Ada and Gone Away, a member whose card no longer exists, holding its
-/// speaker's name as the 3.x engine prefixed it.
-fn seed_3x_group_with_prefixed_replies(data: &std::path::Path) {
+/// Seeds `data` with a group chat as 3.1.x stored it: Ada Lovelace and Bob in the cast, a reply
+/// from each of Ada and Gone Away, a member whose card no longer exists, holding its speaker's
+/// name as the 3.x engine prefixed it, a reply from Bob without it, and a reply that records no
+/// speaker.
+fn seed_3x_group_replies(data: &std::path::Path) {
     let db_path = data.join("data.db");
     drop(adamantine_storage::db::Database::open(&db_path, None).unwrap());
     let connection = rusqlite::Connection::open(&db_path).unwrap();
@@ -291,7 +292,7 @@ fn seed_3x_group_with_prefixed_replies(data: &std::path::Path) {
                  ('ada-lovelace', 'Ada Lovelace', '', '', '', '', '', '', '', '[]', 'then', 'then'),
                  ('bob', 'Bob', '', '', '', '', '', '', '', '[]', 'then', 'then');
              INSERT INTO sessions (id, head_id, created_at, updated_at)
-             VALUES ('group', 2, 'then', 'then');
+             VALUES ('group', 4, 'then', 'then');
              INSERT INTO session_characters (session_id, slug, attach_index) VALUES
                  ('group', 'ada-lovelace', 0), ('group', 'Gone Away', 1), ('group', 'bob', 2);
              INSERT INTO messages (id, session_id, parent_id, role, content, timestamp,
@@ -300,15 +301,18 @@ fn seed_3x_group_with_prefixed_replies(data: &std::path::Path) {
                  (0, 'group', NULL, 'user', 'Hello, all.', 'then', NULL),
                  (1, 'group', 0, 'assistant', 'Ada Lovelace: Hello there.', 'then',
                      'ada-lovelace'),
-                 (2, 'group', 1, 'assistant', 'Gone Away: Farewell.', 'then', 'Gone Away');",
+                 (2, 'group', 1, 'assistant', 'Gone Away: Farewell.', 'then', 'Gone Away'),
+                 (3, 'group', 2, 'assistant', 'Plain.', 'then', 'bob'),
+                 (4, 'group', 3, 'assistant', 'Someone: Unattributed.', 'then', NULL);",
         )
         .unwrap();
 }
 
 #[tokio::test]
-async fn a_3x_group_reply_is_sent_after_its_speakers_name_once() {
+async fn a_3x_group_reply_is_sent_after_its_speakers_name_once_and_one_without_a_speaker_as_stored()
+{
     let ws = temp_dir();
-    seed_3x_group_with_prefixed_replies(ws.path());
+    seed_3x_group_replies(ws.path());
     let server = replying("Grr.").await;
 
     let forced = run(
@@ -334,6 +338,13 @@ async fn a_3x_group_reply_is_sent_after_its_speakers_name_once() {
         assert!(prompt.contains(&format!("{name}: {reply}")), "{prompt}");
         assert_eq!(prompt.matches(&format!("{name}: ")).count(), 1, "{prompt}");
     }
+    assert!(prompt.contains("Bob: Plain."), "{prompt}");
+    assert!(!prompt.contains("Bob: Bob: "), "{prompt}");
+    assert_eq!(
+        prompt.matches("Someone: Unattributed.").count(),
+        1,
+        "{prompt}"
+    );
 }
 
 /// The stored session `id` of the plaintext data directory `data`.
@@ -609,4 +620,54 @@ async fn an_invalid_group_cast_exits_2_naming_the_problem() {
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// The prompt of every completion request `server` received, in order.
+async fn prompts(server: &wiremock::MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/completions")
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            body["prompt"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_system_prompt_and_note_reach_every_group_turn_and_the_note_is_not_stored() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Grr.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &[
+            "-c",
+            "alice",
+            "-c",
+            "bob",
+            "-p",
+            "me",
+            "-r",
+            "RUN-SYSTEM",
+            "--note",
+            "RUN-NOTE",
+            "-m",
+            "hello",
+        ],
+    )
+    .await;
+
+    let group = started_session(&output);
+    let sent = prompts(&server).await;
+    assert_eq!(sent.len(), 2, "both members reply: {sent:?}");
+    for prompt in &sent {
+        assert!(prompt.contains("RUN-SYSTEM"), "{prompt}");
+        assert!(prompt.contains("RUN-NOTE"), "{prompt}");
+    }
+    assert_eq!(stored(ws.path(), &group).author_note, None);
 }

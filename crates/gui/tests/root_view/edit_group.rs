@@ -6,6 +6,7 @@ use adamantine_app::sessions_store::{self, GroupEdit};
 use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::group_chat::ChatMode;
+use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::NEXT_ROUND_SELECTOR;
 use adamantine_gui::composer_chips::{
@@ -17,7 +18,7 @@ use adamantine_gui::edit_group::{
     EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
-use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{Entity, Hsla, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -419,5 +420,68 @@ async fn next_likely_is_hidden_from_send_before_the_first_speaker_starts(cx: &mu
     assert_eq!(
         stored_speakers(&id),
         [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+}
+
+/// The name, picture and name colour of the header of row `index`.
+fn header(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    index: usize,
+) -> (String, Option<Vec<u8>>, Option<Hsla>) {
+    chat_value(view, visual, |chat, cx| {
+        let header = chat
+            .message_header(index, cx)
+            .unwrap_or_else(|| panic!("row {index} has a header"));
+        (
+            header.name,
+            header.picture.map(|picture| picture.bytes.clone()),
+            header.name_colour,
+        )
+    })
+}
+
+#[gpui::test]
+async fn a_removed_members_replies_keep_their_name_and_portrait(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        GroupSetup::default(),
+        &[
+            (Role::User, None, "Hello both"),
+            (Role::Assistant, Some(ADA), "Hello."),
+        ],
+        None,
+    );
+    let db = stored_database();
+    let cyd = import_card(&db, &BOB_CARD.replace(BOB_NAME, CYD));
+    let [ada, bob] = [ADA, BOB].map(|name| character_named(&db, name));
+    adamantine_app::characters::set_character_picture(&db, &ada, ADA_PICTURE)
+        .expect("the picture is stored");
+    let picture = adamantine_app::characters::character_picture(&db, &ada)
+        .expect("the picture is read")
+        .expect("Ada has a picture");
+    drop(db);
+    click_row(&mut visual, &id);
+    let (name, shown, in_cast) = header(&view, &visual, 1);
+    assert_eq!((name.as_str(), shown.as_ref()), (ADA, Some(&picture)));
+    assert!(
+        in_cast.is_some(),
+        "a member's name takes its speaker colour"
+    );
+
+    open_edit_group(&view, &mut visual);
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+    click(&mut visual, leak(edit_group_remove_selector(ada.uuid())));
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    let stored: Vec<CharacterId> = stored_cast(&id).into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(stored, [bob, cyd]);
+    assert_eq!(
+        header(&view, &visual, 1),
+        (ADA.to_owned(), Some(picture), None)
     );
 }

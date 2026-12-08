@@ -831,6 +831,12 @@ impl Database {
         })
     }
 
+    /// The name the session shows. Errors with [`DbError::SessionNotFound`] for an unknown
+    /// session.
+    pub fn session_name(&self, id: &str) -> Result<String> {
+        sessions::session_name(&self.conn, id)
+    }
+
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         sessions::session_exists(&self.conn, id)
     }

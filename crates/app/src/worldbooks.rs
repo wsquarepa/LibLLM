@@ -316,10 +316,11 @@ mod tests {
 
         assert_eq!(exported.name, "A/B");
         assert_eq!(exported.file_name, "A_B.json");
-        let parsed = adamantine_core::worldinfo::parse_worldbook_json(&exported.json, "x")
-            .expect("the JSON parses");
+        let json = String::from_utf8(exported.contents).expect("the export is text");
+        let parsed =
+            adamantine_core::worldinfo::parse_worldbook_json(&json, "x").expect("the JSON parses");
         assert_eq!(parsed.entries.len(), 1);
-        assert!(!exported.json.contains(&id.to_string()));
+        assert!(!json.contains(&id.to_string()));
         assert!(matches!(
             export(&db, Uuid::new_v4()),
             Err(ExportError::Database(DbError::WorldbookNotFound { .. }))

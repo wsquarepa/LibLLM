@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(template_error, None);
         assert_eq!(exported.name, "Greet");
         assert_eq!(exported.file_name, "Greet.json");
-        let written: serde_json::Value = serde_json::from_str(&exported.json).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&exported.contents).unwrap();
         assert_eq!(
             written,
             serde_json::json!({"kind": "macro", "name": "Greet", "template": "Hi {{1}}\nbye"})
@@ -228,7 +228,7 @@ mod tests {
                 placeholder: "{{0}}".to_owned()
             })
         );
-        let written: serde_json::Value = serde_json::from_str(&exported.file.json).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&exported.file.contents).unwrap();
         assert_eq!(written["template"], "{{0}}");
     }
 

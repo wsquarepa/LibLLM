@@ -1,21 +1,22 @@
 //! One session row: the portrait (a group's first two overlapped, then "+N"), the title, the last
 //! message's first line and age, and the row's context menu.
 
+use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::sessions_store::{ListedCast, ListedMember, SessionSummary};
 use adamantine_core::character::CharacterId;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, point, prelude::FluentBuilder as _, px,
+    WeakEntity, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    RENAME_INPUT_SELECTOR, Sidebar, age_selector, member_portrait_selector, more_members_selector,
-    portrait_selector, preview_selector, row_selector, title_selector,
+    RENAME_INPUT_SELECTOR, Sidebar, SidebarEvent, age_selector, member_portrait_selector,
+    more_members_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
@@ -34,6 +35,38 @@ const MORE_MEMBERS_GAP: Pixels = px(4.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
 const RENAME_TINT_PADDING: Pixels = px(4.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
+
+const EXPORT_AS_LABEL: &str = "Export as";
+
+/// The "Export as" submenu of the row of session `id`: one entry per format.
+fn export_formats(
+    sidebar: &WeakEntity<Sidebar>,
+    id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<PopupMenu> {
+    let sidebar = sidebar.clone();
+    let id = id.to_owned();
+    PopupMenu::build(window, cx, move |menu, _, _| {
+        ExportFormat::ALL.into_iter().fold(menu, |menu, format| {
+            let sidebar = sidebar.clone();
+            let id = id.clone();
+            menu.item(
+                PopupMenuItem::new(format.label()).on_click(move |_, _, cx| {
+                    // A sidebar that is gone has no row left to export.
+                    sidebar
+                        .update(cx, |_, cx| {
+                            cx.emit(SidebarEvent::Export {
+                                id: id.clone(),
+                                format,
+                            });
+                        })
+                        .ok();
+                }),
+            )
+        })
+    })
+}
 
 /// The open row stands on `sidebar_accent`, so its text takes the accent's foreground.
 fn row_text_colors(is_open: bool, cx: &Context<Sidebar>) -> (Hsla, Hsla) {
@@ -189,13 +222,31 @@ impl Sidebar {
                         .ok();
                 })
             };
-        let items = vec![
-            item("Rename", Sidebar::begin_rename),
-            item("Delete", Sidebar::request_delete),
-        ];
+        let rename = item("Rename", Sidebar::begin_rename);
+        let delete = item("Delete", Sidebar::request_delete);
+        // A session with no message at its head has an empty Branch path.
+        let has_messages = self
+            .sessions
+            .iter()
+            .any(|session| session.id == id && session.last_message_at.is_some());
+        let export_target = id.to_owned();
         self.menu_row = Some(id.to_owned());
-        self.row_menu
-            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        self.row_menu.update(cx, |menu, cx| {
+            menu.open_with(
+                position,
+                move |menu, window, cx| {
+                    let formats = export_formats(&sidebar, &export_target, window, cx);
+                    menu.item(rename)
+                        .item(
+                            PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
+                                .disabled(!has_messages),
+                        )
+                        .item(delete)
+                },
+                window,
+                cx,
+            );
+        });
         cx.notify();
     }
 

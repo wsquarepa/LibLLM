@@ -1,0 +1,196 @@
+//! Exporting a conversation from the "Export as" submenu of a session row: the save dialog, the
+//! written file, the toasts, and the folder the next dialog opens in.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText};
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::sidebar::row_selector;
+use gpui::{TestAppContext, VisualTestContext};
+
+use crate::support::*;
+
+/// Down to "Export as", which follows Rename, then into its submenu, where HTML is first.
+const INTO_EXPORT_AS: &str = "down down right";
+
+/// Answers the save dialog the export opens with `path`, once the export has been rendered, and
+/// returns the folder the dialog opened in.
+fn answer_export_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) -> PathBuf {
+    wait_until(visual, |visual| visual.did_prompt_for_new_path());
+    let opened_in = Rc::new(RefCell::new(PathBuf::new()));
+    let seen = opened_in.clone();
+    visual.simulate_new_path_selection(move |directory| {
+        *seen.borrow_mut() = directory.to_path_buf();
+        path
+    });
+    visual.run_until_parked();
+    opened_in.take()
+}
+
+/// Puts the focus on the row listed at `position`, counting from 1, and opens its menu by key.
+fn open_menu_by_key(visual: &mut VisualTestContext, position: usize) {
+    activate_window(visual);
+    keys(visual, PANE_FOCUS_KEYS[0]);
+    keys(visual, &vec!["down"; position].join(" "));
+    keys(visual, "shift-f10");
+    assert!(menu_is_open(visual));
+}
+
+fn written(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("the export is written")
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .expect("the export is written")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[gpui::test]
+async fn the_open_sessions_menu_exports_it_as_markdown_from_the_keyboard(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("gamma.md");
+
+    open_menu_by_key(&mut visual, 1);
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "down enter");
+    let opened_in = answer_export_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert_eq!(opened_in, dirs::home_dir().unwrap_or_default());
+    let markdown = written(&file);
+    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(
+        markdown.contains("message 0") && markdown.contains("message 1"),
+        "{markdown}"
+    );
+    #[cfg(unix)]
+    assert_eq!(mode(&file), 0o600);
+    assert_toast_mentions(&shown, &["Gamma", &file.display().to_string()]);
+}
+
+#[gpui::test]
+async fn a_session_that_is_not_open_exports_from_its_right_click_menu(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("alpha.jsonl");
+
+    right_click(&mut visual, leak(row_selector(&ids[0])));
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "down down enter");
+    answer_export_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let lines: Vec<String> = written(&file).lines().map(str::to_owned).collect();
+    assert_eq!(lines.len(), 2, "a header and the one message: {lines:?}");
+    assert!(lines[1].contains("\"mes\":\"message 0\""), "{lines:?}");
+    assert_toast_mentions(&shown, &["Alpha", &file.display().to_string()]);
+    assert_eq!(
+        open_id(&view, &visual).as_ref(),
+        Some(&ids[1]),
+        "exporting opens no session"
+    );
+}
+
+#[gpui::test]
+async fn an_empty_sessions_export_submenu_is_passed_over(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Empty", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_menu_by_key(&mut visual, 1);
+    // Rename, then Delete: the disabled "Export as" between them is passed over.
+    choose_from_menu(&mut visual, 2);
+
+    assert!(dialog_open(&mut visual), "Delete asks first");
+    assert!(!visual.did_prompt_for_new_path());
+}
+
+#[gpui::test]
+async fn a_failed_export_is_a_toast_whose_details_name_the_path_and_the_error(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let unwritable = out.path().join("missing").join("alpha.html");
+
+    open_menu_by_key(&mut visual, 1);
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "enter");
+    answer_export_dialog(&mut visual, Some(unwritable.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert!(!unwritable.exists());
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&FeedbackText::Toast(
+            "Could not export the conversation".into()
+        ))
+    );
+    // A toast takes its clicks once it has finished appearing.
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &shown,
+        "Could not export the conversation",
+        &[
+            "could not write the file",
+            &unwritable.display().to_string(),
+        ],
+    );
+}
+
+#[gpui::test]
+async fn a_cancelled_dialog_writes_nothing_and_says_nothing(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_menu_by_key(&mut visual, 1);
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "enter");
+    answer_export_dialog(&mut visual, None);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(toast_count(&mut visual), 0);
+    assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
+}
+
+#[gpui::test]
+async fn the_next_export_opens_the_dialog_in_the_folder_of_the_last(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let out = tempfile::tempdir().expect("a directory to save in");
+
+    right_click(&mut visual, leak(row_selector(&ids[1])));
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "enter");
+    answer_export_dialog(&mut visual, Some(out.path().join("gamma.html")));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    right_click(&mut visual, leak(row_selector(&ids[0])));
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "enter");
+    let opened_in = answer_export_dialog(&mut visual, None);
+
+    assert_eq!(opened_in, out.path());
+}

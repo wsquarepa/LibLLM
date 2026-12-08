@@ -633,8 +633,7 @@ impl AppView {
         } else {
             format!("{stem}.json")
         };
-        let directory = dirs::home_dir().unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let chosen = cx.prompt_for_new_path(&self.export_folder(), Some(&suggested));
         cx.spawn_in(window, async move |view, cx| {
             let outcome = async {
                 let Some(path) = chosen.await?? else {
@@ -656,14 +655,17 @@ impl AppView {
                 Ok::<_, anyhow::Error>(Some(path))
             }
             .await;
-            view.update_in(cx, |_, window, cx| match outcome {
-                Ok(Some(path)) => feedback::file_written(
-                    NotificationType::Success,
-                    format!("Exported \"{name}\" to {}", path.display()),
-                    path,
-                    window,
-                    cx,
-                ),
+            view.update_in(cx, |view, window, cx| match outcome {
+                Ok(Some(path)) => {
+                    view.exported_to(&path);
+                    feedback::file_written(
+                        NotificationType::Success,
+                        format!("Exported \"{name}\" to {}", path.display()),
+                        path,
+                        window,
+                        cx,
+                    );
+                }
                 Ok(None) => {}
                 Err(error) => feedback::failure(
                     "Could not export the theme",

@@ -45,7 +45,7 @@ mod worker;
 mod world_book_chip;
 mod world_books;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
@@ -354,6 +354,8 @@ pub struct AppView {
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
+    /// The folder of the last export saved in this run, where every export's dialog opens.
+    last_export_folder: Option<PathBuf>,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
     portraits: PortraitCache,
@@ -499,6 +501,7 @@ impl AppView {
             retry: None,
             backend: BackendState::default(),
             saved_config: config.clone(),
+            last_export_folder: None,
             display,
             settings: Settings::new(config, adamantine_config::config_path()),
             theme_store,
@@ -723,6 +726,9 @@ impl AppView {
             SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
+            SidebarEvent::Export { id, format } => {
+                self.export_conversation(id, format, window, cx);
+            }
         }
     }
 }

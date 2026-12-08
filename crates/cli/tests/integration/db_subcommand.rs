@@ -1511,3 +1511,42 @@ fn dump_skips_an_uncommitted_write_and_reports_only_on_stderr() {
         .unwrap();
     assert_eq!(pending, 0);
 }
+
+#[test]
+fn dump_onto_the_live_database_is_refused_before_asking_to_overwrite() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let db_path = data_dir.join("data.db");
+    common::seed_persona_db(&db_path);
+    let before = std::fs::read(&db_path).unwrap();
+
+    let mut child = Command::new(client_bin())
+        .args([
+            "-d",
+            data_dir.to_str().unwrap(),
+            "--no-encrypt",
+            "db",
+            "dump",
+        ])
+        .arg(&db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dump");
+    child.stdin.take().unwrap().write_all(b"y\n").unwrap();
+    let output = child.wait_with_output().expect("dump exits");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("Overwrite"), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{} is the database being exported, or one of its files; choose another destination",
+            db_path.display()
+        )),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
+}

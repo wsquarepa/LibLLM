@@ -444,3 +444,7 @@ Query forms:
 | Date after | `after:2025-12-01` |
 | Session name | `session:feature` |
 | Raw FTS5 | `m:redact OR pii` |
+
+A date such as `before:2026-01-15` means midnight UTC at the start of that day. A date and time
+with an offset, such as `before:2026-01-15T12:00:00+02:00`, means that instant, whatever the
+offset. `before:` finds messages strictly earlier than its bound and `after:` those at or later.

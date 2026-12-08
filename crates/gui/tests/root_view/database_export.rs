@@ -183,7 +183,7 @@ async fn an_encrypted_directory_asks_first_with_cancel_focused_and_enter_does_no
 }
 
 #[gpui::test]
-async fn cancel_during_the_copy_leaves_neither_the_copy_nor_its_temporary_file(
+async fn cancel_after_the_copy_starts_leaves_neither_the_copy_nor_its_temporary_file(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -268,6 +268,39 @@ async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_
     );
     assert_eq!(std::fs::read(&live).expect("the database reads"), before);
     assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn an_encrypted_directory_refuses_the_live_database_before_asking_to_confirm(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    let live = adamantine_config::data_dir().join("data.db");
+    let before = std::fs::read(&live).expect("the database reads");
+    open_data_security(&view, &mut visual);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &live);
+
+    let result = wait_for_export_result(&view, &mut visual);
+    assert!(
+        result.starts_with("The export failed: ")
+            && result.contains("is the database being exported"),
+        "{result}"
+    );
+    assert!(
+        !shown
+            .borrow()
+            .iter()
+            .any(|text| matches!(text, FeedbackText::Question { .. })),
+        "{:?}",
+        shown.borrow()
+    );
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(std::fs::read(&live).expect("the database reads"), before);
 }
 
 #[gpui::test]

@@ -109,10 +109,35 @@ pub fn search(
     result
 }
 
+/// The stored timestamp format: UTC to the whole second, as `now_iso8601` writes it, so text
+/// order is time order.
+const STORED_TIMESTAMP: &[time::format_description::BorrowedFormatItem<'static>] =
+    time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
+
+/// `bound` as text in the stored timestamp format that orders against stored timestamps as
+/// `bound` orders against their instants. It is converted to UTC and rounded up to the whole
+/// second, since a stored instant, being whole, is before a fractional bound exactly when it is
+/// before the next whole second.
 #[expect(
     clippy::expect_used,
-    reason = "message timestamps were written by this crate and are within the RFC 3339 range"
+    reason = "zero nanoseconds are always valid, and the format names only components a \
+              date-time has, so formatting into a String cannot fail"
 )]
+fn stored_bound(bound: OffsetDateTime) -> String {
+    let utc = bound.to_offset(time::UtcOffset::UTC);
+    let whole = utc
+        .replace_nanosecond(0)
+        .expect("zero nanoseconds are valid");
+    let rounded = if whole == utc {
+        whole
+    } else {
+        whole.saturating_add(time::Duration::SECOND)
+    };
+    rounded
+        .format(STORED_TIMESTAMP)
+        .expect("a UTC date-time formats in the stored timestamp format")
+}
+
 fn run(
     conn: &rusqlite::Connection,
     query: &CompiledQuery,
@@ -152,16 +177,12 @@ fn run(
         params.push(Value::Text(role.to_string()));
         sql.push_str(&format!(" AND m.role = ?{}", params.len()));
     }
-    if let Some(before) = &query.before {
-        params.push(Value::Text(
-            before.format(&Rfc3339).expect("RFC 3339 format"),
-        ));
+    if let Some(before) = query.before {
+        params.push(Value::Text(stored_bound(before)));
         sql.push_str(&format!(" AND m.timestamp < ?{}", params.len()));
     }
-    if let Some(after) = &query.after {
-        params.push(Value::Text(
-            after.format(&Rfc3339).expect("RFC 3339 format"),
-        ));
+    if let Some(after) = query.after {
+        params.push(Value::Text(stored_bound(after)));
         sql.push_str(&format!(" AND m.timestamp >= ?{}", params.len()));
     }
 
@@ -360,6 +381,63 @@ mod executor_tests {
         let hits = search(&db, &q, DEFAULT_MAX_HITS).unwrap();
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.session_id == "s1"));
+    }
+
+    #[test]
+    fn a_date_bound_without_an_offset_is_midnight_utc() {
+        let (db, _file) = seed();
+        let hits = |text| {
+            let q = query::compile(text, &db).unwrap();
+            let mut ids: Vec<_> = search(&db, &q, DEFAULT_MAX_HITS)
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.session_id, hit.message_id))
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(hits("before:2026-01-12 redact"), []);
+        assert_eq!(
+            hits("after:2026-01-12 before:2026-01-13 redact"),
+            [("s1".to_owned(), 0), ("s1".to_owned(), 1)]
+        );
+        assert_eq!(hits("after:2026-02-03 redact"), [("s2".to_owned(), 0)]);
+    }
+
+    #[test]
+    fn a_bound_with_an_offset_compares_as_the_instant_it_names() {
+        let (db, _file) = seed();
+        let count = |text| {
+            let q = query::compile(text, &db).unwrap();
+            search(&db, &q, DEFAULT_MAX_HITS).unwrap().len()
+        };
+
+        // 14:32:11Z and 14:33:02Z on 2026-01-12, and 09:11:00Z on 2026-02-03.
+        assert_eq!(count("before:2026-01-12T16:33:00+02:00 redact"), 1);
+        assert_eq!(count("before:2026-01-12T16:33:03+02:00 redact"), 2);
+        assert_eq!(count("after:2026-01-12T09:33:00-05:00 redact"), 2);
+        assert_eq!(count("after:2026-02-03T10:11:00+01:00 redact"), 1);
+        assert_eq!(count("after:2026-02-03T10:11:01+01:00 redact"), 0);
+    }
+
+    #[test]
+    fn a_fractional_bound_rounds_to_the_stored_whole_seconds() {
+        let (db, _file) = seed();
+        let count = |text| {
+            let q = query::compile(text, &db).unwrap();
+            search(&db, &q, DEFAULT_MAX_HITS).unwrap().len()
+        };
+
+        assert_eq!(count("before:2026-01-12T14:32:11.5Z redact"), 1);
+        assert_eq!(
+            count("after:2026-01-12T14:32:10.5Z before:2026-01-13 redact"),
+            2
+        );
+        assert_eq!(
+            count("after:2026-01-12T14:32:11.5Z before:2026-01-13 redact"),
+            1
+        );
     }
 
     #[test]

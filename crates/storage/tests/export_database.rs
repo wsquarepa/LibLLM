@@ -13,6 +13,7 @@ use adamantine_core::crypto::{DerivedKey, derive_key};
 use adamantine_core::persona::PersonaFile;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::export::hold::ExportHold;
 use adamantine_storage::db::export::{ExportCancel, export_database};
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -189,25 +190,43 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn a_cancelled_export_leaves_neither_the_copy_nor_its_temporary_file() {
+fn an_export_cancelled_while_under_way_leaves_neither_the_copy_nor_its_temporary_file() {
     let key = test_key();
     let source_dir = TempDir::new().unwrap();
-    let source = bulky_source(source_dir.path(), &key);
+    let source = seeded_source(source_dir.path(), Some(&key));
     let destination_dir = TempDir::new().unwrap();
     let destination = destination_dir.path().join("copy.sqlite");
-    let temp = temp_file_of(&destination);
+    let hold = ExportHold::new(&destination);
     let cancel = ExportCancel::default();
 
     let run = std::thread::spawn({
         let (destination, cancel) = (destination.clone(), cancel.clone());
         move || export_database(&source, Some(&key), &destination, &cancel)
     });
-    wait_until("the export created its temporary file", &run, || {
-        temp.exists()
-    });
+    wait_until("the export reached its hold", &run, || hold.reached());
+    assert!(temp_file_of(&destination).exists(), "the run is under way");
     cancel.cancel();
+    hold.release();
 
     let exported = run.join().unwrap();
+    assert!(
+        matches!(exported, Err(DbError::ExportCancelled)),
+        "{exported:?}"
+    );
+    assert_eq!(entries(destination_dir.path()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_export_cancelled_before_it_starts_writes_nothing() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    let destination_dir = TempDir::new().unwrap();
+    let destination = destination_dir.path().join("copy.sqlite");
+    let cancel = ExportCancel::default();
+    cancel.cancel();
+
+    let exported = export_database(&source, None, &destination, &cancel);
+
     assert!(
         matches!(exported, Err(DbError::ExportCancelled)),
         "{exported:?}"
@@ -293,20 +312,31 @@ fn paths_that_are_not_utf8_are_exported() {
     assert_eq!(copy.list_personas().unwrap().len(), 1);
 }
 
+/// A connection to `path` kept open, so SQLite keeps its `-wal` and `-shm` files on disk as it
+/// does for the live database.
+fn hold_open(path: &Path) -> Database {
+    let db = Database::open(path, None).unwrap();
+    db.list_personas().unwrap();
+    db
+}
+
 #[test]
-fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_is_written() {
+fn a_destination_that_is_the_source_or_its_wal_files_is_refused_and_nothing_is_written() {
     let source_dir = TempDir::new().unwrap();
     let source = seeded_source(source_dir.path(), None);
+    let _open = hold_open(&source);
     let before = std::fs::read(&source).unwrap();
-    let listed = entries(source_dir.path());
     std::fs::create_dir(source_dir.path().join("sub")).unwrap();
+    let hard_link = source_dir.path().join("sub").join("linked.db");
+    std::fs::hard_link(&source, &hard_link).unwrap();
+    let listed = entries(source_dir.path());
 
     for destination in [
         source.clone(),
         source_dir.path().join("data.db-wal"),
         source_dir.path().join("data.db-shm"),
         source_dir.path().join("sub").join("..").join("data.db"),
-        source_dir.path().join("DATA.db"),
+        hard_link,
     ] {
         let exported = export_database(&source, None, &destination, &ExportCancel::default());
 
@@ -316,9 +346,26 @@ fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_i
             destination.display()
         );
     }
-    std::fs::remove_dir(source_dir.path().join("sub")).unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), before);
     assert_eq!(entries(source_dir.path()), listed);
+}
+
+/// Linux file systems tell names apart by case, so a name differing from the database's only
+/// in case is another file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_distinct_file_whose_name_differs_from_the_source_only_in_case_is_written() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    let before = std::fs::read(&source).unwrap();
+    let destination = source_dir.path().join("DATA.db");
+    std::fs::write(&destination, b"an earlier copy").unwrap();
+
+    export_database(&source, None, &destination, &ExportCancel::default()).unwrap();
+
+    let copy = Database::open_for_reading(&destination, None).unwrap();
+    assert_eq!(copy.list_personas().unwrap().len(), 1);
+    assert_eq!(std::fs::read(&source).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -326,6 +373,7 @@ fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_i
 fn a_destination_at_the_target_of_a_symlinked_source_is_refused() {
     let real_dir = TempDir::new().unwrap();
     let real = seeded_source(real_dir.path(), None);
+    let _open = hold_open(&real);
     let before = std::fs::read(&real).unwrap();
     let link_dir = TempDir::new().unwrap();
     let link = link_dir.path().join("data.db");

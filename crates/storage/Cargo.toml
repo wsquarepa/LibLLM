@@ -7,6 +7,7 @@ edition.workspace = true
 adamantine-core = { workspace = true }
 blake3.workspace = true
 rusqlite.workspace = true
+same-file.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -20,6 +21,7 @@ zeroize.workspace = true
 test-support = []
 
 [dev-dependencies]
+adamantine-storage = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 anyhow.workspace = true
 tempfile.workspace = true

@@ -848,7 +848,7 @@ mod tests {
         let dek = crate::crypto::generate_dek();
         let payload = crate::crypto::encrypt_payload(&compressed, &dek).unwrap();
         let id = "20260601T070000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, crate::index::BackupType::Base);
+        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
         let wrapped = crate::crypto::wrap_dek(&dek, &kek).unwrap();
 
@@ -938,7 +938,7 @@ mod archived_tests {
         let foreign_kek = *key_set(data_dir, "foreign").backup_key();
         let dek = [7u8; 32];
         let id = "20260421T030000.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         adamantine_core::crypto::write_atomic(
             &backups_dir.join(&filename),
             &encrypt_payload(b"x", &dek).unwrap(),

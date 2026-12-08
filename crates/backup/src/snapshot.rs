@@ -1,8 +1,9 @@
 //! Snapshot creation pipeline with automatic base/diff decision logic.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -11,8 +12,9 @@ use chrono::{DateTime, Utc};
 use crate::BackupConfig;
 use crate::error::{BackupError, Result};
 use crate::index::{
-    BackupEntry, BackupIndex, BackupType, FingerprintField, WrappedDek, backup_filename,
-    backup_id_time, generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename,
+    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, WrappedDek,
+    backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, open_index,
+    parse_backup_filename,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -67,7 +69,7 @@ fn snapshot(
     let kek_fingerprint = backup_key.map(crate::crypto::compute_kek_fingerprint);
 
     let existing_chain_dek: Option<[u8; 32]> = match (backup_key, index.latest_base()) {
-        (Some(kek), Some(_)) => Some(resolve_chain_dek(&index, kek)?),
+        (Some(kek), Some(base)) => Some(unwrap_chain_dek(base, kek)?),
         _ => None,
     };
 
@@ -78,7 +80,7 @@ fn snapshot(
         return Ok(Snapshot::Unchanged);
     }
 
-    let (backup_type, compressed) = build_payload(
+    let (kind, compressed) = build_payload(
         &plaintext,
         &index,
         &backups_dir,
@@ -90,7 +92,7 @@ fn snapshot(
         Option<[u8; 32]>,
         Option<WrappedDek>,
         Option<FingerprintField>,
-    ) = match (backup_key, &backup_type) {
+    ) = match (backup_key, kind.backup_type()) {
         (Some(kek), BackupType::Base) => {
             let dek = crate::crypto::generate_dek();
             let wrapped = crate::crypto::wrap_dek(&dek, kek)?;
@@ -117,7 +119,7 @@ fn snapshot(
         (None, _) => compressed,
     };
 
-    let (id, filename, file_path) = unique_backup_id(&backups_dir, backup_type);
+    let (id, filename, file_path) = unique_backup_id(&backups_dir, &kind)?;
 
     adamantine_core::crypto::write_atomic(&file_path, &stored).map_err(|source| {
         BackupError::WriteBackupFile {
@@ -128,14 +130,15 @@ fn snapshot(
 
     let file_hash = crate::hash::hash_bytes(&stored);
 
-    let base_id = match backup_type {
-        BackupType::Base => None,
-        BackupType::Diff => index.latest_base().map(|e| e.id.clone()),
+    let entry_type = kind.backup_type();
+    let base_id = match kind {
+        BackupFileKind::Diff { base_id } => Some(base_id),
+        BackupFileKind::Base | BackupFileKind::UnnamedBaseDiff => None,
     };
 
     let entry = BackupEntry {
         id,
-        entry_type: backup_type,
+        entry_type,
         filename,
         base_id,
         plaintext_hash,
@@ -154,34 +157,52 @@ fn snapshot(
     Ok(Snapshot::Taken)
 }
 
-/// Returns a (id, filename, file_path) triple whose id no base or diff file uses yet.
+/// Returns a (id, filename, file_path) triple whose id no backup file in `backups_dir` uses
+/// yet, whatever its kind.
 ///
-/// The id is the millisecond the point is taken. When a point of either type already has it
-/// (two points in the same millisecond), a 4-hex counter is appended and raised until the id
-/// is free, so points taken in the same millisecond still sort by id in the order they were
-/// taken, which is the order a rebuilt index files them in.
+/// The id is the millisecond the point is taken. When a point already has it (two points in
+/// the same millisecond), a 4-hex counter is appended and raised until the id is free, so
+/// points taken in the same millisecond still sort by id in the order they were taken, which
+/// is the order a rebuilt index files them in.
 fn unique_backup_id(
     backups_dir: &Path,
-    backup_type: BackupType,
-) -> (String, String, std::path::PathBuf) {
-    let taken = |id: &str| {
-        [BackupType::Base, BackupType::Diff]
-            .into_iter()
-            .any(|other| backups_dir.join(backup_filename(id, other)).exists())
-    };
+    kind: &BackupFileKind,
+) -> Result<(String, String, PathBuf)> {
+    let taken = backup_file_ids(backups_dir)?;
     let time_id = generate_backup_id();
     let mut id = time_id.clone();
     let mut counter: u16 = 0;
-    while taken(&id) {
+    while taken.contains(&id) {
         counter += 1;
         id = format!("{time_id}-{counter:04x}");
     }
-    let filename = backup_filename(&id, backup_type);
+    let filename = backup_filename(&id, kind);
     let path = backups_dir.join(&filename);
-    (id, filename, path)
+    Ok((id, filename, path))
 }
 
-/// Returns (BackupType, compressed_payload). The payload is already zstd-compressed.
+/// The id of every file in `backups_dir` named as a backup file.
+fn backup_file_ids(backups_dir: &Path) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for dir_entry in
+        std::fs::read_dir(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
+            path: backups_dir.to_owned(),
+            source,
+        })?
+    {
+        let dir_entry = dir_entry.map_err(|source| BackupError::ReadDirEntry {
+            path: backups_dir.to_owned(),
+            source,
+        })?;
+        if let Some((id, _)) = parse_backup_filename(&dir_entry.file_name().to_string_lossy()) {
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Returns the kind of file to write, a diff naming the latest base, and its payload, already
+/// zstd-compressed.
 ///
 /// `chain_dek` is the DEK for the current chain. When present, the latest base file is
 /// decrypted under the DEK (not the KEK) before diff computation.
@@ -191,15 +212,15 @@ fn build_payload(
     backups_dir: &Path,
     chain_dek: &Option<[u8; 32]>,
     config: &BackupConfig,
-) -> Result<(BackupType, Vec<u8>)> {
+) -> Result<(BackupFileKind, Vec<u8>)> {
     let compress_as_base = || crate::diff::compress(plaintext);
 
     let Some(latest_base) = index.latest_base() else {
-        return Ok((BackupType::Base, compress_as_base()?));
+        return Ok((BackupFileKind::Base, compress_as_base()?));
     };
 
     if index.diffs_since_last_base() >= config.rebase_hard_ceiling as usize {
-        return Ok((BackupType::Base, compress_as_base()?));
+        return Ok((BackupFileKind::Base, compress_as_base()?));
     }
 
     let base_file_path = backups_dir.join(&latest_base.filename);
@@ -226,10 +247,15 @@ fn build_payload(
 
     let threshold = (latest_base.plaintext_size * config.rebase_threshold_percent as u64) / 100;
     if compressed_patch.len() as u64 > threshold {
-        return Ok((BackupType::Base, compress_as_base()?));
+        return Ok((BackupFileKind::Base, compress_as_base()?));
     }
 
-    Ok((BackupType::Diff, compressed_patch))
+    Ok((
+        BackupFileKind::Diff {
+            base_id: latest_base.id.clone(),
+        },
+        compressed_patch,
+    ))
 }
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, as
@@ -252,9 +278,11 @@ pub fn rebuild_index(
 /// emitted via `tracing::warn!` for debug-log subscribers.
 ///
 /// Files are taken oldest first by the time their backup id records (see
-/// [`backup_id_time`]), which is also each point's `created_at`, and each diff joins the newest
-/// base taken before it. A file whose id records no time is skipped with a warning, and so is
-/// every diff after a base that was skipped, up to the next usable base. `step` is called with how many of the files are done, out of how many,
+/// [`backup_id_time`]), which is also each point's `created_at`. A diff joins the base its file
+/// name names (see [`BackupFileKind`]), and is skipped with a warning when that base is missing
+/// or was skipped; a diff whose name names no base joins the newest base taken before it, and
+/// is skipped with a warning when that base was skipped. A file whose id records no time is
+/// skipped with a warning. `step` is called with how many of the files are done, out of how many,
 /// before each file and once all are done; when it breaks, the rebuild stops there and
 /// returns its break value. A file being worked on is always finished first, so stopping
 /// leaves every file whole, though a legacy file it upgraded stays upgraded.
@@ -296,7 +324,7 @@ pub fn rebuild_index_stepwise<B>(
     let backup_key = crate::crypto::resolve_backup_key(keys);
     let dir_is_encrypted = data_dir.join(".salt").exists();
 
-    let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupType)> = Vec::new();
+    let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupFileKind)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
     for dir_entry in
@@ -316,7 +344,7 @@ pub fn rebuild_index_stepwise<B>(
             continue;
         }
 
-        let Some((id, entry_type)) = parse_backup_filename(&filename) else {
+        let Some((id, kind)) = parse_backup_filename(&filename) else {
             continue;
         };
 
@@ -330,18 +358,23 @@ pub fn rebuild_index_stepwise<B>(
             continue;
         };
 
-        file_entries.push((taken_at, filename, id, entry_type));
+        file_entries.push((taken_at, filename, id, kind));
     }
 
     // A base before a diff of the same id: second-resolution ids could give a base and its
     // first diff the same one.
-    file_entries.sort_by(|(a_time, _, a_id, a_type), (b_time, _, b_id, b_type)| {
-        (a_time, a_id, *a_type == BackupType::Diff).cmp(&(
+    file_entries.sort_by(|(a_time, _, a_id, a_kind), (b_time, _, b_id, b_kind)| {
+        (a_time, a_id, a_kind.backup_type() == BackupType::Diff).cmp(&(
             b_time,
             b_id,
-            *b_type == BackupType::Diff,
+            b_kind.backup_type() == BackupType::Diff,
         ))
     });
+    let base_files: HashSet<String> = file_entries
+        .iter()
+        .filter(|(_, _, _, kind)| *kind == BackupFileKind::Base)
+        .map(|(_, _, id, _)| id.clone())
+        .collect();
 
     let mut index = BackupIndex::new();
     let total = file_entries.len();
@@ -349,11 +382,11 @@ pub fn rebuild_index_stepwise<B>(
     // that was skipped belongs to that base, so it cannot be placed in an older chain.
     let mut newest_base: Option<String> = None;
 
-    for (done, (created_at, filename, id, entry_type)) in file_entries.into_iter().enumerate() {
+    for (done, (created_at, filename, id, kind)) in file_entries.into_iter().enumerate() {
         if let ControlFlow::Break(stopped) = step(done, total) {
             return Ok(ControlFlow::Break(stopped));
         }
-        if entry_type == BackupType::Base {
+        if kind == BackupFileKind::Base {
             newest_base = Some(id.clone());
         }
         let file_path = backups_dir.join(&filename);
@@ -373,8 +406,8 @@ pub fn rebuild_index_stepwise<B>(
         let mut file_hash = crate::hash::hash_bytes(&file_bytes);
         let mut stored_size = file_bytes.len() as u64;
 
-        match entry_type {
-            BackupType::Base => {
+        match kind {
+            BackupFileKind::Base => {
                 let (plaintext_hash, plaintext_size, kek_fingerprint, wrapped_dek) =
                     if dir_is_encrypted {
                         if backup_key.is_none() {
@@ -592,20 +625,20 @@ pub fn rebuild_index_stepwise<B>(
                 });
             }
 
-            BackupType::Diff => {
-                let base_entry = match (index.latest_base(), &newest_base) {
-                    (Some(base), Some(newest)) if base.id == *newest => base.clone(),
-                    (_, Some(newest)) => {
-                        let msg =
-                            format!("skipping {filename}: its base {newest} could not be used");
-                        tracing::warn!(result = "error", filename = %filename, base_id = %newest, "backup.rebuild_index.base_unusable");
-                        warnings.push(msg);
-                        continue;
-                    }
-                    _ => {
-                        let msg =
-                            format!("skipping {filename}: no base entry in rebuilt index yet");
-                        tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.missing_base");
+            BackupFileKind::Diff { .. } | BackupFileKind::UnnamedBaseDiff => {
+                let named_base = match &kind {
+                    BackupFileKind::Diff { base_id } => Some(base_id.as_str()),
+                    BackupFileKind::Base | BackupFileKind::UnnamedBaseDiff => None,
+                };
+                let base_entry = match rebuilt_diff_base(
+                    &index,
+                    &filename,
+                    named_base,
+                    newest_base.as_deref(),
+                    &base_files,
+                ) {
+                    Ok(base) => base.clone(),
+                    Err(msg) => {
                         warnings.push(msg);
                         continue;
                     }
@@ -653,7 +686,7 @@ pub fn rebuild_index_stepwise<B>(
                             continue;
                         };
 
-                        let chain_dek = match resolve_chain_dek(&index, kek) {
+                        let chain_dek = match unwrap_chain_dek(&base_entry, kek) {
                             Ok(d) => d,
                             Err(e) => {
                                 let msg = format!(
@@ -814,8 +847,48 @@ fn sanitize_rebuild_warning(text: &str) -> String {
     adamantine_core::text::strip_terminal_controls(text)
 }
 
-fn resolve_chain_dek(index: &BackupIndex, kek: &[u8; 32]) -> Result<[u8; 32]> {
-    let base = index.latest_base().ok_or(BackupError::DiffWithoutBase)?;
+/// The base in the rebuilt `index` that the diff file `filename` joins: the base its name names
+/// (`named_base`), or, for a name that names none, the newest base file met so far
+/// (`newest_base`) once that base is in `index`. `base_files` holds the id of every base file
+/// the rebuild reads. `Err` holds the warning that skips the diff, already logged.
+fn rebuilt_diff_base<'a>(
+    index: &'a BackupIndex,
+    filename: &str,
+    named_base: Option<&str>,
+    newest_base: Option<&str>,
+    base_files: &HashSet<String>,
+) -> std::result::Result<&'a BackupEntry, String> {
+    let wanted = named_base.or(newest_base);
+    let found = wanted.and_then(|id| {
+        index
+            .find_entry(id)
+            .filter(|entry| entry.entry_type == BackupType::Base)
+    });
+    match (found, wanted) {
+        (Some(base), _) => Ok(base),
+        (None, Some(base_id)) if named_base.is_none() || base_files.contains(base_id) => {
+            tracing::warn!(result = "error", filename = %filename, base_id = %base_id, "backup.rebuild_index.base_unusable");
+            Err(format!(
+                "skipping {filename}: its base {base_id} could not be used"
+            ))
+        }
+        (None, Some(base_id)) => {
+            tracing::warn!(result = "error", filename = %filename, base_id = %base_id, "backup.rebuild_index.base_absent");
+            Err(format!(
+                "skipping {filename}: its base {base_id} is missing"
+            ))
+        }
+        (None, None) => {
+            tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.missing_base");
+            Err(format!(
+                "skipping {filename}: no base entry in rebuilt index yet"
+            ))
+        }
+    }
+}
+
+/// Unwraps the data-encryption key of the chain whose base is `base` with `kek`.
+fn unwrap_chain_dek(base: &BackupEntry, kek: &[u8; 32]) -> Result<[u8; 32]> {
     let wrapped =
         base.wrapped_dek
             .as_ref()
@@ -1024,7 +1097,7 @@ mod tests {
         // Drop an encrypted-looking base file with no corresponding index.
         // The 128 bytes of zeros are not valid XChaCha20-Poly1305 ciphertext.
         let id = "20260421T040000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, BackupType::Base);
+        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &[0u8; 128]).unwrap();
 
         let (idx, warnings) = rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
@@ -1057,8 +1130,9 @@ mod tests {
 
         let base_id = "20260530T000000.000Z".to_string();
         let diff_id = "20260530T000001.000Z".to_string();
-        let base_filename = backup_filename(&base_id, BackupType::Base);
-        let diff_filename = backup_filename(&diff_id, BackupType::Diff);
+        let base_filename = backup_filename(&base_id, &crate::index::BackupFileKind::Base);
+        let diff_filename =
+            backup_filename(&diff_id, &crate::index::BackupFileKind::UnnamedBaseDiff);
 
         // Real backups store zstd-compressed payloads under encryption; diffs are
         // bsdiff patches against the base, not independent compressed blobs.
@@ -1189,8 +1263,9 @@ mod tests {
 
         let base_id = "20260615T000000.000Z".to_string();
         let diff_id = "20260615T000001.000Z".to_string();
-        let base_filename = backup_filename(&base_id, BackupType::Base);
-        let diff_filename = backup_filename(&diff_id, BackupType::Diff);
+        let base_filename = backup_filename(&base_id, &crate::index::BackupFileKind::Base);
+        let diff_filename =
+            backup_filename(&diff_id, &crate::index::BackupFileKind::UnnamedBaseDiff);
         let base_path = backups_dir.join(&base_filename);
         let diff_path = backups_dir.join(&diff_filename);
 
@@ -1324,18 +1399,19 @@ mod tests {
     #[test]
     fn points_taken_in_the_same_millisecond_get_ids_that_sort_in_the_order_taken() {
         let dir = tempfile::TempDir::new().unwrap();
-        let taken: Vec<String> = (0..40)
-            .map(|n| {
-                let backup_type = if n % 2 == 0 {
-                    BackupType::Base
-                } else {
-                    BackupType::Diff
-                };
-                let (id, _, path) = unique_backup_id(dir.path(), backup_type);
-                std::fs::write(path, b"").unwrap();
-                id
-            })
-            .collect();
+        let mut taken: Vec<String> = Vec::new();
+        for n in 0..40 {
+            let kind = match n % 3 {
+                0 => BackupFileKind::Base,
+                1 => BackupFileKind::Diff {
+                    base_id: taken.last().cloned().unwrap_or_default(),
+                },
+                _ => BackupFileKind::UnnamedBaseDiff,
+            };
+            let (id, _, path) = unique_backup_id(dir.path(), &kind).unwrap();
+            std::fs::write(path, b"").unwrap();
+            taken.push(id);
+        }
 
         let mut sorted = taken.clone();
         sorted.sort_by_key(|id| (crate::index::backup_id_time(id), id.clone()));
@@ -1464,7 +1540,7 @@ mod tests {
         let dek = [42u8; 32];
         let payload = crate::crypto::encrypt_payload(b"orphaned-db-bytes", &dek).unwrap();
         let id = "20260601T000000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, BackupType::Base);
+        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 
         let (rebuilt, warnings) =
@@ -1492,7 +1568,7 @@ mod tests {
         let compressed = crate::diff::compress(plaintext).unwrap();
         let blob = crate::crypto::encrypt_payload(&compressed, &kek).unwrap();
         let id = "20260601T080000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, BackupType::Base);
+        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
 
         let (rebuilt, warnings) =
@@ -1528,7 +1604,8 @@ mod tests {
 
         // Write a truncated (undecompressable) base file that will fail decompression.
         let corrupt_id = "19700101T000000.001Z".to_string();
-        let corrupt_filename = crate::index::backup_filename(&corrupt_id, BackupType::Base);
+        let corrupt_filename =
+            crate::index::backup_filename(&corrupt_id, &crate::index::BackupFileKind::Base);
         std::fs::write(backups_dir.join(&corrupt_filename), b"not-valid-zstd").unwrap();
 
         let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
@@ -1775,6 +1852,126 @@ mod tests {
         );
     }
 
+    /// Takes base, diff, base, diff in `data_dir`, encrypted under `passkey` when given, and
+    /// returns the index they make.
+    fn two_chains(data_dir: &std::path::Path, passkey: Option<&str>) -> BackupIndex {
+        let keys = passkey.map(|passkey| {
+            setup_encrypted_test_db(data_dir, passkey);
+            key_set(data_dir, passkey)
+        });
+        if keys.is_none() {
+            setup_test_db(data_dir);
+        }
+        let config = BackupConfig {
+            rebase_hard_ceiling: 1,
+            ..BackupConfig::default()
+        };
+        for value in ["a", "b", "c", "d"] {
+            let conn = rusqlite::Connection::open(data_dir.join("data.db")).unwrap();
+            if let Some(keys) = &keys {
+                conn.execute_batch(&keys.db_key().key_pragma()).unwrap();
+            }
+            conn.execute("INSERT INTO test (value) VALUES (?1)", [value])
+                .unwrap();
+            drop(conn);
+            create_snapshot(data_dir, keys.as_ref(), &config).unwrap();
+        }
+        let index = load_test_index(data_dir);
+        let kinds: Vec<BackupType> = index.entries.iter().map(|e| e.entry_type).collect();
+        assert_eq!(
+            kinds,
+            [
+                BackupType::Base,
+                BackupType::Diff,
+                BackupType::Base,
+                BackupType::Diff
+            ]
+        );
+        index
+    }
+
+    /// Rebuilds the index of `two_chains` after deleting the second base's file, and checks
+    /// that the diff naming that base is skipped with a warning rather than joining the first
+    /// chain.
+    fn a_diff_whose_named_base_is_deleted_is_skipped(passkey: Option<&str>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let original = two_chains(dir.path(), passkey);
+        let backups_dir = dir.path().join("backups");
+        let deleted_base = &original.entries[2];
+        let orphan = &original.entries[3];
+        assert_eq!(
+            orphan.filename,
+            backup_filename(
+                &orphan.id,
+                &BackupFileKind::Diff {
+                    base_id: deleted_base.id.clone()
+                }
+            ),
+            "a diff file names its base"
+        );
+        std::fs::remove_file(backups_dir.join(&deleted_base.filename)).unwrap();
+        let keys = passkey.map(|passkey| key_set(dir.path(), passkey));
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, keys.as_ref()).unwrap();
+
+        let ids: Vec<&str> = rebuilt.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                original.entries[0].id.as_str(),
+                original.entries[1].id.as_str()
+            ],
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warnings,
+            [format!(
+                "skipping {}: its base {} is missing",
+                orphan.filename, deleted_base.id
+            )]
+        );
+    }
+
+    #[test]
+    fn a_plaintext_diff_whose_named_base_is_deleted_is_skipped_with_a_warning() {
+        a_diff_whose_named_base_is_deleted_is_skipped(None);
+    }
+
+    #[test]
+    fn an_encrypted_diff_whose_named_base_is_deleted_is_skipped_with_a_warning() {
+        a_diff_whose_named_base_is_deleted_is_skipped(Some("pw"));
+    }
+
+    #[test]
+    fn diffs_whose_names_name_no_base_join_the_newest_earlier_base() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let original = two_chains(dir.path(), None);
+        let backups_dir = dir.path().join("backups");
+        for diff in original
+            .entries
+            .iter()
+            .filter(|e| e.entry_type == BackupType::Diff)
+        {
+            std::fs::rename(
+                backups_dir.join(&diff.filename),
+                backups_dir.join(backup_filename(&diff.id, &BackupFileKind::UnnamedBaseDiff)),
+            )
+            .unwrap();
+        }
+
+        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let points = |index: &BackupIndex| -> Vec<(String, Option<String>, String)> {
+            index
+                .entries
+                .iter()
+                .map(|e| (e.id.clone(), e.base_id.clone(), e.plaintext_hash.clone()))
+                .collect()
+        };
+        assert_eq!(points(&rebuilt), points(&original));
+    }
+
     #[test]
     fn a_base_sorts_before_a_diff_with_the_same_id() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1789,12 +1986,18 @@ mod tests {
         let id = "20260101T000000Z";
         std::fs::rename(
             backups_dir.join(&original.entries[1].filename),
-            backups_dir.join(crate::index::backup_filename(id, BackupType::Diff)),
+            backups_dir.join(crate::index::backup_filename(
+                id,
+                &crate::index::BackupFileKind::UnnamedBaseDiff,
+            )),
         )
         .unwrap();
         std::fs::rename(
             backups_dir.join(&original.entries[0].filename),
-            backups_dir.join(crate::index::backup_filename(id, BackupType::Base)),
+            backups_dir.join(crate::index::backup_filename(
+                id,
+                &crate::index::BackupFileKind::Base,
+            )),
         )
         .unwrap();
 

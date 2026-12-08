@@ -209,7 +209,7 @@ pub(crate) fn backup_point(
 #[cfg(test)]
 mod tests {
     use adamantine_backup::index::{
-        BackupEntry, BackupIndex, BackupType, FingerprintField, backup_filename,
+        BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
     };
     use adamantine_core::config::BackupConfig;
     use chrono::{DateTime, FixedOffset, Utc};
@@ -243,7 +243,16 @@ mod tests {
         BackupEntry {
             id: id.to_owned(),
             entry_type,
-            filename: backup_filename(id, entry_type),
+            filename: backup_filename(
+                id,
+                &match (entry_type, base_id) {
+                    (BackupType::Base, _) => BackupFileKind::Base,
+                    (BackupType::Diff, Some(base_id)) => BackupFileKind::Diff {
+                        base_id: base_id.to_owned(),
+                    },
+                    (BackupType::Diff, None) => BackupFileKind::UnnamedBaseDiff,
+                },
+            ),
             base_id: base_id.map(str::to_owned),
             plaintext_hash: "aa".to_owned(),
             file_hash: "bb".to_owned(),

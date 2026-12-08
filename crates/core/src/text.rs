@@ -51,11 +51,14 @@ pub fn first_free_name(
     candidate
 }
 
-/// Removes terminal control sequences from `input` while preserving the FTS
-/// highlight marker bytes U+0001 and U+0002 that downstream renderers depend on.
+/// Removes terminal control sequences from `input` while keeping the full-text index's
+/// highlight markers U+0001 and U+0002, which `admc search` strips its marked hit text with and
+/// then turns into its own bold delimiters, so an escape sequence a match splits is dropped
+/// whole.
 ///
 /// Strips:
-/// - All C0 controls (U+0000–U+001F) except U+0001 (HIGHLIGHT_OPEN) and U+0002 (HIGHLIGHT_CLOSE)
+/// - All C0 controls (U+0000–U+001F) except U+0001 (`HIGHLIGHT_START`) and U+0002
+///   (`HIGHLIGHT_END`)
 /// - U+007F DEL
 /// - All C1 controls (U+0080–U+009F)
 /// - ANSI/VT escape sequences: CSI (ESC [), OSC/DCS/SOS/PM/APC (ESC ] / P / X / ^ / _),

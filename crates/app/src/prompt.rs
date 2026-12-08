@@ -393,7 +393,8 @@ impl TurnPrompt {
     /// `{{char}}` is the speaker's name, the speaker's card author's note applies, each reply on
     /// the branch that records its speaker is sent after that speaker's name and `: `, and the
     /// prompt ends with the speaker's name and `: `, which opens the reply. A group turn needs
-    /// `db` to name the replies' speakers; without it they are sent without names.
+    /// `db` to name the replies' speakers: without it the turn is refused with
+    /// [`DbError::DatabaseNotAvailable`].
     pub fn load(
         session: &Session,
         db: Option<&Database>,
@@ -411,10 +412,10 @@ impl TurnPrompt {
             Some(_) => TurnReads {
                 names: system.card.map(|card| RoleNames::new(&card.name, user)),
                 card_note: system.card.and_then(|card| card.author_note.clone()),
-                reply_speakers: Some(match db {
-                    Some(db) => reply_speakers(session, db)?,
-                    None => HashMap::new(),
-                }),
+                reply_speakers: Some(reply_speakers(
+                    session,
+                    db.ok_or(DbError::DatabaseNotAvailable)?,
+                )?),
                 persona,
                 worldbooks,
             },
@@ -896,6 +897,7 @@ mod tests {
     use adamantine_core::files::build_snapshot_body;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
+    use adamantine_core::system_block::GroupCast;
     use adamantine_core::worldinfo::Entry;
     use adamantine_storage::DbError;
 
@@ -1187,6 +1189,36 @@ mod tests {
         .expect("the unreadable persona is reported");
 
         assert!(matches!(error, DbError::Query { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_group_turn_without_a_database_is_refused() {
+        let members = [named_card("Ada"), named_card("Bob")];
+
+        let error = TurnPrompt::load(
+            &Session::default(),
+            None,
+            &ContextManager::new(4096),
+            &[],
+            &[],
+            &TurnPresets {
+                instruct: &InstructPreset::default(),
+                reasoning: None,
+                context: &default_context(),
+            },
+            &SystemBlockInputs {
+                card: members.first(),
+                group: Some(GroupCast {
+                    members: &members,
+                    scenario: None,
+                }),
+                ..SystemBlockInputs::default()
+            },
+        )
+        .err()
+        .expect("a group turn names its replies' speakers from the database");
+
+        assert!(matches!(error, DbError::DatabaseNotAvailable), "{error:?}");
     }
 
     #[test]

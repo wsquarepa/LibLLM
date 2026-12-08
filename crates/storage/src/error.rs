@@ -166,8 +166,9 @@ pub enum DbError {
     #[error("a World book needs a name")]
     BlankWorldbookName,
 
-    /// The database is not available for save (e.g. no db handle in current mode).
-    #[error("database not available for save")]
+    /// The operation needs the database, and this run has no handle to it (e.g. a session saved
+    /// or a group turn read in a mode without one).
+    #[error("database not available")]
     DatabaseNotAvailable,
 
     /// A serde_json serialization or deserialization error.

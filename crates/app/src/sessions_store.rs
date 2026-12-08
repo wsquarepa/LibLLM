@@ -129,6 +129,8 @@ pub struct SessionSummary {
     pub preview: Option<String>,
     /// RFC 3339 timestamp of the last message, if the session has one.
     pub last_message_at: Option<String>,
+    /// Whether the session's Branch path holds a message, so there is a conversation to export.
+    pub has_branch_path: bool,
     /// RFC 3339 timestamp of the last change to the session.
     pub last_activity: String,
     age_timestamp: Option<DateTime<FixedOffset>>,
@@ -374,6 +376,7 @@ pub fn list_sessions(
                 let author = author.map(|author| author.name.as_str());
                 preview_of(message, author, names.as_ref(), display)
             });
+            let has_branch_path = entry.last_message.is_some();
             let last_message_at = entry.last_message.map(|message| message.timestamp);
             let timestamp = last_message_at.as_deref().unwrap_or(&entry.updated_at);
             let age_timestamp = DateTime::parse_from_rfc3339(timestamp)
@@ -395,6 +398,7 @@ pub fn list_sessions(
                 cast,
                 preview,
                 last_message_at,
+                has_branch_path,
                 last_activity: entry.updated_at,
                 age_timestamp,
             }
@@ -1382,6 +1386,27 @@ mod tests {
             Some("Ada: Of course, Charles. I am Ada.")
         );
         assert_eq!(listed[0].last_message_at.as_deref(), Some(sent_at.as_str()));
+    }
+
+    #[test]
+    fn only_a_session_with_a_message_on_its_branch_path_is_listed_as_having_one() {
+        let (_dir, mut db) = database();
+        let mut silent = Session::default();
+        silent
+            .tree
+            .push(None, Message::new(Role::Assistant, String::new()));
+        db.insert_session("a-blank", &Session::default()).unwrap();
+        db.insert_session("b-silent", &silent).unwrap();
+
+        let mut listed = list_sessions(&db, &plain()).expect("listing works");
+        listed.sort_by(|a, b| a.id.cmp(&b.id));
+
+        assert!(!listed[0].has_branch_path);
+        assert!(
+            listed[1].has_branch_path && listed[1].preview.is_none(),
+            "a message that shows no text is still on the Branch path: {:?}",
+            listed[1]
+        );
     }
 
     #[test]

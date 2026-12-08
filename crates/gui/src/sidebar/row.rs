@@ -192,11 +192,10 @@ impl Sidebar {
             };
         let rename = item("Rename", Sidebar::begin_rename);
         let delete = item("Delete", Sidebar::request_delete);
-        // A session with no message at its head has an empty Branch path.
-        let has_messages = self
+        let has_branch_path = self
             .sessions
             .iter()
-            .any(|session| session.id == id && session.last_message_at.is_some());
+            .any(|session| session.id == id && session.has_branch_path);
         let export_target = id.to_owned();
         self.menu_row = Some(id.to_owned());
         self.row_menu.update(cx, |menu, cx| {
@@ -204,7 +203,7 @@ impl Sidebar {
                 position,
                 move |menu, window, cx| {
                     let formats = export_formats(
-                        !has_messages,
+                        !has_branch_path,
                         move |format, cx| {
                             // A sidebar that is gone has no row left to export.
                             sidebar
@@ -222,7 +221,7 @@ impl Sidebar {
                     menu.item(rename)
                         .item(
                             PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
-                                .disabled(!has_messages),
+                                .disabled(!has_branch_path),
                         )
                         .item(delete)
                 },

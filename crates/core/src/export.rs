@@ -352,6 +352,7 @@ pub fn render_html(description: &ExportDescription) -> String {
       --ink: #1a1410;
       --ink-soft: #574c41;
       --ink-faint: #968a78;
+      --ink-condensed: #6b5f50;
       --rule: #d6c9a4;
       --accent: #a23a2a;
       --user-tone: #2c5044;
@@ -365,6 +366,7 @@ pub fn render_html(description: &ExportDescription) -> String {
         --ink: #ece4cf;
         --ink-soft: #b6ad96;
         --ink-faint: #74705e;
+        --ink-condensed: #8f8a78;
         --rule: #2f3138;
         --accent: #d76a55;
         --user-tone: #a8c4b0;
@@ -546,7 +548,11 @@ pub fn render_html(description: &ExportDescription) -> String {
       color: var(--ink-faint);
     }}
 
-    .turn.condensed > * {{ opacity: 0.55; }}
+    .turn.condensed .speaker,
+    .turn.condensed .utterance,
+    .turn.condensed .utterance * {{ color: var(--ink-condensed); }}
+
+    .turn.condensed .utterance {{ border-left-color: var(--rule); }}
 
     .attached {{
       margin-top: 0.5rem;
@@ -1565,10 +1571,6 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("class=\"turn user condensed\""), "{html}");
-        assert!(
-            html.contains(".turn.condensed > * { opacity: 0.55; }"),
-            "{html}"
-        );
         assert!(html.contains("old &lt;b&gt;"), "{html}");
 
         let jsonl = render_jsonl(&description);
@@ -1581,5 +1583,49 @@ mod tests {
         assert_eq!(lines[0]["condensed"], true);
         assert_eq!(lines[1]["role"], "summary");
         assert!(lines[1].get("condensed").is_none());
+    }
+
+    /// The value of the CSS custom property `name` in `block`, a `#rrggbb` colour.
+    fn css_colour(block: &str, name: &str) -> [u8; 3] {
+        let start = block.find(&format!("{name}: #")).unwrap() + name.len() + 3;
+        let hex = &block[start..start + 6];
+        [0, 2, 4].map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+    }
+
+    /// The WCAG 2 relative luminance of `rgb`.
+    fn luminance(rgb: [u8; 3]) -> f64 {
+        let [r, g, b] = rgb.map(|channel| {
+            let c = f64::from(channel) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let (light, dark) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    #[test]
+    fn condensed_text_reaches_aa_contrast_on_both_backgrounds_in_both_schemes() {
+        let html = render_html(&described(meta_blank(), &[], None));
+        let dark_at = html.find("@media (prefers-color-scheme: dark)").unwrap();
+        let (light, dark) = html.split_at(dark_at);
+        let dark = &dark[..dark.find("}\n    }").unwrap()];
+
+        for (scheme, block) in [("light", light), ("dark", dark)] {
+            let ink = css_colour(block, "--ink-condensed");
+            for background in ["--paper", "--paper-shadow"] {
+                let ratio = contrast(ink, css_colour(block, background));
+                assert!(ratio >= 4.5, "{scheme} {background}: {ratio:.2}:1");
+            }
+        }
     }
 }

@@ -9,9 +9,7 @@ use adamantine_core::export::{
     ExportAttachment, ExportDescription, ExportMessage, ExportMeta, FILE_ROW_SPEAKER, render_html,
     render_jsonl, render_markdown,
 };
-use adamantine_core::files::{
-    FoldedRow, fold_file_snapshots, is_snapshot, snapshot_basename, snapshot_inner_text,
-};
+use adamantine_core::files::{FoldedRow, fold_file_snapshots, snapshot_file};
 use adamantine_core::regex_rules::{self as rules, CompiledRule, Scope};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::DbError;
@@ -182,12 +180,10 @@ fn is_user(message: &&Message) -> bool {
 
 /// The file `message` is the snapshot of, as an export lists it, or `None` for any other message.
 fn attached_file(message: &&Message) -> Option<ExportAttachment> {
-    if message.role != Role::System || !is_snapshot(&message.content) {
-        return None;
-    }
+    let file = snapshot_file(message.role, &message.content)?;
     Some(ExportAttachment {
-        name: snapshot_basename(&message.content)?,
-        size: snapshot_inner_text(&message.content).len() as u64,
+        name: file.name.to_owned(),
+        size: file.size() as u64,
         stored: message.content.clone(),
         timestamp: message.timestamp.clone(),
     })

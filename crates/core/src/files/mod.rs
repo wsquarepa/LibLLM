@@ -18,7 +18,10 @@ pub use error::FileError;
 pub use fold::{FoldedRow, fold_file_snapshots};
 pub use parse::{FileReference, expand_path, file_reference_ranges};
 pub use rewrite::rewrite_user_message;
-pub use snapshot::{build_snapshot_body, is_snapshot, snapshot_basename, snapshot_inner_text};
+pub use snapshot::{
+    SnapshotFile, build_snapshot_body, is_snapshot, snapshot_basename, snapshot_file,
+    snapshot_inner_text,
+};
 pub use summary::{
     FileSummary, FileSummaryLookup, FileSummaryStatus, FileToSummarize, NullFileSummaryLookup,
     ParseFileSummaryStatusError,
@@ -39,15 +42,9 @@ pub fn files_to_summarize_from_messages(
 ) -> Vec<summary::FileToSummarize> {
     messages
         .iter()
-        .filter(|m| m.role == crate::session::Role::System && snapshot::is_snapshot(&m.content))
-        .filter_map(|m| {
-            let basename = snapshot::snapshot_basename(&m.content)?;
-            let inner = snapshot::snapshot_inner_text(&m.content).to_owned();
-            if inner.is_empty() {
-                return None;
-            }
-            Some(summary::FileToSummarize::new(basename, inner))
-        })
+        .filter_map(|m| snapshot::snapshot_file(m.role, &m.content))
+        .filter(|file| !file.text.is_empty())
+        .map(|file| summary::FileToSummarize::new(file.name.to_owned(), file.text.to_owned()))
         .collect()
 }
 

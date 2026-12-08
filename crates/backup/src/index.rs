@@ -322,31 +322,62 @@ pub fn backup_id_time(id: &str) -> Option<DateTime<Utc>> {
         .map(|time| time.and_utc())
 }
 
-/// Constructs the filename for a backup file given its id and type.
-///
-/// E.g. "20260414T153000Z-base.bak" or "20260414T153000Z-diff.bak".
-pub fn backup_filename(id: &str, backup_type: BackupType) -> String {
-    let suffix = match backup_type {
-        BackupType::Base => "base",
-        BackupType::Diff => "diff",
-    };
-    format!("{id}-{suffix}.bak")
+/// What a backup file's name says about the point it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupFileKind {
+    /// `<id>-base.bak`.
+    Base,
+    /// `<id>-diff-<base id>.bak`: a diff that names the base it was taken against.
+    Diff { base_id: String },
+    /// `<id>-diff.bak`: a diff named before diffs named their base, 3.x ones included. Its base
+    /// is the newest base taken before it.
+    UnnamedBaseDiff,
 }
 
-/// Parses a backup filename back into its id and type components.
-///
-/// Returns None for any filename that does not match the expected pattern.
-pub fn parse_backup_filename(filename: &str) -> Option<(String, BackupType)> {
-    let stem = filename.strip_suffix(".bak")?;
-    let (id, type_str) = stem.rsplit_once('-')?;
+impl BackupFileKind {
+    pub fn backup_type(&self) -> BackupType {
+        match self {
+            BackupFileKind::Base => BackupType::Base,
+            BackupFileKind::Diff { .. } | BackupFileKind::UnnamedBaseDiff => BackupType::Diff,
+        }
+    }
+}
 
-    let backup_type = match type_str {
-        "base" => BackupType::Base,
-        "diff" => BackupType::Diff,
+const DIFF_BASE_SEPARATOR: &str = "-diff-";
+
+/// Constructs the filename for a backup file given its id and kind: "20260414T153000Z-base.bak",
+/// "20260414T153001Z-diff-20260414T153000Z.bak" or "20260414T153001Z-diff.bak".
+pub fn backup_filename(id: &str, kind: &BackupFileKind) -> String {
+    match kind {
+        BackupFileKind::Base => format!("{id}-base.bak"),
+        BackupFileKind::Diff { base_id } => format!("{id}{DIFF_BASE_SEPARATOR}{base_id}.bak"),
+        BackupFileKind::UnnamedBaseDiff => format!("{id}-diff.bak"),
+    }
+}
+
+/// Parses a backup filename written by [`backup_filename`] back into its id and kind.
+///
+/// Returns None for any filename that does not match one of its patterns. A backup id never
+/// holds "-diff", so the first "-diff-" separates a diff's id from its base's.
+pub fn parse_backup_filename(filename: &str) -> Option<(String, BackupFileKind)> {
+    let stem = filename.strip_suffix(".bak")?;
+    if let Some((id, base_id)) = stem.split_once(DIFF_BASE_SEPARATOR) {
+        return (!id.is_empty() && !base_id.is_empty()).then(|| {
+            (
+                id.to_owned(),
+                BackupFileKind::Diff {
+                    base_id: base_id.to_owned(),
+                },
+            )
+        });
+    }
+    let (id, type_str) = stem.rsplit_once('-')?;
+    let kind = match type_str {
+        "base" => BackupFileKind::Base,
+        "diff" => BackupFileKind::UnnamedBaseDiff,
         _ => return None,
     };
-
-    Some((id.to_string(), backup_type))
+    Some((id.to_owned(), kind))
 }
 
 /// Returns true when `name` is safe to use as a backup filename inside the backups directory.
@@ -468,7 +499,7 @@ mod tests {
         BackupEntry {
             id: id.to_string(),
             entry_type: BackupType::Base,
-            filename: backup_filename(id, BackupType::Base),
+            filename: backup_filename(id, &BackupFileKind::Base),
             base_id: None,
             plaintext_hash: "aabbcc".to_string(),
             file_hash: "ddeeff".to_string(),
@@ -485,7 +516,12 @@ mod tests {
         BackupEntry {
             id: id.to_string(),
             entry_type: BackupType::Diff,
-            filename: backup_filename(id, BackupType::Diff),
+            filename: backup_filename(
+                id,
+                &BackupFileKind::Diff {
+                    base_id: base_id.to_owned(),
+                },
+            ),
             base_id: Some(base_id.to_string()),
             plaintext_hash: "112233".to_string(),
             file_hash: "445566".to_string(),
@@ -554,33 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn filename_generation_base() {
-        let name = backup_filename("20260414T153000Z", BackupType::Base);
-        assert_eq!(name, "20260414T153000Z-base.bak");
-    }
-
-    #[test]
-    fn filename_generation_diff() {
-        let name = backup_filename("20260414T153000Z", BackupType::Diff);
-        assert_eq!(name, "20260414T153000Z-diff.bak");
-    }
-
-    #[test]
-    fn parse_backup_filename_base() {
-        let result = parse_backup_filename("20260414T153000Z-base.bak");
-        assert_eq!(
-            result,
-            Some(("20260414T153000Z".to_string(), BackupType::Base))
-        );
-    }
-
-    #[test]
-    fn parse_backup_filename_diff() {
-        let result = parse_backup_filename("20260414T153001Z-diff.bak");
-        assert_eq!(
-            result,
-            Some(("20260414T153001Z".to_string(), BackupType::Diff))
-        );
+    fn every_backup_file_kind_parses_back_from_its_name() {
+        let id = "20260414T153001.000Z-0001";
+        for (kind, name) in [
+            (BackupFileKind::Base, "20260414T153001.000Z-0001-base.bak"),
+            (
+                BackupFileKind::Diff {
+                    base_id: "20260414T153000.000Z-0002".to_owned(),
+                },
+                "20260414T153001.000Z-0001-diff-20260414T153000.000Z-0002.bak",
+            ),
+            (
+                BackupFileKind::UnnamedBaseDiff,
+                "20260414T153001.000Z-0001-diff.bak",
+            ),
+        ] {
+            assert_eq!(backup_filename(id, &kind), name);
+            assert_eq!(parse_backup_filename(name), Some((id.to_owned(), kind)));
+        }
     }
 
     #[test]
@@ -589,6 +616,9 @@ mod tests {
         assert!(parse_backup_filename("20260414T153000Z-unknown.bak").is_none());
         assert!(parse_backup_filename("").is_none());
         assert!(parse_backup_filename("nodash.bak").is_none());
+        assert!(parse_backup_filename("20260414T153000Z-diff-.bak").is_none());
+        assert!(parse_backup_filename("-diff-20260414T153000Z.bak").is_none());
+        assert!(parse_backup_filename("index.json.pre-rebuild.bak").is_none());
     }
 
     #[test]
@@ -773,7 +803,7 @@ mod tests {
 
         let plaintext = b"x" as &[u8];
         let id = "20260421T010000.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         let payload = crate::crypto::encrypt_payload(plaintext, &kek).unwrap();
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 

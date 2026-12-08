@@ -168,7 +168,7 @@ mod tests {
         let plaintext = b"hello world" as &[u8];
         let payload = fake_payload(plaintext, &kek);
         let id = "20260421T000000.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 
         let mut index = BackupIndex {
@@ -216,7 +216,7 @@ mod tests {
 
         let plaintext = b"abc" as &[u8];
         let id = "20260421T000001.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), &fake_payload(plaintext, &kek)).unwrap();
         let mut index = BackupIndex {
             version: 1,
@@ -249,7 +249,7 @@ mod tests {
         std::fs::create_dir_all(&backups_dir).unwrap();
 
         let id = "20260421T000002.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         let plaintext = b"plain";
         write_atomic(&backups_dir.join(&filename), plaintext).unwrap();
 
@@ -294,7 +294,7 @@ mod tests {
         let mut entries = Vec::new();
         for (i, plaintext) in plaintexts.iter().enumerate() {
             let id = format!("20260421T05000{i}.000Z");
-            let filename = backup_filename(&id, BackupType::Base);
+            let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
             let payload = encrypt_payload(plaintext, &kek).unwrap();
             write_atomic(&backups_dir.join(&filename), &payload).unwrap();
             entries.push(BackupEntry {
@@ -352,7 +352,7 @@ mod tests {
         std::fs::create_dir_all(&backups_dir).unwrap();
 
         let id = "20260421T000003.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), b"ciphertext-stub").unwrap();
 
         let mut index = BackupIndex {

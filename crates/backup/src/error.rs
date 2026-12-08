@@ -126,10 +126,6 @@ pub enum BackupError {
     },
 
     // ---- snapshot chain-DEK resolution ----
-    /// A diff was about to be created but no base entry exists in the index.
-    #[error("diff created without a base")]
-    DiffWithoutBase,
-
     /// The base entry for the current chain does not have a wrapped DEK.
     #[error("base entry {id} missing wrapped DEK")]
     BaseEntryMissingWrappedDek { id: String },

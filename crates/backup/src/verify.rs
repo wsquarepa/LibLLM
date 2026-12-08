@@ -397,7 +397,7 @@ mod key_tests {
     ) -> BackupEntry {
         let dek = [7u8; 32];
         let id = "20260421T030000.000Z".to_owned();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         let path = backups_dir.join(&filename);
         std::fs::write(&path, encrypt_payload(b"x", &dek).unwrap()).unwrap();
         BackupEntry {

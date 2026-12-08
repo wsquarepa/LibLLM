@@ -334,7 +334,7 @@ mod tests {
         let kek = *key_set(data_dir, passkey).backup_key();
         let dek = [42u8; 32];
         let id = "20260421T020000.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         let payload = encrypt_payload(b"hi", &dek).unwrap();
         let wrapped = wrap_dek(&dek, &kek).unwrap();
         let blob = encode_base_blob(&wrapped, &payload).unwrap();
@@ -375,7 +375,7 @@ mod tests {
         let base_compressed = crate::diff::compress(base_plain).unwrap();
         let base_payload = encrypt_payload(&base_compressed, &dek).unwrap();
         let base_id = "20260421T040000.000Z".to_string();
-        let base_filename = backup_filename(&base_id, BackupType::Base);
+        let base_filename = backup_filename(&base_id, &crate::index::BackupFileKind::Base);
         let base_wrapped = wrap_dek(&dek, &kek).unwrap();
         let base_blob = encode_base_blob(&base_wrapped, &base_payload).unwrap();
         adamantine_core::crypto::write_atomic(&backups_dir.join(&base_filename), &base_blob)
@@ -386,7 +386,12 @@ mod tests {
         let diff_compressed = crate::diff::compress(&patch).unwrap();
         let diff_payload = encrypt_payload(&diff_compressed, &dek).unwrap();
         let diff_id = "20260421T040001.000Z".to_string();
-        let diff_filename = backup_filename(&diff_id, BackupType::Diff);
+        let diff_filename = backup_filename(
+            &diff_id,
+            &crate::index::BackupFileKind::Diff {
+                base_id: base_id.clone(),
+            },
+        );
         adamantine_core::crypto::write_atomic(&backups_dir.join(&diff_filename), &diff_payload)
             .unwrap();
 

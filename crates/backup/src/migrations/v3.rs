@@ -131,7 +131,7 @@ mod tests {
         std::fs::create_dir_all(&backups_dir).unwrap();
         let dek = generate_dek();
         let payload = encrypt_payload(b"db-bytes", &dek).unwrap();
-        let filename = backup_filename(id, BackupType::Base);
+        let filename = backup_filename(id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), &payload).unwrap();
         let wrapped = wrap_dek(&dek, kek).unwrap();
         let entry = BackupEntry {
@@ -206,7 +206,7 @@ mod tests {
         let backups_dir = tmp.path().join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
         let id = "20260601T030000.000Z";
-        let filename = backup_filename(id, BackupType::Base);
+        let filename = backup_filename(id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), b"plain").unwrap();
         let mut index = BackupIndex {
             version: 2,
@@ -238,7 +238,7 @@ mod tests {
         let backups_dir = tmp.path().join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
         let id = "20260601T040000.000Z";
-        let filename = backup_filename(id, BackupType::Base);
+        let filename = backup_filename(id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), b"cipher").unwrap();
         let mut index = BackupIndex {
             version: 2,
@@ -364,7 +364,7 @@ mod tests {
         let dek = generate_dek();
         let payload = encrypt_payload(&compressed, &dek).unwrap();
         let id = "20260601T090000.000Z".to_string();
-        let filename = backup_filename(&id, BackupType::Base);
+        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), &payload).unwrap();
         let wrapped = wrap_dek(&dek, &kek).unwrap();
 
@@ -405,7 +405,7 @@ mod tests {
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
         let id = "20260601T060000.000Z";
-        let filename = backup_filename(id, BackupType::Base);
+        let filename = backup_filename(id, &crate::index::BackupFileKind::Base);
         write_atomic(&backups_dir.join(&filename), b"cipher-no-header").unwrap();
         let mut index = BackupIndex {
             version: 2,

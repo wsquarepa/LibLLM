@@ -323,6 +323,115 @@ fn search_text_output_lists_hits() {
 }
 
 #[test]
+fn search_punctuated_words_match_indexed_text() {
+    let dir = common::seed_search_db(&[
+        ("alpha", "user", "look up foo-bar"),
+        ("alpha", "user", "install v1.2"),
+        ("alpha", "user", "open a/b"),
+        ("alpha", "user", "select color red"),
+        ("alpha", "user", "type re\"dact"),
+        ("alpha", "user", "search 東京/大阪"),
+    ]);
+
+    for (query, matched_text) in [
+        ("foo-bar", "**foo-bar**"),
+        ("v1.2", "**v1.2**"),
+        ("a/b", "**a/b**"),
+        ("color:red", "**color red**"),
+        ("re\"dact", "**re\"dact**"),
+        ("東京/大阪", "**東京/大阪**"),
+        ("!!! foo-bar", "**foo-bar**"),
+    ] {
+        let output = std::process::Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .arg("--no-encrypt")
+            .args(["search", query])
+            .output()
+            .expect("client search did not run");
+
+        assert!(
+            output.status.success(),
+            "query {query:?} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(matched_text) && stdout.contains("1 hits."),
+            "expected one hit for {query:?} containing {matched_text:?}, got: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn search_punctuation_only_query_exits_two_as_empty() {
+    let dir = common::seed_search_db(&[("alpha", "user", "hello")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "!!!"])
+        .output()
+        .expect("client search did not run");
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("query is empty"), "stderr: {stderr}");
+}
+
+#[test]
+fn search_prints_nothing_of_a_stored_escape_sequence_a_match_falls_inside() {
+    let dir = common::seed_search_db(&[("alpha", "user", "before \u{1b}]52;c;redact\u{7} after")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact"])
+        .output()
+        .expect("client search did not run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let body: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .collect();
+    assert_eq!(body, ["  before  after"], "stdout: {stdout:?}");
+    assert!(stdout.contains("1 hits."), "stdout: {stdout:?}");
+}
+
+#[test]
+fn search_drops_a_term_of_combining_marks_alone() {
+    let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "hello \u{345}"])
+        .output()
+        .expect("client search did not run");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("**hello**") && stdout.contains("1 hits."),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn search_no_hits_exits_zero() {
     let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
 
@@ -384,6 +493,157 @@ fn search_json_output_is_parseable_array() {
     assert!(arr[0]["snippet"].is_string());
     assert!(arr[0]["preview_text"].is_string());
     assert!(arr[0]["score"].is_number());
+}
+
+#[test]
+fn search_json_keeps_its_fields_and_raw_highlight_markers() {
+    let dir = common::seed_search_db(&[("alpha", "user", "please redact the redaction log")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact", "--json"])
+        .output()
+        .expect("client search did not run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let hit = value[0].as_object().expect("expected one hit object");
+    let mut keys: Vec<&str> = hit.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "message_id",
+            "preview_text",
+            "role",
+            "score",
+            "session_display_name",
+            "session_id",
+            "snippet",
+            "timestamp"
+        ]
+    );
+    let marked = "please \u{1}redact\u{2} the \u{1}redaction\u{2} log";
+    assert_eq!(hit["snippet"], marked);
+    assert_eq!(hit["preview_text"], marked);
+    assert_eq!(hit["session_id"], "sess-alpha");
+    assert_eq!(hit["session_display_name"], "alpha");
+    assert_eq!(hit["message_id"], 0);
+    assert_eq!(hit["role"], "user");
+    assert_eq!(hit["timestamp"], "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn search_a_stored_row_with_a_corrupt_role_fails_as_a_database_error() {
+    let dir = common::seed_search_db(&[
+        ("alpha", "user", "nothing here"),
+        ("alpha", "wizard", "redact this"),
+    ]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact"])
+        .output()
+        .expect("client search did not run");
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("message 1 of session sess-alpha"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("invalid match expression"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("wizard").count(),
+        1,
+        "the cause must print once, stderr: {stderr}"
+    );
+}
+
+#[test]
+fn search_a_storage_failure_is_a_database_error_and_not_a_query_error() {
+    let dir = common::seed_search_db(&[("alpha", "user", "redact this")]);
+    rusqlite::Connection::open(dir.path().join("data.db"))
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .unwrap();
+
+    for query in ["session:alpha redact", "redact"] {
+        let output = std::process::Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .arg("--no-encrypt")
+            .args(["search", query])
+            .output()
+            .expect("client search did not run");
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{query:?} stderr: {stderr}");
+        assert!(
+            stderr.contains("no such table"),
+            "{query:?} stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains("malformed scope filter")
+                && !stderr.contains("invalid match expression"),
+            "{query:?} stderr: {stderr}"
+        );
+    }
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+fn search_json_hits(dir: &tempfile::TempDir, query: &str) -> Vec<serde_json::Value> {
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", query, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn search_json_drops_a_marker_character_stored_in_the_message() {
+    let dir = common::seed_search_db(&[("alpha", "user", "a\u{1}b redact c")]);
+
+    let hits = search_json_hits(&dir, "redact");
+
+    let marked = "ab \u{1}redact\u{2} c";
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["snippet"], marked);
+    assert_eq!(hits[0]["preview_text"], marked);
+}
+
+#[test]
+fn search_json_marks_matches_at_both_ends_of_a_message() {
+    let dir = common::seed_search_db(&[("alpha", "user", "redact this then redact")]);
+
+    let hits = search_json_hits(&dir, "redact");
+
+    let marked = "\u{1}redact\u{2} this then \u{1}redact\u{2}";
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["snippet"], marked);
+    assert_eq!(hits[0]["preview_text"], marked);
 }
 
 #[test]

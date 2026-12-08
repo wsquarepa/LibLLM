@@ -3,10 +3,10 @@
 use gpui::Rgba;
 
 /// WCAG 2's level AA minimum contrast for normal-size text.
-pub(crate) const WCAG_AA_TEXT_CONTRAST: f64 = 4.5;
+pub const WCAG_AA_TEXT_CONTRAST: f64 = 4.5;
 
 /// The contrast ratio of `foreground` over `background`, from 1 to 21. Alpha is ignored.
-pub(crate) fn contrast_ratio(foreground: Rgba, background: Rgba) -> f64 {
+pub fn contrast_ratio(foreground: Rgba, background: Rgba) -> f64 {
     let foreground = relative_luminance(foreground);
     let background = relative_luminance(background);
     (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)

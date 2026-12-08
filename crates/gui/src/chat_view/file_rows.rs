@@ -9,7 +9,7 @@ use adamantine_app::attachments::Attachment;
 use adamantine_core::files::{
     fold_file_snapshots as fold_runs, is_snapshot, snapshot_basename, snapshot_inner_text,
 };
-use adamantine_core::session::Role;
+use adamantine_core::session::{NodeId, Role};
 use adamantine_core::text::format_size;
 use gpui::{
     AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
@@ -61,6 +61,8 @@ pub struct AttachedFile {
     /// The tokens of [`Self::text`] when they were counted as the file was attached. A file
     /// read from a stored snapshot has none until the viewer counts it.
     pub tokens: Option<usize>,
+    /// The stored file snapshot, or `None` for one that is not stored yet.
+    pub node_id: Option<NodeId>,
 }
 
 impl AttachedFile {
@@ -70,13 +72,14 @@ impl AttachedFile {
             size: attachment.byte_size(),
             text: attachment.text().into(),
             tokens: attachment.tokens(),
+            node_id: None,
         }
     }
 
-    /// The file a stored message of `role` and `content` is the snapshot of, or `None` when it
-    /// is no file snapshot.
-    fn of_snapshot(role: Role, content: &str) -> Option<Self> {
-        if role != Role::System || !is_snapshot(content) {
+    /// The file `message` is the snapshot of, or `None` when it is no file snapshot.
+    fn of_snapshot(message: &ChatMessage) -> Option<Self> {
+        let content = &message.stored_text;
+        if message.role != Role::System || !is_snapshot(content) {
             return None;
         }
         let text = snapshot_inner_text(content);
@@ -85,6 +88,7 @@ impl AttachedFile {
             size: text.len(),
             text: text.into(),
             tokens: None,
+            node_id: message.node_id,
         })
     }
 
@@ -102,11 +106,9 @@ impl AttachedFile {
 /// a run is the attachments of the user message right after it, or else a "File" row that stands
 /// where its last snapshot was.
 pub(super) fn fold_file_snapshots(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    fold_runs(
-        messages,
-        |message| AttachedFile::of_snapshot(message.role, &message.stored_text),
-        |message| message.role == Role::User,
-    )
+    fold_runs(messages, AttachedFile::of_snapshot, |message| {
+        message.role == Role::User
+    })
     .into_iter()
     .map(|row| {
         if row.file_row {

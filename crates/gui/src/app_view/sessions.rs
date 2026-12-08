@@ -384,6 +384,7 @@ impl AppView {
         } = match read {
             Ok(read) => read,
             Err(error) => {
+                self.message_to_reveal = None;
                 match on_failure {
                     FailedListing::KeepsShown => self
                         .chat
@@ -391,6 +392,7 @@ impl AppView {
                     FailedListing::ShowsNone => {
                         self.open = None;
                         self.show_in_sidebar(Vec::new(), Vec::new(), cx);
+                        self.search_messages_again(cx);
                         self.chat.update(cx, |chat, cx| chat.show(None, window, cx));
                     }
                 }
@@ -423,6 +425,7 @@ impl AppView {
         if deleted_row_had_focus {
             window.focus(&sidebar_focus, cx);
         }
+        self.reveal_jumped_message(window, cx);
     }
 
     fn report_read_failure(
@@ -564,6 +567,7 @@ impl AppView {
         self.chat
             .update(cx, |chat, _| chat.forget_active_entries_except(&listed));
         self.show_in_sidebar(sessions, pictures, cx);
+        self.search_messages_again(cx);
         self.chat
             .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);

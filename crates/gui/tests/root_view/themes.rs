@@ -25,7 +25,9 @@ use adamantine_gui::library::{
     colour_error_selector, colour_field_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
+use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use adamantine_gui::theme::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
 use gpui::{
     Entity, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext,
     point, px, rgb, size,
@@ -782,6 +784,119 @@ async fn the_speaker_palette_loads_from_a_theme_file_and_is_listed_with_the_app_
         let key = format!("adamantine.speaker.{number}");
         assert!(rendered(&mut visual, colour_field(&key)).is_some(), "{key}");
     }
+}
+
+/// A config whose `[appearance] theme` names the custom theme `name`.
+fn config_choosing(name: &str) -> Config {
+    let mut config = Config::default();
+    config.appearance.theme = custom(name);
+    config
+}
+
+/// The colours the hit rows' snippets are drawn in under the theme shown.
+fn shown_snippet_colours(visual: &mut VisualTestContext) -> SnippetColours {
+    visual.update(|_, cx| snippet_colours(cx))
+}
+
+#[gpui::test]
+async fn a_theme_file_that_sets_the_search_hit_colour_draws_matches_on_it_and_lists_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let marked = json!({
+        "name": "Marked",
+        "mode": "light",
+        "colors": { "adamantine.search_hit": "#ffeeaa" }
+    });
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(
+        cx,
+        config_choosing("Marked"),
+        &[("marked.json", theme_file(marked))],
+    );
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+
+    assert_eq!(
+        shown_snippet_colours(&mut visual).matched_background,
+        rgb(0xffeeaa).into()
+    );
+    edit_theme(&mut visual, "Marked");
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    type_text(&mut visual, "search");
+    assert!(rendered(&mut visual, colour_field("adamantine.search_hit")).is_some());
+}
+
+/// The contrast between the matched pieces' text and what they are drawn on.
+fn matched_snippet_contrast(colours: SnippetColours) -> f64 {
+    contrast_ratio(
+        colours.matched_text.into(),
+        colours.matched_background.into(),
+    )
+}
+
+#[gpui::test]
+async fn both_bundled_themes_draw_matched_snippet_text_in_the_foreground_at_aa_contrast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+
+    for (setting, mode) in [
+        (ThemeChoice::Light, ToolkitThemeMode::Light),
+        (ThemeChoice::Dark, ToolkitThemeMode::Dark),
+    ] {
+        set_theme(cx, window, &view, setting.clone());
+
+        let (shown_mode, foreground, colours) = cx.update(|cx| {
+            let theme = Theme::global(cx);
+            (theme.mode, theme.foreground, snippet_colours(cx))
+        });
+        assert_eq!(shown_mode, mode);
+        assert_eq!(colours.matched_text, foreground, "{setting:?}");
+        let ratio = matched_snippet_contrast(colours);
+        assert!(ratio >= WCAG_AA_TEXT_CONTRAST, "{setting:?}: {ratio:.2}:1");
+    }
+}
+
+#[gpui::test]
+async fn light_draws_matches_on_the_toolkit_yellow_its_foreground_already_reads_on(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app(cx, Config::default());
+    set_theme(cx, window, &view, ThemeChoice::Light);
+
+    let (yellow, colours) = cx.update(|cx| (Theme::global(cx).yellow, snippet_colours(cx)));
+
+    assert_eq!(colours.matched_background, yellow);
+}
+
+#[gpui::test]
+async fn a_theme_without_the_search_hit_colour_derives_one_its_own_matched_text_reads_on(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let grey_text = json!({
+        "name": "Grey Text",
+        "mode": "light",
+        "colors": { "foreground": "#3a3a3a" }
+    });
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(
+        cx,
+        config_choosing("Grey Text"),
+        &[("grey-text.json", theme_file(grey_text))],
+    );
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+    let grey = shown_snippet_colours(&mut visual);
+    open_settings_at(&mut visual, Section::Appearance);
+    pick_theme(&mut visual, &ThemeChoice::Light);
+    let light = shown_snippet_colours(&mut visual);
+
+    assert_ne!(grey.matched_background, light.matched_background);
+    assert!(matched_snippet_contrast(grey) >= WCAG_AA_TEXT_CONTRAST);
 }
 
 #[gpui::test]

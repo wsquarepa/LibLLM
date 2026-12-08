@@ -1,7 +1,7 @@
 //! What the header over a message says: who it is from, whose portrait goes with the name, and
 //! when it was sent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
@@ -9,6 +9,7 @@ use adamantine_core::session::{Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, ResolvedCharacter};
+use adamantine_storage::search::SearchHit;
 use chrono::{DateTime, Local, TimeZone};
 
 use crate::prompt::{RoleNames, persona_name};
@@ -70,6 +71,23 @@ impl MessageAuthors {
     /// stored for it, live or deleted, and a persona that no longer exists as the unnamed user.
     /// Errors when a name or persona cannot be read.
     pub fn of(session: &Session, db: &Database) -> Result<Self, DbError> {
+        let speakers = session
+            .tree
+            .nodes()
+            .iter()
+            .filter_map(|node| node.message.speaker.as_ref());
+        Self::with_speakers(session, speakers, db)
+    }
+
+    /// The authors of `session`'s messages that record a speaker among `recorded`, as
+    /// [`Self::of`] names them, from its persona, character and cast alone: its message tree is
+    /// never read, so it may be one that [`Database::load_session_cast`] read. Errors as
+    /// [`Self::of`] does.
+    fn with_speakers<'a>(
+        session: &Session,
+        recorded: impl IntoIterator<Item = &'a CharacterId>,
+        db: &Database,
+    ) -> Result<Self, DbError> {
         let persona = match session.persona.as_ref() {
             Some(id) => Some(Member {
                 id: id.clone(),
@@ -91,10 +109,8 @@ impl MessageAuthors {
             None => (None, false),
         };
         let mut speakers = BTreeMap::new();
-        for node in session.tree.nodes() {
-            if let Some(id) = node.message.speaker.as_ref()
-                && !speakers.contains_key(id)
-            {
+        for id in recorded {
+            if !speakers.contains_key(id) {
                 speakers.insert(id.clone(), db.resolve_character(id)?);
             }
         }
@@ -274,6 +290,47 @@ impl MessageAuthors {
             Role::System | Role::Summary => unknown(role_name(role)),
         }
     }
+}
+
+/// A message search hit with the name of who its message is from.
+#[derive(Clone, Debug)]
+pub struct AuthoredHit {
+    pub hit: SearchHit,
+    /// The name the message's header shows, as [`MessageAuthors::author`] gives it.
+    pub author: String,
+}
+
+/// `hits`, in the same order, each with its author. Each session among them is read once, its
+/// persona, character and cast only, never its message tree, so naming a full page of hits costs
+/// a small read per session and per name. Errors with [`DbError::SessionNotFound`] for a hit's session
+/// that is no longer stored, and as [`MessageAuthors::of`] does when a name or persona cannot be
+/// read.
+pub fn authored_hits(db: &Database, hits: Vec<SearchHit>) -> Result<Vec<AuthoredHit>, DbError> {
+    let mut speakers: HashMap<&str, Vec<&CharacterId>> = HashMap::new();
+    for hit in &hits {
+        speakers
+            .entry(&hit.session_id)
+            .or_default()
+            .extend(hit.speaker.as_ref());
+    }
+    let mut authors = HashMap::with_capacity(speakers.len());
+    for (session_id, spoken) in speakers {
+        let session = db.load_session_cast(session_id)?;
+        authors.insert(
+            session_id.to_owned(),
+            MessageAuthors::with_speakers(&session, spoken, db)?,
+        );
+    }
+    Ok(hits
+        .into_iter()
+        .map(|hit| {
+            let author = authors[&hit.session_id]
+                .author(hit.role, hit.speaker.as_ref())
+                .name
+                .to_owned();
+            AuthoredHit { hit, author }
+        })
+        .collect())
 }
 
 /// When a message stored with the RFC 3339 `timestamp` was sent, in local time: the time of day

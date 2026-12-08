@@ -237,8 +237,9 @@ impl Sidebar {
     /// the part of it that is not scrolled out above the list.
     fn row_menu_position(&self, id: &str) -> Option<Point<Pixels>> {
         let index = self.shown_sessions().position(|session| session.id == id)?;
+        let child = self.first_session_child() + index;
         // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
-        let row = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
+        let row = self.scroll.bounds_for_item(child)?.origin + self.scroll.offset();
         Some(point(row.x, row.y.max(self.scroll.bounds().top())))
     }
 

@@ -594,10 +594,11 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
 
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
     assert_eq!(
-        chats_heading(&view, &visual).as_deref(),
-        Some("Sessions (0)")
+        chats_heading(&view, &visual),
+        None,
+        "a Sessions group with no session is left out"
     );
-    assert!(rendered(&mut visual, CHATS_HEADING_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, CHATS_HEADING_SELECTOR), None);
     assert_eq!(
         rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
         None,

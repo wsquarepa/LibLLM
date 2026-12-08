@@ -99,7 +99,7 @@ fn read_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
 }
 
 /// Reads the UUID stored as text in column `index` of `row`, if the column is not null.
-fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
+pub(crate) fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
     match row.get_ref(index)? {
         rusqlite::types::ValueRef::Null => Ok(None),
         _ => read_uuid(row, index).map(Some),
@@ -498,10 +498,10 @@ impl Database {
         sessions::load_session(&self.conn, id)
     }
 
-    /// The session `id` with only its character, cast, speaker mode and scenario read, every
-    /// other field left at its default: what deciding its type and card, or editing its group,
-    /// needs, without its message tree. Errors with [`DbError::SessionNotFound`] when no such
-    /// session exists.
+    /// The session `id` with only its character, persona, cast, speaker mode and scenario read,
+    /// every other field left at its default: what deciding its type and card, editing its group,
+    /// or naming its messages' authors needs, without its message tree. Errors with
+    /// [`DbError::SessionNotFound`] when no such session exists.
     pub fn load_session_cast(&self, id: &str) -> Result<Session> {
         sessions::load_session_cast(&self.conn, id)
     }

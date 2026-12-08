@@ -16,8 +16,11 @@ use std::time::Instant;
 
 use crate::preset::ReasoningPreset;
 
+/// A message's text split at its leading thinking block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThinkSplit<'a> {
+    /// The text inside the block, always a subslice of the content that was split, so a caller
+    /// may locate it in that content by pointer offset.
     pub thought: Option<&'a str>,
     pub after: &'a str,
     pub closed: bool,

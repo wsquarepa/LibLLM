@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use adamantine_app::theme_store::{APP_COLOURS, SPEAKER_COLOURS};
-use gpui::{App, Global, Hsla};
+use adamantine_app::theme_store::{APP_COLOURS, SEARCH_HIT_COLOUR, SPEAKER_COLOURS};
+use gpui::{App, Global, Hsla, Rgba};
 use gpui_component::{ActiveTheme as _, ThemeColor, try_parse_color};
 use serde_json::{Map, Value};
 
@@ -53,9 +53,20 @@ impl AppColours {
 pub(crate) fn speaker_colour(position: usize, cx: &App) -> Hsla {
     // A cast holds at most eight members; one stored beyond that reuses the palette from the top.
     let slot = position % SPEAKER_COLOURS.len();
+    app_colour(SPEAKER_COLOURS[slot], SPEAKER_DEFAULTS[slot], cx)
+}
+
+/// What the matched pieces of a message search hit's snippet are drawn on, in the installed
+/// theme.
+pub(crate) fn search_hit_colour(cx: &App) -> Hsla {
+    app_colour(SEARCH_HIT_COLOUR, SEARCH_HIT_DEFAULT, cx)
+}
+
+/// The app colour `key` as the installed theme sets it, or else its `default`.
+fn app_colour(key: &str, default: DefaultColour, cx: &App) -> Hsla {
     cx.try_global::<AppColours>()
-        .and_then(|installed| installed.0.get(SPEAKER_COLOURS[slot]).copied())
-        .unwrap_or_else(|| SPEAKER_DEFAULTS[slot](&cx.theme().colors))
+        .and_then(|installed| installed.0.get(key).copied())
+        .unwrap_or_else(|| default(&cx.theme().colors))
 }
 
 /// Where an app colour takes its default from in the toolkit colours of the theme shown.
@@ -63,46 +74,64 @@ pub(crate) type DefaultColour = fn(&ThemeColor) -> Hsla;
 
 /// The default of each speaker colour, in [`SPEAKER_COLOURS`] order: a toolkit hue, its
 /// lightness moved only as far as WCAG AA text contrast over the theme's background needs (see
-/// [`legible_on`]).
+/// [`contrasting`]).
 const SPEAKER_DEFAULTS: [DefaultColour; SPEAKER_COLOURS.len()] = [
-    |colours| legible_on(colours.blue, colours.background),
-    |colours| legible_on(colours.magenta, colours.background),
-    |colours| legible_on(colours.green, colours.background),
-    |colours| legible_on(colours.cyan, colours.background),
-    |colours| legible_on(colours.yellow, colours.background),
-    |colours| legible_on(colours.red, colours.background),
-    |colours| legible_on(colours.blue_light, colours.background),
-    |colours| legible_on(colours.magenta_light, colours.background),
+    |colours| contrasting(colours.blue, colours.background),
+    |colours| contrasting(colours.magenta, colours.background),
+    |colours| contrasting(colours.green, colours.background),
+    |colours| contrasting(colours.cyan, colours.background),
+    |colours| contrasting(colours.yellow, colours.background),
+    |colours| contrasting(colours.red, colours.background),
+    |colours| contrasting(colours.blue_light, colours.background),
+    |colours| contrasting(colours.magenta_light, colours.background),
 ];
+
+/// The default of [`SEARCH_HIT_COLOUR`]: the toolkit's yellow, a highlighter pen's hue, its
+/// lightness moved only as far as WCAG AA text contrast with `foreground`, the colour matched
+/// text is drawn in, needs (see [`contrasting`]). The bundled Light's foreground reads on the
+/// yellow as it is; Dark's needs it darkened to a deep gold.
+const SEARCH_HIT_DEFAULT: DefaultColour = |colours| contrasting(colours.yellow, colours.foreground);
 
 /// Every app colour's key with where it takes its default from, in [`APP_COLOURS`] order.
 pub(crate) fn app_colour_defaults() -> impl Iterator<Item = (&'static str, DefaultColour)> {
-    SPEAKER_COLOURS.into_iter().zip(SPEAKER_DEFAULTS)
+    SPEAKER_COLOURS
+        .into_iter()
+        .zip(SPEAKER_DEFAULTS)
+        .chain([(SEARCH_HIT_COLOUR, SEARCH_HIT_DEFAULT)])
 }
 
 /// How many halvings the search for a legible lightness makes: 2^-16 of the lightness range.
 const LIGHTNESS_STEPS: u32 = 16;
 
-/// `colour` as text over `background` at WCAG AA contrast: unchanged when it reaches it already,
-/// otherwise with its hue and saturation kept and its lightness moved toward black or white,
-/// whichever stands further from `background`, just far enough to reach it. One of black and
-/// white always reaches it, so the result always does.
-fn legible_on(colour: Hsla, background: Hsla) -> Hsla {
-    let at = |l: f32| Hsla { l, ..colour };
-    let reaches = |l: f32| contrast_ratio(at(l).into(), background.into()) >= WCAG_AA_TEXT_CONTRAST;
-    if reaches(colour.l) {
+/// `colour` at WCAG AA text contrast with `other`, either one the text and the other what it is
+/// drawn on: unchanged when it reaches it already, otherwise with its hue and saturation kept
+/// and its lightness moved toward black or white, whichever stands further from `other`, just
+/// far enough to reach it. One of black and white always reaches it, so the result always does.
+/// A moved colour lies on the 8-bit levels the window draws (see [`on_drawn_levels`]), so the
+/// colour measured is the colour shown.
+fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
+    let reaches =
+        |candidate: Hsla| contrast_ratio(candidate.into(), other.into()) >= WCAG_AA_TEXT_CONTRAST;
+    if reaches(colour) {
         return colour;
     }
-    let black_contrast = contrast_ratio(at(0.0).into(), background.into());
-    let white_contrast = contrast_ratio(at(1.0).into(), background.into());
-    let (mut legible, mut illegible) = if black_contrast >= white_contrast {
-        (0.0, colour.l)
+    let lightness = |l: f32| Hsla { l, ..colour };
+    let black_contrast = contrast_ratio(lightness(0.0).into(), other.into());
+    let white_contrast = contrast_ratio(lightness(1.0).into(), other.into());
+    let toward = if white_contrast > black_contrast {
+        Toward::White
     } else {
-        (1.0, colour.l)
+        Toward::Black
     };
+    let at = |l: f32| on_drawn_levels(lightness(l), toward);
+    let end = match toward {
+        Toward::White => 1.0,
+        Toward::Black => 0.0,
+    };
+    let (mut legible, mut illegible) = (end, colour.l);
     for _ in 0..LIGHTNESS_STEPS {
         let middle = (legible + illegible) / 2.0;
-        if reaches(middle) {
+        if reaches(at(middle)) {
             legible = middle;
         } else {
             illegible = middle;
@@ -111,9 +140,42 @@ fn legible_on(colour: Hsla, background: Hsla) -> Hsla {
     at(legible)
 }
 
+/// The levels of each channel the window's 8-bit surface draws, the top one full intensity.
+const DRAWN_LEVELS: f32 = 255.0;
+
+/// Which end of the lightness range a colour moves toward.
+#[derive(Clone, Copy)]
+enum Toward {
+    Black,
+    White,
+}
+
+/// `colour` with each channel on one of the window's 8-bit levels, the next one `toward` that
+/// end. A colour between levels is drawn at the nearest, which can fall on the illegible side
+/// of a threshold it was measured to reach; moving toward the legible side only ever adds
+/// contrast.
+fn on_drawn_levels(colour: Hsla, toward: Toward) -> Hsla {
+    let rgba = Rgba::from(colour);
+    let snap = |channel: f32| {
+        let level = channel * DRAWN_LEVELS;
+        let level = match toward {
+            Toward::White => level.ceil(),
+            Toward::Black => level.floor(),
+        };
+        level.clamp(0.0, DRAWN_LEVELS) / DRAWN_LEVELS
+    };
+    Rgba {
+        r: snap(rgba.r),
+        g: snap(rgba.g),
+        b: snap(rgba.b),
+        a: rgba.a,
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{Rgba, TestAppContext};
+    use gpui::{TestAppContext, rgb};
     use serde_json::json;
 
     use super::super::install::{build, install};
@@ -161,6 +223,25 @@ mod tests {
                 try_parse_color("#ffff00").expect("a colour")
             );
         });
+    }
+
+    #[test]
+    fn a_colour_moved_to_contrast_lands_on_the_8_bit_levels_the_window_draws() {
+        let grey = Hsla::from(rgb(0x737373));
+        let moved = Rgba::from(contrasting(Hsla::from(rgb(0xca8a04)), grey));
+
+        let levels = [moved.r, moved.g, moved.b].map(|channel| f64::from(channel) * 255.0);
+        for level in levels {
+            assert!((level - level.round()).abs() < 1e-3, "{levels:?}");
+        }
+        let drawn = levels.map(|level| (level.round() / 255.0) as f32);
+        let drawn = Rgba {
+            r: drawn[0],
+            g: drawn[1],
+            b: drawn[2],
+            a: 1.0,
+        };
+        assert!(contrast_ratio(drawn, grey.into()) >= WCAG_AA_TEXT_CONTRAST);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! persisted before it returns.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
@@ -146,6 +147,11 @@ impl SessionSummary {
             |sent| age_between(&sent.with_timezone(&now.timezone()), now),
         )
     }
+}
+
+/// How long ago `sent` was, in the format of [`SessionSummary::age_label`].
+pub fn age_label_since(sent: SystemTime) -> String {
+    age_between(&DateTime::<Local>::from(sent), &Local::now())
 }
 
 /// The age at `now` of `sent`: `now` under a minute (including future times), then `5m`,

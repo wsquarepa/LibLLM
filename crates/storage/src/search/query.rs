@@ -1,9 +1,10 @@
-use adamantine_core::text::error_chain;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 use crate::db::Database;
+use crate::error::DbError;
 use adamantine_core::session::Role;
 
 #[derive(Debug, Clone)]
@@ -35,6 +36,17 @@ impl std::fmt::Display for QueryError {
 }
 
 impl std::error::Error for QueryError {}
+
+/// Why [`compile`] could not compile a query.
+#[derive(Debug, thiserror::Error)]
+pub enum CompileError {
+    /// The query itself cannot be searched.
+    #[error(transparent)]
+    Query(#[from] QueryError),
+    /// The stored sessions a `session:` filter is matched against could not be read.
+    #[error("the sessions a session filter names could not be read")]
+    SessionLookup(#[source] DbError),
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedQuery {
@@ -133,9 +145,9 @@ fn compile_match_expr(input: &str) -> Result<String, QueryError> {
         match token {
             Token::Phrase(phrase) => parts.push(format!("\"{}\"", phrase)),
             Token::Term(term) => {
-                let cleaned = sanitize_term(&term);
-                if !cleaned.is_empty() {
-                    parts.push(format!("{cleaned}*"));
+                if term.chars().any(starts_a_token) {
+                    let escaped = term.replace('"', "\"\"");
+                    parts.push(format!("\"{escaped}\"*"));
                 }
             }
         }
@@ -144,6 +156,19 @@ fn compile_match_expr(input: &str) -> Result<String, QueryError> {
         return Err(QueryError::Empty);
     }
     Ok(parts.join(" AND "))
+}
+
+/// Whether the index's tokenizer, `unicode61` with its default categories `L* N* Co`, can start a
+/// token at `c`. A term with no such character yields no token, and FTS5 then matches nothing for
+/// the whole query. A combining mark alone (U+0345) is no token character even though Rust counts
+/// it alphabetic. Ceiling: the categories come from this crate's Unicode tables, which are newer
+/// than SQLite's, so a letter assigned after SQLite's tables still keeps a term that matches
+/// nothing; upgrade path: ask the index's tokenizer itself.
+fn starts_a_token(c: char) -> bool {
+    matches!(
+        c.general_category_group(),
+        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+    ) || c.general_category() == GeneralCategory::PrivateUse
 }
 
 fn split_filter(token: &str) -> Option<(&str, &str)> {
@@ -238,23 +263,24 @@ fn tokenize(raw: &str) -> Vec<Token> {
     tokens
 }
 
-fn sanitize_term(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !matches!(*c, '"' | '*' | '(' | ')' | ':' | '^'))
-        .collect()
-}
-
-pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, QueryError> {
+/// Compiles the raw query `raw`, reading from `db` the ids of the sessions a `session:` filter
+/// names.
+///
+/// # Errors
+///
+/// [`CompileError::Query`] when the query cannot be searched, a `session:` filter that names no
+/// stored session included, and [`CompileError::SessionLookup`] when the sessions cannot be read.
+pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, CompileError> {
     let parsed = parse(raw)?;
 
     let session_ids = match parsed.session_substring.as_deref() {
         None => None,
         Some(substring) => {
-            let ids = db.session_ids_matching_name(substring).map_err(|e| {
-                QueryError::BadFilter(format!("session lookup failed: {}", error_chain(&e)))
-            })?;
+            let ids = db
+                .session_ids_matching_name(substring)
+                .map_err(CompileError::SessionLookup)?;
             if ids.is_empty() {
-                return Err(QueryError::UnknownSession(substring.to_owned()));
+                return Err(QueryError::UnknownSession(substring.to_owned()).into());
             }
             Some(ids)
         }
@@ -291,12 +317,15 @@ mod tests {
 
     #[test]
     fn single_term_gets_prefix_star() {
-        assert_eq!(match_expr_only("redact").unwrap(), "redact*");
+        assert_eq!(match_expr_only("redact").unwrap(), "\"redact\"*");
     }
 
     #[test]
     fn multiple_terms_are_anded() {
-        assert_eq!(match_expr_only("redact pii").unwrap(), "redact* AND pii*");
+        assert_eq!(
+            match_expr_only("redact pii").unwrap(),
+            "\"redact\"* AND \"pii\"*"
+        );
     }
 
     #[test]
@@ -308,18 +337,18 @@ mod tests {
     fn quoted_and_term_combined() {
         assert_eq!(
             match_expr_only("\"redact pii\" log").unwrap(),
-            "\"redact pii\" AND log*"
+            "\"redact pii\" AND \"log\"*"
         );
     }
 
     #[test]
-    fn special_chars_are_stripped_from_terms() {
-        assert_eq!(match_expr_only("re*dact").unwrap(), "redact*");
-        assert_eq!(match_expr_only("re(dact)").unwrap(), "redact*");
+    fn punctuation_is_preserved_in_quoted_terms() {
+        assert_eq!(match_expr_only("re*dact").unwrap(), "\"re*dact\"*");
+        assert_eq!(match_expr_only("re(dact)").unwrap(), "\"re(dact)\"*");
     }
 
     #[test]
-    fn empty_after_stripping_is_empty_error() {
+    fn query_without_searchable_terms_is_empty_error() {
         assert_eq!(match_expr_only("***"), Err(QueryError::Empty));
         assert_eq!(match_expr_only("   "), Err(QueryError::Empty));
     }
@@ -327,7 +356,7 @@ mod tests {
     #[test]
     fn role_filter_lifts_out_of_terms() {
         let parsed = parse("role:user redact").unwrap();
-        assert_eq!(parsed.match_expr, "redact*");
+        assert_eq!(parsed.match_expr, "\"redact\"*");
         assert_eq!(parsed.role, Some(Role::User));
     }
 
@@ -349,7 +378,7 @@ mod tests {
     #[test]
     fn before_filter_parses_iso_date() {
         let parsed = parse("before:2026-01-15 retry").unwrap();
-        assert_eq!(parsed.match_expr, "retry*");
+        assert_eq!(parsed.match_expr, "\"retry\"*");
         assert_eq!(
             parsed.before.unwrap().format(&Rfc3339).unwrap(),
             "2026-01-15T00:00:00Z"
@@ -443,7 +472,7 @@ mod tests {
         let compiled = compile("session:feature bug", &db).unwrap();
         let ids = compiled.session_ids.unwrap();
         assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
-        assert_eq!(compiled.match_expr, "bug*");
+        assert_eq!(compiled.match_expr, "\"bug\"*");
     }
 
     #[test]
@@ -457,7 +486,10 @@ mod tests {
     fn session_substring_no_match_errors() {
         let (db, _file) = seed_db_with_sessions(&[("a", "feature-x")]);
         let err = compile("session:nonexistent x", &db).unwrap_err();
-        assert_eq!(err, QueryError::UnknownSession("nonexistent".into()));
+        assert!(
+            matches!(err, CompileError::Query(QueryError::UnknownSession(ref name)) if name == "nonexistent"),
+            "{err:?}"
+        );
     }
 
     #[test]

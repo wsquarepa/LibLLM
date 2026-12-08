@@ -19,6 +19,7 @@ mod import;
 mod layout;
 mod library;
 mod macros;
+mod message_search;
 mod new_chat;
 mod os_sign_in;
 mod passkey_change;
@@ -86,6 +87,7 @@ pub use self::feedback::{
 };
 use self::global_presets::GlobalPresets;
 use self::hourly_backup::HourlyBackupTimer;
+use self::message_search::MessageToReveal;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::personas::PersonaWork;
 use self::presets::StoredLibrary;
@@ -291,6 +293,11 @@ pub struct AppView {
     deleted_row: Option<String>,
     /// How many changes to the sessions are being stored.
     session_writes: usize,
+    /// The message a jump to a search hit focuses once its session is shown.
+    message_to_reveal: Option<MessageToReveal>,
+    /// The message search whose answer the sidebar will show, if one is under way. Replacing it
+    /// drops what it would still have shown.
+    message_search: Option<Task<()>>,
     /// Told when `session_writes` and `config_writes` next are both zero.
     writes_settled: Vec<oneshot::Sender<()>>,
     /// How many writes of `config.toml` are under way: settings changes and saves of the
@@ -562,6 +569,8 @@ impl AppView {
             roles_reading: None,
             deleted_row: None,
             session_writes: 0,
+            message_to_reveal: None,
+            message_search: None,
             writes_settled: Vec::new(),
             config_writes: 0,
             setting_writes: 0,
@@ -742,6 +751,12 @@ impl AppView {
             SidebarEvent::Export { id, format } => {
                 self.export_conversation(id, RangeEnd::Head, format, window, cx);
             }
+            SidebarEvent::SearchMessages(query) => self.search_messages(query, None, cx),
+            SidebarEvent::OpenMessage {
+                session_id,
+                message_id,
+                first_match,
+            } => self.open_message(session_id, message_id, first_match, window, cx),
         }
     }
 }

@@ -411,6 +411,17 @@ pub struct ShownSession {
     pub(crate) role_problem: Option<SharedString>,
 }
 
+/// What a jump to a message of the shown session may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JumpInShown {
+    /// Move the stored path to the message.
+    Store,
+    /// Nothing: a reply generates, and the message, on the Branch shown, was revealed.
+    Revealed,
+    /// Nothing: a reply generates and the message is off the Branch shown.
+    Refused,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatViewEvent {
     /// A generation ended: the reply, the partial reply or only the user message is stored.
@@ -2250,12 +2261,44 @@ impl ChatView {
             return;
         }
         if let Some(node_id) = self.message_node(index) {
-            self.editing = None;
-            self.held_edit = None;
-            // A reply that could not be stored answers the branch on screen, not the next one.
-            self.forget_draft();
+            self.leave_branch();
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
+    }
+
+    /// Drops what belongs to the Branch on screen before the stored path moves away from it.
+    fn leave_branch(&mut self) {
+        self.editing = None;
+        self.held_edit = None;
+        // A reply that could not be stored answers the branch on screen, not the next one.
+        self.forget_draft();
+    }
+
+    /// What a jump to message `node` of the shown session may do. While a reply generates it may
+    /// not move the stored path, as the Branch controls may not: a message on the Branch shown is
+    /// revealed instead, as [`reveal_message`](Self::reveal_message) reveals it, and any other is
+    /// refused.
+    pub(crate) fn make_way_for_jump(
+        &mut self,
+        node: NodeId,
+        first_match: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> JumpInShown {
+        if self.generation.is_none() {
+            JumpInShown::Store
+        } else if self.reveal_message(node, first_match, window, cx) {
+            JumpInShown::Revealed
+        } else {
+            JumpInShown::Refused
+        }
+    }
+
+    /// Drops what belonged to the Branch on screen once a jump has moved the stored path of the
+    /// shown session, as a Branch switch drops it.
+    pub(crate) fn jumped_away(&mut self, cx: &mut Context<Self>) {
+        self.leave_branch();
+        cx.notify();
     }
 
     fn fork_message(&self, index: usize, cx: &mut Context<Self>) {
@@ -2707,6 +2750,63 @@ impl ChatView {
         );
     }
 
+    /// Gives each row a focus handle of its own, the streaming one included. A reply keeps the
+    /// handle it streamed under once it is stored.
+    fn sync_message_focus(&mut self, cx: &mut Context<Self>) {
+        let row_count = self.row_count();
+        self.message_focus
+            .resize_with(row_count, || cx.focus_handle());
+    }
+
+    /// Gives the row of stored message `node` the keyboard focus and scrolls it to the top of the
+    /// transcript without following the end, as a jump to a search hit does. A file snapshot's
+    /// row is the one it is attached to. When `first_match`, a byte offset in the message's
+    /// stored text, lies inside its reasoning, the reasoning is expanded; otherwise its toggle is
+    /// left as it was. Returns whether the shown branch holds the message.
+    pub(crate) fn reveal_message(
+        &mut self,
+        node: NodeId,
+        first_match: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.messages().iter().position(|message| {
+            message.node_id == Some(node)
+                || message
+                    .attachments
+                    .iter()
+                    .any(|file| file.node_id == Some(node))
+        }) else {
+            return false;
+        };
+        let message = &self.messages()[index];
+        let names = self.shown.as_ref().and_then(|shown| {
+            shown
+                .authors
+                .role_names(message.role, message.speaker.as_ref())
+        });
+        let match_in_reasoning = message.node_id == Some(node)
+            && message.reasoning.is_some()
+            && first_match.is_some_and(|offset| {
+                self.display.reasoning_holds(
+                    message.role,
+                    &message.stored_text,
+                    offset,
+                    names.as_ref(),
+                )
+            });
+        if match_in_reasoning {
+            self.reasoning_choices.insert(node, true);
+        }
+        self.sync_message_focus(cx);
+        window.focus(&self.message_focus[index], cx);
+        self.follow.following = false;
+        self.scroll
+            .scroll_to_top_of_item(self.list_child_index(index));
+        cx.notify();
+        true
+    }
+
     fn move_message(
         &mut self,
         direction: CursorDirection,
@@ -2777,11 +2877,8 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        // Each row, the streaming one included, has its own focus handle. A reply keeps the
-        // handle it streamed under once it is stored.
+        self.sync_message_focus(cx);
         let row_count = self.row_count();
-        self.message_focus
-            .resize_with(row_count, || cx.focus_handle());
         self.portrait_focus
             .resize_with(row_count, || cx.focus_handle().tab_stop(true));
         self.sync_chip_focus(cx);

@@ -41,9 +41,21 @@ pub const SPEAKER_COLOURS: [&str; 8] = [
     "adamantine.speaker.7",
     "adamantine.speaker.8",
 ];
+/// What the matched pieces of a message search hit's snippet are drawn on.
+pub const SEARCH_HIT_COLOUR: &str = "adamantine.search_hit";
 /// Every app colour a theme may set under `colors`, each landing with the feature that reads it.
 /// Any other key beginning with `adamantine.` makes its theme invalid.
-pub const APP_COLOURS: &[&str] = &SPEAKER_COLOURS;
+pub const APP_COLOURS: &[&str] = &[
+    SPEAKER_COLOURS[0],
+    SPEAKER_COLOURS[1],
+    SPEAKER_COLOURS[2],
+    SPEAKER_COLOURS[3],
+    SPEAKER_COLOURS[4],
+    SPEAKER_COLOURS[5],
+    SPEAKER_COLOURS[6],
+    SPEAKER_COLOURS[7],
+    SEARCH_HIT_COLOUR,
+];
 
 /// Whether a theme is for light or for dark mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

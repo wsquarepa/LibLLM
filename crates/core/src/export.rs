@@ -76,7 +76,7 @@ fn conversation(messages: &[ExportMessage]) -> impl Iterator<Item = &ExportMessa
 ///
 /// `character` and `persona` are `None` when the conversation has no such identity, or when its
 /// reference no longer resolves; the renderer omits those fields from the metadata block and
-/// falls back to "Assistant" and "User" only where the title needs a word.
+/// falls back to "Assistant" and "User" where the title or the JSONL header needs a name.
 pub struct ExportMeta<'a> {
     pub character: Option<&'a str>,
     /// The live names of a group chat's cast, in cast order. Non-empty replaces `character` in

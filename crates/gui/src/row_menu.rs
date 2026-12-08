@@ -21,7 +21,6 @@ pub const ROW_MENU_SELECTOR: &str = "row-menu";
 const MENU_DRAW_PRIORITY: usize = 100;
 const WINDOW_MARGIN: Pixels = px(8.);
 
-/// The label of the submenu that exports a conversation.
 pub const EXPORT_AS_LABEL: &str = "Export as";
 
 /// The "Export as" submenu: one entry per format, each calling `export` with its format, and each

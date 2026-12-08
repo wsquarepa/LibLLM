@@ -114,6 +114,8 @@ pub fn drop_split_index(messages: &[&Message], k: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use Role::{Assistant, Summary, User};
+
     use super::*;
 
     fn user_msg(content: &str) -> Message {
@@ -126,7 +128,6 @@ mod tests {
 
     #[test]
     fn condensed_count_is_the_rows_above_the_last_summary() {
-        use Role::{Assistant, Summary, User};
         assert_eq!(condensed_count([User, Assistant].into_iter()), 0);
         assert_eq!(condensed_count([Summary, User].into_iter()), 0);
         assert_eq!(

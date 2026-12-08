@@ -34,12 +34,17 @@ impl SettingsModal {
     /// What the Export database row shows of the last export that wrote no copy: that it was
     /// cancelled, or why it failed. `None` before one has ended so, and after a new one starts.
     pub fn database_export_result(&self) -> Option<String> {
+        self.database_export_stop().map(|(text, _failed)| text)
+    }
+
+    /// The text of [`Self::database_export_result`], and whether it reports a failure.
+    fn database_export_stop(&self) -> Option<(String, bool)> {
         self.database_export
             .stopped
             .as_ref()
             .map(|stopped| match stopped {
-                ExportStopped::Cancelled => CANCELLED.to_owned(),
-                ExportStopped::Failed(error) => format!("The export failed: {error}"),
+                ExportStopped::Cancelled => (CANCELLED.to_owned(), false),
+                ExportStopped::Failed(error) => (format!("The export failed: {error}"), true),
             })
     }
 
@@ -72,11 +77,7 @@ impl SettingsModal {
                     .into_any_element(),
             );
         }
-        let failed = matches!(
-            self.database_export.stopped.as_ref()?,
-            ExportStopped::Failed(_)
-        );
-        let text = self.database_export_result()?;
+        let (text, failed) = self.database_export_stop()?;
         Some(
             div()
                 .id(EXPORT_RESULT_ID)

@@ -118,6 +118,9 @@ fn database_export_file_name_on(day: NaiveDate) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
     use adamantine_core::text::error_chain;
 
     use super::*;
@@ -152,7 +155,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_exported_file_gets_the_mode_the_umask_gives_a_new_file_on_unix() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("a directory is made");
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let reference = dir.path().join("reference");
@@ -167,7 +169,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_owner_only_export_can_be_read_by_its_owner_alone_on_unix() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("a directory is made");
         let file = dir.path().join("chat.md");
 

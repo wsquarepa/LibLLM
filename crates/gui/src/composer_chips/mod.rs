@@ -615,10 +615,9 @@ impl ComposerChips {
     }
 
     /// The text on a chip: the choice's name, "Cast (N)" for a group of N, "Deleted character"
-    /// when every character of the
-    /// session was deleted, the stored name when the card or persona is not among the choices,
-    /// why there is nothing to choose, or for the World books chip how many books apply and how
-    /// many entries are active.
+    /// when every character of the session was deleted, the stored name when the card or persona
+    /// is not among the choices, why there is nothing to choose, or for the World books chip how
+    /// many books apply and how many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
         if kind == ChipKind::WorldBooks {
             if self.world_books_loading() {
@@ -1110,8 +1109,8 @@ impl ComposerChips {
     }
 
     /// What the open menu of `kind` lists, the cast in a group, `None` for the Persona chip, which
-    /// has no menu, or a
-    /// Prompt menu without prompts, which cannot be open as its chip is disabled.
+    /// has no menu, or a Prompt menu without prompts, which cannot be open as its chip is
+    /// disabled.
     fn menu_rows(&self, kind: ChipKind, cx: &App) -> Option<MenuRows> {
         if let Some(group) = self
             .cast_menu_group()

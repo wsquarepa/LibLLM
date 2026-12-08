@@ -81,7 +81,8 @@ pub enum OneShotError {
     #[error("The prompt receive rules removed the whole reply")]
     ReplyRemovedByRules,
     #[error(
-        "cannot continue session {id} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
+        "cannot continue session {id} without opening its database; supply a passkey or use \
+         --no-encrypt for a plaintext directory"
     )]
     ContinueWithoutDatabase { id: String },
     #[error("character not found: {name}")]
@@ -118,7 +119,8 @@ pub enum OneShotError {
     #[error("{name:?} is not in this group's cast: {cast}")]
     SpeakerNotInCast { name: String, cast: String },
     #[error(
-        "cannot use persona {name:?} without opening its database; supply a passkey or use --no-encrypt for a plaintext directory"
+        "cannot use persona {name:?} without opening its database; supply a passkey or use \
+         --no-encrypt for a plaintext directory"
     )]
     PersonaWithoutDatabase { name: String },
     #[error(
@@ -217,22 +219,23 @@ pub enum OneShotError {
 /// In a group the message is posted and the turn chain runs once (see [`start_chain`]), and
 /// each finished reply is written as a line of the speaker's name, `: ` and the stored reply. A
 /// new group is stored before the chain starts, and what the chain stores stays stored when a
-/// later reply fails; the error of a failed reply names the session. In Directed mode no member replies, and a hint goes to `diagnostics`, as
-/// it does when no member is eligible. A continued group's scenario is not changed: `--scenario`
-/// is refused with [`OneShotError::ScenarioLocked`]. A solo reply is streamed into `writer` as it
-/// arrives, then a line break.
+/// later reply fails; the error of a failed reply names the session. In Directed mode no member
+/// replies, and a hint goes to `diagnostics`, as it does when no member is eligible. A continued
+/// group's scenario is not changed: `--scenario` is refused with
+/// [`OneShotError::ScenarioLocked`]. A solo reply is streamed into `writer` as it arrives, then a
+/// line break.
 ///
 /// With `request.speaker` the turn is a forced group turn: that cast member replies once, with
 /// no action value changed. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the
 /// chat is not a group and [`OneShotError::SpeakerNotInCast`] when no member has that name,
 /// before anything is stored or sent.
 ///
-/// A continued session is condensed first, as the desktop app does (see
-/// [`condensing::plan`]), counting the file snapshots and text this turn adds. Its
-/// progress and outcome are written to `diagnostics`, and a condensing that fails is a warning
-/// there, after which the turn is sent with the oldest messages left out. Condensing is skipped
-/// when `[summarization] enabled` is off, when `overrides.no_summarize` is set, and when the run attaches
-/// characters, which saves the turn as a new session.
+/// A continued session is condensed first, as the desktop app does (see [`condensing::plan`]),
+/// counting the file snapshots and text this turn adds. Its progress and outcome are written to
+/// `diagnostics`, and a condensing that fails is a warning there, after which the turn is sent
+/// with the oldest messages left out. Condensing is skipped when `[summarization] enabled` is
+/// off, when `overrides.no_summarize` is set, and when the run attaches characters, which saves
+/// the turn as a new session.
 /// Errors with [`OneShotError::Diagnostics`] when `diagnostics` cannot be written.
 pub async fn send_one_shot(
     request: OneShotRequest<'_>,
@@ -709,9 +712,9 @@ fn keep_continued_roles(
     Ok(())
 }
 
-/// The member of the group `session`'s cast named `name`. Errors with [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which
-/// it never is without a database, and [`OneShotError::SpeakerNotInCast`] when no member is named
-/// `name`.
+/// The member of the group `session`'s cast named `name`. Errors with
+/// [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which it never is without
+/// a database, and [`OneShotError::SpeakerNotInCast`] when no member is named `name`.
 fn resolve_speaker(
     session: &Session,
     db: Option<&Database>,

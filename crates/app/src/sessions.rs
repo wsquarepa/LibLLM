@@ -9,9 +9,11 @@ use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
 
 /// The member of the group `session` its speaker mode would most likely choose to speak next
-/// when a turn chain starts, as [`Candidates::likely`](adamantine_core::group_chat::Candidates::likely) gives it: the member who will speak when
+/// when a turn chain starts, as [`Candidates::likely`] gives it: the member who will speak when
 /// the choice is not left to chance. `None` for a session that is not a group, in Directed mode,
 /// and when no member is eligible.
+///
+/// [`Candidates::likely`]: adamantine_core::group_chat::Candidates::likely
 pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
     if !session.is_group() {
         return None;

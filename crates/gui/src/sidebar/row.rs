@@ -1,5 +1,5 @@
-//! One session row: the portrait (a group's first two overlapped, then "+N"), the title, the last message's first line and age, and the
-//! row's context menu.
+//! One session row: the portrait (a group's first two overlapped, then "+N"), the title, the last
+//! message's first line and age, and the row's context menu.
 
 use adamantine_app::sessions_store::{ListedCast, ListedMember, SessionSummary};
 use adamantine_core::character::CharacterId;

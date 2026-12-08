@@ -1,7 +1,7 @@
 //! What the header over a message says: who it is from, whose portrait goes with the name, and
 //! when it was sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
@@ -60,6 +60,9 @@ pub struct MessageAuthors {
     /// A group's members in cast order, each with its stored name; empty for a session that is
     /// not a group.
     cast: Vec<Member<CharacterId>>,
+    /// The members of `cast` that are deleted characters, which only a group stored before a
+    /// deletion left every cast can hold.
+    deleted_cast: BTreeSet<CharacterId>,
 }
 
 impl MessageAuthors {
@@ -95,30 +98,30 @@ impl MessageAuthors {
                 speakers.insert(id.clone(), db.resolve_character(id)?);
             }
         }
-        let cast = if session.is_group() {
-            session
-                .characters
-                .iter()
-                .map(|member| {
-                    let name = match speakers.get(&member.id) {
-                        Some(speaker) => speaker.name.clone(),
-                        None => db.resolve_character(&member.id)?.name,
-                    };
-                    Ok(Member {
-                        id: member.id.clone(),
-                        name,
-                    })
-                })
-                .collect::<Result<_, DbError>>()?
-        } else {
-            Vec::new()
-        };
+        let mut cast = Vec::new();
+        let mut deleted_cast = BTreeSet::new();
+        if session.is_group() {
+            for member in &session.characters {
+                let resolved = match speakers.get(&member.id) {
+                    Some(speaker) => speaker.clone(),
+                    None => db.resolve_character(&member.id)?,
+                };
+                if resolved.deleted {
+                    deleted_cast.insert(member.id.clone());
+                }
+                cast.push(Member {
+                    id: member.id.clone(),
+                    name: resolved.name,
+                });
+            }
+        }
         Ok(Self {
             persona,
             character,
             character_deleted,
             speakers,
             cast,
+            deleted_cast,
         })
     }
 
@@ -147,6 +150,11 @@ impl MessageAuthors {
             .iter()
             .map(|member| (&member.id, member.name.as_str()))
             .collect()
+    }
+
+    /// Whether the cast member `id` is a deleted character.
+    pub fn is_deleted_member(&self, id: &CharacterId) -> bool {
+        self.deleted_cast.contains(id)
     }
 
     /// The name stored for the solo character, live or deleted. `None` for a session without one.

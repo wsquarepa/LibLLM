@@ -19,21 +19,23 @@ use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGro
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
 
 /// The stored group `id` as the dialog opens with it, without its pictures, and the pictures of
-/// every stored character.
+/// every stored character. A deleted member, which only a group stored before a deletion left
+/// every cast can hold, is left out and logged, so a Save takes it out of the cast.
 fn read_group(
     db: &Database,
     id: &str,
     live: &HashSet<String>,
 ) -> Result<(StoredGroup, Vec<StoredPicture<CharacterId>>), SessionStoreError> {
     let session = db.load_session_cast(id)?;
-    let members = session
-        .characters
-        .iter()
-        .map(|member| {
-            let name = db.load_character_name(&member.id)?;
-            Ok((member.id.clone(), name, member.talkativeness))
-        })
-        .collect::<Result<_, SessionStoreError>>()?;
+    let mut members = Vec::with_capacity(session.characters.len());
+    for member in &session.characters {
+        let card = db.resolve_character(&member.id)?;
+        if card.deleted {
+            tracing::warn!(session_id = id, character_id = %member.id, "app_view.cast_member_deleted");
+            continue;
+        }
+        members.push((member.id.clone(), card.name, member.talkativeness));
+    }
     let characters = characters::list_characters(db)?;
     let pictures = read_pictures(db, characters.iter().map(|entry| &entry.id), live);
     let group = StoredGroup {

@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
+use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store::{self, GroupEdit};
 use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
-use adamantine_core::group_chat::ChatMode;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, ChipKind, cast_member_selector,
@@ -16,6 +18,7 @@ use adamantine_gui::edit_group::{
     EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
+use adamantine_gui::launch::{self, Target};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
@@ -341,4 +344,39 @@ async fn an_edit_during_a_chain_applies_from_the_next_speaker_choice(cx: &mut Te
         shown_texts(&view, &visual),
         ["Hello both", "I am Ada Lovelace"]
     );
+}
+
+#[gpui::test]
+async fn a_deleted_member_of_an_older_group_is_left_out_of_the_cast_menu_and_edit_group(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let ada = import_card(&db, ADA_CARD);
+    let bob = import_card(&db, BOB_CARD);
+    let cyd = import_card(&db, &BOB_CARD.replace(BOB_NAME, CYD));
+    db.delete_character(&cyd).expect("the card is deleted");
+    // A group stored before a deletion took the deleted card out of every cast.
+    let session = Session {
+        characters: [&ada, &bob, &cyd]
+            .map(|id| CharacterAttachment::new(id.clone()))
+            .into(),
+        ..Session::default()
+    };
+    db.insert_session(&generate_session_id(), &session)
+        .expect("the group is stored");
+    drop(db);
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Cast (2)");
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert!(rendered(&mut visual, leak(cast_member_selector(ada.uuid()))).is_some());
+    assert!(rendered(&mut visual, leak(cast_member_selector(cyd.uuid()))).is_none());
+    press(&mut visual, "escape");
+
+    open_edit_group(&view, &mut visual);
+    assert_eq!(dialog_choices(&view, &visual).0, [ada, bob]);
 }

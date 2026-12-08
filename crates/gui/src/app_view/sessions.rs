@@ -65,6 +65,11 @@ fn load_open_session(
         }
     };
     let shown = shown_branch(&session, &authors, display);
+    let group = session.is_group().then(|| ChosenGroup {
+        cast: chosen_cast(&id, &session, &authors),
+        chat_mode: session.chat_mode,
+        next_likely: likely_next_speaker(&session),
+    });
     Ok(OpenSession {
         id,
         chosen: Chosen {
@@ -76,11 +81,7 @@ fn load_open_session(
                 id: session.persona.clone(),
                 name: authors.persona_name().map(str::to_owned),
             },
-            group: session.is_group().then(|| ChosenGroup {
-                cast: chosen_cast(&session, &authors),
-                chat_mode: session.chat_mode,
-                next_likely: likely_next_speaker(&session),
-            }),
+            group,
             deleted,
         },
         message_count: session.tree.node_count(),
@@ -91,12 +92,21 @@ fn load_open_session(
     })
 }
 
-/// The group's members in cast order, each with the name `authors` holds for it.
-fn chosen_cast(session: &Session, authors: &MessageAuthors) -> Vec<CastMember> {
+/// The live members of the group `id` in cast order, each with the name `authors` holds for it.
+/// A deleted member, which only a group stored before a deletion left every cast can hold, is
+/// left out and logged.
+fn chosen_cast(id: &str, session: &Session, authors: &MessageAuthors) -> Vec<CastMember> {
     let names = authors.cast_members();
     session
         .characters
         .iter()
+        .filter(|member| {
+            let deleted = authors.is_deleted_member(&member.id);
+            if deleted {
+                tracing::warn!(session_id = id, character_id = %member.id, "app_view.cast_member_deleted");
+            }
+            !deleted
+        })
         .map(|member| CastMember {
             id: member.id.clone(),
             name: names

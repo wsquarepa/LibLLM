@@ -872,7 +872,23 @@ fn a_run_of_file_snapshots_with_no_user_message_after_it_is_a_file_row() {
 #[test]
 fn jsonl_keeps_every_file_snapshot_line_exactly_as_stored() {
     let (_dir, mut db) = database();
-    let (id, [notes, todo]) = attached(&mut db);
+    let notes = build_snapshot_body("notes.txt", "nnn");
+    let todo = build_snapshot_body("todo.md", "ask {{char}} for {{user}}!");
+    let session = Session {
+        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
+        ..Session::default()
+    };
+    let id = store_session(
+        &mut db,
+        session,
+        &[
+            message(Role::System, &notes, FIRST_FILE_AT),
+            message(Role::System, &todo, SECOND_FILE_AT),
+            message(Role::User, "see files, {{char}}", SENT_AT),
+            message(Role::Assistant, "ok {{user}}", ANSWERED_AT),
+        ],
+    );
     regex_rules::create(&db, &export_rule("n", "X", &[Target::System])).unwrap();
 
     let file = export(&db, &Config::default(), &id, ExportFormat::Jsonl, None);
@@ -897,8 +913,8 @@ fn jsonl_keeps_every_file_snapshot_line_exactly_as_stored() {
         [
             ("System", true, notes.as_str()),
             ("System", true, todo.as_str()),
-            ("User", false, "see files"),
-            ("Assistant", false, "ok"),
+            ("Ben", false, "see files, Ada"),
+            ("Ada", false, "ok Ben"),
         ]
     );
     assert_eq!(entries[0]["send_date"], FIRST_FILE_AT);

@@ -138,6 +138,39 @@ async fn stop_ends_the_chain_and_keeps_the_partial_reply_with_its_speaker(cx: &m
 }
 
 #[gpui::test]
+async fn stop_during_the_second_speaker_keeps_both_replies_with_their_speakers(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Whole", "Half b", "Never sent"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group(cx, Config::default(), &replies.api_url, &[], None);
+    send(&mut visual, "Hello both");
+    wait_for_draft(&view, &mut visual, "Whole");
+    replies.release();
+    wait_for_draft(&view, &mut visual, "Half b");
+
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello both".to_owned()),
+            (Role::Assistant, "Whole".to_owned()),
+            (Role::Assistant, "Half b".to_owned()),
+        ]
+    );
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+    assert_eq!(header(&view, &visual, 2).0, BOB);
+    assert_eq!(replies.requests(), 2, "no other turn starts");
+    assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
 async fn a_stream_error_ends_the_chain_and_is_shown_as_for_a_solo_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);

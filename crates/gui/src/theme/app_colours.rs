@@ -52,31 +52,32 @@ impl AppColours {
 /// 0, in the installed theme.
 pub(crate) fn speaker_colour(position: usize, cx: &App) -> Hsla {
     // A cast holds at most eight members; one stored beyond that reuses the palette from the top.
-    let key = SPEAKER_COLOURS[position % SPEAKER_COLOURS.len()];
+    let slot = position % SPEAKER_COLOURS.len();
     cx.try_global::<AppColours>()
-        .and_then(|installed| installed.0.get(key).copied())
-        .unwrap_or_else(|| default_colour(key)(&cx.theme().colors))
+        .and_then(|installed| installed.0.get(SPEAKER_COLOURS[slot]).copied())
+        .unwrap_or_else(|| SPEAKER_DEFAULTS[slot](&cx.theme().colors))
 }
 
-/// Where the app colour `key` takes its default from in the toolkit colours of the theme shown:
-/// a toolkit hue, its lightness moved only as far as WCAG AA text contrast over the theme's
-/// background needs (see [`legible_on`]).
-///
-/// # Panics
-///
-/// For a key that is not one of [`APP_COLOURS`]: every app colour needs a default.
-pub(crate) fn default_colour(key: &str) -> fn(&ThemeColor) -> Hsla {
-    match key {
-        "adamantine.speaker.1" => |colours| legible_on(colours.blue, colours.background),
-        "adamantine.speaker.2" => |colours| legible_on(colours.magenta, colours.background),
-        "adamantine.speaker.3" => |colours| legible_on(colours.green, colours.background),
-        "adamantine.speaker.4" => |colours| legible_on(colours.cyan, colours.background),
-        "adamantine.speaker.5" => |colours| legible_on(colours.yellow, colours.background),
-        "adamantine.speaker.6" => |colours| legible_on(colours.red, colours.background),
-        "adamantine.speaker.7" => |colours| legible_on(colours.blue_light, colours.background),
-        "adamantine.speaker.8" => |colours| legible_on(colours.magenta_light, colours.background),
-        _ => panic!("App colour {key:?} has no default"),
-    }
+/// Where an app colour takes its default from in the toolkit colours of the theme shown.
+pub(crate) type DefaultColour = fn(&ThemeColor) -> Hsla;
+
+/// The default of each speaker colour, in [`SPEAKER_COLOURS`] order: a toolkit hue, its
+/// lightness moved only as far as WCAG AA text contrast over the theme's background needs (see
+/// [`legible_on`]).
+const SPEAKER_DEFAULTS: [DefaultColour; SPEAKER_COLOURS.len()] = [
+    |colours| legible_on(colours.blue, colours.background),
+    |colours| legible_on(colours.magenta, colours.background),
+    |colours| legible_on(colours.green, colours.background),
+    |colours| legible_on(colours.cyan, colours.background),
+    |colours| legible_on(colours.yellow, colours.background),
+    |colours| legible_on(colours.red, colours.background),
+    |colours| legible_on(colours.blue_light, colours.background),
+    |colours| legible_on(colours.magenta_light, colours.background),
+];
+
+/// Every app colour's key with where it takes its default from, in [`APP_COLOURS`] order.
+pub(crate) fn app_colour_defaults() -> impl Iterator<Item = (&'static str, DefaultColour)> {
+    SPEAKER_COLOURS.into_iter().zip(SPEAKER_DEFAULTS)
 }
 
 /// How many halvings the search for a legible lightness makes: 2^-16 of the lightness range.
@@ -164,10 +165,8 @@ mod tests {
 
     #[test]
     fn every_app_colour_has_a_default() {
-        let colours = ThemeColor::default();
+        let keys: Vec<&str> = app_colour_defaults().map(|(key, _)| key).collect();
 
-        for &key in APP_COLOURS {
-            default_colour(key)(&colours);
-        }
+        assert_eq!(keys, APP_COLOURS);
     }
 }

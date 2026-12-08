@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use adamantine_app::theme_store::APP_COLOURS;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
     div, prelude::*,
@@ -15,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
-use crate::theme::app_colours::default_colour;
+use crate::theme::app_colours::{DefaultColour, app_colour_defaults};
 use crate::theme::toolkit_colour_keys;
 
 pub const THEME_COLOUR_FILTER_SELECTOR: &str = "theme-colour-filter";
@@ -39,10 +38,10 @@ static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
         .collect()
 });
 
-static APP_LABELS: LazyLock<BTreeMap<&str, String>> = LazyLock::new(|| {
-    APP_COLOURS
-        .iter()
-        .map(|&key| (key, display_label(key)))
+/// Each app colour's key, label and default, in the order the theme editor lists them.
+static APP_LABELS: LazyLock<Vec<(&str, String, DefaultColour)>> = LazyLock::new(|| {
+    app_colour_defaults()
+        .map(|(key, resolved)| (key, display_label(key), resolved))
         .collect()
 });
 
@@ -94,11 +93,11 @@ impl ThemeColours {
         }
         let app = APP_LABELS
             .iter()
-            .map(|(&key, label)| {
+            .map(|(key, label, resolved)| {
                 field(&ColourKey {
                     key,
                     label,
-                    resolved: default_colour(key),
+                    resolved: *resolved,
                 })
             })
             .collect();

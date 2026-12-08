@@ -1,8 +1,9 @@
 //! Export database… of Settings › Data & security (ADR-0020).
 //!
 //! The platform's save dialog chooses the destination, opening in the folder every export
-//! shares. For an encrypted data directory a danger confirmation then names the destination and
-//! says the copy is not encrypted; a plaintext directory's copy is no more exposed than its data,
+//! shares. A destination that is the live database or one of its files is refused before
+//! anything is asked. For an encrypted data directory a danger confirmation then names the
+//! destination and says the copy is not encrypted; a plaintext directory's copy is no more exposed than its data,
 //! so it is not asked about. The copy runs as the database export data operation through
 //! [`AppView::run_row_operation`], with "Exporting…" and Cancel in its row. Success is a toast
 //! naming the file; a cancel or failure shows in the row while Settings is open, and as a toast
@@ -13,12 +14,12 @@ use std::path::{Path, PathBuf};
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::export_file::database_export_file_name;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::export::{ExportCancel, export_database};
+use adamantine_storage::db::export::{ExportCancel, export_database, refuse_source_as_destination};
 use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
 use gpui_component::notification::NotificationType;
 
-use super::worker::DATABASE_CLOSED;
+use super::worker::{DATABASE_CLOSED, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::settings_modal::{ExportStopped, Row};
@@ -62,8 +63,10 @@ impl AppView {
         .detach();
     }
 
-    /// Asks an encrypted directory's user to confirm a plaintext copy at `destination`, with the
-    /// focus on Cancel, and exports at once for a plaintext directory.
+    /// Refuses a `destination` that is the live database, checked off the foreground, then asks
+    /// an encrypted directory's user to confirm a plaintext copy there, with the focus on
+    /// Cancel. A plaintext directory's copy starts at once, and the run refuses the live
+    /// database itself.
     fn confirm_database_export(
         &mut self,
         destination: PathBuf,
@@ -74,6 +77,39 @@ impl AppView {
             self.export_database(destination, window, cx);
             return;
         }
+        let Some((source, _key)) = self.database_location() else {
+            self.stop_database_export(
+                ExportStopped::Failed(DATABASE_CLOSED.to_owned()),
+                window,
+                cx,
+            );
+            return;
+        };
+        let checked = run_blocking(cx, {
+            let destination = destination.clone();
+            move || refuse_source_as_destination(&source, &destination)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = checked.await;
+            this.update_in(cx, |view, window, cx| match checked {
+                Ok(()) => view.ask_to_export_unencrypted(destination, window, cx),
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    view.stop_database_export(ExportStopped::Failed(message), window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks to confirm a plaintext copy of an encrypted directory's database at `destination`.
+    fn ask_to_export_unencrypted(
+        &mut self,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
         confirm::destructive(
             CONFIRM_TITLE,

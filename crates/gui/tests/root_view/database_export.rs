@@ -271,6 +271,39 @@ async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_
 }
 
 #[gpui::test]
+async fn an_encrypted_directory_refuses_the_live_database_before_asking_to_confirm(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    let live = adamantine_config::data_dir().join("data.db");
+    let before = std::fs::read(&live).expect("the database reads");
+    open_data_security(&view, &mut visual);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &live);
+
+    let result = wait_for_export_result(&view, &mut visual);
+    assert!(
+        result.starts_with("The export failed: ")
+            && result.contains("is the database being exported"),
+        "{result}"
+    );
+    assert!(
+        !shown
+            .borrow()
+            .iter()
+            .any(|text| matches!(text, FeedbackText::Question { .. })),
+        "{:?}",
+        shown.borrow()
+    );
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(std::fs::read(&live).expect("the database reads"), before);
+}
+
+#[gpui::test]
 async fn a_failure_after_settings_closed_is_a_sticky_toast_with_details(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

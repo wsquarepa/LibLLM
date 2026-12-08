@@ -9,7 +9,7 @@ use gpui::{App, Global, Hsla, Rgba};
 use gpui_component::{ActiveTheme as _, ThemeColor, try_parse_color};
 use serde_json::{Map, Value};
 
-use super::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
+use super::contrast::{WCAG_AA_TEXT_CONTRAST, WCAG_NON_TEXT_CONTRAST, contrast_ratio};
 use super::install::ThemeError;
 
 const COLORS_KEY: &str = "colors";
@@ -74,23 +74,28 @@ pub(crate) type DefaultColour = fn(&ThemeColor) -> Hsla;
 
 /// The default of each speaker colour, in [`SPEAKER_COLOURS`] order: a toolkit hue, its
 /// lightness moved only as far as WCAG AA text contrast over the theme's background needs (see
-/// [`contrasting`]).
+/// [`legible`]).
 const SPEAKER_DEFAULTS: [DefaultColour; SPEAKER_COLOURS.len()] = [
-    |colours| contrasting(colours.blue, colours.background),
-    |colours| contrasting(colours.magenta, colours.background),
-    |colours| contrasting(colours.green, colours.background),
-    |colours| contrasting(colours.cyan, colours.background),
-    |colours| contrasting(colours.yellow, colours.background),
-    |colours| contrasting(colours.red, colours.background),
-    |colours| contrasting(colours.blue_light, colours.background),
-    |colours| contrasting(colours.magenta_light, colours.background),
+    |colours| legible(colours.blue, colours.background),
+    |colours| legible(colours.magenta, colours.background),
+    |colours| legible(colours.green, colours.background),
+    |colours| legible(colours.cyan, colours.background),
+    |colours| legible(colours.yellow, colours.background),
+    |colours| legible(colours.red, colours.background),
+    |colours| legible(colours.blue_light, colours.background),
+    |colours| legible(colours.magenta_light, colours.background),
 ];
 
 /// The default of [`SEARCH_HIT_COLOUR`]: the toolkit's yellow, a highlighter pen's hue, its
-/// lightness moved only as far as WCAG AA text contrast with `foreground`, the colour matched
-/// text is drawn in, needs (see [`contrasting`]). The bundled Light's foreground reads on the
-/// yellow as it is; Dark's needs it darkened to a deep gold.
-const SEARCH_HIT_DEFAULT: DefaultColour = |colours| contrasting(colours.yellow, colours.foreground);
+/// lightness moved only as far as WCAG's non-text contrast with `sidebar`, the background of the
+/// hit rows, needs, then as far as AA text contrast with `foreground`, the colour matched text is
+/// drawn in, needs (see [`contrasting`]). Text contrast is measured last, so a theme that cannot
+/// have both keeps its matched text legible. The bundled Light darkens the yellow to an amber;
+/// Dark darkens it to a deep gold.
+const SEARCH_HIT_DEFAULT: DefaultColour = |colours| {
+    let marked = contrasting(colours.yellow, colours.sidebar, WCAG_NON_TEXT_CONTRAST);
+    legible(marked, colours.foreground)
+};
 
 /// Every app colour's key with where it takes its default from, in [`APP_COLOURS`] order.
 pub(crate) fn app_colour_defaults() -> impl Iterator<Item = (&'static str, DefaultColour)> {
@@ -100,18 +105,23 @@ pub(crate) fn app_colour_defaults() -> impl Iterator<Item = (&'static str, Defau
         .chain([(SEARCH_HIT_COLOUR, SEARCH_HIT_DEFAULT)])
 }
 
+/// `colour` at WCAG AA text contrast with `other`, as [`contrasting`] moves it.
+fn legible(colour: Hsla, other: Hsla) -> Hsla {
+    contrasting(colour, other, WCAG_AA_TEXT_CONTRAST)
+}
+
 /// How many halvings the search for a legible lightness makes: 2^-16 of the lightness range.
 const LIGHTNESS_STEPS: u32 = 16;
 
-/// `colour` at WCAG AA text contrast with `other`, either one the text and the other what it is
-/// drawn on: unchanged when it reaches it already, otherwise with its hue and saturation kept
+/// `colour` at contrast `minimum` with `other`, either one the text or mark and the other what it
+/// is drawn on: unchanged when it reaches it already, otherwise with its hue and saturation kept
 /// and its lightness moved toward black or white, whichever stands further from `other`, just
-/// far enough to reach it. One of black and white always reaches it, so the result always does.
-/// A moved colour lies on the 8-bit levels the window draws (see [`on_drawn_levels`]), so the
-/// colour measured is the colour shown.
-fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
-    let reaches =
-        |candidate: Hsla| contrast_ratio(candidate.into(), other.into()) >= WCAG_AA_TEXT_CONTRAST;
+/// far enough to reach it. One of black and white reaches any WCAG minimum, up to 4.58:1, so
+/// the result always does for [`WCAG_AA_TEXT_CONTRAST`] and [`WCAG_NON_TEXT_CONTRAST`]. A moved
+/// colour lies on the 8-bit levels the window draws (see [`on_drawn_levels`]), so the colour
+/// measured is the colour shown.
+fn contrasting(colour: Hsla, other: Hsla, minimum: f64) -> Hsla {
+    let reaches = |candidate: Hsla| contrast_ratio(candidate.into(), other.into()) >= minimum;
     if reaches(colour) {
         return colour;
     }
@@ -228,7 +238,7 @@ mod tests {
     #[test]
     fn a_colour_moved_to_contrast_lands_on_the_8_bit_levels_the_window_draws() {
         let grey = Hsla::from(rgb(0x737373));
-        let moved = Rgba::from(contrasting(Hsla::from(rgb(0xca8a04)), grey));
+        let moved = Rgba::from(legible(Hsla::from(rgb(0xca8a04)), grey));
 
         let levels = [moved.r, moved.g, moved.b].map(|channel| f64::from(channel) * 255.0);
         for level in levels {
@@ -242,6 +252,33 @@ mod tests {
             a: 1.0,
         };
         assert!(contrast_ratio(drawn, grey.into()) >= WCAG_AA_TEXT_CONTRAST);
+    }
+
+    #[gpui::test]
+    fn the_default_search_hit_stands_out_from_the_sidebar_and_keeps_matched_text_legible(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::theme::init(cx);
+            load_built_ins(cx).expect("the bundled themes build");
+
+            for mode in [Mode::Light, Mode::Dark] {
+                let built = cx.global::<BuiltInThemes>().get(mode).built.clone();
+                install(&built, cx);
+                let hit = search_hit_colour(cx).into();
+                let colours = &cx.theme().colors;
+                let from_sidebar = contrast_ratio(hit, colours.sidebar.into());
+                let matched_text = contrast_ratio(colours.foreground.into(), hit);
+                assert!(
+                    from_sidebar >= WCAG_NON_TEXT_CONTRAST,
+                    "{mode:?}: {from_sidebar:.2}:1 from the sidebar"
+                );
+                assert!(
+                    matched_text >= WCAG_AA_TEXT_CONTRAST,
+                    "{mode:?}: matched text at {matched_text:.2}:1"
+                );
+            }
+        });
     }
 
     #[test]

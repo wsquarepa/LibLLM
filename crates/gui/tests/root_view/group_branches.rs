@@ -6,7 +6,7 @@ use adamantine_core::group_chat::base_action_value;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{edit_selector, previous_selector, retry_row_selector};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
 
@@ -159,4 +159,42 @@ async fn an_edited_user_message_in_a_group_is_answered_by_the_turn_chain(cx: &mu
         [Some(ADA.to_owned()), Some(BOB.to_owned())]
     );
     assert_eq!(chat_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_group_retry_heads_its_reply_row_with_the_speaker_as_soon_as_it_starts(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Bob again"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[
+            (Role::User, None, "Hello both"),
+            (Role::Assistant, Some(ADA), "Ada here"),
+            (Role::Assistant, Some(BOB), "Bob here"),
+        ],
+        None,
+    );
+
+    // A bare click, not `click`, so that the header is read before the chain announces Bob.
+    let retry = rendered(&mut visual, leak(retry_row_selector(2))).expect("Retry is rendered");
+    visual.simulate_click(retry.center(), Modifiers::none());
+
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.draft().map(str::to_owned)),
+        Some(String::new()),
+        "row 2 is the reply being asked for"
+    );
+    assert_eq!(author(&view, &visual, 2), BOB);
+
+    wait_until(&mut visual, |visual| {
+        replies.release();
+        !is_generating(&view, visual)
+    });
+    assert_eq!(author(&view, &visual, 2), BOB);
 }

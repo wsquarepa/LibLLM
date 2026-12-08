@@ -17,7 +17,7 @@ use adamantine_gui::edit_group::{
     EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -383,4 +383,41 @@ async fn an_edit_that_lets_a_new_round_find_a_speaker_offers_next_on_the_banner(
 
     assert_eq!(stored_speakers(&id), [Some(ADA.to_owned())]);
     assert_eq!(next_offered(&visual), None, "the reply answers the banner");
+}
+
+#[gpui::test]
+async fn next_likely_is_hidden_from_send_before_the_first_speaker_starts(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["I am {{char}}", "And I am {{char}}"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, [ada, bob, _]) =
+        open_group_and_cyd(cx, &replies.api_url, GroupSetup::default());
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    assert!(marked_next_likely(&mut visual, &ada), "Ada speaks first");
+    press(&mut visual, "escape");
+
+    type_message(&mut visual, "Hello both");
+    // Enter and the menu in one update, which runs no task, so the frame drawn after it is the
+    // one before the chain announces Ada.
+    let chips = chat_value(&view, &visual, |chat, _| chat.chips().clone());
+    visual.update(|window, cx| {
+        assert!(window.dispatch_keystroke(Keystroke::parse("enter").expect("a keystroke"), cx));
+        chips.update(cx, |chips, cx| {
+            chips
+                .open_menu(ChipKind::Character, window, cx)
+                .expect("the Cast menu opens");
+        });
+    });
+
+    assert!(!marked_next_likely(&mut visual, &ada));
+    assert!(!marked_next_likely(&mut visual, &bob));
+    press(&mut visual, "escape");
+    wait_until(&mut visual, |visual| {
+        replies.release();
+        !is_generating(&view, visual)
+    });
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
 }

@@ -22,6 +22,7 @@ use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use tokio::runtime::Runtime;
 
+use crate::messages::store_cast_session;
 use crate::support::*;
 
 fn send_hint(view: &Entity<AppView>, visual: &VisualTestContext) -> &'static str {
@@ -146,6 +147,19 @@ async fn the_composer_placeholder_names_no_one_in_a_chat_without_a_character(
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
+    let (view, visual) = open_visual_app_with(cx, startup);
+
+    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+}
+
+#[gpui::test]
+async fn the_composer_placeholder_names_no_one_in_a_group_chat(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(
+        &["Ada Lovelace", "Bob Builder"],
+        None,
+        &[(Role::User, None), (Role::Assistant, None)],
+    );
     let (view, visual) = open_visual_app_with(cx, startup);
 
     assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");

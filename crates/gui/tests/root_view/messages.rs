@@ -375,7 +375,7 @@ const SENT_AT: &str = "2020-03-04T12:00:00Z";
 /// Stores a session of the characters with `characters`, the first of them being the solo
 /// character when there is only one, with `persona` and the `(role, speaker)` messages, all sent
 /// at [`SENT_AT`].
-fn store_cast_session(
+pub(crate) fn store_cast_session(
     characters: &[&str],
     persona: Option<&str>,
     messages: &[(Role, Option<&str>)],

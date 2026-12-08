@@ -124,8 +124,10 @@ pub struct SnippetLine {
 /// The colours a hit row's snippet is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnippetColours {
-    /// The snippet's text, its matched pieces included.
+    /// The text of the snippet outside its matched pieces.
     pub text: Hsla,
+    /// The text of the matched pieces.
+    pub matched_text: Hsla,
     /// What the matched pieces are drawn on, the theme's `adamantine.search_hit`.
     pub matched_background: Hsla,
 }
@@ -134,6 +136,7 @@ pub struct SnippetColours {
 pub fn snippet_colours(cx: &App) -> SnippetColours {
     SnippetColours {
         text: cx.theme().muted_foreground,
+        matched_text: cx.theme().foreground,
         matched_background: search_hit_colour(cx),
     }
 }
@@ -451,6 +454,7 @@ impl Sidebar {
         let on_key = open.clone();
         let colours = snippet_colours(cx);
         let matched = HighlightStyle {
+            color: Some(colours.matched_text),
             font_weight: Some(FontWeight::BOLD),
             background_color: Some(colours.matched_background),
             ..HighlightStyle::default()

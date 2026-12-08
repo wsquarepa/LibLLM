@@ -87,13 +87,10 @@ const SPEAKER_DEFAULTS: [DefaultColour; SPEAKER_COLOURS.len()] = [
 ];
 
 /// The default of [`SEARCH_HIT_COLOUR`]: the toolkit's yellow, a highlighter pen's hue, its
-/// lightness moved only as far as WCAG AA text contrast with `muted_foreground`, the colour a
-/// hit's snippet text is drawn in, needs (see [`contrasting`]). The bundled Light's muted grey
-/// reaches only 4.54:1 on the sidebar, so any highlight under it is nearly as light as the
-/// sidebar: there the default is a pale cream, in Dark a deep olive. Every toolkit token taken
-/// as it is either falls short of the contrast in one bundled theme or matches the sidebar.
-const SEARCH_HIT_DEFAULT: DefaultColour =
-    |colours| contrasting(colours.yellow, colours.muted_foreground);
+/// lightness moved only as far as WCAG AA text contrast with `foreground`, the colour matched
+/// text is drawn in, needs (see [`contrasting`]). The bundled Light's foreground reads on the
+/// yellow as it is; Dark's needs it darkened to a deep gold.
+const SEARCH_HIT_DEFAULT: DefaultColour = |colours| contrasting(colours.yellow, colours.foreground);
 
 /// Every app colour's key with where it takes its default from, in [`APP_COLOURS`] order.
 pub(crate) fn app_colour_defaults() -> impl Iterator<Item = (&'static str, DefaultColour)> {

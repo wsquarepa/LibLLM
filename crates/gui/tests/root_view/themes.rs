@@ -827,49 +827,76 @@ async fn a_theme_file_that_sets_the_search_hit_colour_draws_matches_on_it_and_li
     assert!(rendered(&mut visual, colour_field("adamantine.search_hit")).is_some());
 }
 
-/// The contrast between the snippet text and what its matched pieces are drawn on.
+/// The contrast between the matched pieces' text and what they are drawn on.
 fn matched_snippet_contrast(colours: SnippetColours) -> f64 {
-    contrast_ratio(colours.text.into(), colours.matched_background.into())
+    contrast_ratio(
+        colours.matched_text.into(),
+        colours.matched_background.into(),
+    )
 }
 
 #[gpui::test]
-async fn both_bundled_themes_draw_matched_snippet_text_at_aa_contrast(cx: &mut TestAppContext) {
+async fn both_bundled_themes_draw_matched_snippet_text_in_the_foreground_at_aa_contrast(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (window, view) = open_app(cx, Config::default());
 
-    for setting in [ThemeChoice::Light, ThemeChoice::Dark] {
+    for (setting, mode) in [
+        (ThemeChoice::Light, ToolkitThemeMode::Light),
+        (ThemeChoice::Dark, ToolkitThemeMode::Dark),
+    ] {
         set_theme(cx, window, &view, setting.clone());
 
-        let ratio = matched_snippet_contrast(cx.update(|cx| snippet_colours(cx)));
+        let (shown_mode, foreground, colours) = cx.update(|cx| {
+            let theme = Theme::global(cx);
+            (theme.mode, theme.foreground, snippet_colours(cx))
+        });
+        assert_eq!(shown_mode, mode);
+        assert_eq!(colours.matched_text, foreground, "{setting:?}");
+        let ratio = matched_snippet_contrast(colours);
         assert!(ratio >= WCAG_AA_TEXT_CONTRAST, "{setting:?}: {ratio:.2}:1");
     }
 }
 
 #[gpui::test]
-async fn a_theme_without_the_search_hit_colour_derives_one_its_own_snippet_text_reads_on(
+async fn light_draws_matches_on_the_toolkit_yellow_its_foreground_already_reads_on(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let darker_text = json!({
-        "name": "Darker Text",
+    let (window, view) = open_app(cx, Config::default());
+    set_theme(cx, window, &view, ThemeChoice::Light);
+
+    let (yellow, colours) = cx.update(|cx| (Theme::global(cx).yellow, snippet_colours(cx)));
+
+    assert_eq!(colours.matched_background, yellow);
+}
+
+#[gpui::test]
+async fn a_theme_without_the_search_hit_colour_derives_one_its_own_matched_text_reads_on(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let grey_text = json!({
+        "name": "Grey Text",
         "mode": "light",
-        "colors": { "muted_foreground": "#595959" }
+        "colors": { "foreground": "#3a3a3a" }
     });
     let Opened {
         mut visual, shown, ..
     } = open_with_theme_files(
         cx,
-        config_choosing("Darker Text"),
-        &[("darker-text.json", theme_file(darker_text))],
+        config_choosing("Grey Text"),
+        &[("grey-text.json", theme_file(grey_text))],
     );
     assert_eq!(toasts(&shown), Vec::<String>::new());
-    let darker = shown_snippet_colours(&mut visual);
+    let grey = shown_snippet_colours(&mut visual);
     open_settings_at(&mut visual, Section::Appearance);
     pick_theme(&mut visual, &ThemeChoice::Light);
     let light = shown_snippet_colours(&mut visual);
 
-    assert_ne!(darker.matched_background, light.matched_background);
-    assert!(matched_snippet_contrast(darker) >= WCAG_AA_TEXT_CONTRAST);
+    assert_ne!(grey.matched_background, light.matched_background);
+    assert!(matched_snippet_contrast(grey) >= WCAG_AA_TEXT_CONTRAST);
 }
 
 #[gpui::test]

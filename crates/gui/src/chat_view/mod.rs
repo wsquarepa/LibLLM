@@ -2760,11 +2760,20 @@ impl ChatView {
             return false;
         };
         let message = &self.messages()[index];
+        let names = self.shown.as_ref().and_then(|shown| {
+            shown
+                .authors
+                .role_names(message.role, message.speaker.as_ref())
+        });
         let match_in_reasoning = message.node_id == Some(node)
             && message.reasoning.is_some()
             && first_match.is_some_and(|offset| {
-                self.display
-                    .reasoning_holds(message.role, &message.stored_text, offset)
+                self.display.reasoning_holds(
+                    message.role,
+                    &message.stored_text,
+                    offset,
+                    names.as_ref(),
+                )
             });
         if match_in_reasoning {
             self.reasoning_choices.insert(node, true);

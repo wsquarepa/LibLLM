@@ -19,6 +19,10 @@ use crate::message_header::MessageAuthors;
 use crate::presets::PresetLibrary;
 use crate::prompt::RoleNames;
 
+/// A private-use character that [`DisplaySettings::reasoning_holds`] puts at a stored offset to
+/// see where the display pipeline moves it.
+const MATCH_MARK: char = '\u{E000}';
+
 /// The rules and the reasoning preset the chat shows messages with.
 pub struct DisplaySettings {
     rules: Vec<CompiledRule>,
@@ -56,23 +60,30 @@ impl DisplaySettings {
         }
     }
 
-    /// Whether byte `offset` of the stored text `raw` of a `role` message lies inside the
-    /// thinking that [`shown`](Self::shown) splits off it as the reasoning.
+    /// Whether byte `offset` of the stored text `raw` of a `role` message lands inside the
+    /// reasoning that [`shown`](Self::shown) splits off it, with `names` filling the names as
+    /// they fill them there. [`MATCH_MARK`] is put at `offset` and the text goes through the same
+    /// rules, name filling and split; the answer is whether the mark ends up in the reasoning. An
+    /// offset that is no character boundary of `raw` is not inside.
     ///
-    /// Ceiling: the split runs on the stored text, while `shown` runs it after the display rules
-    /// and the names are filled in. A display rule that adds, moves or removes the thinking
-    /// markers, or moves text across them, makes this answer for the stored text and not for what
-    /// is shown. Upgrade path: carry the offset through each rule's replacements.
-    pub fn reasoning_holds(&self, role: Role, raw: &str, offset: usize) -> bool {
-        if role != Role::Assistant {
-            return false;
-        }
-        let split = split_first_think_block(raw, self.reasoning.as_ref());
-        let Some(thought) = split.thought.filter(|_| split.closed) else {
+    /// Ceiling: the mark splits the text at `offset`, so a rule pattern or a `{{char}}` macro
+    /// that spans that point no longer matches there, a rule that drops the mark answers "not
+    /// inside", and a stored text that already holds the character can answer for its own copy.
+    /// Upgrade path: carry the offset through each rule's replacements.
+    pub fn reasoning_holds(
+        &self,
+        role: Role,
+        raw: &str,
+        offset: usize,
+        names: Option<&RoleNames>,
+    ) -> bool {
+        let Some((before, after)) = raw.split_at_checked(offset) else {
             return false;
         };
-        let start = thought.as_ptr().addr() - raw.as_ptr().addr();
-        (start..start + thought.len()).contains(&offset)
+        let marked = format!("{before}{MATCH_MARK}{after}");
+        self.render(role, &marked, names)
+            .reasoning
+            .is_some_and(|reasoning| reasoning.contains(MATCH_MARK))
     }
 
     fn matched_display_rules(&self, role: Role, raw: &str) -> Vec<String> {

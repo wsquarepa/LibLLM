@@ -7,6 +7,7 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
@@ -1224,4 +1225,35 @@ async fn keys_reach_no_hit_of_a_query_the_field_has_left(cx: &mut TestAppContext
     activate_focused(&mut visual);
 
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+}
+
+/// A reply whose display rule makes reasoning of what comes before "ANSWER: ", the lighthouse
+/// among it, with nothing of it marked as thinking in the stored text.
+const RULED_INTO_REASONING: [(Role, &str); 2] = [
+    (Role::User, "Why?"),
+    (
+        Role::Assistant,
+        "Musing on the lighthouse. ANSWER: The beacon is dark.",
+    ),
+];
+
+#[gpui::test]
+async fn a_hit_a_display_rule_puts_inside_the_reasoning_opens_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[("Ruled", &RULED_INTO_REASONING), ("Elsewhere", &[])]);
+    store_rules(&[display_rule(
+        r"(?s)^(.*)ANSWER: ",
+        "<think>\n$1\n</think>\n\n",
+        RuleTarget::Assistant,
+    )]);
+    adamantine_config::save(&reasoning_config()).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, reasoning_config(), startup);
+    click_row(&mut visual, &ids[1]);
+    settle_stored_work(&mut visual);
+
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(reasoning_open(&view, &visual, 1));
 }

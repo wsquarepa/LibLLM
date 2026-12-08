@@ -8,8 +8,9 @@
 use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
+use adamantine_app::message_header::AuthoredHit;
 use adamantine_app::sessions_store::age_label_since;
-use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment, SearchHit};
+use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
     AnyElement, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
@@ -45,8 +46,8 @@ pub(crate) enum MessageResults {
     BelowMinimum,
     /// Nothing yet: the search has not answered, or it failed and a toast said why.
     NotShown,
-    /// The hits, best first, at most [`DEFAULT_MAX_HITS`].
-    Hits(Vec<SearchHit>),
+    /// The hits, best first, at most [`DEFAULT_MAX_HITS`], each with its author.
+    Hits(Vec<AuthoredHit>),
     /// The query cannot be searched, for the reason given, which shows in place of the group.
     Invalid(String),
 }
@@ -72,7 +73,7 @@ impl MessageSearch {
         }
     }
 
-    pub(super) fn hits(&self) -> &[SearchHit] {
+    pub(super) fn hits(&self) -> &[AuthoredHit] {
         match &self.results {
             MessageResults::Hits(hits) => hits,
             _ => &[],
@@ -80,7 +81,7 @@ impl MessageSearch {
     }
 
     /// Each shown hit with the focus of its row.
-    fn shown_hits(&self) -> impl Iterator<Item = (&SearchHit, &FocusHandle)> {
+    fn shown_hits(&self) -> impl Iterator<Item = (&AuthoredHit, &FocusHandle)> {
         self.hits().iter().zip(&self.hit_focus)
     }
 }
@@ -105,7 +106,10 @@ pub struct HitRow {
     pub session: String,
     /// How long ago the message was sent, in the session rows' format.
     pub age: String,
+    /// The message's author, then its snippet, as a session row shows its last message.
     pub snippet: SnippetLine,
+    /// What a screen reader announces for the row: `"<author> in <session>, <age>: <snippet>"`.
+    pub label: String,
 }
 
 /// `segments` as one line of plain text: each run of line breaks and other whitespace controls
@@ -159,11 +163,31 @@ fn plain_char(c: char) -> Shown {
     }
 }
 
-fn hit_row(hit: &SearchHit) -> HitRow {
+/// `line` after "`author`: ", the bold ranges moved with the text.
+fn said_by(author: &str, line: SnippetLine) -> SnippetLine {
+    let text = format!("{author}: {}", line.text);
+    let shift = text.len() - line.text.len();
+    SnippetLine {
+        text,
+        bold: line
+            .bold
+            .into_iter()
+            .map(|range| range.start + shift..range.end + shift)
+            .collect(),
+    }
+}
+
+fn hit_row(authored: &AuthoredHit) -> HitRow {
+    let hit = &authored.hit;
+    let session = hit.session_name.clone();
+    let age = age_label_since(SystemTime::from(hit.timestamp));
+    let snippet = snippet_line(&hit.snippet);
+    let label = format!("{} in {session}, {age}: {}", authored.author, snippet.text);
     HitRow {
-        session: hit.session_name.clone(),
-        age: age_label_since(SystemTime::from(hit.timestamp)),
-        snippet: snippet_line(&hit.snippet),
+        session,
+        age,
+        snippet: said_by(&authored.author, snippet),
+        label,
     }
 }
 
@@ -335,13 +359,13 @@ impl Sidebar {
     fn render_hit(
         &self,
         index: usize,
-        hit: &SearchHit,
+        hit: &AuthoredHit,
         focus: &FocusHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = hit_row(hit);
-        let session_id = hit.session_id.clone();
-        let message_id = hit.message_id;
+        let session_id = hit.hit.session_id.clone();
+        let message_id = hit.hit.message_id;
         let open = move |sidebar: &mut Sidebar, cx: &mut Context<Sidebar>| {
             cx.emit(SidebarEvent::OpenMessage {
                 session_id: session_id.clone(),
@@ -350,7 +374,6 @@ impl Sidebar {
             sidebar.error = None;
         };
         let on_key = open.clone();
-        let label = format!("{}, {}: {}", row.session, row.age, row.snippet.text);
         let bold = HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
             ..HighlightStyle::default()
@@ -362,7 +385,7 @@ impl Sidebar {
             .id(element_id)
             .debug_selector(|| hit_row_selector(index))
             .role(gpui::Role::ListItem)
-            .aria_label(label)
+            .aria_label(row.label)
             .key_context(MESSAGE_HIT_CONTEXT)
             .track_focus(focus)
             .tab_stop(true)

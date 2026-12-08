@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store;
+use adamantine_core::character::CharacterId;
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector};
@@ -57,10 +59,19 @@ fn seeded(seeds: &[(&str, &[(Role, &str)])]) -> (Startup, Vec<String>) {
 
 /// [`seeded`] for sessions built by the caller.
 fn seeded_sessions(sessions: Vec<(&str, Session)>) -> (Startup, Vec<String>) {
+    seeded_with(|_| sessions)
+}
+
+/// [`seeded`] for sessions `build` makes from the new database, which it may store cards and
+/// personas in first.
+fn seeded_with<'a>(
+    build: impl FnOnce(&Database) -> Vec<(&'a str, Session)>,
+) -> (Startup, Vec<String>) {
     let dir = adamantine_config::data_dir();
     let mut db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
         .database;
+    let sessions = build(&db);
     let ids = sessions
         .into_iter()
         .map(|(name, session)| {
@@ -188,10 +199,126 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     assert_eq!(row.age, "now");
     assert_eq!(
         row.snippet.text,
-        "Line one [31m and *the* beacon glows over the bay"
+        "User: Line one [31m and *the* beacon glows over the bay"
     );
     assert_eq!(bold_parts(&row.snippet), ["beacon"]);
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
+}
+
+/// Every hit row shown, best first.
+fn hit_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<HitRow> {
+    view.read_with(visual, |view, cx| {
+        let sidebar = view.sidebar().read(cx);
+        (0..).map_while(|index| sidebar.hit_row(index)).collect()
+    })
+}
+
+/// The shown line of every hit row, sorted.
+fn sorted_lines(rows: &[HitRow]) -> Vec<&str> {
+    let mut lines: Vec<_> = rows.iter().map(|row| row.snippet.text.as_str()).collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// The session's messages, one branch in the order given, each reply by the card it names.
+fn session_with(base: Session, messages: &[(Role, Option<&CharacterId>, &str)]) -> Session {
+    let mut session = base;
+    let mut parent = None;
+    for (role, speaker, text) in messages {
+        let message = Message {
+            speaker: speaker.cloned(),
+            ..Message::new(*role, (*text).to_owned())
+        };
+        parent = Some(session.tree.push(parent, message));
+    }
+    session
+}
+
+#[gpui::test]
+async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_with(|db| {
+        let ada = import_card(db, ADA_CARD);
+        let charles = import_persona(db, "Charles", "An inventor of engines.");
+        let solo = Session {
+            character: Some(ada),
+            persona: Some(charles),
+            ..Session::default()
+        };
+        let messages = [
+            (Role::System, None, "The beacon rules apply."),
+            (Role::User, None, "Is the beacon lit?"),
+            (Role::Assistant, None, "The beacon burns bright."),
+            (Role::Summary, None, "They spoke of the beacon."),
+        ];
+        vec![
+            ("Coast", session_with(solo, &messages)),
+            ("Nobody", session_with(Session::default(), &messages[1..3])),
+        ]
+    });
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    search(&mut visual, "beacon");
+
+    assert_eq!(
+        sorted_lines(&hit_rows(&view, &visual)),
+        [
+            "Ada Lovelace: The beacon burns bright.",
+            "Assistant: The beacon burns bright.",
+            "Charles: Is the beacon lit?",
+            "Summary: They spoke of the beacon.",
+            "System: The beacon rules apply.",
+            "User: Is the beacon lit?",
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_group_hit_names_the_member_who_spoke_once_and_its_label_reads_in_full(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_with(|db| {
+        let ada = import_card(db, ADA_CARD);
+        let bob = import_card(db, BOB_CARD);
+        let charles = import_persona(db, "Charles", "An inventor of engines.");
+        let group = Session {
+            characters: vec![
+                CharacterAttachment::new(ada.clone()),
+                CharacterAttachment::new(bob.clone()),
+            ],
+            persona: Some(charles),
+            ..Session::default()
+        };
+        let messages = [
+            (Role::User, None, "Who keeps the lantern?"),
+            (Role::Assistant, Some(&ada), "Not me, the lantern is yours."),
+            (Role::Assistant, Some(&bob), "The lantern is mine."),
+        ];
+        vec![("Tavern", session_with(group, &messages))]
+    });
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    search(&mut visual, "lantern");
+
+    let rows = hit_rows(&view, &visual);
+    assert_eq!(
+        sorted_lines(&rows),
+        [
+            format!("{ADA}: Not me, the lantern is yours."),
+            format!("{BOB}: The lantern is mine."),
+            "Charles: Who keeps the lantern?".to_owned(),
+        ]
+    );
+    let bob_row = rows
+        .iter()
+        .find(|row| row.snippet.text.starts_with(BOB))
+        .expect("Bob's reply is a hit");
+    assert_eq!(bold_parts(&bob_row.snippet), ["lantern"]);
+    assert_eq!(
+        bob_row.label,
+        format!("{BOB} in Tavern, now: The lantern is mine.")
+    );
 }
 
 #[gpui::test]

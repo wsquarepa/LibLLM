@@ -3,6 +3,7 @@
 
 use adamantine_app::branches;
 use adamantine_app::chat::ChatError;
+use adamantine_app::message_header::authored_hits;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -22,17 +23,18 @@ pub(super) struct MessageToReveal {
     message: NodeId,
 }
 
-/// What searching `db` for `query` shows: the hits, or the query's own error when it cannot be
-/// searched. Errors with the [`SearchError`] of a storage failure.
-fn search_results(db: &Database, query: &str) -> Result<MessageResults, SearchError> {
+/// What searching `db` for `query` shows: the hits with their authors, or the query's own error
+/// when it cannot be searched. Errors with the [`SearchError`] of a storage failure, or the
+/// [`DbError`](adamantine_storage::DbError) of an author that cannot be read.
+fn search_results(db: &Database, query: &str) -> anyhow::Result<MessageResults> {
     let compiled = match search_query::compile(query, db) {
         Ok(compiled) => compiled,
         Err(error) => return Ok(MessageResults::Invalid(error.to_string())),
     };
     match search::search(db, &compiled, DEFAULT_MAX_HITS) {
-        Ok(hits) => Ok(MessageResults::Hits(hits)),
+        Ok(hits) => Ok(MessageResults::Hits(authored_hits(db, hits)?)),
         Err(error @ SearchError::InvalidMatch(_)) => Ok(MessageResults::Invalid(error.to_string())),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -51,8 +53,8 @@ impl AppView {
             return;
         };
         let results = search_results(db, &query).unwrap_or_else(|error| {
-            tracing::error!(error = %error_chain(&error), "app_view.message_search");
-            feedback::failure(SEARCH_FAILED, error_chain(&error), window, cx);
+            tracing::error!(error = %error_chain(&*error), "app_view.message_search");
+            feedback::failure(SEARCH_FAILED, error_chain(&*error), window, cx);
             MessageResults::NotShown
         });
         self.sidebar.update(cx, |sidebar, cx| {

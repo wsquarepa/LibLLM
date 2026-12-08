@@ -29,6 +29,15 @@ type SessionRow = (
     i64,            // author_note_at_top
 );
 
+/// What [`load_session_cast`] reads from a session's row: its character, persona, speaker mode
+/// and scenario.
+type CastRow = (
+    Option<CharacterId>,
+    Option<PersonaId>,
+    Option<String>,
+    Option<String>,
+);
+
 pub struct SessionListEntry {
     pub id: String,
     /// The name the user chose, else the one derived from the session's characters.
@@ -951,20 +960,21 @@ fn load_session_characters(
     Ok(characters)
 }
 
-/// The session `id` with only its character, cast, speaker mode and scenario read, every other
-/// field left at its default: what deciding its type and card, or editing its group, needs,
-/// without its message tree. Errors with [`DbError::SessionNotFound`] when no such session
-/// exists.
+/// The session `id` with only its character, persona, cast, speaker mode and scenario read, every
+/// other field left at its default: what deciding its type and card, editing its group, or naming
+/// its messages' authors needs, without its message tree. Errors with
+/// [`DbError::SessionNotFound`] when no such session exists.
 pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
-    let (character, chat_mode, scenario): (Option<CharacterId>, Option<String>, Option<String>) =
-        conn.query_row(
-            "SELECT character_id, chat_mode, scenario FROM sessions WHERE id = ?1",
+    let (character, persona, chat_mode, scenario): CastRow = conn
+        .query_row(
+            "SELECT character_id, persona_id, chat_mode, scenario FROM sessions WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
                     super::read_optional_uuid(row, 0)?.map(CharacterId::from_uuid),
-                    row.get(1)?,
+                    super::read_optional_uuid(row, 1)?.map(PersonaId::from_uuid),
                     row.get(2)?,
+                    row.get(3)?,
                 ))
             },
         )
@@ -977,6 +987,7 @@ pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
     let characters = load_session_characters(conn, id, character.as_ref())?;
     Ok(Session {
         character,
+        persona,
         characters,
         chat_mode: stored_chat_mode(chat_mode.as_deref()),
         scenario,

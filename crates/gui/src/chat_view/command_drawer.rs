@@ -511,15 +511,22 @@ impl ChatView {
                 (MACRO_HEADING, rows)
             }
         };
-        let rows = self.drawer_rows("command-drawer-rows", rows);
+        let rows = self.drawer_rows("command-drawer-rows", label, rows);
         Some(self.drawer_surface(label, rows, cx))
     }
 
-    /// The scrolling list box of a drawer's `rows`, which keeps the highlighted one in view.
-    pub(super) fn drawer_rows(&self, id: &'static str, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+    /// The scrolling list box of a drawer's `rows`, called `label` to assistive technology, which
+    /// keeps the highlighted one in view.
+    pub(super) fn drawer_rows(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        rows: Vec<Stateful<Div>>,
+    ) -> Stateful<Div> {
         v_flex()
             .id(id)
             .role(gpui::Role::ListBox)
+            .aria_label(label)
             .max_h(LIST_MAX_HEIGHT)
             .min_h_0()
             .overflow_y_scroll()

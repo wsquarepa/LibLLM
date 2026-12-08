@@ -274,7 +274,7 @@ impl ChatView {
                     ))
             })
             .collect();
-        let rows = self.drawer_rows("mention-drawer-rows", rows);
+        let rows = self.drawer_rows("mention-drawer-rows", HEADING, rows);
         Some(self.floating_drawer(MENTION_DRAWER_SELECTOR, TITLE, HEADING, rows, cx))
     }
 }

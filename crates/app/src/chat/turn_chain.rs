@@ -109,8 +109,9 @@ pub enum ChainEnd {
     EmptyReply,
     /// The prompt receive rules removed the whole reply; nothing is stored.
     ReplyRemovedByRules,
-    /// The session could not be read to choose the next speaker, or the chosen speaker's turn
-    /// could not be read. Nothing of that turn is stored or sent.
+    /// The session could not be read to choose the next speaker, the chosen speaker's turn
+    /// could not be read, or a forced speaker left the cast after the chain started. Nothing of
+    /// that turn is stored or sent.
     Unreadable { message: String },
     /// A reply could not be stored: `reply`, when there is one, can still be stored with
     /// [`super::store_unsaved_reply`].
@@ -554,12 +555,22 @@ impl ChainTask {
         if stop_requested(&self.stop).await {
             return ChainEnd::Stopped { node_id: None };
         }
+        let refused = ChatError::SpeakerNotInCast {
+            speaker: speaker.clone(),
+        };
         let forced = Choice {
             speaker,
             charged: 0.0,
             change: None,
         };
-        match self.prepare(move |_| Ok(forced)).await {
+        let choose = move |session: &Session| {
+            if session.characters.iter().any(|m| m.id == forced.speaker) {
+                Ok(forced)
+            } else {
+                Err(unreadable(refused))
+            }
+        };
+        match self.prepare(choose).await {
             Ok((turn, _)) => self.only(turn).await,
             Err(end) => end,
         }
@@ -1295,6 +1306,44 @@ mod tests {
                 (Role::Assistant, Some("Alice".to_owned()), "Hi.".to_owned()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_forced_turn_by_a_member_who_left_the_cast_after_the_start_is_refused() {
+        let group = group(
+            ChatMode::Directed,
+            &[(1.0, 0.0), (1.0, 0.0)],
+            &[(Role::User, None, "Hi")],
+        );
+        let server = replying(&["Hello."]).await;
+        let alice = group.id("Alice");
+        let chain = start_chain(
+            &group.ctx(&api_url(&server)),
+            SESSION,
+            ChainStart::Forced {
+                speaker: alice.clone(),
+                message: None,
+            },
+            TurnOverrides::default(),
+            StopHandle::default(),
+        )
+        .unwrap();
+        let mut db = Database::open(group.db.path(), None).unwrap();
+        db.replace_session_cast(SESSION, ChatMode::Directed, None, |cast| {
+            cast.iter().filter(|m| m.id != alice).cloned().collect()
+        })
+        .unwrap();
+        let before = group.branch();
+
+        let events = events_of(chain).await;
+
+        assert!(speakers(&events).is_empty(), "{events:?}");
+        assert!(
+            matches!(end(&events), ChainEnd::Unreadable { message } if message.contains(&alice.to_string())),
+            "{events:?}"
+        );
+        assert_eq!(group.branch(), before);
+        assert_eq!(completions(&server).await, 0);
     }
 
     #[tokio::test]

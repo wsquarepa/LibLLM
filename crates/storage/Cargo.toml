@@ -11,12 +11,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [features]
 test-support = []
 
 [dev-dependencies]
+adamantine-core = { workspace = true, features = ["test-support"] }
 anyhow.workspace = true
 tempfile.workspace = true
 

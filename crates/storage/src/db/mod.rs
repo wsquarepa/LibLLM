@@ -19,6 +19,7 @@ use adamantine_core::text::error_chain;
 mod characters;
 mod context_presets;
 mod dismissed_templates;
+pub mod export;
 pub mod file_summaries;
 mod instruct_presets;
 mod library;

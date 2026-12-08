@@ -199,6 +199,10 @@ pub enum DbError {
         current: i64,
     },
 
+    /// An Export database run was cancelled through its `ExportCancel`, and left no file.
+    #[error("the database export was cancelled")]
+    ExportCancelled,
+
     /// The database does not open with the new key after a rekey that reported success.
     #[error("the database {} does not open with the new key after the rekey", path.display())]
     RekeyUnconfirmed {

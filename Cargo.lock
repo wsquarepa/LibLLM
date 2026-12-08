@@ -313,7 +313,9 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "tracing",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

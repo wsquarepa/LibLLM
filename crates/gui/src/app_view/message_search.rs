@@ -41,8 +41,10 @@ fn search_results(db: &Database, query: &str) -> anyhow::Result<MessageResults> 
 impl AppView {
     /// Searches the stored messages for `query` and shows what was found in the sidebar. It runs
     /// on this view's connection on the UI thread. Ceiling: one indexed query capped at
-    /// [`DEFAULT_MAX_HITS`] rows; if that measures slow on a large store, move it to a background
-    /// read connection. A storage failure is a toast with Details.
+    /// [`DEFAULT_MAX_HITS`] rows, plus, to name the authors, one read of the Session row, cast,
+    /// persona and recorded speakers for each distinct Session among the hits; if that measures
+    /// slow on a large store, move it to a background read connection. A storage failure is a
+    /// toast with Details.
     pub(super) fn search_messages(
         &mut self,
         query: String,

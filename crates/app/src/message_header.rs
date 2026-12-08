@@ -83,7 +83,7 @@ impl MessageAuthors {
     /// [`Self::of`] names them, from its persona, character and cast alone: its message tree is
     /// never read, so it may be one that [`Database::load_session_cast`] read. Errors as
     /// [`Self::of`] does.
-    pub fn with_speakers<'a>(
+    fn with_speakers<'a>(
         session: &Session,
         recorded: impl IntoIterator<Item = &'a CharacterId>,
         db: &Database,

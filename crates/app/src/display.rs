@@ -62,9 +62,9 @@ impl DisplaySettings {
 
     /// Whether byte `offset` of the stored text `raw` of a `role` message lands inside the
     /// reasoning that [`shown`](Self::shown) splits off it, with `names` filling the names as
-    /// they fill them there. [`MATCH_MARK`] is put at `offset` and the text goes through the same
-    /// rules, name filling and split; the answer is whether the mark ends up in the reasoning. An
-    /// offset that is no character boundary of `raw` is not inside.
+    /// they fill them there. A private-use mark is put at `offset` and the text goes through the
+    /// same rules, name filling and split; the answer is whether the mark ends up in the
+    /// reasoning. An offset that is no character boundary of `raw` is not inside.
     ///
     /// Ceiling: the mark splits the text at `offset`, so a rule pattern or a `{{char}}` macro
     /// that spans that point no longer matches there, a rule that drops the mark answers "not

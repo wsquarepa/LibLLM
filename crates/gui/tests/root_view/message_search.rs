@@ -1112,6 +1112,47 @@ async fn a_replace_whose_sessions_cannot_be_listed_drops_the_old_databases_hits(
 }
 
 #[gpui::test]
+async fn a_stale_hit_in_the_open_session_keeps_its_open_edit(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_sessions(vec![("Crossroads", branched_after_an_intro())]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "e");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    search(&mut visual, "lighthouse");
+    let mut pruned = Session::default();
+    let mut parent = None;
+    for (role, text) in [
+        (Role::User, "Hello"),
+        (Role::Assistant, "Welcome, traveller."),
+        (Role::User, "Which way?"),
+        (Role::Assistant, "Go west."),
+    ] {
+        parent = Some(
+            pruned
+                .tree
+                .push(parent, Message::new(role, text.to_owned())),
+        );
+    }
+    other_connection()
+        .save_session(&ids[0], &pruned)
+        .expect("session is saved without the lighthouse reply");
+
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        stale_hit_line(&view, &visual),
+        Some("That message no longer exists")
+    );
+    assert!(
+        chat_value(&view, &visual, |chat, _| chat.is_editing()),
+        "a jump that stores nothing leaves the open edit"
+    );
+}
+
+#[gpui::test]
 async fn a_search_the_store_cannot_run_is_a_failure_toast_with_details(cx: &mut TestAppContext) {
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();

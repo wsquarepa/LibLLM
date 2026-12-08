@@ -2257,10 +2257,9 @@ impl ChatView {
         self.forget_draft();
     }
 
-    /// Readies the shown session for a jump to its message `node`, as a Branch switch readies
-    /// it. Returns whether the jump may move the stored path. While a reply generates it may
-    /// not, as the Branch controls may not, and a message on the Branch shown is revealed
-    /// instead, as [`reveal_message`](Self::reveal_message) reveals it.
+    /// Whether a jump to message `node` of the shown session may move its stored path. While a
+    /// reply generates it may not, as the Branch controls may not, and a message on the Branch
+    /// shown is revealed instead, as [`reveal_message`](Self::reveal_message) reveals it.
     pub(crate) fn make_way_for_jump(
         &mut self,
         node: NodeId,
@@ -2272,9 +2271,14 @@ impl ChatView {
             self.reveal_message(node, first_match, window, cx);
             return false;
         }
+        true
+    }
+
+    /// Drops what belonged to the Branch on screen once a jump has moved the stored path of the
+    /// shown session, as a Branch switch drops it.
+    pub(crate) fn jumped_away(&mut self, cx: &mut Context<Self>) {
         self.leave_branch();
         cx.notify();
-        true
     }
 
     fn fork_message(&self, index: usize, cx: &mut Context<Self>) {

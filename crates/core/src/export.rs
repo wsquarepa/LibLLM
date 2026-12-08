@@ -200,7 +200,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         condensed,
         reasoning,
     } = description;
-    let _span = tracing::info_span!("export.markdown", message_count = messages.len()).entered();
+    let _span = tracing::info_span!("export.markdown", row_count = messages.len()).entered();
     let mut out = String::new();
 
     out.push_str(&format!("# {}\n\n", meta.title()));
@@ -254,7 +254,7 @@ pub fn render_html(description: &ExportDescription) -> String {
         condensed,
         reasoning,
     } = description;
-    let _span = tracing::info_span!("export.html", message_count = messages.len()).entered();
+    let _span = tracing::info_span!("export.html", row_count = messages.len()).entered();
 
     let mut turns = String::new();
     if !messages.is_empty() && *condensed > 0 {
@@ -802,7 +802,7 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
         condensed,
         ..
     } = description;
-    let _span = tracing::info_span!("export.jsonl", message_count = messages.len()).entered();
+    let _span = tracing::info_span!("export.jsonl", row_count = messages.len()).entered();
     let mut lines = Vec::new();
 
     let header = serde_json::json!({

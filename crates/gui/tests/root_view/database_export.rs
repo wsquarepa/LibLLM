@@ -183,7 +183,7 @@ async fn an_encrypted_directory_asks_first_with_cancel_focused_and_enter_does_no
 }
 
 #[gpui::test]
-async fn cancel_during_the_copy_leaves_neither_the_copy_nor_its_temporary_file(
+async fn cancel_after_the_copy_starts_leaves_neither_the_copy_nor_its_temporary_file(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();

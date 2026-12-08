@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use adamantine_app::theme_store::{APP_COLOURS, SEARCH_HIT_COLOUR, SPEAKER_COLOURS};
-use gpui::{App, Global, Hsla};
+use gpui::{App, Global, Hsla, Rgba};
 use gpui_component::{ActiveTheme as _, ThemeColor, try_parse_color};
 use serde_json::{Map, Value};
 
@@ -110,22 +110,23 @@ const LIGHTNESS_STEPS: u32 = 16;
 /// drawn on: unchanged when it reaches it already, otherwise with its hue and saturation kept
 /// and its lightness moved toward black or white, whichever stands further from `other`, just
 /// far enough to reach it. One of black and white always reaches it, so the result always does.
+/// A moved colour lies on the 8-bit levels the window draws (see [`on_drawn_levels`]), so the
+/// colour measured is the colour shown.
 fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
-    let at = |l: f32| Hsla { l, ..colour };
-    let reaches = |l: f32| contrast_ratio(at(l).into(), other.into()) >= WCAG_AA_TEXT_CONTRAST;
-    if reaches(colour.l) {
+    let reaches =
+        |candidate: Hsla| contrast_ratio(candidate.into(), other.into()) >= WCAG_AA_TEXT_CONTRAST;
+    if reaches(colour) {
         return colour;
     }
-    let black_contrast = contrast_ratio(at(0.0).into(), other.into());
-    let white_contrast = contrast_ratio(at(1.0).into(), other.into());
-    let (mut legible, mut illegible) = if black_contrast >= white_contrast {
-        (0.0, colour.l)
-    } else {
-        (1.0, colour.l)
-    };
+    let lightness = |l: f32| Hsla { l, ..colour };
+    let black_contrast = contrast_ratio(lightness(0.0).into(), other.into());
+    let white_contrast = contrast_ratio(lightness(1.0).into(), other.into());
+    let toward_white = white_contrast > black_contrast;
+    let at = |l: f32| on_drawn_levels(lightness(l), toward_white);
+    let (mut legible, mut illegible) = (if toward_white { 1.0 } else { 0.0 }, colour.l);
     for _ in 0..LIGHTNESS_STEPS {
         let middle = (legible + illegible) / 2.0;
-        if reaches(middle) {
+        if reaches(at(middle)) {
             legible = middle;
         } else {
             illegible = middle;
@@ -134,9 +135,32 @@ fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
     at(legible)
 }
 
+/// The levels of each channel the window's 8-bit surface draws, the top one full intensity.
+const DRAWN_LEVELS: f32 = 255.0;
+
+/// `colour` with each channel on one of the window's 8-bit levels: the next one up when `up`,
+/// otherwise the next one down. A colour between levels is drawn at the nearest, which can
+/// fall on the illegible side of a threshold it was measured to reach; moving toward the
+/// legible side only ever adds contrast.
+fn on_drawn_levels(colour: Hsla, up: bool) -> Hsla {
+    let rgba = Rgba::from(colour);
+    let snap = |channel: f32| {
+        let level = channel * DRAWN_LEVELS;
+        let level = if up { level.ceil() } else { level.floor() };
+        level.clamp(0.0, DRAWN_LEVELS) / DRAWN_LEVELS
+    };
+    Rgba {
+        r: snap(rgba.r),
+        g: snap(rgba.g),
+        b: snap(rgba.b),
+        a: rgba.a,
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{Rgba, TestAppContext};
+    use gpui::{TestAppContext, rgb};
     use serde_json::json;
 
     use super::super::install::{build, install};
@@ -184,6 +208,25 @@ mod tests {
                 try_parse_color("#ffff00").expect("a colour")
             );
         });
+    }
+
+    #[test]
+    fn a_colour_moved_to_contrast_lands_on_the_8_bit_levels_the_window_draws() {
+        let grey = Hsla::from(rgb(0x737373));
+        let moved = Rgba::from(contrasting(Hsla::from(rgb(0xca8a04)), grey));
+
+        let levels = [moved.r, moved.g, moved.b].map(|channel| f64::from(channel) * 255.0);
+        for level in levels {
+            assert!((level - level.round()).abs() < 1e-3, "{levels:?}");
+        }
+        let drawn = levels.map(|level| (level.round() / 255.0) as f32);
+        let drawn = Rgba {
+            r: drawn[0],
+            g: drawn[1],
+            b: drawn[2],
+            a: 1.0,
+        };
+        assert!(contrast_ratio(drawn, grey.into()) >= WCAG_AA_TEXT_CONTRAST);
     }
 
     #[test]

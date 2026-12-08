@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use adamantine_core::crypto::{DerivedKey, derive_key};
 use adamantine_core::persona::PersonaFile;
@@ -95,6 +97,20 @@ fn a_plaintext_source_exports_an_identical_plaintext_copy() {
     assert_exports_identical_plaintext(None);
 }
 
+/// How long a test waits for another thread to reach a state before failing.
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// Spins until `reached` holds. Panics, naming `state`, if `worker` finishes first or
+/// `WAIT_LIMIT` passes, so a run that never reaches it fails instead of hanging.
+fn wait_until<T>(state: &str, worker: &JoinHandle<T>, reached: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !reached() {
+        assert!(!worker.is_finished(), "the worker finished before {state}");
+        assert!(Instant::now() < deadline, "timed out waiting for {state}");
+        std::thread::yield_now();
+    }
+}
+
 /// Rows the table `bulk` holds before any write, enough to keep the export busy copying it.
 const BULK_ROWS: i64 = 20_000;
 
@@ -135,9 +151,9 @@ fn a_write_committed_during_the_export_is_copied_wholly_or_not_at_all() {
             }
         }
     });
-    while commits.load(Ordering::SeqCst) == 0 {
-        std::thread::yield_now();
-    }
+    wait_until("the writer's first commit", &writer, || {
+        commits.load(Ordering::SeqCst) > 0
+    });
 
     let before = commits.load(Ordering::SeqCst);
     let exported = export_database(&source, Some(&key), &destination, &ExportCancel::default());
@@ -186,9 +202,9 @@ fn a_cancelled_export_leaves_neither_the_copy_nor_its_temporary_file() {
         let (destination, cancel) = (destination.clone(), cancel.clone());
         move || export_database(&source, Some(&key), &destination, &cancel)
     });
-    while !temp.exists() {
-        std::thread::yield_now();
-    }
+    wait_until("the export created its temporary file", &run, || {
+        temp.exists()
+    });
     cancel.cancel();
 
     let exported = run.join().unwrap();

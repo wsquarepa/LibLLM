@@ -221,9 +221,10 @@ impl RawHit {
 ///
 /// A run is matched only once an END closes it. A marker character already present in the
 /// stored text is dropped: a START followed by another START or by the end of the text, and an
-/// END outside a matched run, leave their text unmatched. Ceiling: a stored END inside a matched
-/// run cannot be told from the index's own, so it ends the match early and the rest of the match
-/// shows unmatched; the markers are control characters the display strips anyway.
+/// END outside a matched run, leave their text unmatched. Ceiling: a stored marker of either
+/// kind inside a matched span (a phrase matched across it) cannot be told from the index's own:
+/// a stored END ends the match early, and a stored START leaves the part before it unmatched.
+/// The markers are control characters the display strips anyway.
 fn parse_highlights(marked: &str) -> Vec<HighlightSegment> {
     let mut segments = Vec::new();
     let mut unmatched = String::new();

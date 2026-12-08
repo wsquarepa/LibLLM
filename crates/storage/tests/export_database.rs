@@ -13,6 +13,7 @@ use adamantine_core::crypto::{DerivedKey, derive_key};
 use adamantine_core::persona::PersonaFile;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::db::export::hold::ExportHold;
 use adamantine_storage::db::export::{ExportCancel, export_database};
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -189,25 +190,43 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn a_cancelled_export_leaves_neither_the_copy_nor_its_temporary_file() {
+fn an_export_cancelled_while_under_way_leaves_neither_the_copy_nor_its_temporary_file() {
     let key = test_key();
     let source_dir = TempDir::new().unwrap();
-    let source = bulky_source(source_dir.path(), &key);
+    let source = seeded_source(source_dir.path(), Some(&key));
     let destination_dir = TempDir::new().unwrap();
     let destination = destination_dir.path().join("copy.sqlite");
-    let temp = temp_file_of(&destination);
+    let hold = ExportHold::new(&destination);
     let cancel = ExportCancel::default();
 
     let run = std::thread::spawn({
         let (destination, cancel) = (destination.clone(), cancel.clone());
         move || export_database(&source, Some(&key), &destination, &cancel)
     });
-    wait_until("the export created its temporary file", &run, || {
-        temp.exists()
-    });
+    wait_until("the export reached its hold", &run, || hold.reached());
+    assert!(temp_file_of(&destination).exists(), "the run is under way");
     cancel.cancel();
+    hold.release();
 
     let exported = run.join().unwrap();
+    assert!(
+        matches!(exported, Err(DbError::ExportCancelled)),
+        "{exported:?}"
+    );
+    assert_eq!(entries(destination_dir.path()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_export_cancelled_before_it_starts_writes_nothing() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    let destination_dir = TempDir::new().unwrap();
+    let destination = destination_dir.path().join("copy.sqlite");
+    let cancel = ExportCancel::default();
+    cancel.cancel();
+
+    let exported = export_database(&source, None, &destination, &cancel);
+
     assert!(
         matches!(exported, Err(DbError::ExportCancelled)),
         "{exported:?}"

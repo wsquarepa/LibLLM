@@ -305,6 +305,7 @@ name = "adamantine-storage"
 version = "3.1.5"
 dependencies = [
  "adamantine-core",
+ "adamantine-storage",
  "anyhow",
  "blake3",
  "rusqlite",

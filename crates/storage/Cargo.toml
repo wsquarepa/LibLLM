@@ -21,6 +21,7 @@ zeroize.workspace = true
 test-support = []
 
 [dev-dependencies]
+adamantine-storage = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 anyhow.workspace = true
 tempfile.workspace = true

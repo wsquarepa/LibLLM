@@ -323,6 +323,65 @@ fn search_text_output_lists_hits() {
 }
 
 #[test]
+fn search_punctuated_words_match_indexed_text() {
+    let dir = common::seed_search_db(&[
+        ("alpha", "user", "look up foo-bar"),
+        ("alpha", "user", "install v1.2"),
+        ("alpha", "user", "open a/b"),
+        ("alpha", "user", "select color red"),
+        ("alpha", "user", "type re\"dact"),
+        ("alpha", "user", "search 東京/大阪"),
+    ]);
+
+    for (query, matched_text) in [
+        ("foo-bar", "**foo-bar**"),
+        ("v1.2", "**v1.2**"),
+        ("a/b", "**a/b**"),
+        ("color:red", "**color red**"),
+        ("re\"dact", "**re\"dact**"),
+        ("東京/大阪", "**東京/大阪**"),
+        ("!!! foo-bar", "**foo-bar**"),
+    ] {
+        let output = std::process::Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .arg("--no-encrypt")
+            .args(["search", query])
+            .output()
+            .expect("client search did not run");
+
+        assert!(
+            output.status.success(),
+            "query {query:?} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(matched_text) && stdout.contains("1 hits."),
+            "expected one hit for {query:?} containing {matched_text:?}, got: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn search_punctuation_only_query_exits_two_as_empty() {
+    let dir = common::seed_search_db(&[("alpha", "user", "hello")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "!!!"])
+        .output()
+        .expect("client search did not run");
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("query is empty"), "stderr: {stderr}");
+}
+
+#[test]
 fn search_no_hits_exits_zero() {
     let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
 

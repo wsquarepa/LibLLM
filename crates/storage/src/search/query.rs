@@ -133,9 +133,9 @@ fn compile_match_expr(input: &str) -> Result<String, QueryError> {
         match token {
             Token::Phrase(phrase) => parts.push(format!("\"{}\"", phrase)),
             Token::Term(term) => {
-                let cleaned = sanitize_term(&term);
-                if !cleaned.is_empty() {
-                    parts.push(format!("{cleaned}*"));
+                if term.chars().any(char::is_alphanumeric) {
+                    let escaped = term.replace('"', "\"\"");
+                    parts.push(format!("\"{escaped}\"*"));
                 }
             }
         }
@@ -238,12 +238,6 @@ fn tokenize(raw: &str) -> Vec<Token> {
     tokens
 }
 
-fn sanitize_term(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !matches!(*c, '"' | '*' | '(' | ')' | ':' | '^'))
-        .collect()
-}
-
 pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, QueryError> {
     let parsed = parse(raw)?;
 
@@ -291,12 +285,15 @@ mod tests {
 
     #[test]
     fn single_term_gets_prefix_star() {
-        assert_eq!(match_expr_only("redact").unwrap(), "redact*");
+        assert_eq!(match_expr_only("redact").unwrap(), "\"redact\"*");
     }
 
     #[test]
     fn multiple_terms_are_anded() {
-        assert_eq!(match_expr_only("redact pii").unwrap(), "redact* AND pii*");
+        assert_eq!(
+            match_expr_only("redact pii").unwrap(),
+            "\"redact\"* AND \"pii\"*"
+        );
     }
 
     #[test]
@@ -308,18 +305,18 @@ mod tests {
     fn quoted_and_term_combined() {
         assert_eq!(
             match_expr_only("\"redact pii\" log").unwrap(),
-            "\"redact pii\" AND log*"
+            "\"redact pii\" AND \"log\"*"
         );
     }
 
     #[test]
-    fn special_chars_are_stripped_from_terms() {
-        assert_eq!(match_expr_only("re*dact").unwrap(), "redact*");
-        assert_eq!(match_expr_only("re(dact)").unwrap(), "redact*");
+    fn punctuation_is_preserved_in_quoted_terms() {
+        assert_eq!(match_expr_only("re*dact").unwrap(), "\"re*dact\"*");
+        assert_eq!(match_expr_only("re(dact)").unwrap(), "\"re(dact)\"*");
     }
 
     #[test]
-    fn empty_after_stripping_is_empty_error() {
+    fn query_without_searchable_terms_is_empty_error() {
         assert_eq!(match_expr_only("***"), Err(QueryError::Empty));
         assert_eq!(match_expr_only("   "), Err(QueryError::Empty));
     }
@@ -327,7 +324,7 @@ mod tests {
     #[test]
     fn role_filter_lifts_out_of_terms() {
         let parsed = parse("role:user redact").unwrap();
-        assert_eq!(parsed.match_expr, "redact*");
+        assert_eq!(parsed.match_expr, "\"redact\"*");
         assert_eq!(parsed.role, Some(Role::User));
     }
 
@@ -349,7 +346,7 @@ mod tests {
     #[test]
     fn before_filter_parses_iso_date() {
         let parsed = parse("before:2026-01-15 retry").unwrap();
-        assert_eq!(parsed.match_expr, "retry*");
+        assert_eq!(parsed.match_expr, "\"retry\"*");
         assert_eq!(
             parsed.before.unwrap().format(&Rfc3339).unwrap(),
             "2026-01-15T00:00:00Z"
@@ -443,7 +440,7 @@ mod tests {
         let compiled = compile("session:feature bug", &db).unwrap();
         let ids = compiled.session_ids.unwrap();
         assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
-        assert_eq!(compiled.match_expr, "bug*");
+        assert_eq!(compiled.match_expr, "\"bug\"*");
     }
 
     #[test]

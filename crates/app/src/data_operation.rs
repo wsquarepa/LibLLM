@@ -4,8 +4,10 @@
 //! database replace, a passkey change, Rebuild index, or an import commit (ADR-0024). Reading the
 //! backup index for the desktop app's list counts too, because that open can resolve a journal,
 //! migrate the index and save it, and so does Verify, which opens it the same way and reads
-//! every backup file a backup or its retention could be writing or deleting. Two of them at once
-//! could interleave writes to the database or the backup index, so the app holds one
+//! every backup file a backup or its retention could be writing or deleting. Export database
+//! counts as well, because a restore, replace or passkey change would swap or rekey the database
+//! it reads. Two of them at once could interleave writes to the database or the backup index, or
+//! change what a read sees, so the app holds one
 //! [`DataOperations`] and every operation begins through it: [`DataOperations::begin`] refuses
 //! while another runs or waits, [`DataOperations::begin_when_free`] waits its turn ahead of any
 //! later `begin`, and the returned [`DataOperationGuard`] ends the operation when it is dropped,
@@ -30,6 +32,7 @@ pub enum DataOperation {
     BackupIndexRead,
     /// Verify, or "Check with its passkey…" on one archived chain.
     Verify,
+    DatabaseExport,
 }
 
 impl fmt::Display for DataOperation {
@@ -44,6 +47,7 @@ impl fmt::Display for DataOperation {
             Self::ImportCommit => "the import",
             Self::BackupIndexRead => "the backup index read",
             Self::Verify => "the backup check",
+            Self::DatabaseExport => "the database export",
         })
     }
 }

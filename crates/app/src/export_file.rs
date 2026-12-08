@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::{CryptoError, write_atomic, write_atomic_shared};
+use chrono::{Local, NaiveDate};
 use thiserror::Error;
 
 /// Who may read a written export on Unix (ADR-0020).
@@ -103,6 +104,16 @@ pub(crate) fn export_file_name(name: &str, fallback_stem: &str, extension: &str)
     } else {
         format!("{stem}.{extension}")
     }
+}
+
+/// The file name the save dialog of Export database suggests: `adamantine-<YYYY-MM-DD>.sqlite`,
+/// dated today in local time.
+pub fn database_export_file_name() -> String {
+    database_export_file_name_on(Local::now().date_naive())
+}
+
+fn database_export_file_name_on(day: NaiveDate) -> String {
+    format!("adamantine-{}.sqlite", day.format("%Y-%m-%d"))
 }
 
 #[cfg(test)]
@@ -211,6 +222,16 @@ mod tests {
         assert_eq!(
             export_file_name("COM10", "world-book", "json"),
             "COM10.json"
+        );
+    }
+
+    #[test]
+    fn a_database_export_is_named_after_its_day() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).expect("a valid date");
+
+        assert_eq!(
+            database_export_file_name_on(day),
+            "adamantine-2026-03-07.sqlite"
         );
     }
 }

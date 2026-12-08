@@ -208,6 +208,7 @@ pub fn start_chain(
 /// A reply that records no speaker or no snapshot is retried as a solo reply is
 /// ([`branches::retry_reply`]). Errors with [`ChatError::NodeNotFound`] for an unknown message,
 /// [`ChatError::NotRetryable`] for one that is not an assistant reply,
+/// [`ChatError::SpeakerNotInCast`] when its speaker has left the cast,
 /// [`ChatError::SpeakerDeleted`] when its speaker's card was deleted,
 /// [`ChatError::UnreadableSnapshot`] for a snapshot that cannot be decoded,
 /// [`ChatError::SessionNotFound`] for an unknown session, [`ChatError::Storage`] when the
@@ -240,7 +241,7 @@ pub fn retry_group_reply(
             node_id: reply,
             source,
         })?;
-    refuse_deleted(&db, &speaker)?;
+    refuse_unavailable(&db, &session, &speaker)?;
     let parent = node.parent;
     session.tree.set_head(parent);
     let overrides = TurnOverrides::default();
@@ -269,7 +270,8 @@ pub fn retry_group_reply(
 ///
 /// A head reply that records no speaker is continued as a solo reply is
 /// ([`super::continue_reply`]). Errors with [`ChatError::NothingToContinue`] when the head is
-/// not an assistant reply, [`ChatError::SpeakerDeleted`] when its speaker's card was deleted,
+/// not an assistant reply, [`ChatError::SpeakerNotInCast`] when its speaker has left the cast,
+/// [`ChatError::SpeakerDeleted`] when its speaker's card was deleted,
 /// [`ChatError::SessionNotFound`] for an unknown session, and
 /// [`ChatError::Storage`] when the database, or a card the prompt names, cannot be read; nothing
 /// is stored then.
@@ -290,7 +292,7 @@ pub fn continue_group_reply(
             ctx, session_id, stop,
         )?));
     };
-    refuse_deleted(&db, &speaker)?;
+    refuse_unavailable(&db, &session, &speaker)?;
     let placement = Placement::Continue {
         parent: reply.parent,
         original: reply.message.clone(),
@@ -308,14 +310,28 @@ pub fn continue_group_reply(
     )))
 }
 
-/// Refuses `speaker` with [`ChatError::SpeakerDeleted`] when their card was deleted: the card
-/// keeps only its name, so a turn would be written as an empty card. Errors with
+/// Refuses to have `speaker` write again in `session` with [`ChatError::SpeakerDeleted`] when
+/// their card was deleted (the card keeps only its name, so a turn would be written as an empty
+/// card), and with [`ChatError::SpeakerNotInCast`] when they have left its cast. Errors with
 /// [`ChatError::Storage`] when the card cannot be read.
-fn refuse_deleted(db: &Database, speaker: &CharacterId) -> Result<(), ChatError> {
+fn refuse_unavailable(
+    db: &Database,
+    session: &Session,
+    speaker: &CharacterId,
+) -> Result<(), ChatError> {
     let resolved = db.resolve_character(speaker)?;
     if resolved.deleted {
         return Err(ChatError::SpeakerDeleted {
             name: resolved.name,
+        });
+    }
+    if !session
+        .characters
+        .iter()
+        .any(|member| member.id == *speaker)
+    {
+        return Err(ChatError::SpeakerNotInCast {
+            speaker: speaker.clone(),
         });
     }
     Ok(())
@@ -1735,6 +1751,38 @@ mod tests {
             1,
             "only the first reply was asked for"
         );
+    }
+
+    #[tokio::test]
+    async fn a_reply_by_a_member_who_left_the_cast_is_neither_retried_nor_continued() {
+        let group = group(
+            ChatMode::RoundRobin,
+            &[(0.5, 0.0), (0.5, 0.0), (0.5, 0.0)],
+            &[],
+        );
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        run(&ctx, after("Hello")).await;
+        let alices = group.stored().tree.head().unwrap();
+        let alice = group.id("Alice");
+        let mut db = Database::open(group.db.path(), None).unwrap();
+        db.replace_session_cast(SESSION, ChatMode::RoundRobin, None, |cast| {
+            cast.iter().filter(|m| m.id != alice).cloned().collect()
+        })
+        .unwrap();
+        let before = group.branch();
+
+        let retried = retry_group_reply(&ctx, SESSION, alices, StopHandle::default());
+        let continued = continue_group_reply(&ctx, SESSION, StopHandle::default());
+
+        for (operation, refused) in [("retry", retried), ("continue", continued)] {
+            assert!(
+                matches!(&refused, Err(ChatError::SpeakerNotInCast { speaker }) if *speaker == alice),
+                "{operation} is not refused"
+            );
+        }
+        assert_eq!(group.branch(), before);
+        assert_eq!(completions(&server).await, 1);
     }
 
     #[tokio::test]

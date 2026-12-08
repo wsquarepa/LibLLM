@@ -62,7 +62,19 @@ pub(crate) fn load_group_turn(
         .iter()
         .map(|member| db.load_character(&member.id))
         .collect::<Result<Vec<CharacterCard>, _>>()?;
-    let card = db.load_character(speaker)?;
+    let outsider;
+    let card = match session
+        .characters
+        .iter()
+        .zip(&members)
+        .find(|(member, _)| member.id == *speaker)
+    {
+        Some((_, card)) => card,
+        None => {
+            outsider = db.load_character(speaker)?;
+            &outsider
+        }
+    };
     let prompt = TurnPrompt::load(
         session,
         Some(db),
@@ -72,7 +84,7 @@ pub(crate) fn load_group_turn(
         &settings.presets,
         &SystemBlockInputs {
             linked_prompt: settings.linked_prompt,
-            card: Some(&card),
+            card: Some(card),
             group: Some(GroupCast {
                 members: &members,
                 scenario: session.scenario.as_deref(),

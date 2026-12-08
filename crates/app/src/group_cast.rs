@@ -35,6 +35,14 @@ pub enum CastError {
     Storage(DbError),
 }
 
+impl CastError {
+    /// Whether the cast was refused as one no group may have, rather than left unchecked
+    /// because a card could not be read.
+    pub fn is_refusal(&self) -> bool {
+        !matches!(self, Self::Storage(_))
+    }
+}
+
 /// The cast of a new group of `members`, in order, each with the talkativeness `talkativeness`
 /// gives under its name (compared in any case), clamped into 0 to 1, or
 /// [`DEFAULT_TALKATIVENESS`], and the action value a member starts with: 1 / talkativeness.

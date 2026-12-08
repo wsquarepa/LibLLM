@@ -187,7 +187,15 @@ impl AppView {
         let wizard = wizard.downgrade();
         cx.spawn(async move |_, cx| {
             let problem = checking.await.err().map(|error| {
-                tracing::warn!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
+                let refused = matches!(
+                    error.downcast_ref::<SessionStoreError>(),
+                    Some(SessionStoreError::Cast(cast)) if cast.is_refusal()
+                );
+                if refused {
+                    tracing::info!(error = %error_chain(error.as_ref()), result = "refused", "app_view.new_chat_cast");
+                } else {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
+                }
                 format!("{error:#}")
             });
             wizard

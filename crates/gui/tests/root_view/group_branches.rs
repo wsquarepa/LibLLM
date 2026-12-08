@@ -198,3 +198,37 @@ async fn a_group_retry_heads_its_reply_row_with_the_speaker_as_soon_as_it_starts
     });
     assert_eq!(author(&view, &visual, 2), BOB);
 }
+
+#[gpui::test]
+async fn retrying_a_group_reply_with_no_recorded_speaker_names_the_writer_as_its_header_does(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Again"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[
+            (Role::User, None, "Hello both"),
+            (Role::Assistant, None, "Unsigned"),
+        ],
+        None,
+    );
+
+    let retry = rendered(&mut visual, leak(retry_row_selector(1))).expect("Retry is rendered");
+    visual.simulate_click(retry.center(), Modifiers::none());
+
+    assert_eq!(author(&view, &visual, 1), ADA);
+    assert_eq!(
+        chat_value(&view, &visual, |chat, cx| chat.writing_status(cx)),
+        Some(format!("{ADA} is writing\u{2026} 0s"))
+    );
+
+    wait_until(&mut visual, |visual| {
+        replies.release();
+        !is_generating(&view, visual)
+    });
+}

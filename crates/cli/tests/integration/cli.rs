@@ -521,6 +521,50 @@ fn search_a_stored_row_with_a_corrupt_role_fails_as_a_database_error() {
     );
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its fixture cannot be built or observed"
+)]
+fn search_json_hits(dir: &tempfile::TempDir, query: &str) -> Vec<serde_json::Value> {
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", query, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn search_json_drops_a_marker_character_stored_in_the_message() {
+    let dir = common::seed_search_db(&[("alpha", "user", "a\u{1}b redact c")]);
+
+    let hits = search_json_hits(&dir, "redact");
+
+    let marked = "ab \u{1}redact\u{2} c";
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["snippet"], marked);
+    assert_eq!(hits[0]["preview_text"], marked);
+}
+
+#[test]
+fn search_json_marks_matches_at_both_ends_of_a_message() {
+    let dir = common::seed_search_db(&[("alpha", "user", "redact this then redact")]);
+
+    let hits = search_json_hits(&dir, "redact");
+
+    let marked = "\u{1}redact\u{2} this then \u{1}redact\u{2}";
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["snippet"], marked);
+    assert_eq!(hits[0]["preview_text"], marked);
+}
+
 #[test]
 fn search_full_prints_highlight_text() {
     let dir = common::seed_search_db(&[("alpha", "user", "remember to redact PII before sending")]);

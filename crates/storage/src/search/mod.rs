@@ -219,37 +219,45 @@ impl RawHit {
 /// Splits text the index marked with [`HIGHLIGHT_START`] and [`HIGHLIGHT_END`] into segments,
 /// dropping the markers and never yielding an empty segment.
 ///
-/// A marker character already present in the stored text is dropped like a real one and splits
-/// the text there. Ceiling: such a message shows a wrong matched span; the markers are control
-/// characters the display strips anyway.
+/// A run is matched only once an END closes it. A marker character already present in the
+/// stored text is dropped: a START followed by another START or by the end of the text, and an
+/// END outside a matched run, leave their text unmatched. Ceiling: a stored END inside a matched
+/// run cannot be told from the index's own, so it ends the match early and the rest of the match
+/// shows unmatched; the markers are control characters the display strips anyway.
 fn parse_highlights(marked: &str) -> Vec<HighlightSegment> {
     let mut segments = Vec::new();
-    let mut current = HighlightSegment {
-        text: String::new(),
-        matched: false,
-    };
+    let mut unmatched = String::new();
+    let mut open_run: Option<String> = None;
     for c in marked.chars() {
-        let matched = match c {
-            HIGHLIGHT_START => true,
-            HIGHLIGHT_END => false,
-            other => {
-                current.text.push(other);
-                continue;
+        match c {
+            HIGHLIGHT_START => {
+                if let Some(stray) = open_run.replace(String::new()) {
+                    unmatched.push_str(&stray);
+                }
             }
-        };
-        let next = HighlightSegment {
-            text: String::new(),
-            matched,
-        };
-        let done = std::mem::replace(&mut current, next);
-        if !done.text.is_empty() {
-            segments.push(done);
+            HIGHLIGHT_END => {
+                if let Some(run) = open_run.take() {
+                    push_segment(&mut segments, std::mem::take(&mut unmatched), false);
+                    push_segment(&mut segments, run, true);
+                }
+            }
+            other => match open_run.as_mut() {
+                Some(run) => run.push(other),
+                None => unmatched.push(other),
+            },
         }
     }
-    if !current.text.is_empty() {
-        segments.push(current);
+    if let Some(stray) = open_run {
+        unmatched.push_str(&stray);
     }
+    push_segment(&mut segments, unmatched, false);
     segments
+}
+
+fn push_segment(segments: &mut Vec<HighlightSegment>, text: String, matched: bool) {
+    if !text.is_empty() {
+        segments.push(HighlightSegment { text, matched });
+    }
 }
 
 fn map_match_error(err: rusqlite::Error) -> SearchError {

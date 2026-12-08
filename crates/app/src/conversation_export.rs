@@ -9,7 +9,7 @@ use adamantine_core::export::{
     ExportAttachment, ExportDescription, ExportMessage, ExportMeta, FILE_ROW_SPEAKER, render_html,
     render_jsonl, render_markdown,
 };
-use adamantine_core::files::{FoldedRow, fold_file_snapshots, snapshot_file};
+use adamantine_core::files::{FoldedRow, RowKind, fold_file_snapshots, snapshot_file};
 use adamantine_core::regex_rules::{self as rules, CompiledRule, Scope};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::DbError;
@@ -118,13 +118,10 @@ pub fn export_conversation(
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
     let authors = MessageAuthors::of(&session, db)?;
     let condensed = condensed_rows(&session, end, &path);
-    let mut messages: Vec<ExportMessage> = fold_file_snapshots(path, attached_file, is_user)
+    let messages: Vec<ExportMessage> = fold_file_snapshots(path, attached_file, is_user)
         .into_iter()
         .map(|row| exported(row, &compiled, &authors))
         .collect();
-    for message in messages.iter_mut().take(condensed) {
-        message.condensed = true;
-    }
     let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
     let model = [session.model.as_deref(), loaded_model]
@@ -144,6 +141,7 @@ pub fn export_conversation(
             exported_at: &exported_at,
         },
         messages: &messages,
+        condensed: condensed.min(messages.len()),
         reasoning: Some(&presets.reasoning(config).preset),
     };
     let rendered = match format {
@@ -200,9 +198,9 @@ fn exported(
     let FoldedRow {
         item: message,
         files: attachments,
-        file_row,
+        kind,
     } = row;
-    if file_row {
+    if kind == RowKind::Files {
         return ExportMessage {
             role: Role::System,
             speaker: FILE_ROW_SPEAKER.to_owned(),
@@ -210,7 +208,7 @@ fn exported(
             timestamp: message.timestamp.clone(),
             thought_seconds: None,
             attachments,
-            condensed: false,
+            kind,
         };
     }
     let ruled = rules::apply(compiled, Scope::Export, message.role, &message.content);
@@ -228,7 +226,7 @@ fn exported(
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,
         attachments,
-        condensed: false,
+        kind,
     }
 }
 

@@ -15,7 +15,7 @@ mod summary;
 
 pub use attach::{ExtractedFile, STDIN_NAME, check_message_total, extract_file, extract_stdin};
 pub use error::FileError;
-pub use fold::{FoldedRow, fold_file_snapshots};
+pub use fold::{FoldedRow, RowKind, fold_file_snapshots};
 pub use parse::{FileReference, expand_path, file_reference_ranges};
 pub use rewrite::rewrite_user_message;
 pub use snapshot::{

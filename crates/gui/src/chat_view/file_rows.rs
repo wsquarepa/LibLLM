@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use adamantine_app::attachments::Attachment;
-use adamantine_core::files::{fold_file_snapshots as fold_runs, snapshot_file};
+use adamantine_core::files::{RowKind, fold_file_snapshots as fold_runs, snapshot_file};
 use adamantine_core::session::{NodeId, Role};
 use adamantine_core::text::format_size;
 use gpui::{
@@ -104,15 +104,12 @@ pub(super) fn fold_file_snapshots(messages: Vec<ChatMessage>) -> Vec<ChatMessage
         message.role == Role::User
     })
     .into_iter()
-    .map(|row| {
-        if row.file_row {
-            file_row(row.item, row.files)
-        } else {
-            ChatMessage {
-                attachments: row.files,
-                ..row.item
-            }
-        }
+    .map(|row| match row.kind {
+        RowKind::Files => file_row(row.item, row.files),
+        RowKind::Message => ChatMessage {
+            attachments: row.files,
+            ..row.item
+        },
     })
     .collect()
 }

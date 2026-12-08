@@ -1,5 +1,6 @@
 //! Session and character export to Markdown, HTML, and JSONL formats.
 
+use crate::files::RowKind;
 use crate::preset::ReasoningPreset;
 use crate::session::{self, Role};
 use crate::text::format_size;
@@ -18,6 +19,9 @@ pub struct ExportDescription<'a> {
     pub meta: ExportMeta<'a>,
     /// The exported messages in order.
     pub messages: &'a [ExportMessage],
+    /// How many of the first `messages` lie above the last Summary, so are no longer sent to the
+    /// model.
+    pub condensed: usize,
     /// Splits an assistant message's thinking from its reply in Markdown and HTML. `None` leaves
     /// thinking markers in the text.
     pub reasoning: Option<&'a ReasoningPreset>,
@@ -34,19 +38,11 @@ pub struct ExportMessage {
     pub content: String,
     pub timestamp: String,
     pub thought_seconds: Option<u32>,
-    /// The file snapshots right above a user message, in order. A System message with some is a
-    /// "File" row: a run of file snapshots with no user message after it, whose `timestamp` is
-    /// its last snapshot's and whose `content` is empty.
+    /// The file snapshots right above a user message, in order, or a "File" row's whole run.
     pub attachments: Vec<ExportAttachment>,
-    /// Whether the message lies above the last Summary, so is no longer sent to the model.
-    pub condensed: bool,
-}
-
-impl ExportMessage {
-    /// Whether this is a "File" row, which is not a message of the conversation.
-    pub fn is_file_row(&self) -> bool {
-        self.role == Role::System && !self.attachments.is_empty()
-    }
+    /// A [`RowKind::Files`] row is a System row whose `timestamp` is its last snapshot's and
+    /// whose `content` is empty, exported as its attachments alone.
+    pub kind: RowKind,
 }
 
 /// A file snapshot as an export shows it: Markdown and HTML list its name and size, JSONL keeps
@@ -69,7 +65,9 @@ impl ExportAttachment {
 
 /// The messages of `messages` that are part of the conversation: all but the "File" rows.
 fn conversation(messages: &[ExportMessage]) -> impl Iterator<Item = &ExportMessage> {
-    messages.iter().filter(|message| !message.is_file_row())
+    messages
+        .iter()
+        .filter(|message| message.kind == RowKind::Message)
 }
 
 /// The conversation-wide metadata of an export.
@@ -199,6 +197,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
     let ExportDescription {
         meta,
         messages,
+        condensed,
         reasoning,
     } = description;
     let _span = tracing::info_span!("export.markdown", message_count = messages.len()).entered();
@@ -208,10 +207,10 @@ pub fn render_markdown(description: &ExportDescription) -> String {
     out.push_str(&markdown_metadata_block(meta, messages));
     out.push_str("\n\n---\n\n");
 
-    if messages.first().is_some_and(|msg| msg.condensed) {
+    if !messages.is_empty() && *condensed > 0 {
         out.push_str(&format!("*{NOT_SENT_DIVIDER}*\n\n---\n\n"));
     }
-    for msg in *messages {
+    for (idx, msg) in messages.iter().enumerate() {
         let body = if msg.role == Role::Assistant {
             markdown_format_assistant_body(&msg.content, msg, *reasoning)
         } else {
@@ -223,7 +222,7 @@ pub fn render_markdown(description: &ExportDescription) -> String {
             .map(|file| format!("*{}*", file.line()))
             .collect();
         let sections: Vec<String> = [
-            (!msg.is_file_row()).then_some(body),
+            (msg.kind == RowKind::Message).then_some(body),
             (!attached.is_empty()).then(|| attached.join("\n")),
         ]
         .into_iter()
@@ -233,7 +232,11 @@ pub fn render_markdown(description: &ExportDescription) -> String {
             "## {} · {}{}\n\n{}\n\n---\n\n",
             msg.speaker,
             msg.timestamp,
-            if msg.condensed { " · condensed" } else { "" },
+            if idx < *condensed {
+                " · condensed"
+            } else {
+                ""
+            },
             sections.join("\n\n")
         ));
     }
@@ -248,12 +251,13 @@ pub fn render_html(description: &ExportDescription) -> String {
     let ExportDescription {
         meta,
         messages,
+        condensed,
         reasoning,
     } = description;
     let _span = tracing::info_span!("export.html", message_count = messages.len()).entered();
 
     let mut turns = String::new();
-    if messages.first().is_some_and(|msg| msg.condensed) {
+    if !messages.is_empty() && *condensed > 0 {
         turns.push_str(&format!(
             "      <li class=\"divider\">{NOT_SENT_DIVIDER}</li>\n"
         ));
@@ -269,9 +273,9 @@ pub fn render_html(description: &ExportDescription) -> String {
             Role::Assistant => "assistant",
             Role::System | Role::Summary => "system",
         };
-        let condensed = if msg.condensed { " condensed" } else { "" };
+        let faint = if idx < *condensed { " condensed" } else { "" };
         turns.push_str(&format!(
-            "      <li class=\"turn {class}{condensed}\" style=\"--i: {idx};\">\n\
+            "      <li class=\"turn {class}{faint}\" style=\"--i: {idx};\">\n\
              \x20       <div class=\"speaker\">{}</div>\n\
              \x20       <div class=\"utterance\">\n\
              {body}{attached}\
@@ -280,10 +284,9 @@ pub fn render_html(description: &ExportDescription) -> String {
              \x20     </li>\n",
             html_escape(&msg.speaker),
             html_escape(&msg.timestamp),
-            body = if msg.is_file_row() {
-                String::new()
-            } else {
-                format!("          <div class=\"body\">{formatted}</div>\n")
+            body = match msg.kind {
+                RowKind::Files => String::new(),
+                RowKind::Message => format!("          <div class=\"body\">{formatted}</div>\n"),
             },
             attached = msg
                 .attachments
@@ -793,7 +796,12 @@ fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str, condensed: boo
 /// The SillyTavern chat-log lines of `description`: a header naming the persona and character
 /// (or "User" and "Assistant" without them), then one line per message. Reasoning is not split.
 pub fn render_jsonl(description: &ExportDescription) -> String {
-    let ExportDescription { meta, messages, .. } = description;
+    let ExportDescription {
+        meta,
+        messages,
+        condensed,
+        ..
+    } = description;
     let _span = tracing::info_span!("export.jsonl", message_count = messages.len()).entered();
     let mut lines = Vec::new();
 
@@ -804,23 +812,24 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
     });
     lines.push(serde_json::to_string(&header).unwrap_or_default());
 
-    for msg in *messages {
+    for (idx, msg) in messages.iter().enumerate() {
+        let faint = idx < *condensed;
         for file in &msg.attachments {
             lines.push(jsonl_line(
                 FILE_SNAPSHOT_SPEAKER,
                 Role::System,
                 &file.stored,
                 &file.timestamp,
-                msg.condensed,
+                faint,
             ));
         }
-        if !msg.is_file_row() {
+        if msg.kind == RowKind::Message {
             lines.push(jsonl_line(
                 &msg.speaker,
                 msg.role,
                 &msg.content,
                 &msg.timestamp,
-                msg.condensed,
+                faint,
             ));
         }
     }
@@ -843,7 +852,7 @@ mod tests {
             timestamp: timestamp.to_owned(),
             thought_seconds: None,
             attachments: Vec::new(),
-            condensed: false,
+            kind: RowKind::Message,
         }
     }
 
@@ -872,6 +881,7 @@ mod tests {
         ExportDescription {
             meta,
             messages,
+            condensed: 0,
             reasoning,
         }
     }
@@ -908,6 +918,7 @@ mod tests {
             assistant_msg("seen"),
             ExportMessage {
                 attachments: vec![attachment("late.md", 7, "STORED L", "2026-01-15T11:00:00Z")],
+                kind: RowKind::Files,
                 ..exported(Role::System, FILE_ROW_SPEAKER, "", "2026-01-15T11:00:00Z")
             },
         ]
@@ -1470,11 +1481,12 @@ mod tests {
 
     #[test]
     fn condensed_messages_are_divided_marked_and_tagged_in_every_format() {
-        let mut old = user_msg("old <b>");
-        old.condensed = true;
         let summary = exported(Role::Summary, "Summary", "gist", "2026-01-15T10:00:09Z");
-        let messages = [old, summary];
-        let description = described(meta_blank(), &messages, None);
+        let messages = [user_msg("old <b>"), summary];
+        let description = ExportDescription {
+            condensed: 1,
+            ..described(meta_blank(), &messages, None)
+        };
 
         let markdown = render_markdown(&description);
         assert!(

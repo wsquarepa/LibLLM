@@ -21,27 +21,28 @@ pub const ROW_MENU_SELECTOR: &str = "row-menu";
 const MENU_DRAW_PRIORITY: usize = 100;
 const WINDOW_MARGIN: Pixels = px(8.);
 
-pub const EXPORT_AS_LABEL: &str = "Export as";
+const EXPORT_AS_LABEL: &str = "Export as";
 
-/// The "Export as" submenu: one entry per format, each calling `export` with its format, and each
-/// disabled along with the submenu when `disabled`. gpui-component 0.11 opens a disabled submenu
-/// on hover all the same, so its entries must refuse the click themselves.
-pub fn export_formats(
-    disabled: bool,
-    export: impl Fn(ExportFormat, &mut App) + Clone + 'static,
+/// The "Export as" entry: a submenu of one entry per format, each calling `export` with its
+/// format. Without `export` there is nothing to export, and the entry is disabled and has no
+/// submenu, since gpui-component 0.11 opens a disabled submenu on hover all the same.
+pub(crate) fn export_as(
+    export: Option<impl Fn(ExportFormat, &mut App) + Clone + 'static>,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<PopupMenu> {
-    PopupMenu::build(window, cx, move |menu, _, _| {
+) -> PopupMenuItem {
+    let Some(export) = export else {
+        return PopupMenuItem::new(EXPORT_AS_LABEL).disabled(true);
+    };
+    let formats = PopupMenu::build(window, cx, move |menu, _, _| {
         ExportFormat::ALL.into_iter().fold(menu, |menu, format| {
             let export = export.clone();
             menu.item(
-                PopupMenuItem::new(format.label())
-                    .disabled(disabled)
-                    .on_click(move |_, _, cx| export(format, cx)),
+                PopupMenuItem::new(format.label()).on_click(move |_, _, cx| export(format, cx)),
             )
         })
-    })
+    });
+    PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
 }
 
 /// Holds the menu that is open, if any. The view that owns the rows renders it once.

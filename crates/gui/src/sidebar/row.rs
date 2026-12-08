@@ -4,7 +4,7 @@
 use adamantine_app::sessions_store::{ListedCast, ListedMember, SessionSummary};
 use adamantine_core::character::CharacterId;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
     Window, div, point, prelude::FluentBuilder as _, px,
@@ -22,7 +22,7 @@ use crate::keyboard::{
     SESSION_ROW_CONTEXT,
 };
 use crate::portrait::{MonogramText, rounded_portrait};
-use crate::row_menu::{EXPORT_AS_LABEL, export_formats};
+use crate::row_menu::export_as;
 use crate::theme;
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
@@ -202,28 +202,19 @@ impl Sidebar {
             menu.open_with(
                 position,
                 move |menu, window, cx| {
-                    let formats = export_formats(
-                        !has_branch_path,
-                        move |format, cx| {
-                            // A sidebar that is gone has no row left to export.
-                            sidebar
-                                .update(cx, |_, cx| {
-                                    cx.emit(SidebarEvent::Export {
-                                        id: export_target.clone(),
-                                        format,
-                                    });
-                                })
-                                .ok();
-                        },
-                        window,
-                        cx,
-                    );
-                    menu.item(rename)
-                        .item(
-                            PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
-                                .disabled(!has_branch_path),
-                        )
-                        .item(delete)
+                    let export = has_branch_path.then_some(move |format, cx: &mut App| {
+                        // A sidebar that is gone has no row left to export.
+                        sidebar
+                            .update(cx, |_, cx| {
+                                cx.emit(SidebarEvent::Export {
+                                    id: export_target.clone(),
+                                    format,
+                                });
+                            })
+                            .ok();
+                    });
+                    let export = export_as(export, window, cx);
+                    menu.item(rename).item(export).item(delete)
                 },
                 window,
                 cx,

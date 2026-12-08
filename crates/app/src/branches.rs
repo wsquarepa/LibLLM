@@ -143,6 +143,12 @@ pub fn jump_to_message(
 /// Moves the head of `session` to the leaf reached through preferred children from `target`,
 /// which the caller checked is a node of it, and stores that head with the branch choices along
 /// the whole path. Returns the head.
+///
+/// # Errors
+///
+/// [`ChatError::NodeNotFound`] naming `target` when no path runs through it, which a node of the
+/// tree never gives. When the head and choices cannot be stored, [`ChatError::SessionNotFound`]
+/// if the session is no longer stored and [`ChatError::Storage`] otherwise.
 fn select_path_through(
     db: &mut Database,
     session_id: &str,

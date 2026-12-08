@@ -200,6 +200,13 @@ struct RawHit {
 }
 
 impl RawHit {
+    /// The row as a hit, its snippet and full text split into segments at the index's highlight
+    /// markers.
+    ///
+    /// # Errors
+    ///
+    /// [`SearchError::CorruptRow`] naming the session and message when the stored role or
+    /// timestamp does not parse.
     fn into_hit(self) -> Result<SearchHit, SearchError> {
         let corrupt = |source| SearchError::CorruptRow {
             session_id: self.session_id.clone(),
@@ -235,10 +242,11 @@ impl RawHit {
 ///
 /// A run is matched only once an END closes it. A marker character already present in the
 /// stored text is dropped: a START followed by another START or by the end of the text, and an
-/// END outside a matched run, leave their text unmatched. Ceiling: a stored marker of either
-/// kind inside a matched span (a phrase matched across it) cannot be told from the index's own:
-/// a stored END ends the match early, and a stored START leaves the part before it unmatched.
-/// The markers are control characters the display strips anyway.
+/// END outside a matched run, leave their text unmatched. Ceiling: a stored marker cannot be
+/// told from the index's own when it pairs with one. A stored START followed by a stored END
+/// outside any match marks the text between them as a matched run that nothing matched, a
+/// stored END inside a matched span (a phrase matched across it) ends the match early, and a
+/// stored START inside one leaves the part before it unmatched.
 fn parse_highlights(marked: &str) -> Vec<HighlightSegment> {
     let mut segments = Vec::new();
     let mut unmatched = String::new();

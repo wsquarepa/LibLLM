@@ -29,7 +29,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         .map_err(query_error(
             "failed to strip the speaker's name from the group replies 3.x saved",
         ))?;
-    tracing::info!(stripped, "group_reply_migration.prefixes_stripped");
+    if stripped > 0 {
+        tracing::info!(stripped, "group_reply_migration.prefixes_stripped");
+    }
     Ok(())
 }
 

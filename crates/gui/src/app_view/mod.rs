@@ -6,6 +6,7 @@ mod backup_index;
 mod backups;
 mod characters;
 mod closing;
+mod database_export;
 mod database_loan;
 mod database_replace;
 mod edit_group;

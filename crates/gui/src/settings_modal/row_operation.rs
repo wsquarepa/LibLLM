@@ -3,7 +3,7 @@
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! Verify and Rebuild index use it.
+//! Verify, Rebuild index and Export database use it.
 
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, App, Context, Role, div, prelude::*};
@@ -16,7 +16,8 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
 const OPERATION_PROGRESS_ID: &str = "settings-operation-progress";
 
-/// A long data operation that runs from `row`, as "{label}… 3 of 10" over its steps.
+/// A long data operation that runs from `row`, as "{label}… 3 of 10" over its steps, or as
+/// "{label}…" until it reports a step, which an operation of one step never does.
 #[derive(Clone, Debug)]
 pub(crate) struct RowOperation {
     pub(crate) row: Row,
@@ -27,6 +28,9 @@ pub(crate) struct RowOperation {
 impl RowOperation {
     fn progress_line(&self) -> String {
         let progress = self.progress.progress();
+        if progress.total == 0 {
+            return format!("{}…", self.label);
+        }
         format!("{}… {} of {}", self.label, progress.done, progress.total)
     }
 }

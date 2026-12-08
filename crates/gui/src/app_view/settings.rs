@@ -550,6 +550,7 @@ impl AppView {
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
             SettingsEvent::ReplaceDatabase => self.choose_replacement_database(window, cx),
+            SettingsEvent::ExportDatabase => self.choose_database_export(window, cx),
             SettingsEvent::Restore(point) => self.open_restore_dialog(point, window, cx),
             SettingsEvent::CheckWithPasskey(point_id) => {
                 self.open_chain_passkey_dialog(point_id, window, cx);

@@ -497,9 +497,10 @@ impl Database {
         sessions::load_session(&self.conn, id)
     }
 
-    /// The session `id` with only its character and cast read, every other field left at its
-    /// default: what deciding its type and card needs, without its message tree. Errors with
-    /// [`DbError::SessionNotFound`] when no such session exists.
+    /// The session `id` with only its character, cast, speaker mode and scenario read, every
+    /// other field left at its default: what deciding its type and card, or editing its group,
+    /// needs, without its message tree. Errors with [`DbError::SessionNotFound`] when no such
+    /// session exists.
     pub fn load_session_cast(&self, id: &str) -> Result<Session> {
         sessions::load_session_cast(&self.conn, id)
     }

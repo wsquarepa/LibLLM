@@ -327,13 +327,11 @@ pub fn list_sessions(
             let cast = match entry.cast.as_slice() {
                 [first, second, others @ ..] => Some(ListedCast {
                     first: [first, second].map(|id| {
-                        let card = cards
-                            .entry(id.clone())
-                            .or_insert_with(|| listed_card(db, id));
+                        let card = cached_card(&mut cards, db, id);
                         ListedMember {
                             id: id.clone(),
-                            name: card.as_ref().map(|card| card.name.clone()),
-                            picture_key: card.as_ref().and_then(|card| card.picture_key.clone()),
+                            name: card.map(|card| card.name.clone()),
+                            picture_key: card.and_then(|card| card.picture_key.clone()),
                         }
                     }),
                     others: others.len(),
@@ -351,9 +349,7 @@ pub fn list_sessions(
                 _ => entry.character.as_ref(),
             };
             for id in [entry.character.as_ref(), author_id].into_iter().flatten() {
-                cards
-                    .entry(id.clone())
-                    .or_insert_with(|| listed_card(db, id));
+                cached_card(&mut cards, db, id);
             }
             let listed = |id: Option<&CharacterId>| id.and_then(|id| cards.get(id)?.as_ref());
             let card = listed(entry.character.as_ref());
@@ -398,6 +394,18 @@ pub fn list_sessions(
             }
         })
         .collect())
+}
+
+/// The card `id` from `cards`, read into it by [`listed_card`] the first time it is asked for.
+fn cached_card<'a>(
+    cards: &'a mut HashMap<CharacterId, Option<ListedCard>>,
+    db: &Database,
+    id: &CharacterId,
+) -> Option<&'a ListedCard> {
+    cards
+        .entry(id.clone())
+        .or_insert_with(|| listed_card(db, id))
+        .as_ref()
 }
 
 /// Stores a blank session and returns its id. Character and persona are chosen later.

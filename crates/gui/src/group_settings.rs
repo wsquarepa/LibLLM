@@ -12,8 +12,7 @@
 //! members leaves one, is never changed by being shown, which in Edit group… would also restart
 //! the member's turns.
 //!
-//! The speaker modes are one radio group and one tab stop, the chosen mode, inside which the
-//! arrow keys move the choice and the focus together (ADR-0011).
+//! The speaker modes are one radio group and one tab stop (`crate::radio_group`).
 
 use std::collections::HashMap;
 
@@ -23,17 +22,15 @@ use adamantine_core::group_chat::{
     talkativeness_to_notch,
 };
 use gpui::{
-    App, AppContext as _, Axis, Context, Entity, FocusHandle, Pixels, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Render, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
-use gpui_base::{Radio, RadioGroup};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
 use crate::detail_panel::section_label;
-use crate::keyboard::{CursorDirection, NextItem, PreviousItem, RADIO_CONTEXT, cursor_step};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
-use crate::theme;
+use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const SCENARIO_SELECTOR: &str = "group-scenario";
@@ -59,10 +56,6 @@ const ROW_GAP: Pixels = px(8.);
 const NAME_WIDTH: Pixels = px(120.);
 const SHARE_WIDTH: Pixels = px(40.);
 const DISABLED_OPACITY: f32 = 0.5;
-const RADIO_GAP: Pixels = px(12.);
-const RADIO_LABEL_GAP: Pixels = px(8.);
-const RADIO_SIZE: Pixels = px(16.);
-const RADIO_DOT_SIZE: Pixels = px(6.);
 
 /// Names the slider of the member at `position` in the cast so headless tests can click it.
 pub fn talkativeness_slider_selector(position: usize) -> String {
@@ -266,24 +259,6 @@ impl GroupSettings {
         cx.notify();
     }
 
-    /// Takes the choice and the focus from the radio button at `from` to the one beside it.
-    fn step_mode(
-        &mut self,
-        from: usize,
-        direction: CursorDirection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(to) = cursor_step(Some(from), MODES.len(), direction) else {
-            return;
-        };
-        let (Some(&mode), Some(focus)) = (MODES.get(to), self.mode_focus.get(to)) else {
-            return;
-        };
-        window.focus(focus, cx);
-        self.set_mode(mode, cx);
-    }
-
     fn sliders(&self) -> impl IntoElement + use<> {
         let disabled = !self.mode.uses_talkativeness();
         let rows = self
@@ -329,67 +304,29 @@ impl GroupSettings {
     }
 
     fn modes(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity().downgrade();
-        let radios = MODES.into_iter().enumerate().map(|(position, mode)| {
-            let checked = mode == self.mode;
-            let choosing = this.clone();
-            Radio::new(mode.as_str())
-                .track_focus(&self.mode_focus[position])
-                // Only the chosen mode is a tab stop; the arrows reach the others.
-                .tab_stop(checked)
-                .checked(checked)
-                .set_position(position + 1, MODES.len())
-                .accessibility_label(mode_label(mode))
-                .debug_selector(move || speaker_mode_selector(mode).to_owned())
-                .key_context(RADIO_CONTEXT)
-                .on_action(cx.listener(move |form, _: &PreviousItem, window, cx| {
-                    form.step_mode(position, CursorDirection::Previous, window, cx);
-                }))
-                .on_action(cx.listener(move |form, _: &NextItem, window, cx| {
-                    form.step_mode(position, CursorDirection::Next, window, cx);
-                }))
-                .on_change(move |_, _, _, cx| {
-                    choosing.update(cx, |form, cx| form.set_mode(mode, cx)).ok();
-                })
-                .flex()
-                .items_center()
-                .gap(RADIO_LABEL_GAP)
-                .rounded(cx.theme().radius)
-                .map(|radio| theme::focus_ring(radio, false, cx))
-                .focus_visible(|style| theme::focus_ring(style, true, cx))
-                .child(radio_indicator(checked, cx))
-                .child(mode_label(mode))
+        let options = MODES.map(|mode| RadioOption {
+            id: mode.as_str(),
+            label: mode_label(mode),
+            selector: speaker_mode_selector(mode),
         });
-        RadioGroup::new("group-speaker-modes")
-            .axis(Axis::Horizontal)
-            .aria_label(MODE_LABEL)
-            .flex()
-            .flex_wrap()
-            .gap(RADIO_GAP)
-            .children(radios)
+        let chosen = MODES
+            .iter()
+            .position(|mode| *mode == self.mode)
+            .unwrap_or(0);
+        radio_group(
+            "group-speaker-modes",
+            MODE_LABEL,
+            &options,
+            chosen,
+            &self.mode_focus,
+            |form: &mut Self, position, cx| {
+                if let Some(&mode) = MODES.get(position) {
+                    form.set_mode(mode, cx);
+                }
+            },
+            cx,
+        )
     }
-}
-
-/// The circle of a radio button, filled with a dot when it is chosen.
-fn radio_indicator(checked: bool, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(RADIO_SIZE)
-        .flex_shrink_0()
-        .rounded_full()
-        .border_1()
-        .border_color(if checked { theme.primary } else { theme.input })
-        .when(checked, |circle| {
-            circle.bg(theme.primary).child(
-                div()
-                    .size(RADIO_DOT_SIZE)
-                    .rounded_full()
-                    .bg(theme.primary_foreground),
-            )
-        })
 }
 
 impl Render for GroupSettings {

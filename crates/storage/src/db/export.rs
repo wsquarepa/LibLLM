@@ -72,6 +72,8 @@ impl ExportCancel {
 ///
 /// On any error or cancel, the run leaves neither its temporary file nor its copy, and a file
 /// already at `destination` is left as it was unless the copy had replaced it. Errors:
+/// - [`DbError::ExportOntoSource`] when `destination` names `source` or its `-wal` or `-shm`
+///   file, before anything is written;
 /// - [`DbError::ExportCancelled`] when `cancel` was cancelled;
 /// - [`DbError::SchemaOutdated`] when the source's schema is older than this build's, before
 ///   anything is copied;
@@ -94,6 +96,7 @@ pub fn export_database(
         destination = destination_str.as_str(),
         encrypted = key.is_some()
         ; {
+            refuse_source_as_destination(source, destination)?;
             let temp = temp_path(destination);
             remove_stale(&temp)?;
             let copied = copy_to(source, key, &temp, cancel).and_then(|()| {
@@ -108,6 +111,47 @@ pub fn export_database(
             copied
         }
     )
+}
+
+/// The files of the database at `source` that the copy, renamed into place, must not replace.
+const SOURCE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
+
+/// Refuses a `destination` whose directory entry is that of `source` or of its WAL files.
+///
+/// Paths are compared by their canonical folder and their file name, which is the entry the
+/// rename replaces, and the name without ASCII case, since the file systems of Windows and macOS
+/// ignore it by default; on a case-sensitive one this also refuses a name differing from the
+/// database's only in case, in the database's own folder. A path whose folder does not resolve
+/// names no existing file, so it cannot be the source, and the run reports its own error for it.
+fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result<()> {
+    let (Some((source_folder, source_name)), Some((folder, name))) =
+        (resolved_entry(source), resolved_entry(destination))
+    else {
+        return Ok(());
+    };
+    let names_source = folder == source_folder
+        && SOURCE_FILE_SUFFIXES.iter().any(|suffix| {
+            let mut file = source_name.clone();
+            file.push(suffix);
+            file.to_string_lossy()
+                .eq_ignore_ascii_case(&name.to_string_lossy())
+        });
+    if names_source {
+        return Err(DbError::ExportOntoSource {
+            destination: destination.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// The canonical folder of `path` and its file name, when the folder resolves.
+fn resolved_entry(path: &Path) -> Option<(PathBuf, OsString)> {
+    let name = path.file_name()?.to_os_string();
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Some((folder.canonicalize().ok()?, name))
 }
 
 fn temp_path(destination: &Path) -> PathBuf {

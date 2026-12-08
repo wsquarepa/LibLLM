@@ -199,6 +199,14 @@ pub enum DbError {
         current: i64,
     },
 
+    /// Export database was asked to write its copy where the database it copies, or one of its
+    /// WAL files, is: the copy would replace the database itself.
+    #[error(
+        "{} is the database being exported, or one of its files; choose another destination",
+        destination.display()
+    )]
+    ExportOntoSource { destination: PathBuf },
+
     /// An Export database run was cancelled through its `ExportCancel`, and left no file.
     #[error("the database export was cancelled")]
     ExportCancelled,

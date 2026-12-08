@@ -292,3 +292,31 @@ fn paths_that_are_not_utf8_are_exported() {
     let copy = Database::open_for_reading(&destination, None).unwrap();
     assert_eq!(copy.list_personas().unwrap().len(), 1);
 }
+
+#[test]
+fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_is_written() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    let before = std::fs::read(&source).unwrap();
+    let listed = entries(source_dir.path());
+    std::fs::create_dir(source_dir.path().join("sub")).unwrap();
+
+    for destination in [
+        source.clone(),
+        source_dir.path().join("data.db-wal"),
+        source_dir.path().join("data.db-shm"),
+        source_dir.path().join("sub").join("..").join("data.db"),
+        source_dir.path().join("DATA.db"),
+    ] {
+        let exported = export_database(&source, None, &destination, &ExportCancel::default());
+
+        assert!(
+            matches!(&exported, Err(DbError::ExportOntoSource { destination: refused }) if *refused == destination),
+            "{}: {exported:?}",
+            destination.display()
+        );
+    }
+    std::fs::remove_dir(source_dir.path().join("sub")).unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    assert_eq!(entries(source_dir.path()), listed);
+}

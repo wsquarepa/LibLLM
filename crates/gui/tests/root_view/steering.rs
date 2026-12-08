@@ -546,3 +546,49 @@ async fn the_who_speaks_next_banner_is_announced_while_it_shows(cx: &mut TestApp
     assert_eq!(who_speaks_next_announcement(&view, &visual), None);
     assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
 }
+
+#[gpui::test]
+async fn up_and_down_wrap_through_the_mention_drawer_escape_closes_it_and_a_click_chooses_a_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    let selected = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        mention_options(view, visual)
+            .into_iter()
+            .position(|(_, selected)| selected)
+    };
+
+    type_message(&mut visual, "@");
+    press(&mut visual, "up");
+    assert_eq!(selected(&view, &visual), Some(1), "Up from the first wraps");
+    press(&mut visual, "down");
+    assert_eq!(
+        selected(&view, &visual),
+        Some(0),
+        "Down from the last wraps"
+    );
+
+    press(&mut visual, "escape");
+    assert!(mentions_listed(&view, &visual).is_empty());
+    assert_eq!(rendered(&mut visual, MENTION_DRAWER_SELECTOR), None);
+    assert_eq!(composer_text(&view, &visual), "@");
+    assert_eq!(mention_chip(&view, &visual), None);
+
+    type_into_focus(&mut visual, "B");
+    assert_eq!(mentions_listed(&view, &visual), [BOB]);
+    click(&mut visual, leak(mention_row_selector(BOB)));
+    visual.run_until_parked();
+
+    assert_eq!(mention_chip(&view, &visual).as_deref(), Some(BOB));
+    assert_eq!(composer_text(&view, &visual), "Bob Builder ");
+    assert!(mentions_listed(&view, &visual).is_empty());
+    assert!(composer_focused(&view, &mut visual));
+}

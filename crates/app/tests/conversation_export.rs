@@ -1035,6 +1035,28 @@ fn a_deleted_member_keeps_its_replies_label_and_leaves_the_cast_and_position_0_t
     );
 }
 
+#[test]
+/// A cast stored with a deleted member, which only a group stored before a deletion left every
+/// cast can hold.
+fn a_legacy_group_left_with_one_live_member_names_it_as_its_character() {
+    let (_dir, mut db) = database();
+    let bob = db.insert_character(&card("Bob")).unwrap();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    db.delete_character(&bob).unwrap();
+    let id = store_group(&mut db, &[&bob, &ada], &[(Some(&ada), "Hi")]);
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let html = text(&export(&db, &config, &id, ExportFormat::Html, None));
+
+    assert_eq!(
+        markdown_field(&markdown, "Character").as_deref(),
+        Some("Ada")
+    );
+    assert_eq!(markdown_field(&markdown, "Characters"), None, "{markdown}");
+    assert!(html.contains("<dt>Character</dt><dd>Ada</dd>"), "{html}");
+}
+
 const SUMMARISED_AT: &str = "2026-03-01T10:02:00Z";
 const REPLIED_AT: &str = "2026-03-01T10:03:00Z";
 

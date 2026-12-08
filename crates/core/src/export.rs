@@ -191,10 +191,11 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
     if let Some(template) = meta.template {
         fields.push(("Template", template.to_owned()));
     }
-    if !meta.cast.is_empty() {
-        fields.push(("Characters", meta.cast.join(", ")));
-    } else if let Some(character) = meta.character {
-        fields.push(("Character", character.to_owned()));
+    match (meta.cast, meta.character) {
+        ([], Some(character)) => fields.push(("Character", character.to_owned())),
+        ([], None) => {}
+        ([member], _) => fields.push(("Character", member.clone())),
+        (cast, _) => fields.push(("Characters", cast.join(", "))),
     }
     if let Some(persona) = meta.persona {
         fields.push(("Persona", persona.to_owned()));

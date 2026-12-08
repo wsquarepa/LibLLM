@@ -13,7 +13,6 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
@@ -21,6 +20,7 @@ use super::colour_field::ColourKey;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::theme_colours::{ColourChanged, ThemeColours};
 use crate::confirm;
+use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -55,6 +55,7 @@ const FILE_CHANGED: &str = "This theme's file changed on disk";
 const FILE_DELETED: &str = "The file was deleted. Save writes the draft to it again.";
 const SAVE_AGAIN: &str = "Save again to write the draft over it.";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
+const MODE_LABEL: &str = "Mode";
 
 /// The colours that drive the rest, at the top of the editor.
 const BASE_COLOURS: [ColourKey; 26] = [
@@ -274,6 +275,8 @@ pub struct ThemeEditor {
     saving: bool,
     name: Entity<InputState>,
     mode: Mode,
+    /// One per mode of [`MODES`], in order.
+    mode_focus: [FocusHandle; MODES.len()],
     colours: Entity<ThemeColours>,
     /// Why the name typed cannot be saved.
     name_error: Option<SharedString>,
@@ -310,6 +313,7 @@ impl ThemeEditor {
         ));
         Self {
             mode: start.mode,
+            mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             start,
             on_disk: None,
             notice: false,
@@ -557,25 +561,35 @@ impl ThemeEditor {
     }
 
     fn mode_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = MODES.iter().position(|mode| *mode == self.mode);
-        v_flex().gap_1().child(div().text_sm().child("Mode")).child(
-            div()
-                .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
-                .child(
-                    RadioGroup::horizontal(THEME_EDITOR_MODE_SELECTOR)
-                        .children(MODES.map(|mode| {
-                            Radio::new(mode.as_str())
-                                .label(mode_label(mode))
-                                .debug_selector(move || theme_mode_selector(mode).to_owned())
-                        }))
-                        .selected_index(selected)
-                        .on_click(cx.listener(|editor, index: &usize, _, cx| {
-                            if let Some(mode) = MODES.get(*index) {
-                                editor.set_mode(*mode, cx);
+        let options = MODES.map(|mode| RadioOption {
+            id: mode.as_str(),
+            label: mode_label(mode),
+            selector: theme_mode_selector(mode),
+        });
+        let chosen = MODES
+            .iter()
+            .position(|mode| *mode == self.mode)
+            .unwrap_or(0);
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().child(MODE_LABEL))
+            .child(
+                div()
+                    .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
+                    .child(radio_group(
+                        THEME_EDITOR_MODE_SELECTOR,
+                        MODE_LABEL,
+                        &options,
+                        chosen,
+                        &self.mode_focus,
+                        |editor: &mut Self, position, cx| {
+                            if let Some(&mode) = MODES.get(position) {
+                                editor.set_mode(mode, cx);
                             }
-                        })),
-                ),
-        )
+                        },
+                        cx,
+                    )),
+            )
     }
 
     fn confirm_reset_colours(&self, window: &mut Window, cx: &mut Context<Self>) {

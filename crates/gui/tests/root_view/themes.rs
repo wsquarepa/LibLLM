@@ -1715,6 +1715,22 @@ async fn switching_the_mode_previews_the_window_in_that_mode_and_saving_writes_i
 }
 
 #[gpui::test]
+async fn the_mode_is_one_tab_stop_whose_arrow_keys_move_the_choice(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } =
+        open_with_theme_files(cx, Config::default(), &[("paper.json", paper("#123456"))]);
+    edit_theme(&mut visual, "Paper");
+    click(&mut visual, THEME_EDITOR_NAME_SELECTOR);
+
+    keys(&mut visual, "tab right");
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
+
+    // Coming back into the group lands on the chosen mode, Dark, rather than the first.
+    keys(&mut visual, "shift-tab tab left");
+    assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Light);
+}
+
+#[gpui::test]
 async fn saving_writes_the_changed_colour_and_keeps_every_key_the_form_does_not_show(
     cx: &mut TestAppContext,
 ) {

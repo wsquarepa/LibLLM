@@ -30,6 +30,16 @@ use crate::theme::type_scale::SUPPORTING_SIZE;
 const SEARCH_LABEL: &str = "Search characters";
 const NOTHING_LISTED: &str = "No character to show";
 
+/// Where the check that the chosen characters can make a group stands.
+enum CastCheck {
+    /// Fewer than a group are chosen, or the chosen group was checked and can be made.
+    Passed,
+    /// The chosen group is being checked.
+    Pending,
+    /// The chosen group cannot be made, for this reason.
+    Refused(SharedString),
+}
+
 pub(super) struct CharacterStep {
     grid: CardGrid,
     filter: Entity<InputState>,
@@ -39,8 +49,7 @@ pub(super) struct CharacterStep {
     /// The chosen characters in the order picked, which is the cast order of a group. The filter
     /// can hide them without dropping them.
     chosen: Vec<CharacterId>,
-    /// Why the chosen characters cannot make a group, once they have been checked.
-    problem: Option<SharedString>,
+    cast_check: CastCheck,
     _subscriptions: [Subscription; 2],
 }
 
@@ -64,7 +73,7 @@ impl CharacterStep {
             described: None,
             detail_text: DetailText::default(),
             chosen: Vec::new(),
-            problem: None,
+            cast_check: CastCheck::Passed,
             _subscriptions: [filter_subscription, focus_subscription],
         }
     }
@@ -73,8 +82,18 @@ impl CharacterStep {
         &self.detail_text
     }
 
+    /// Why the chosen characters cannot make a group, once they have been checked.
     pub(super) fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+        match &self.cast_check {
+            CastCheck::Refused(problem) => Some(problem),
+            CastCheck::Passed | CastCheck::Pending => None,
+        }
+    }
+
+    /// Whether the chosen characters are known to be a chat that can be made: one character, or
+    /// a group whose check has answered that it can.
+    pub(super) fn cast_passed(&self) -> bool {
+        !self.chosen.is_empty() && matches!(self.cast_check, CastCheck::Passed)
     }
 
     pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
@@ -109,16 +128,21 @@ impl NewChatWizard {
         cx: &mut Context<Self>,
     ) {
         if self.chosen_characters() == members {
-            self.character.problem = problem.map(Into::into);
+            self.character.cast_check = match problem {
+                Some(problem) => CastCheck::Refused(problem.into()),
+                None => CastCheck::Passed,
+            };
             cx.notify();
         }
     }
 
     /// Asks for the check of a choice that makes a group, which only the stored cards settle.
     fn check_cast(&mut self, cx: &mut Context<Self>) {
-        self.character.problem = None;
         if self.chosen_characters().len() >= MIN_GROUP_SIZE {
+            self.character.cast_check = CastCheck::Pending;
             cx.emit(WizardEvent::CheckCast(self.character.chosen.clone()));
+        } else {
+            self.character.cast_check = CastCheck::Passed;
         }
     }
 
@@ -330,5 +354,30 @@ impl CardGridHost for NewChatWizard {
 
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
         cx.emit(WizardEvent::LoadPictures(requests));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_core::character::CharacterId;
+    use gpui::TestAppContext;
+
+    use super::NewChatWizard;
+
+    #[gpui::test]
+    fn next_waits_for_the_answer_to_the_check_of_a_group(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (wizard, visual) =
+            cx.add_window_view(|window, cx| NewChatWizard::new(None, window, cx));
+        let [ada, bob] = [CharacterId::generate(), CharacterId::generate()];
+
+        wizard.update(visual, |wizard, cx| {
+            wizard.toggle_character(ada.clone(), cx);
+            assert!(wizard.can_advance(), "one character needs no check");
+            wizard.toggle_character(bob.clone(), cx);
+            assert!(!wizard.can_advance(), "the group is still being checked");
+            wizard.cast_checked(&[ada, bob], None, cx);
+            assert!(wizard.can_advance());
+        });
     }
 }

@@ -390,9 +390,7 @@ impl NewChatWizard {
 
     fn can_advance(&self) -> bool {
         match self.step {
-            Step::Character => {
-                !self.chosen_characters().is_empty() && self.character.problem().is_none()
-            }
+            Step::Character => self.character.cast_passed(),
             Step::Persona => *self.persona() != PersonaPick::Undecided,
             Step::Finalize => self.loaded().is_some(),
         }

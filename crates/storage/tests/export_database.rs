@@ -320,3 +320,25 @@ fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_i
     assert_eq!(std::fs::read(&source).unwrap(), before);
     assert_eq!(entries(source_dir.path()), listed);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_destination_at_the_target_of_a_symlinked_source_is_refused() {
+    let real_dir = TempDir::new().unwrap();
+    let real = seeded_source(real_dir.path(), None);
+    let before = std::fs::read(&real).unwrap();
+    let link_dir = TempDir::new().unwrap();
+    let link = link_dir.path().join("data.db");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    for destination in [real.clone(), real_dir.path().join("data.db-wal")] {
+        let exported = export_database(&link, None, &destination, &ExportCancel::default());
+
+        assert!(
+            matches!(&exported, Err(DbError::ExportOntoSource { .. })),
+            "{}: {exported:?}",
+            destination.display()
+        );
+    }
+    assert_eq!(std::fs::read(&real).unwrap(), before);
+}

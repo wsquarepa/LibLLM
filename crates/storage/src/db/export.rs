@@ -116,7 +116,8 @@ pub fn export_database(
 /// The files of the database at `source` that the copy, renamed into place, must not replace.
 const SOURCE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
-/// Refuses a `destination` whose directory entry is that of `source` or of its WAL files.
+/// Refuses a `destination` whose directory entry is that of `source` or of its WAL files, or,
+/// when `source` is a symlink, that of the file it points to or of that file's WAL files.
 ///
 /// Paths are compared by their canonical folder and their file name, which is the entry the
 /// rename replaces, and the name without ASCII case, since the file systems of Windows and macOS
@@ -124,18 +125,28 @@ const SOURCE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 /// database's only in case, in the database's own folder. A path whose folder does not resolve
 /// names no existing file, so it cannot be the source, and the run reports its own error for it.
 fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result<()> {
-    let (Some((source_folder, source_name)), Some((folder, name))) =
-        (resolved_entry(source), resolved_entry(destination))
-    else {
+    let Some((folder, name)) = resolved_entry(destination) else {
         return Ok(());
     };
-    let names_source = folder == source_folder
-        && SOURCE_FILE_SUFFIXES.iter().any(|suffix| {
-            let mut file = source_name.clone();
-            file.push(suffix);
-            file.to_string_lossy()
-                .eq_ignore_ascii_case(&name.to_string_lossy())
-        });
+    // A source that is a symlink is checked both as the link and as the file it points to,
+    // where SQLite keeps its WAL files.
+    let target = source
+        .canonicalize()
+        .ok()
+        .and_then(|file| resolved_entry(&file));
+    let names_source =
+        resolved_entry(source)
+            .into_iter()
+            .chain(target)
+            .any(|(source_folder, source_name)| {
+                folder == source_folder
+                    && SOURCE_FILE_SUFFIXES.iter().any(|suffix| {
+                        let mut file = source_name.clone();
+                        file.push(suffix);
+                        file.to_string_lossy()
+                            .eq_ignore_ascii_case(&name.to_string_lossy())
+                    })
+            });
     if names_source {
         return Err(DbError::ExportOntoSource {
             destination: destination.to_path_buf(),
@@ -201,6 +212,8 @@ fn copy_to(
     })?;
     restrict(temp)?;
     cancel.start(conn.get_interrupt_handle())?;
+    #[cfg(feature = "test-support")]
+    hold::pause_if_held(temp);
     let copied =
         attach_source(&conn, source, key).and_then(|()| export_in_one_read(&mut conn, source));
     match copied {
@@ -283,4 +296,94 @@ fn restrict(path: &Path) -> Result<()> {
         context: format!("failed to restrict permissions: {}", path.display()),
         source,
     })
+}
+
+/// Test support: holding a run once it is under way, so a test acting on it (Cancel, closing a
+/// view) does not race the copy.
+#[cfg(feature = "test-support")]
+pub mod hold {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    /// How long a held run waits for its release before it goes on regardless, long enough for
+    /// a loaded machine to reach the release.
+    const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+    #[derive(Default)]
+    struct HoldState {
+        reached: AtomicBool,
+        released: Mutex<bool>,
+        wake: Condvar,
+    }
+
+    /// The holds in place, by the temporary file of the run they hold. The run happens on a
+    /// worker thread the test cannot hand anything to, so the holds are process-wide; keying
+    /// them by path keeps tests that run as threads of one process apart.
+    static HOLDS: Mutex<Vec<(PathBuf, Arc<HoldState>)>> = Mutex::new(Vec::new());
+
+    fn holds() -> MutexGuard<'static, Vec<(PathBuf, Arc<HoldState>)>> {
+        HOLDS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds every [`super::export_database`] run to a destination once it has created its
+    /// temporary file and started its connection, before it reads the database, until
+    /// [`ExportHold::release`] or the drop. A run held past [`HOLD_LIMIT`] goes on, so a test
+    /// that never releases it fails on its own assertions instead of hanging.
+    pub struct ExportHold {
+        temp: PathBuf,
+        state: Arc<HoldState>,
+    }
+
+    impl ExportHold {
+        pub fn new(destination: &Path) -> Self {
+            let temp = super::temp_path(destination);
+            let state = Arc::new(HoldState::default());
+            holds().push((temp.clone(), state.clone()));
+            Self { temp, state }
+        }
+
+        /// Whether a run has reached the hold.
+        pub fn reached(&self) -> bool {
+            self.state.reached.load(Ordering::SeqCst)
+        }
+
+        /// Lets a held run, and every later one, go on.
+        pub fn release(&self) {
+            *self
+                .state
+                .released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = true;
+            self.state.wake.notify_all();
+        }
+    }
+
+    impl Drop for ExportHold {
+        fn drop(&mut self) {
+            self.release();
+            holds().retain(|(temp, _)| *temp != self.temp);
+        }
+    }
+
+    /// Waits at the hold on `temp`, if there is one.
+    pub(super) fn pause_if_held(temp: &Path) {
+        let Some(state) = holds()
+            .iter()
+            .find(|(held, _)| held == temp)
+            .map(|(_, state)| state.clone())
+        else {
+            return;
+        };
+        state.reached.store(true, Ordering::SeqCst);
+        let released = state
+            .released
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (_released, _timeout) = state
+            .wake
+            .wait_timeout_while(released, HOLD_LIMIT, |released| !*released)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }

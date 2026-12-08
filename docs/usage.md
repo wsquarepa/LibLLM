@@ -123,11 +123,11 @@ Deleting asks first, with the focus on **Cancel**, so Enter does not delete unle
 
 ## New Sessions
 
-The sidebar's **New session** button opens the new-session wizard, which starts a session with
-one character in three steps. First choose a character from the grid of cards, which has a
-search field; beside it are the About text (labelled **Description**) and first message of the
-card at the cursor. Group chats cannot be started here yet. Then choose a persona from a grid of
-the same kind. The `default_persona` of the config is preselected and marked as the default in
+The sidebar's **New session** button opens the new-session wizard, which starts a session in
+three steps. First choose a character from the grid of cards, which has a search field; beside it
+are the About text (labelled **Description**) and first message of the card at the cursor.
+Choosing two to eight characters starts a group chat, whose cast is in the order picked. Then
+choose a persona from a grid of the same kind. The `default_persona` of the config is preselected and marked as the default in
 its details, and without one the wizard starts on **No persona**. Last, choose the sampling
 preset, which starts on Default. **Create session** opens the new session, starting from the
 character's greeting. Tab moves from the search field into the grid, where the arrows move
@@ -142,6 +142,18 @@ without a menu. The one exception is a deleted character, which the chip's menu 
 one. Start a new session to use another character or persona.
 
 `/clear` starts an empty session.
+
+### Group chats
+
+For a group, the last step also sets each member's talkativeness, the speaker mode (Action
+value, preselected; Weighted random; Round robin; or Directed) and an optional scenario. After
+each message the members reply one at a time, each under their own name and portrait, until the
+mode hands the turn back. Type `@` and a name to have that member reply, with or without a
+message, and `/next` to let the members keep talking without writing anything. Stop ends the
+whole run of replies. When nobody can reply on their own, a **Who speaks next?** banner above the
+composer offers a button per member. The Character chip becomes **Cast (N)**: its menu marks who
+is likely to speak next and who is speaking, and **Edit group…** changes the cast, the sliders,
+the mode and the scenario. The persona stays the one chosen when the group was created.
 
 ## Sampling Presets
 

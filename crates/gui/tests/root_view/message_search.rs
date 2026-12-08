@@ -19,7 +19,7 @@ use adamantine_gui::settings_modal::Section;
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, STALE_HIT_SELECTOR, hit_row_selector, row_selector,
+    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, UNOPENED_HIT_SELECTOR, hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
@@ -971,8 +971,10 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     );
 }
 
-fn stale_hit_line(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<&'static str> {
-    view.read_with(visual, |view, cx| view.sidebar().read(cx).stale_hit_line())
+fn unopened_hit_line(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<&'static str> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar().read(cx).unopened_hit_line()
+    })
 }
 
 /// The position of the first hit row of the session named `session`.
@@ -1009,10 +1011,10 @@ async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
     settle_stored_work(&mut visual);
 
     assert_eq!(
-        stale_hit_line(&view, &visual),
+        unopened_hit_line(&view, &visual),
         Some("That session no longer exists")
     );
-    assert!(rendered(&mut visual, STALE_HIT_SELECTOR).is_some());
+    assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(sidebar_error(&view, &visual), None);
     assert_eq!(
         messages_heading(&view, &visual).as_deref(),
@@ -1033,7 +1035,7 @@ async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
         "the cursor reaches the remaining hit under the stale line"
     );
     assert_eq!(
-        stale_hit_line(&view, &visual),
+        unopened_hit_line(&view, &visual),
         None,
         "the next results replace the line"
     );
@@ -1067,17 +1069,17 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
     settle_stored_work(&mut visual);
 
     assert_eq!(
-        stale_hit_line(&view, &visual),
+        unopened_hit_line(&view, &visual),
         Some("That message no longer exists")
     );
-    assert!(rendered(&mut visual, STALE_HIT_SELECTOR).is_some());
+    assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(messages_heading(&view, &visual), None);
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
     assert_eq!(stored_branch(&ids[0]), ["Which way?", "Go west."]);
 
     search(&mut visual, "west");
 
-    assert_eq!(stale_hit_line(&view, &visual), None);
+    assert_eq!(unopened_hit_line(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -1144,7 +1146,7 @@ async fn a_stale_hit_in_the_open_session_keeps_its_open_edit(cx: &mut TestAppCon
     activate_focused(&mut visual);
 
     assert_eq!(
-        stale_hit_line(&view, &visual),
+        unopened_hit_line(&view, &visual),
         Some("That message no longer exists")
     );
     assert!(

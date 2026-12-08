@@ -54,8 +54,8 @@ pub const MESSAGES_HEADING_SELECTOR: &str = "messages-heading";
 /// The muted line in place of the Messages group: the hint or why the query cannot be searched.
 pub const MESSAGES_NOTE_SELECTOR: &str = "messages-note";
 pub const NO_MATCHES_SELECTOR: &str = "no-matches";
-/// The line in the Messages group saying the hit chosen was gone.
-pub const STALE_HIT_SELECTOR: &str = "stale-hit";
+/// The line in the Messages group saying why the hit chosen did not open.
+pub const UNOPENED_HIT_SELECTOR: &str = "unopened-hit";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 /// The spinner beside the gear while a long data operation runs.
 pub const SETTINGS_SPINNER_SELECTOR: &str = "settings-spinner";

@@ -23,7 +23,7 @@ use gpui_kit_assets::IconName as ExtraIcon;
 
 use super::{
     MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR, SECTION_GAP,
-    SESSION_ROW_GAP, STALE_HIT_SELECTOR, Sidebar, SidebarEvent, hit_row_selector,
+    SESSION_ROW_GAP, Sidebar, SidebarEvent, UNOPENED_HIT_SELECTOR, hit_row_selector,
 };
 use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
 use crate::theme;
@@ -54,18 +54,18 @@ pub(crate) enum MessageResults {
     Invalid(String),
 }
 
-/// What was gone when a hit was chosen.
+/// Why the hit chosen last did not open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StaleHit {
-    Session,
-    Message,
+pub(crate) enum UnopenedHit {
+    SessionGone,
+    MessageGone,
 }
 
-impl StaleHit {
+impl UnopenedHit {
     fn line(self) -> &'static str {
         match self {
-            Self::Session => "That session no longer exists",
-            Self::Message => "That message no longer exists",
+            Self::SessionGone => "That session no longer exists",
+            Self::MessageGone => "That message no longer exists",
         }
     }
 }
@@ -73,8 +73,8 @@ impl StaleHit {
 /// The Messages group's state within [`Sidebar`].
 pub(super) struct MessageSearch {
     results: MessageResults,
-    /// The hit chosen last was gone; said until the next results replace the group.
-    stale: Option<StaleHit>,
+    /// Why the hit chosen last did not open; said until the next results replace the group.
+    unopened: Option<UnopenedHit>,
     /// The trimmed query the results are for or are being searched for.
     query: String,
     /// The trimmed query the shown results were searched for, which differs from `query` while a
@@ -90,7 +90,7 @@ impl MessageSearch {
     pub(super) fn new() -> Self {
         Self {
             results: MessageResults::BelowMinimum,
-            stale: None,
+            unopened: None,
             query: String::new(),
             results_query: String::new(),
             hit_focus: Vec::new(),
@@ -244,7 +244,7 @@ impl Sidebar {
         let search = &mut self.messages;
         if query.chars().count() < MIN_QUERY_CHARS {
             search.results = MessageResults::BelowMinimum;
-            search.stale = None;
+            search.unopened = None;
             search.hit_focus.clear();
             search.query.clear();
             search.results_query.clear();
@@ -284,7 +284,7 @@ impl Sidebar {
         }
         self.messages.results = results;
         self.messages.results_query = query.to_owned();
-        self.messages.stale = None;
+        self.messages.unopened = None;
         let count = self.messages.hits().len();
         let focused_row_goes = self
             .messages
@@ -305,7 +305,7 @@ impl Sidebar {
     /// gone, with the line saying what was gone, unless the field has moved on to another query.
     pub(crate) fn show_stale_hit(
         &mut self,
-        stale: StaleHit,
+        gone: UnopenedHit,
         query: &str,
         results: MessageResults,
         window: &mut Window,
@@ -313,13 +313,14 @@ impl Sidebar {
     ) {
         self.show_message_results(query, results, window, cx);
         if self.messages.query == query {
-            self.messages.stale = Some(stale);
+            self.messages.unopened = Some(gone);
         }
     }
 
-    /// The line saying the hit chosen last was gone, until the next results replace the group.
-    pub fn stale_hit_line(&self) -> Option<&'static str> {
-        self.messages.stale.map(StaleHit::line)
+    /// The line saying why the hit chosen last did not open, until the next results replace the
+    /// group.
+    pub fn unopened_hit_line(&self) -> Option<&'static str> {
+        self.messages.unopened.map(UnopenedHit::line)
     }
 
     /// The heading of the Messages group, "Messages (N)" or "Messages (200+)" at the cap, or
@@ -366,8 +367,8 @@ impl Sidebar {
     /// The lines the Messages group's head shows, in order, which take one list child together
     /// when there are any.
     fn head_lines(&self) -> Vec<HeadLine> {
-        let stale = self.stale_hit_line().map(|text| HeadLine {
-            selector: STALE_HIT_SELECTOR,
+        let unopened = self.unopened_hit_line().map(|text| HeadLine {
+            selector: UNOPENED_HIT_SELECTOR,
             text: text.to_owned(),
             is_heading: false,
         });
@@ -386,7 +387,7 @@ impl Sidebar {
             text,
             is_heading: true,
         });
-        [stale, no_matches, note, heading]
+        [unopened, no_matches, note, heading]
             .into_iter()
             .flatten()
             .collect()

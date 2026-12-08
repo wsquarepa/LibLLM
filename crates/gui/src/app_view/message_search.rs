@@ -12,7 +12,7 @@ use gpui::{App, AppContext as _, Context, Window};
 use super::sessions::Opening;
 use super::worker::read_database;
 use super::{AppView, feedback};
-use crate::sidebar::message_hits::{MessageResults, StaleHit};
+use crate::sidebar::message_hits::{MessageResults, UnopenedHit};
 
 const SEARCH_FAILED: &str = "Message search failed";
 const OPEN_MESSAGE_FAILED: &str = "Could not open the message";
@@ -46,16 +46,18 @@ fn shown_or_reported(
 impl AppView {
     /// Searches the stored messages for `query` off the foreground, on a read connection of its
     /// own, and shows what was found in the sidebar, with the line saying the hit chosen last was
-    /// gone when `stale` names what was. A search asked for later drops what this one would still
+    /// gone when `gone` names what was. A search asked for later drops what this one would still
     /// show, so the group never goes back to an older answer. Ceiling: the replaced search still
-    /// runs to its end on the blocking pool, one indexed query capped at [`DEFAULT_MAX_HITS`](adamantine_storage::search::DEFAULT_MAX_HITS)
+    /// runs to its end on the blocking pool, one indexed query capped at [`DEFAULT_MAX_HITS`]
     /// rows plus one read of the Session row, cast, persona and recorded speakers for each
     /// distinct Session among the hits; upgrade path: interrupt its connection. A storage failure
     /// is a toast with Details.
+    ///
+    /// [`DEFAULT_MAX_HITS`]: adamantine_storage::search::DEFAULT_MAX_HITS
     pub(super) fn search_messages(
         &mut self,
         query: String,
-        stale: Option<StaleHit>,
+        gone: Option<UnopenedHit>,
         cx: &mut Context<Self>,
     ) {
         let Some(location) = self.database_location() else {
@@ -73,8 +75,8 @@ impl AppView {
             cx.update_window(window, |_, window, cx| {
                 this.update(cx, |view, _| view.message_search = None).ok();
                 let results = shown_or_reported(found, window, cx);
-                sidebar.update(cx, |sidebar, cx| match stale {
-                    Some(stale) => sidebar.show_stale_hit(stale, &query, results, window, cx),
+                sidebar.update(cx, |sidebar, cx| match gone {
+                    Some(gone) => sidebar.show_stale_hit(gone, &query, results, window, cx),
                     None => sidebar.show_message_results(&query, results, window, cx),
                 });
             })
@@ -161,10 +163,10 @@ impl AppView {
                 self.show_sessions(Opening::Session(session_id), cx);
             }
             Err(ChatError::SessionNotFound { .. }) => {
-                self.show_stale_hit(StaleHit::Session, &session_id, message, cx);
+                self.show_stale_hit(UnopenedHit::SessionGone, &session_id, message, cx);
             }
             Err(ChatError::NodeNotFound { .. }) => {
-                self.show_stale_hit(StaleHit::Message, &session_id, message, cx);
+                self.show_stale_hit(UnopenedHit::MessageGone, &session_id, message, cx);
             }
             Err(error) => {
                 tracing::error!(session_id, message, error = %error_chain(&error), "app_view.jump_to_message");
@@ -177,7 +179,7 @@ impl AppView {
     /// again. The open session stays as it was.
     fn show_stale_hit(
         &mut self,
-        stale: StaleHit,
+        stale: UnopenedHit,
         session_id: &str,
         message: NodeId,
         cx: &mut Context<Self>,

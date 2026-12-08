@@ -70,7 +70,7 @@ fn ci() -> Result<(), String> {
     write_log(&log, lint_report.as_bytes())?;
     lint_result.map_err(|_| format!("repository rules failed; see {}", log_path.display()))?;
 
-    run_step(&log, &log_path, &["fmt", "--all", "--check"])?;
+    run_step(&log, &log_path, &["fmt", "--all", "--check"], &[])?;
     run_step(
         &log,
         &log_path,
@@ -82,15 +82,23 @@ fn ci() -> Result<(), String> {
             "-D",
             "warnings",
         ],
+        &[],
     )?;
     run_step(
         &log,
         &log_path,
         &["nextest", "run", "--workspace", "--no-fail-fast"],
+        &[],
     )?;
     // nextest does not run doctests, so they get their own step.
-    run_step(&log, &log_path, &["test", "--workspace", "--doc"])?;
-    run_step(&log, &log_path, &["doc", "--workspace", "--no-deps"])?;
+    run_step(&log, &log_path, &["test", "--workspace", "--doc"], &[])?;
+    // `cargo doc` takes no lint flags of its own; rustdoc reads them from this variable.
+    run_step(
+        &log,
+        &log_path,
+        &["doc", "--workspace", "--no-deps"],
+        &[("RUSTDOCFLAGS", "-D warnings")],
+    )?;
 
     println!("xtask ci: all checks passed (log: {})", log_path.display());
     Ok(())
@@ -126,18 +134,28 @@ fn create_ci_log(path: &Path) -> Result<File, String> {
         .map_err(|err| format!("failed to create {}: {err}", path.display()))
 }
 
-/// Spawns `cargo <args>` in the workspace root, streaming its stdout and stderr to both
-/// this process's terminal and the shared log. Errors if the command cannot be spawned
-/// or exits non-zero.
-fn run_step(log: &Arc<Mutex<File>>, log_path: &Path, args: &[&str]) -> Result<(), String> {
+/// Spawns `cargo <args>` in the workspace root with `envs` added to its environment,
+/// streaming its stdout and stderr to both this process's terminal and the shared log.
+/// Errors if the command cannot be spawned or exits non-zero.
+fn run_step(
+    log: &Arc<Mutex<File>>,
+    log_path: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Result<(), String> {
     let program = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let banner = format!("\n===== cargo {} =====\n", args.join(" "));
+    let env_prefix: String = envs
+        .iter()
+        .map(|(key, value)| format!("{key}=\"{value}\" "))
+        .collect();
+    let banner = format!("\n===== {env_prefix}cargo {} =====\n", args.join(" "));
     print!("{banner}");
     io::stdout().flush().ok();
     write_log(log, banner.as_bytes())?;
 
     let mut child = Command::new(program)
         .args(args)
+        .envs(envs.iter().copied())
         .current_dir(workspace_root())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

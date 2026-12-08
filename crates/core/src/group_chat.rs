@@ -69,7 +69,7 @@ impl CharacterAttachment {
 /// such as a muted member's infinite one, so those are the strings `"Infinity"`, `"-Infinity"`
 /// and `"NaN"`. A snapshot written by 3.x or 4.0 holds `null` for a muted member instead, which
 /// decodes as positive infinity.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ActionValueSnapshot(BTreeMap<CharacterId, f32>);
 
 /// An action value as a snapshot stores it.
@@ -169,6 +169,21 @@ impl ActionValueSnapshot {
                 .map(|(member, value)| (member, value.value()))
                 .collect(),
         ))
+    }
+}
+
+/// Two snapshots are equal when they hold the same members with bit-identical action values, so
+/// a snapshot holding `NaN` equals itself.
+impl PartialEq for ActionValueSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((a, a_value), (b, b_value))| {
+                    a == b && a_value.to_bits() == b_value.to_bits()
+                })
     }
 }
 
@@ -844,6 +859,16 @@ mod tests {
         assert_eq!(decoded, snapshot);
         assert_eq!(decoded.get(&id("a")), Some(0.25));
         assert_eq!(decoded.get(&id("b")), Some(f32::INFINITY));
+    }
+
+    #[test]
+    fn a_snapshot_holding_nan_equals_itself_decoded_and_differs_from_one_with_another_value() {
+        let snapshot = ActionValueSnapshot::of(&[att("a", 0.5, f32::NAN)]);
+
+        let decoded = ActionValueSnapshot::decode(&snapshot.encode()).unwrap();
+
+        assert_eq!(decoded, snapshot);
+        assert_ne!(snapshot, ActionValueSnapshot::of(&[att("a", 0.5, 0.0)]));
     }
 
     #[test]

@@ -414,7 +414,9 @@ impl TurnPrompt {
                 card_note: system.card.and_then(|card| card.author_note.clone()),
                 reply_speakers: Some(reply_speakers(
                     session,
-                    db.ok_or(DbError::DatabaseNotAvailable)?,
+                    db.ok_or(DbError::DatabaseNotAvailable {
+                        operation: "naming a group's reply speakers",
+                    })?,
                 )?),
                 persona,
                 worldbooks,
@@ -1218,7 +1220,15 @@ mod tests {
         .err()
         .expect("a group turn names its replies' speakers from the database");
 
-        assert!(matches!(error, DbError::DatabaseNotAvailable), "{error:?}");
+        assert!(
+            matches!(
+                error,
+                DbError::DatabaseNotAvailable {
+                    operation: "naming a group's reply speakers"
+                }
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

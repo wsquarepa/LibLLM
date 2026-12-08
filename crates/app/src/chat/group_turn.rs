@@ -98,15 +98,15 @@ pub(crate) fn load_group_turn(
 
 /// The reply `body` as a group reply by `speaker` is stored: the body alone, without the name the
 /// prompt opened it with, recording `speaker` and `snapshot`, the action values of the cast as
-/// they stood before the turn.
+/// they stood before the turn, when there is one.
 pub(crate) fn group_reply(
     speaker: &CharacterId,
-    snapshot: &ActionValueSnapshot,
+    snapshot: Option<&ActionValueSnapshot>,
     body: String,
 ) -> Message {
     Message {
         speaker: Some(speaker.clone()),
-        pre_turn_action_points: Some(snapshot.encode()),
+        pre_turn_action_points: snapshot.map(ActionValueSnapshot::encode),
         ..Message::new(Role::Assistant, body)
     }
 }

@@ -1155,6 +1155,52 @@ fn a_range_ending_above_the_last_summary_marks_the_rows_the_chat_marks() {
 }
 
 #[test]
+fn a_range_ending_off_the_head_path_is_condensed_by_its_own_last_summary() {
+    let (_dir, mut db) = database();
+    let mut session = Session::default();
+    let question = session
+        .tree
+        .push(None, message(Role::User, "old question", SENT_AT));
+    let gist = session.tree.push(
+        Some(question),
+        message(Role::Summary, "Gist.", SUMMARISED_AT),
+    );
+    let later = session
+        .tree
+        .push(Some(gist), message(Role::User, "later", REPLIED_AT));
+    session.tree.push(
+        Some(question),
+        message(Role::Assistant, "head answer", ANSWERED_AT),
+    );
+    let id = generate_session_id();
+    db.insert_session_as(&id, &session, "Off the head").unwrap();
+
+    let markdown = text(
+        &export_conversation(
+            &db,
+            &Config::default(),
+            &id,
+            RangeEnd::Message(later),
+            ExportFormat::Markdown,
+            None,
+        )
+        .unwrap(),
+    );
+
+    let (_, body) = markdown.split_once("\n---\n\n").unwrap();
+    let headings: Vec<&str> = body.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        headings,
+        [
+            format!("## User · {SENT_AT} · condensed"),
+            format!("## Summary · {SUMMARISED_AT}"),
+            format!("## User · {REPLIED_AT}"),
+        ],
+        "the head path has no Summary, so only the range's own can condense it"
+    );
+}
+
+#[test]
 fn a_file_row_above_the_last_summary_is_condensed_too() {
     let (_dir, mut db) = database();
     let notes = build_snapshot_body("notes.txt", "abc");

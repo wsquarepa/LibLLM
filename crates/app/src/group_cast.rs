@@ -27,6 +27,10 @@ pub enum CastError {
     UnknownTalkativeness { name: String, cast: String },
     #[error("the talkativeness of {name:?} must be a finite number from 0 to 1, not {value}")]
     NotFiniteTalkativeness { name: String, value: f32 },
+    #[error(
+        "talkativeness is given twice for one member, as {first:?} and {second:?}; give it once"
+    )]
+    DuplicateTalkativeness { first: String, second: String },
     #[error(transparent)]
     Storage(DbError),
 }
@@ -39,8 +43,10 @@ pub enum CastError {
 /// [`CastError::UnknownCharacter`] or [`CastError::DeletedCharacter`] for a member that is not a
 /// live card, [`CastError::DuplicateName`] when two members share a name in any case,
 /// [`CastError::UnknownTalkativeness`] for a talkativeness whose name no member has,
-/// [`CastError::NotFiniteTalkativeness`] for an infinite or NaN one, and [`CastError::Storage`]
-/// when a card cannot be read.
+/// [`CastError::NotFiniteTalkativeness`] for an infinite or NaN one,
+/// [`CastError::DuplicateTalkativeness`] for two names that differ only in case, and
+/// [`CastError::Storage`] when a card cannot be read. The talkativeness names are checked in
+/// sorted order, so the same input always gives the same error.
 pub fn validate_cast(
     db: &Database,
     members: &[CharacterId],
@@ -68,8 +74,10 @@ pub fn validate_cast(
         }
         names.push(card.name);
     }
-    let mut given: HashMap<String, f32> = HashMap::new();
-    for (name, value) in talkativeness {
+    let mut sorted: Vec<(&String, &f32)> = talkativeness.iter().collect();
+    sorted.sort_unstable_by_key(|(name, _)| *name);
+    let mut given: HashMap<String, (&String, f32)> = HashMap::new();
+    for (name, value) in sorted {
         if !names
             .iter()
             .any(|member| folded_name(member) == folded_name(name))
@@ -85,7 +93,12 @@ pub fn validate_cast(
                 value: *value,
             });
         }
-        given.insert(folded_name(name), value.clamp(0.0, 1.0));
+        if let Some((first, _)) = given.insert(folded_name(name), (name, value.clamp(0.0, 1.0))) {
+            return Err(CastError::DuplicateTalkativeness {
+                first: first.clone(),
+                second: name.clone(),
+            });
+        }
     }
     Ok(members
         .iter()
@@ -93,8 +106,7 @@ pub fn validate_cast(
         .map(|(id, name)| {
             let talkativeness = given
                 .get(&folded_name(name))
-                .copied()
-                .unwrap_or(DEFAULT_TALKATIVENESS);
+                .map_or(DEFAULT_TALKATIVENESS, |(_, value)| *value);
             CharacterAttachment {
                 id: id.clone(),
                 talkativeness,
@@ -233,5 +245,22 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn talkativeness_given_twice_for_one_member_in_different_cases_is_refused() {
+        let Library { _dir, db } = library();
+        let members = [card(&db, "Alice"), card(&db, "Bob")];
+
+        let error = validate_cast(&db, &members, &talkativeness(&[("bob", 0.2), ("BOB", 0.9)]))
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                CastError::DuplicateTalkativeness { first, second } if first == "BOB" && second == "bob"
+            ),
+            "{error:?}"
+        );
     }
 }

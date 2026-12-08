@@ -1189,3 +1189,39 @@ async fn a_search_the_store_cannot_run_is_a_failure_toast_with_details(cx: &mut 
         keys(&mut visual, "escape");
     }
 }
+
+#[gpui::test]
+async fn keys_reach_no_hit_of_a_query_the_field_has_left(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        (
+            "Coast",
+            &[(Role::User, "A beacon and a lighthouse on the coast")],
+        ),
+        ("Elsewhere", &[(Role::User, "Hello")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (3)")
+    );
+
+    type_text(&mut visual, " beacon");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        open_id(&view, &visual).as_deref(),
+        Some(ids[2].as_str()),
+        "no hit for the query left behind was opened"
+    );
+
+    visual.executor().advance_clock(SEARCH_DELAY);
+    settle_stored_work(&mut visual);
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+}

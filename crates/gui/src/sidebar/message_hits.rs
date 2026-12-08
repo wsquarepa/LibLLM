@@ -77,6 +77,9 @@ pub(super) struct MessageSearch {
     stale: Option<StaleHit>,
     /// The trimmed query the results are for or are being searched for.
     query: String,
+    /// The trimmed query the shown results were searched for, which differs from `query` while a
+    /// search for the field's new query has not answered.
+    results_query: String,
     /// The focus of each hit row, by position.
     hit_focus: Vec<FocusHandle>,
     /// Asks for the search once the query has rested; replacing it drops the request before it.
@@ -89,6 +92,7 @@ impl MessageSearch {
             results: MessageResults::BelowMinimum,
             stale: None,
             query: String::new(),
+            results_query: String::new(),
             hit_focus: Vec::new(),
             _waiting: None,
         }
@@ -243,6 +247,7 @@ impl Sidebar {
             search.stale = None;
             search.hit_focus.clear();
             search.query.clear();
+            search.results_query.clear();
             search._waiting = None;
             return;
         }
@@ -278,6 +283,7 @@ impl Sidebar {
             return;
         }
         self.messages.results = results;
+        self.messages.results_query = query.to_owned();
         self.messages.stale = None;
         let count = self.messages.hits().len();
         let focused_row_goes = self
@@ -387,8 +393,12 @@ impl Sidebar {
     }
 
     /// The focus of each drawn hit row with its position among the list's children, the
-    /// Messages group starting at child `first_child`.
+    /// Messages group starting at child `first_child`. Rows still drawn for a query the field has
+    /// left are no stops, so the keyboard cannot open a hit of a query no longer typed.
     pub(super) fn hit_stops(&self, first_child: usize) -> Vec<(FocusHandle, usize)> {
+        if self.messages.results_query != self.messages.query {
+            return Vec::new();
+        }
         let first_hit = first_child + usize::from(!self.head_lines().is_empty());
         self.messages
             .shown_hits()

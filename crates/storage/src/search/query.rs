@@ -1,10 +1,10 @@
-use adamantine_core::text::error_chain;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 use crate::db::Database;
+use crate::error::DbError;
 use adamantine_core::session::Role;
 
 #[derive(Debug, Clone)]
@@ -36,6 +36,17 @@ impl std::fmt::Display for QueryError {
 }
 
 impl std::error::Error for QueryError {}
+
+/// Why [`compile`] could not compile a query.
+#[derive(Debug, thiserror::Error)]
+pub enum CompileError {
+    /// The query itself cannot be searched.
+    #[error(transparent)]
+    Query(#[from] QueryError),
+    /// The stored sessions a `session:` filter is matched against could not be read.
+    #[error("the sessions a session filter names could not be read")]
+    SessionLookup(#[source] DbError),
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedQuery {
@@ -252,17 +263,24 @@ fn tokenize(raw: &str) -> Vec<Token> {
     tokens
 }
 
-pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, QueryError> {
+/// Compiles the raw query `raw`, reading from `db` the ids of the sessions a `session:` filter
+/// names.
+///
+/// # Errors
+///
+/// [`CompileError::Query`] when the query cannot be searched, a `session:` filter that names no
+/// stored session included, and [`CompileError::SessionLookup`] when the sessions cannot be read.
+pub fn compile(raw: &str, db: &Database) -> Result<CompiledQuery, CompileError> {
     let parsed = parse(raw)?;
 
     let session_ids = match parsed.session_substring.as_deref() {
         None => None,
         Some(substring) => {
-            let ids = db.session_ids_matching_name(substring).map_err(|e| {
-                QueryError::BadFilter(format!("session lookup failed: {}", error_chain(&e)))
-            })?;
+            let ids = db
+                .session_ids_matching_name(substring)
+                .map_err(CompileError::SessionLookup)?;
             if ids.is_empty() {
-                return Err(QueryError::UnknownSession(substring.to_owned()));
+                return Err(QueryError::UnknownSession(substring.to_owned()).into());
             }
             Some(ids)
         }
@@ -468,7 +486,10 @@ mod tests {
     fn session_substring_no_match_errors() {
         let (db, _file) = seed_db_with_sessions(&[("a", "feature-x")]);
         let err = compile("session:nonexistent x", &db).unwrap_err();
-        assert_eq!(err, QueryError::UnknownSession("nonexistent".into()));
+        assert!(
+            matches!(err, CompileError::Query(QueryError::UnknownSession(ref name)) if name == "nonexistent"),
+            "{err:?}"
+        );
     }
 
     #[test]

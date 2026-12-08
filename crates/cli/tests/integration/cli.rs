@@ -399,7 +399,10 @@ fn search_prints_nothing_of_a_stored_escape_sequence_a_match_falls_inside() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let body: Vec<&str> = stdout.lines().filter(|line| line.starts_with("  ")).collect();
+    let body: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .collect();
     assert_eq!(body, ["  before  after"], "stdout: {stdout:?}");
     assert!(stdout.contains("1 hits."), "stdout: {stdout:?}");
 }
@@ -566,6 +569,37 @@ fn search_a_stored_row_with_a_corrupt_role_fails_as_a_database_error() {
         1,
         "the cause must print once, stderr: {stderr}"
     );
+}
+
+#[test]
+fn search_a_storage_failure_is_a_database_error_and_not_a_query_error() {
+    let dir = common::seed_search_db(&[("alpha", "user", "redact this")]);
+    rusqlite::Connection::open(dir.path().join("data.db"))
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .unwrap();
+
+    for query in ["session:alpha redact", "redact"] {
+        let output = std::process::Command::new(common::client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .arg("--no-encrypt")
+            .args(["search", query])
+            .output()
+            .expect("client search did not run");
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{query:?} stderr: {stderr}");
+        assert!(
+            stderr.contains("no such table"),
+            "{query:?} stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains("malformed scope filter")
+                && !stderr.contains("invalid match expression"),
+            "{query:?} stderr: {stderr}"
+        );
+    }
 }
 
 #[expect(

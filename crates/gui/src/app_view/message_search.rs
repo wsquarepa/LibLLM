@@ -7,6 +7,7 @@ use adamantine_app::message_header::authored_hits;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
+use adamantine_storage::search::query::CompileError;
 use adamantine_storage::search::{self, DEFAULT_MAX_HITS, SearchError, query as search_query};
 use gpui::{App, AppContext as _, Context, Window};
 
@@ -31,7 +32,8 @@ pub(super) struct MessageToReveal {
 fn search_results(db: &Database, query: &str) -> anyhow::Result<MessageResults> {
     let compiled = match search_query::compile(query, db) {
         Ok(compiled) => compiled,
-        Err(error) => return Ok(MessageResults::Invalid(error.to_string())),
+        Err(CompileError::Query(error)) => return Ok(MessageResults::Invalid(error.to_string())),
+        Err(error) => return Err(error.into()),
     };
     match search::search(db, &compiled, DEFAULT_MAX_HITS) {
         Ok(hits) => Ok(MessageResults::Hits(authored_hits(db, hits)?)),

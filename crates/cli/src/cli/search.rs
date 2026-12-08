@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal, Write};
 
 use adamantine_storage::search::{
     self, HIGHLIGHT_END, HIGHLIGHT_START, HighlightSegment, query as search_query,
-    strip_terminal_controls,
+    query::CompileError, strip_terminal_controls,
 };
 use anyhow::{Context, Result};
 use time::format_description::well_known::Rfc3339;
@@ -27,10 +27,11 @@ pub(crate) fn dispatch(
     let db = crate::data_dir::open_read_only(args, passkey, sources)?;
     let compiled = match search_query::compile(query, &db) {
         Ok(c) => c,
-        Err(err) => {
+        Err(CompileError::Query(err)) => {
             eprintln!("{}", error_chain(&err));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }
+        Err(err) => return Err(err).context("search execution failed"),
     };
     let hits = search::search(&db, &compiled, limit).context("search execution failed")?;
 

@@ -8,7 +8,7 @@ use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector, reasoning_toggle_selector,
 };
@@ -22,7 +22,7 @@ use adamantine_gui::sidebar::{
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -1109,4 +1109,42 @@ async fn a_replace_whose_sessions_cannot_be_listed_drops_the_old_databases_hits(
     assert_eq!(query(&view, &visual), "lighthouse");
     assert_eq!(messages_heading(&view, &visual), None);
     assert_eq!(hit_rows(&view, &visual), Vec::new());
+}
+
+#[gpui::test]
+async fn a_search_the_store_cannot_run_is_a_failure_toast_with_details(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[("Harbour", &HARBOUR)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    Database::open(&copy, None)
+        .expect("the copy opens")
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .expect("the copy loses its sessions table");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    settle_stored_work(&mut visual);
+
+    for query in ["lighthouse", "session:harbour lighthouse"] {
+        visual.update(|window, cx| window.clear_notifications(cx));
+        search(&mut visual, query);
+        settle_stored_work(&mut visual);
+
+        assert_eq!(
+            messages_note(&view, &visual),
+            None,
+            "{query:?}: a storage failure is not a query error"
+        );
+        assert_toast_text(&feedback, "Message search failed");
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+        assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+        assert_report_text(&feedback, "Message search failed", &["no such table"]);
+        keys(&mut visual, "escape");
+    }
 }

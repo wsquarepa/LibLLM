@@ -168,24 +168,22 @@ fn run(
     sql.push_str(" ORDER BY bm25(messages_fts) LIMIT ");
     sql.push_str(&limit.to_string());
 
-    let mut stmt = conn.prepare(&sql).map_err(map_match_error)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            Ok(RawHit {
-                session_id: row.get(0)?,
-                session_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                message_id: row.get(2)?,
-                role_raw: row.get(3)?,
-                timestamp_raw: row.get(4)?,
-                speaker: crate::db::read_optional_uuid(row, 5)?.map(CharacterId::from_uuid),
-                snippet: row.get(6)?,
-                full_text: row.get(7)?,
-                score: row.get(8)?,
-            })
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+        Ok(RawHit {
+            session_id: row.get(0)?,
+            session_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            message_id: row.get(2)?,
+            role_raw: row.get(3)?,
+            timestamp_raw: row.get(4)?,
+            speaker: crate::db::read_optional_uuid(row, 5)?.map(CharacterId::from_uuid),
+            snippet: row.get(6)?,
+            full_text: row.get(7)?,
+            score: row.get(8)?,
         })
-        .map_err(map_match_error)?;
+    })?;
 
-    rows.map(|row| row.map_err(map_match_error)?.into_hit())
+    rows.map(|row| row.map_err(match_or_db_error)?.into_hit())
         .collect()
 }
 
@@ -277,7 +275,11 @@ fn push_segment(segments: &mut Vec<HighlightSegment>, text: String, matched: boo
     }
 }
 
-fn map_match_error(err: rusqlite::Error) -> SearchError {
+/// The error of stepping the search statement. FTS5 parses the match expression only once the
+/// scan starts, and reports a rejected one as a plain `SQLITE_ERROR` with no code of its own, so
+/// that code while stepping is the match expression's. A statement that did not prepare (a
+/// missing table or column) never reaches here and stays a database error.
+fn match_or_db_error(err: rusqlite::Error) -> SearchError {
     if let rusqlite::Error::SqliteFailure(ref code, Some(ref msg)) = err
         && code.code == rusqlite::ErrorCode::Unknown
     {

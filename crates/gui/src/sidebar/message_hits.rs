@@ -1,5 +1,6 @@
 //! The Messages group of the sidebar's search: the hint below three characters, the full-text
-//! hits under the Sessions group with their rows, the inline query error and "No matches".
+//! hits under the Sessions group with their rows, the inline query error, "No matches" and the
+//! line saying a chosen hit was gone.
 //!
 //! The sidebar asks for a search with [`SidebarEvent::SearchMessages`] once the query has rested
 //! for 150 ms; [`AppView`](crate::app_view::AppView) runs it and hands the outcome back to the
@@ -22,7 +23,7 @@ use gpui_kit_assets::IconName as ExtraIcon;
 
 use super::{
     MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR, SECTION_GAP,
-    SESSION_ROW_GAP, Sidebar, SidebarEvent, hit_row_selector,
+    SESSION_ROW_GAP, STALE_HIT_SELECTOR, Sidebar, SidebarEvent, hit_row_selector,
 };
 use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
 use crate::theme;
@@ -52,9 +53,27 @@ pub(crate) enum MessageResults {
     Invalid(String),
 }
 
+/// What was gone when a hit was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StaleHit {
+    Session,
+    Message,
+}
+
+impl StaleHit {
+    fn line(self) -> &'static str {
+        match self {
+            Self::Session => "That session no longer exists",
+            Self::Message => "That message no longer exists",
+        }
+    }
+}
+
 /// The Messages group's state within [`Sidebar`].
 pub(super) struct MessageSearch {
     results: MessageResults,
+    /// The hit chosen last was gone; said until the next results replace the group.
+    stale: Option<StaleHit>,
     /// The trimmed query the results are for or are being searched for.
     query: String,
     /// The focus of each hit row, by position.
@@ -67,6 +86,7 @@ impl MessageSearch {
     pub(super) fn new() -> Self {
         Self {
             results: MessageResults::BelowMinimum,
+            stale: None,
             query: String::new(),
             hit_focus: Vec::new(),
             _waiting: None,
@@ -199,6 +219,7 @@ impl Sidebar {
         let search = &mut self.messages;
         if query.chars().count() < MIN_QUERY_CHARS {
             search.results = MessageResults::BelowMinimum;
+            search.stale = None;
             search.hit_focus.clear();
             search.query.clear();
             search._waiting = None;
@@ -217,6 +238,11 @@ impl Sidebar {
         }));
     }
 
+    /// The trimmed query the Messages group shows hits for, or `None` below [`MIN_QUERY_CHARS`].
+    pub(crate) fn message_query(&self) -> Option<&str> {
+        Some(self.messages.query.as_str()).filter(|query| !query.is_empty())
+    }
+
     /// Shows `results` of searching the messages for `query`, unless the field has moved on to
     /// another query since. A focused hit row that goes away hands the keyboard to the field.
     pub(crate) fn show_message_results(
@@ -230,6 +256,7 @@ impl Sidebar {
             return;
         }
         self.messages.results = results;
+        self.messages.stale = None;
         let count = self.messages.hits().len();
         let focused_row_goes = self
             .messages
@@ -244,6 +271,27 @@ impl Sidebar {
             self.focus_search(window, cx);
         }
         cx.notify();
+    }
+
+    /// Shows `results` of searching the messages again for `query` after the hit chosen was
+    /// gone, with the line saying what was gone, unless the field has moved on to another query.
+    pub(crate) fn show_stale_hit(
+        &mut self,
+        stale: StaleHit,
+        query: &str,
+        results: MessageResults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_message_results(query, results, window, cx);
+        if self.messages.query == query {
+            self.messages.stale = Some(stale);
+        }
+    }
+
+    /// The line saying the hit chosen last was gone, until the next results replace the group.
+    pub fn stale_hit_line(&self) -> Option<&'static str> {
+        self.messages.stale.map(StaleHit::line)
     }
 
     /// The heading of the Messages group, "Messages (N)" or "Messages (200+)" at the cap, or
@@ -290,6 +338,11 @@ impl Sidebar {
     /// The lines the Messages group's head shows, in order, which take one list child together
     /// when there are any.
     fn head_lines(&self) -> Vec<HeadLine> {
+        let stale = self.stale_hit_line().map(|text| HeadLine {
+            selector: STALE_HIT_SELECTOR,
+            text: text.to_owned(),
+            is_heading: false,
+        });
         let no_matches = self.shows_no_matches().then(|| HeadLine {
             selector: NO_MATCHES_SELECTOR,
             text: NO_MATCHES.to_owned(),
@@ -305,7 +358,10 @@ impl Sidebar {
             text,
             is_heading: true,
         });
-        [no_matches, note, heading].into_iter().flatten().collect()
+        [stale, no_matches, note, heading]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The focus of each drawn hit row with its position among the list's children, the

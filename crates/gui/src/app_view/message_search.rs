@@ -8,11 +8,11 @@ use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::search::{self, DEFAULT_MAX_HITS, SearchError, query as search_query};
-use gpui::{AppContext as _, Context, Window};
+use gpui::{App, AppContext as _, Context, Window};
 
 use super::sessions::Opening;
 use super::{AppView, feedback};
-use crate::sidebar::message_hits::MessageResults;
+use crate::sidebar::message_hits::{MessageResults, StaleHit};
 
 const SEARCH_FAILED: &str = "Message search failed";
 const OPEN_MESSAGE_FAILED: &str = "Could not open the message";
@@ -38,6 +38,20 @@ fn search_results(db: &Database, query: &str) -> anyhow::Result<MessageResults> 
     }
 }
 
+/// The results a search found, or, when it failed, nothing shown and a failure toast with
+/// Details.
+fn shown_or_reported(
+    results: anyhow::Result<MessageResults>,
+    window: &mut Window,
+    cx: &mut App,
+) -> MessageResults {
+    results.unwrap_or_else(|error| {
+        tracing::error!(error = %error_chain(&*error), "app_view.message_search");
+        feedback::failure(SEARCH_FAILED, error_chain(&*error), window, cx);
+        MessageResults::NotShown
+    })
+}
+
 impl AppView {
     /// Searches the stored messages for `query` and shows what was found in the sidebar. It runs
     /// on this view's connection on the UI thread. Ceiling: one indexed query capped at
@@ -54,14 +68,20 @@ impl AppView {
         let Some(db) = self.database() else {
             return;
         };
-        let results = search_results(db, &query).unwrap_or_else(|error| {
-            tracing::error!(error = %error_chain(&*error), "app_view.message_search");
-            feedback::failure(SEARCH_FAILED, error_chain(&*error), window, cx);
-            MessageResults::NotShown
-        });
+        let results = shown_or_reported(search_results(db, &query), window, cx);
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.show_message_results(&query, results, window, cx);
         });
+    }
+
+    /// Searches the messages again for the query the Messages group shows hits for, if it shows
+    /// any, so the group follows what was stored. A search asked for while the database was out
+    /// on loan was dropped; the republish after the loan's return runs this.
+    pub(super) fn search_messages_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.sidebar.read(cx).message_query().map(str::to_owned);
+        if let Some(query) = query {
+            self.search_messages(query, window, cx);
+        }
     }
 
     /// Makes message `message_id` of session `session_id` part of its stored Branch path, then
@@ -118,15 +138,45 @@ impl AppView {
                 });
                 self.show_sessions(Opening::Session(session_id), cx);
             }
-            Err(error @ (ChatError::SessionNotFound { .. } | ChatError::NodeNotFound { .. })) => {
-                tracing::warn!(session_id, message, error = %error, "app_view.stale_search_hit");
-                self.fail_in_sidebar(error.to_string(), cx);
+            Err(ChatError::SessionNotFound { .. }) => {
+                self.show_stale_hit(StaleHit::Session, &session_id, message, cx);
+            }
+            Err(ChatError::NodeNotFound { .. }) => {
+                self.show_stale_hit(StaleHit::Message, &session_id, message, cx);
             }
             Err(error) => {
                 tracing::error!(session_id, message, error = %error_chain(&error), "app_view.jump_to_message");
                 self.report_jump_failure(error_chain(&error), cx);
             }
         }
+    }
+
+    /// Says inline in the Messages group that the hit chosen was gone, with the results searched
+    /// again. The open session stays as it was.
+    fn show_stale_hit(
+        &mut self,
+        stale: StaleHit,
+        session_id: &str,
+        message: NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(session_id, message, stale = ?stale, "app_view.stale_search_hit");
+        let sidebar = self.sidebar.clone();
+        let Some(query) = sidebar.read(cx).message_query().map(str::to_owned) else {
+            return;
+        };
+        let Some(db) = self.database() else {
+            return;
+        };
+        let results = search_results(db, &query);
+        // A window that is gone has no group left to fill.
+        cx.update_window(self.window, |_, window, cx| {
+            let results = shown_or_reported(results, window, cx);
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.show_stale_hit(stale, &query, results, window, cx);
+            });
+        })
+        .ok();
     }
 
     fn report_jump_failure(&mut self, report: String, cx: &mut Context<Self>) {

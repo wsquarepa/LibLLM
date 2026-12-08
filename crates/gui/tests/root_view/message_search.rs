@@ -10,11 +10,12 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, hit_row_selector, row_selector,
+    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, STALE_HIT_SELECTOR, hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
@@ -845,4 +846,165 @@ async fn a_jump_that_moves_the_open_sessions_branch_drops_an_open_edit(cx: &mut 
         !chat_value(&view, &visual, |chat, _| chat.is_editing()),
         "the edit of a message still on the new Branch is dropped, as a Branch switch drops it"
     );
+}
+
+#[gpui::test]
+async fn deleting_a_hits_session_removes_its_hits_without_retyping(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        ("Coast", &[(Role::User, "A lighthouse on the coast")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (3)")
+    );
+
+    ask_to_delete(&view, &mut visual, &ids[0]);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(query(&view, &visual), "lighthouse");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (1)")
+    );
+    assert_eq!(
+        sorted_lines(&hit_rows(&view, &visual)),
+        ["User: A lighthouse on the coast"]
+    );
+}
+
+#[gpui::test]
+async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["Over the bay."]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    search(&mut visual, "beacon");
+    assert_eq!(messages_heading(&view, &visual), None);
+
+    send_message(&view, &mut visual, "Where is the beacon?");
+
+    assert_eq!(query(&view, &visual), "beacon");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (1)")
+    );
+    assert_eq!(
+        sorted_lines(&hit_rows(&view, &visual)),
+        ["User: Where is the beacon?"]
+    );
+}
+
+fn stale_hit_line(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<&'static str> {
+    view.read_with(visual, |view, cx| view.sidebar().read(cx).stale_hit_line())
+}
+
+/// The position of the first hit row of the session named `session`.
+fn hit_of(view: &Entity<AppView>, visual: &VisualTestContext, session: &str) -> usize {
+    hit_rows(view, visual)
+        .iter()
+        .position(|row| row.session == session)
+        .unwrap_or_else(|| panic!("no hit of {session}"))
+}
+
+/// Opens the stored database beside the app, as an `admc` writing at the same time would.
+fn other_connection() -> Database {
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+}
+
+#[gpui::test]
+async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        ("Coast", &[(Role::User, "A lighthouse on the coast")]),
+        ("Elsewhere", &[(Role::User, "Hello")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[2].as_str()));
+    search(&mut visual, "lighthouse");
+    sessions_store::delete_session(&other_connection(), &ids[0]).expect("session is deleted");
+
+    let harbour = hit_of(&view, &visual, "Harbour");
+    click(&mut visual, leak(hit_row_selector(harbour)));
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        stale_hit_line(&view, &visual),
+        Some("That session no longer exists")
+    );
+    assert!(rendered(&mut visual, STALE_HIT_SELECTOR).is_some());
+    assert_eq!(sidebar_error(&view, &visual), None);
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (1)"),
+        "the results ran again without the session's hits"
+    );
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[2].as_str()));
+    assert_eq!(texts(&shown_messages(&view, &visual)), ["Hello"]);
+
+    click(&mut visual, SEARCH_FIELD_SELECTOR);
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        open_id(&view, &visual).as_deref(),
+        Some(ids[1].as_str()),
+        "the cursor reaches the remaining hit under the stale line"
+    );
+    assert_eq!(
+        stale_hit_line(&view, &visual),
+        None,
+        "the next results replace the line"
+    );
+}
+
+#[gpui::test]
+async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_sessions(vec![
+        ("Crossroads", branched_session()),
+        ("Elsewhere", Session::default()),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+    search(&mut visual, "lighthouse");
+    let mut pruned = Session::default();
+    let question = pruned
+        .tree
+        .push(None, Message::new(Role::User, "Which way?".to_owned()));
+    pruned.tree.push(
+        Some(question),
+        Message::new(Role::Assistant, "Go west.".to_owned()),
+    );
+    other_connection()
+        .save_session(&ids[0], &pruned)
+        .expect("session is saved without the reply");
+
+    click(&mut visual, leak(hit_row_selector(0)));
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        stale_hit_line(&view, &visual),
+        Some("That message no longer exists")
+    );
+    assert_eq!(messages_heading(&view, &visual), None);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+    assert_eq!(stored_branch(&ids[0]), ["Which way?", "Go west."]);
+
+    search(&mut visual, "west");
+
+    assert_eq!(stale_hit_line(&view, &visual), None);
 }

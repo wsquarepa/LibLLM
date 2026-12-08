@@ -566,6 +566,7 @@ impl AppView {
         self.chat
             .update(cx, |chat, _| chat.forget_active_entries_except(&listed));
         self.show_in_sidebar(sessions, pictures, cx);
+        self.search_messages_again(window, cx);
         self.chat
             .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);

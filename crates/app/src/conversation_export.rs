@@ -9,9 +9,7 @@ use adamantine_core::export::{
     ExportAttachment, ExportDescription, ExportMessage, ExportMeta, FILE_ROW_SPEAKER, render_html,
     render_jsonl, render_markdown,
 };
-use adamantine_core::files::{
-    FoldedRow, fold_file_snapshots, is_snapshot, snapshot_basename, snapshot_inner_text,
-};
+use adamantine_core::files::{FoldedRow, RowKind, fold_file_snapshots, snapshot_file};
 use adamantine_core::regex_rules::{self as rules, CompiledRule, Scope};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::DbError;
@@ -24,7 +22,6 @@ use crate::message_header::MessageAuthors;
 use crate::presets::PresetLibrary;
 use crate::prompt::global_worldbook_ids;
 use crate::regex_rules;
-use crate::sessions::load_active_persona;
 use crate::sessions_store::{SessionStoreError, open_session};
 use crate::worldbooks::applying_ids;
 
@@ -121,14 +118,10 @@ pub fn export_conversation(
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
     let authors = MessageAuthors::of(&session, db)?;
     let condensed = condensed_rows(&session, end, &path);
-    let mut messages: Vec<ExportMessage> = fold_file_snapshots(path, attached_file, is_user)
+    let messages: Vec<ExportMessage> = fold_file_snapshots(path, attached_file, is_user)
         .into_iter()
         .map(|row| exported(row, &compiled, &authors))
         .collect();
-    for message in messages.iter_mut().take(condensed) {
-        message.condensed = true;
-    }
-    let persona = load_active_persona(&session, Some(db))?;
     let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
     let model = [session.model.as_deref(), loaded_model]
@@ -141,13 +134,14 @@ pub fn export_conversation(
         meta: ExportMeta {
             character: authors.live_character_name(),
             cast: &cast,
-            persona: persona.as_ref().map(|persona| persona.name.as_str()),
+            persona: authors.live_persona_name(),
             model,
             template: Some(&presets.instruct(config).preset.name),
             worldbooks: &worldbooks,
             exported_at: &exported_at,
         },
         messages: &messages,
+        condensed: condensed.min(messages.len()),
         reasoning: Some(&presets.reasoning(config).preset),
     };
     let rendered = match format {
@@ -184,12 +178,10 @@ fn is_user(message: &&Message) -> bool {
 
 /// The file `message` is the snapshot of, as an export lists it, or `None` for any other message.
 fn attached_file(message: &&Message) -> Option<ExportAttachment> {
-    if message.role != Role::System || !is_snapshot(&message.content) {
-        return None;
-    }
+    let file = snapshot_file(message.role, &message.content)?;
     Some(ExportAttachment {
-        name: snapshot_basename(&message.content)?,
-        size: snapshot_inner_text(&message.content).len() as u64,
+        name: file.name.to_owned(),
+        size: file.size() as u64,
         stored: message.content.clone(),
         timestamp: message.timestamp.clone(),
     })
@@ -206,9 +198,9 @@ fn exported(
     let FoldedRow {
         item: message,
         files: attachments,
-        file_row,
+        kind,
     } = row;
-    if file_row {
+    if kind == RowKind::Files {
         return ExportMessage {
             role: Role::System,
             speaker: FILE_ROW_SPEAKER.to_owned(),
@@ -216,7 +208,7 @@ fn exported(
             timestamp: message.timestamp.clone(),
             thought_seconds: None,
             attachments,
-            condensed: false,
+            kind,
         };
     }
     let ruled = rules::apply(compiled, Scope::Export, message.role, &message.content);
@@ -234,7 +226,7 @@ fn exported(
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,
         attachments,
-        condensed: false,
+        kind,
     }
 }
 

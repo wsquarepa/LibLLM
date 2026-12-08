@@ -6,9 +6,7 @@
 use std::sync::Arc;
 
 use adamantine_app::attachments::Attachment;
-use adamantine_core::files::{
-    fold_file_snapshots as fold_runs, is_snapshot, snapshot_basename, snapshot_inner_text,
-};
+use adamantine_core::files::{RowKind, fold_file_snapshots as fold_runs, snapshot_file};
 use adamantine_core::session::{NodeId, Role};
 use adamantine_core::text::format_size;
 use gpui::{
@@ -78,15 +76,11 @@ impl AttachedFile {
 
     /// The file `message` is the snapshot of, or `None` when it is no file snapshot.
     fn of_snapshot(message: &ChatMessage) -> Option<Self> {
-        let content = &message.stored_text;
-        if message.role != Role::System || !is_snapshot(content) {
-            return None;
-        }
-        let text = snapshot_inner_text(content);
+        let file = snapshot_file(message.role, &message.stored_text)?;
         Some(Self {
-            name: snapshot_basename(content)?,
-            size: text.len(),
-            text: text.into(),
+            name: file.name.to_owned(),
+            size: file.size(),
+            text: file.text.into(),
             tokens: None,
             node_id: message.node_id,
         })
@@ -110,15 +104,12 @@ pub(super) fn fold_file_snapshots(messages: Vec<ChatMessage>) -> Vec<ChatMessage
         message.role == Role::User
     })
     .into_iter()
-    .map(|row| {
-        if row.file_row {
-            file_row(row.item, row.files)
-        } else {
-            ChatMessage {
-                attachments: row.files,
-                ..row.item
-            }
-        }
+    .map(|row| match row.kind {
+        RowKind::Files => file_row(row.item, row.files),
+        RowKind::Message => ChatMessage {
+            attachments: row.files,
+            ..row.item
+        },
     })
     .collect()
 }

@@ -203,14 +203,11 @@ fn render_message_content(
     msg: &Message,
     lookup: &dyn adamantine_core::files::FileSummaryLookup,
 ) -> String {
-    if msg.role != Role::System || !adamantine_core::files::is_snapshot(&msg.content) {
-        return msg.content.clone();
-    }
-    let Some(basename) = adamantine_core::files::snapshot_basename(&msg.content) else {
+    let Some(file) = adamantine_core::files::snapshot_file(msg.role, &msg.content) else {
         return msg.content.clone();
     };
-    let inner = adamantine_core::files::snapshot_inner_text(&msg.content);
-    let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
+    let basename = file.name;
+    let hash = adamantine_core::files::content_hash_hex(file.text.as_bytes());
     let lookup_result = lookup.lookup(&hash);
     let branch = match &lookup_result {
         Some(s)

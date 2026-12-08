@@ -129,7 +129,7 @@ pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<S
 }
 
 /// The name of `persona`, or the unnamed user's for none or one without a name.
-fn user_name(persona: Option<&PersonaFile>) -> String {
+pub(crate) fn user_name(persona: Option<&PersonaFile>) -> String {
     persona
         .map(|persona| persona.name.as_str())
         .filter(|name| !name.is_empty())

@@ -3,6 +3,34 @@
 //! nodes in a loaded session tree.
 
 use super::error::FileError;
+use crate::session::Role;
+
+/// The file a stored file snapshot holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotFile<'a> {
+    pub name: &'a str,
+    /// The file's text, between the snapshot's delimiters.
+    pub text: &'a str,
+}
+
+impl SnapshotFile<'_> {
+    /// The bytes of the file's text, which its attachment chip shows as its size.
+    pub fn size(&self) -> usize {
+        self.text.len()
+    }
+}
+
+/// The file that a message of `role` storing `content` is the snapshot of, or `None` when it is
+/// no file snapshot as [`is_snapshot`] recognises one.
+pub fn snapshot_file(role: Role, content: &str) -> Option<SnapshotFile<'_>> {
+    if role != Role::System || !is_snapshot(content) {
+        return None;
+    }
+    Some(SnapshotFile {
+        name: declared_basename(content)?,
+        text: snapshot_inner_text(content),
+    })
+}
 
 /// Compose the wire-and-storage body for one attached file.
 pub fn build_snapshot_body(basename: &str, text: &str) -> String {
@@ -66,6 +94,10 @@ pub fn is_snapshot(content: &str) -> bool {
 /// Extract the basename declared in a snapshot body, or `None` when the
 /// content isn't a recognised snapshot.
 pub fn snapshot_basename(content: &str) -> Option<String> {
+    declared_basename(content).map(str::to_owned)
+}
+
+fn declared_basename(content: &str) -> Option<&str> {
     let mut start_name: Option<&str> = None;
     for line in content.lines() {
         if start_name.is_none() {
@@ -79,7 +111,7 @@ pub fn snapshot_basename(content: &str) -> Option<String> {
             && let Some(name) = rest.strip_suffix(">>>")
             && Some(name) == start_name
         {
-            return Some(name.to_owned());
+            return Some(name);
         }
     }
     None
@@ -128,6 +160,18 @@ pub fn snapshot_inner_text(content: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_file_reads_a_system_snapshot_and_refuses_anything_else() {
+        let body = build_snapshot_body("notes.md", "héllo");
+        let file = snapshot_file(Role::System, &body).unwrap();
+        assert_eq!(
+            (file.name, file.text, file.size()),
+            ("notes.md", "héllo", 6)
+        );
+        assert_eq!(snapshot_file(Role::User, &body), None);
+        assert_eq!(snapshot_file(Role::System, "You are helpful."), None);
+    }
 
     #[test]
     fn build_snapshot_body_has_matched_delimiters() {

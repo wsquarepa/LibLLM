@@ -2,7 +2,6 @@
 //! generates, and the context strip under it.
 
 use adamantine_app::condensing::CONDENSING_STATUS;
-use adamantine_app::message_header::role_name;
 use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -164,11 +163,7 @@ impl ChatView {
         }
         let writer = match (&self.draft_speaker, &self.shown) {
             (Some(speaker), _) => speaker.name.clone(),
-            (None, Some(shown)) => shown
-                .authors
-                .character_name()
-                .unwrap_or(role_name(Role::Assistant))
-                .to_owned(),
+            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name.to_owned(),
             (None, None) => String::new(),
         };
         let elapsed = cx

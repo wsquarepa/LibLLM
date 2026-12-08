@@ -1035,6 +1035,28 @@ fn a_deleted_member_keeps_its_replies_label_and_leaves_the_cast_and_position_0_t
     );
 }
 
+#[test]
+/// A cast stored with a deleted member, which only a group stored before a deletion left every
+/// cast can hold.
+fn a_legacy_group_left_with_one_live_member_names_it_as_its_character() {
+    let (_dir, mut db) = database();
+    let bob = db.insert_character(&card("Bob")).unwrap();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    db.delete_character(&bob).unwrap();
+    let id = store_group(&mut db, &[&bob, &ada], &[(Some(&ada), "Hi")]);
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let html = text(&export(&db, &config, &id, ExportFormat::Html, None));
+
+    assert_eq!(
+        markdown_field(&markdown, "Character").as_deref(),
+        Some("Ada")
+    );
+    assert_eq!(markdown_field(&markdown, "Characters"), None, "{markdown}");
+    assert!(html.contains("<dt>Character</dt><dd>Ada</dd>"), "{html}");
+}
+
 const SUMMARISED_AT: &str = "2026-03-01T10:02:00Z";
 const REPLIED_AT: &str = "2026-03-01T10:03:00Z";
 
@@ -1129,6 +1151,52 @@ fn a_range_ending_above_the_last_summary_marks_the_rows_the_chat_marks() {
     assert!(
         body.starts_with("*Not sent to the model*\n\n---\n\n## User"),
         "{markdown}"
+    );
+}
+
+#[test]
+fn a_range_ending_off_the_head_path_is_condensed_by_its_own_last_summary() {
+    let (_dir, mut db) = database();
+    let mut session = Session::default();
+    let question = session
+        .tree
+        .push(None, message(Role::User, "old question", SENT_AT));
+    let gist = session.tree.push(
+        Some(question),
+        message(Role::Summary, "Gist.", SUMMARISED_AT),
+    );
+    let later = session
+        .tree
+        .push(Some(gist), message(Role::User, "later", REPLIED_AT));
+    session.tree.push(
+        Some(question),
+        message(Role::Assistant, "head answer", ANSWERED_AT),
+    );
+    let id = generate_session_id();
+    db.insert_session_as(&id, &session, "Off the head").unwrap();
+
+    let markdown = text(
+        &export_conversation(
+            &db,
+            &Config::default(),
+            &id,
+            RangeEnd::Message(later),
+            ExportFormat::Markdown,
+            None,
+        )
+        .unwrap(),
+    );
+
+    let (_, body) = markdown.split_once("\n---\n\n").unwrap();
+    let headings: Vec<&str> = body.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        headings,
+        [
+            format!("## User · {SENT_AT} · condensed"),
+            format!("## Summary · {SUMMARISED_AT}"),
+            format!("## User · {REPLIED_AT}"),
+        ],
+        "the head path has no Summary, so only the range's own can condense it"
     );
 }
 

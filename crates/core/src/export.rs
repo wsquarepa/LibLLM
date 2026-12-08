@@ -1,5 +1,6 @@
 //! Session and character export to Markdown, HTML, and JSONL formats.
 
+use crate::files::RowKind;
 use crate::preset::ReasoningPreset;
 use crate::session::{self, Role};
 use crate::text::format_size;
@@ -18,6 +19,9 @@ pub struct ExportDescription<'a> {
     pub meta: ExportMeta<'a>,
     /// The exported messages in order.
     pub messages: &'a [ExportMessage],
+    /// How many of the first `messages` lie above the last Summary, so are no longer sent to the
+    /// model.
+    pub condensed: usize,
     /// Splits an assistant message's thinking from its reply in Markdown and HTML. `None` leaves
     /// thinking markers in the text.
     pub reasoning: Option<&'a ReasoningPreset>,
@@ -34,19 +38,11 @@ pub struct ExportMessage {
     pub content: String,
     pub timestamp: String,
     pub thought_seconds: Option<u32>,
-    /// The file snapshots right above a user message, in order. A System message with some is a
-    /// "File" row: a run of file snapshots with no user message after it, whose `timestamp` is
-    /// its last snapshot's and whose `content` is empty.
+    /// The file snapshots right above a user message, in order, or a "File" row's whole run.
     pub attachments: Vec<ExportAttachment>,
-    /// Whether the message lies above the last Summary, so is no longer sent to the model.
-    pub condensed: bool,
-}
-
-impl ExportMessage {
-    /// Whether this is a "File" row, which is not a message of the conversation.
-    pub fn is_file_row(&self) -> bool {
-        self.role == Role::System && !self.attachments.is_empty()
-    }
+    /// A [`RowKind::Files`] row is a System row whose `timestamp` is its last snapshot's and
+    /// whose `content` is empty, exported as its attachments alone.
+    pub kind: RowKind,
 }
 
 /// A file snapshot as an export shows it: Markdown and HTML list its name and size, JSONL keeps
@@ -62,14 +58,33 @@ pub struct ExportAttachment {
 }
 
 impl ExportAttachment {
-    fn line(&self) -> String {
-        format!("Attached: {} ({})", self.name, format_size(self.size))
+    /// The line that lists the file, its name rendered as `name`.
+    fn line(&self, name: &str) -> String {
+        format!("Attached: {name} ({})", format_size(self.size))
     }
+}
+
+/// The characters that CommonMark gives a meaning inline (emphasis, code, links, HTML, entities)
+/// or GitHub's dialect does (strikethrough).
+const MARKDOWN_METACHARACTERS: &[char] = &['\\', '`', '*', '_', '[', ']', '<', '>', '~', '&'];
+
+/// `text` with each Markdown metacharacter backslash-escaped, so a name renders as typed.
+fn markdown_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if MARKDOWN_METACHARACTERS.contains(&ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// The messages of `messages` that are part of the conversation: all but the "File" rows.
 fn conversation(messages: &[ExportMessage]) -> impl Iterator<Item = &ExportMessage> {
-    messages.iter().filter(|message| !message.is_file_row())
+    messages
+        .iter()
+        .filter(|message| message.kind == RowKind::Message)
 }
 
 /// The conversation-wide metadata of an export.
@@ -109,10 +124,23 @@ impl<'a> ExportMeta<'a> {
     }
 
     fn title(&self) -> String {
+        self.title_with(str::to_owned)
+    }
+
+    fn markdown_title(&self) -> String {
+        self.title_with(markdown_escape)
+    }
+
+    /// The title, each name in it rendered by `render`.
+    fn title_with(&self, render: impl Fn(&str) -> String) -> String {
         if self.persona.is_none() && !self.has_character() {
             "Conversation".to_owned()
         } else {
-            format!("{} & {}", self.persona_label(), self.character_label())
+            format!(
+                "{} & {}",
+                render(self.persona_label()),
+                render(&self.character_label())
+            )
         }
     }
 }
@@ -163,10 +191,11 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
     if let Some(template) = meta.template {
         fields.push(("Template", template.to_owned()));
     }
-    if !meta.cast.is_empty() {
-        fields.push(("Characters", meta.cast.join(", ")));
-    } else if let Some(character) = meta.character {
-        fields.push(("Character", character.to_owned()));
+    match (meta.cast, meta.character) {
+        ([], Some(character)) => fields.push(("Character", character.to_owned())),
+        ([], None) => {}
+        ([member], _) => fields.push(("Character", member.clone())),
+        (cast, _) => fields.push(("Characters", cast.join(", "))),
     }
     if let Some(persona) = meta.persona {
         fields.push(("Persona", persona.to_owned()));
@@ -181,7 +210,7 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
 fn markdown_metadata_block(meta: &ExportMeta, messages: &[ExportMessage]) -> String {
     let mut lines: Vec<String> = export_fields(meta, messages)
         .into_iter()
-        .map(|(label, value)| format!("- **{label}:** {value}"))
+        .map(|(label, value)| format!("- **{label}:** {}", markdown_escape(&value)))
         .collect();
     if let Some((first, last)) = period_range(messages) {
         if first == last {
@@ -199,19 +228,20 @@ pub fn render_markdown(description: &ExportDescription) -> String {
     let ExportDescription {
         meta,
         messages,
+        condensed,
         reasoning,
     } = description;
-    let _span = tracing::info_span!("export.markdown", message_count = messages.len()).entered();
+    let _span = tracing::info_span!("export.markdown", row_count = messages.len()).entered();
     let mut out = String::new();
 
-    out.push_str(&format!("# {}\n\n", meta.title()));
+    out.push_str(&format!("# {}\n\n", meta.markdown_title()));
     out.push_str(&markdown_metadata_block(meta, messages));
     out.push_str("\n\n---\n\n");
 
-    if messages.first().is_some_and(|msg| msg.condensed) {
+    if !messages.is_empty() && *condensed > 0 {
         out.push_str(&format!("*{NOT_SENT_DIVIDER}*\n\n---\n\n"));
     }
-    for msg in *messages {
+    for (idx, msg) in messages.iter().enumerate() {
         let body = if msg.role == Role::Assistant {
             markdown_format_assistant_body(&msg.content, msg, *reasoning)
         } else {
@@ -220,10 +250,10 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         let attached: Vec<String> = msg
             .attachments
             .iter()
-            .map(|file| format!("*{}*", file.line()))
+            .map(|file| format!("*{}*", file.line(&markdown_escape(&file.name))))
             .collect();
         let sections: Vec<String> = [
-            (!msg.is_file_row()).then_some(body),
+            (msg.kind == RowKind::Message).then_some(body),
             (!attached.is_empty()).then(|| attached.join("\n")),
         ]
         .into_iter()
@@ -231,9 +261,13 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         .collect();
         out.push_str(&format!(
             "## {} · {}{}\n\n{}\n\n---\n\n",
-            msg.speaker,
+            markdown_escape(&msg.speaker),
             msg.timestamp,
-            if msg.condensed { " · condensed" } else { "" },
+            if idx < *condensed {
+                " · condensed"
+            } else {
+                ""
+            },
             sections.join("\n\n")
         ));
     }
@@ -248,12 +282,13 @@ pub fn render_html(description: &ExportDescription) -> String {
     let ExportDescription {
         meta,
         messages,
+        condensed,
         reasoning,
     } = description;
-    let _span = tracing::info_span!("export.html", message_count = messages.len()).entered();
+    let _span = tracing::info_span!("export.html", row_count = messages.len()).entered();
 
     let mut turns = String::new();
-    if messages.first().is_some_and(|msg| msg.condensed) {
+    if !messages.is_empty() && *condensed > 0 {
         turns.push_str(&format!(
             "      <li class=\"divider\">{NOT_SENT_DIVIDER}</li>\n"
         ));
@@ -269,9 +304,9 @@ pub fn render_html(description: &ExportDescription) -> String {
             Role::Assistant => "assistant",
             Role::System | Role::Summary => "system",
         };
-        let condensed = if msg.condensed { " condensed" } else { "" };
+        let faint = if idx < *condensed { " condensed" } else { "" };
         turns.push_str(&format!(
-            "      <li class=\"turn {class}{condensed}\" style=\"--i: {idx};\">\n\
+            "      <li class=\"turn {class}{faint}\" style=\"--i: {idx};\">\n\
              \x20       <div class=\"speaker\">{}</div>\n\
              \x20       <div class=\"utterance\">\n\
              {body}{attached}\
@@ -280,10 +315,9 @@ pub fn render_html(description: &ExportDescription) -> String {
              \x20     </li>\n",
             html_escape(&msg.speaker),
             html_escape(&msg.timestamp),
-            body = if msg.is_file_row() {
-                String::new()
-            } else {
-                format!("          <div class=\"body\">{formatted}</div>\n")
+            body = match msg.kind {
+                RowKind::Files => String::new(),
+                RowKind::Message => format!("          <div class=\"body\">{formatted}</div>\n"),
             },
             attached = msg
                 .attachments
@@ -291,7 +325,7 @@ pub fn render_html(description: &ExportDescription) -> String {
                 .map(|file| {
                     format!(
                         "          <div class=\"attached\">{}</div>\n",
-                        html_escape(&file.line())
+                        html_escape(&file.line(&file.name))
                     )
                 })
                 .collect::<String>(),
@@ -318,6 +352,7 @@ pub fn render_html(description: &ExportDescription) -> String {
       --ink: #1a1410;
       --ink-soft: #574c41;
       --ink-faint: #968a78;
+      --ink-condensed: #6b5f50;
       --rule: #d6c9a4;
       --accent: #a23a2a;
       --user-tone: #2c5044;
@@ -331,6 +366,7 @@ pub fn render_html(description: &ExportDescription) -> String {
         --ink: #ece4cf;
         --ink-soft: #b6ad96;
         --ink-faint: #74705e;
+        --ink-condensed: #8f8a78;
         --rule: #2f3138;
         --accent: #d76a55;
         --user-tone: #a8c4b0;
@@ -512,7 +548,11 @@ pub fn render_html(description: &ExportDescription) -> String {
       color: var(--ink-faint);
     }}
 
-    .turn.condensed > * {{ opacity: 0.55; }}
+    .turn.condensed .speaker,
+    .turn.condensed .utterance,
+    .turn.condensed .utterance * {{ color: var(--ink-condensed); }}
+
+    .turn.condensed .utterance {{ border-left-color: var(--rule); }}
 
     .attached {{
       margin-top: 0.5rem;
@@ -793,8 +833,13 @@ fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str, condensed: boo
 /// The SillyTavern chat-log lines of `description`: a header naming the persona and character
 /// (or "User" and "Assistant" without them), then one line per message. Reasoning is not split.
 pub fn render_jsonl(description: &ExportDescription) -> String {
-    let ExportDescription { meta, messages, .. } = description;
-    let _span = tracing::info_span!("export.jsonl", message_count = messages.len()).entered();
+    let ExportDescription {
+        meta,
+        messages,
+        condensed,
+        ..
+    } = description;
+    let _span = tracing::info_span!("export.jsonl", row_count = messages.len()).entered();
     let mut lines = Vec::new();
 
     let header = serde_json::json!({
@@ -804,23 +849,24 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
     });
     lines.push(serde_json::to_string(&header).unwrap_or_default());
 
-    for msg in *messages {
+    for (idx, msg) in messages.iter().enumerate() {
+        let faint = idx < *condensed;
         for file in &msg.attachments {
             lines.push(jsonl_line(
                 FILE_SNAPSHOT_SPEAKER,
                 Role::System,
                 &file.stored,
                 &file.timestamp,
-                msg.condensed,
+                faint,
             ));
         }
-        if !msg.is_file_row() {
+        if msg.kind == RowKind::Message {
             lines.push(jsonl_line(
                 &msg.speaker,
                 msg.role,
                 &msg.content,
                 &msg.timestamp,
-                msg.condensed,
+                faint,
             ));
         }
     }
@@ -843,7 +889,7 @@ mod tests {
             timestamp: timestamp.to_owned(),
             thought_seconds: None,
             attachments: Vec::new(),
-            condensed: false,
+            kind: RowKind::Message,
         }
     }
 
@@ -872,6 +918,7 @@ mod tests {
         ExportDescription {
             meta,
             messages,
+            condensed: 0,
             reasoning,
         }
     }
@@ -908,6 +955,7 @@ mod tests {
             assistant_msg("seen"),
             ExportMessage {
                 attachments: vec![attachment("late.md", 7, "STORED L", "2026-01-15T11:00:00Z")],
+                kind: RowKind::Files,
                 ..exported(Role::System, FILE_ROW_SPEAKER, "", "2026-01-15T11:00:00Z")
             },
         ]
@@ -918,7 +966,7 @@ mod tests {
         let messages = with_files();
         let out = render_markdown(&described(meta_blank(), &messages, None));
         assert!(
-            out.contains("\n\nlook\n\n*Attached: a<b.txt (2.0 KB)*\n\n---"),
+            out.contains("\n\nlook\n\n*Attached: a\\<b.txt (2.0 KB)*\n\n---"),
             "{out}"
         );
         assert!(
@@ -1019,6 +1067,36 @@ mod tests {
             worldbooks: &[],
             exported_at: "2026-05-05T12:00:00Z",
         }
+    }
+
+    #[test]
+    fn markdown_escapes_the_metacharacters_of_names() {
+        let messages = [ExportMessage {
+            attachments: vec![attachment(
+                "my_`notes`*.md",
+                7,
+                "STORED",
+                "2026-01-15T09:59:00Z",
+            )],
+            ..exported(Role::User, "*Bo_b`", "hi", "2026-01-15T10:00:00Z")
+        }];
+        let meta = meta_with("A*l_i`ce", "*Bo_b`");
+
+        let out = render_markdown(&described(meta, &messages, None));
+
+        assert!(
+            out.starts_with("# \\*Bo\\_b\\` & A\\*l\\_i\\`ce\n"),
+            "{out}"
+        );
+        assert!(out.contains("- **Character:** A\\*l\\_i\\`ce\n"), "{out}");
+        assert!(
+            out.contains("## \\*Bo\\_b\\` · 2026-01-15T10:00:00Z\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("*Attached: my\\_\\`notes\\`\\*.md (7 B)*"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1470,11 +1548,12 @@ mod tests {
 
     #[test]
     fn condensed_messages_are_divided_marked_and_tagged_in_every_format() {
-        let mut old = user_msg("old <b>");
-        old.condensed = true;
         let summary = exported(Role::Summary, "Summary", "gist", "2026-01-15T10:00:09Z");
-        let messages = [old, summary];
-        let description = described(meta_blank(), &messages, None);
+        let messages = [user_msg("old <b>"), summary];
+        let description = ExportDescription {
+            condensed: 1,
+            ..described(meta_blank(), &messages, None)
+        };
 
         let markdown = render_markdown(&description);
         assert!(
@@ -1492,10 +1571,6 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("class=\"turn user condensed\""), "{html}");
-        assert!(
-            html.contains(".turn.condensed > * { opacity: 0.55; }"),
-            "{html}"
-        );
         assert!(html.contains("old &lt;b&gt;"), "{html}");
 
         let jsonl = render_jsonl(&description);
@@ -1508,5 +1583,49 @@ mod tests {
         assert_eq!(lines[0]["condensed"], true);
         assert_eq!(lines[1]["role"], "summary");
         assert!(lines[1].get("condensed").is_none());
+    }
+
+    /// The value of the CSS custom property `name` in `block`, a `#rrggbb` colour.
+    fn css_colour(block: &str, name: &str) -> [u8; 3] {
+        let start = block.find(&format!("{name}: #")).unwrap() + name.len() + 3;
+        let hex = &block[start..start + 6];
+        [0, 2, 4].map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+    }
+
+    /// The WCAG 2 relative luminance of `rgb`.
+    fn luminance(rgb: [u8; 3]) -> f64 {
+        let [r, g, b] = rgb.map(|channel| {
+            let c = f64::from(channel) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let (light, dark) = (
+            luminance(a).max(luminance(b)),
+            luminance(a).min(luminance(b)),
+        );
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    #[test]
+    fn condensed_text_reaches_aa_contrast_on_both_backgrounds_in_both_schemes() {
+        let html = render_html(&described(meta_blank(), &[], None));
+        let dark_at = html.find("@media (prefers-color-scheme: dark)").unwrap();
+        let (light, dark) = html.split_at(dark_at);
+        let dark = &dark[..dark.find("}\n    }").unwrap()];
+
+        for (scheme, block) in [("light", light), ("dark", dark)] {
+            let ink = css_colour(block, "--ink-condensed");
+            for background in ["--paper", "--paper-shadow"] {
+                let ratio = contrast(ink, css_colour(block, background));
+                assert!(ratio >= 4.5, "{scheme} {background}: {ratio:.2}:1");
+            }
+        }
     }
 }

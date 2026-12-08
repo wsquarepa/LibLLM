@@ -184,6 +184,9 @@ pub enum OneShotError {
     /// A group reply could not be stored.
     #[error("a reply in session {id} could not be stored: {message}")]
     GroupReplyNotStored { id: String, message: String },
+    /// A group's session, or the turn of the member chosen to reply, could not be read.
+    #[error("session {id} could not be read for its next reply: {message}")]
+    GroupTurnUnreadable { id: String, message: String },
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
@@ -551,6 +554,12 @@ fn chain_ended(
         }
         ChainEnd::EmptyReply => return Err(OneShotError::EmptyReply),
         ChainEnd::ReplyRemovedByRules => return Err(OneShotError::ReplyRemovedByRules),
+        ChainEnd::Unreadable { message } => {
+            return Err(OneShotError::GroupTurnUnreadable {
+                id: id.to_owned(),
+                message,
+            });
+        }
         ChainEnd::StorageFailed { message, .. } => {
             return Err(OneShotError::GroupReplyNotStored {
                 id: id.to_owned(),

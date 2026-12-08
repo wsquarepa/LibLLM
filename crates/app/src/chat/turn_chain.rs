@@ -109,8 +109,11 @@ pub enum ChainEnd {
     EmptyReply,
     /// The prompt receive rules removed the whole reply; nothing is stored.
     ReplyRemovedByRules,
-    /// The session could not be read to choose the next speaker, or a reply could not be stored:
-    /// `reply`, when there is one, can still be stored with [`super::store_unsaved_reply`].
+    /// The session could not be read to choose the next speaker, or the chosen speaker's turn
+    /// could not be read. Nothing of that turn is stored or sent.
+    Unreadable { message: String },
+    /// A reply could not be stored: `reply`, when there is one, can still be stored with
+    /// [`super::store_unsaved_reply`].
     StorageFailed {
         message: String,
         reply: Option<Box<UnsavedReply>>,
@@ -722,9 +725,8 @@ fn read_turn(
 }
 
 fn unreadable(error: impl std::error::Error) -> ChainEnd {
-    ChainEnd::StorageFailed {
+    ChainEnd::Unreadable {
         message: error_chain(&error),
-        reply: None,
     }
 }
 

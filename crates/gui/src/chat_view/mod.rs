@@ -2283,6 +2283,9 @@ impl ChatView {
             } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
             ChainEnd::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
             ChainEnd::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
+            ChainEnd::Unreadable { message } => {
+                self.generation_failed(format!("The chat could not be read: {message}"), cx);
+            }
             ChainEnd::StorageFailed { message, reply } => {
                 self.reply_not_saved(&message, reply.map(|reply| *reply), cx);
             }

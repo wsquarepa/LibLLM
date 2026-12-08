@@ -12,6 +12,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::settings_modal::Section;
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
@@ -1000,6 +1001,7 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
         stale_hit_line(&view, &visual),
         Some("That message no longer exists")
     );
+    assert!(rendered(&mut visual, STALE_HIT_SELECTOR).is_some());
     assert_eq!(messages_heading(&view, &visual), None);
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
     assert_eq!(stored_branch(&ids[0]), ["Which way?", "Go west."]);
@@ -1007,4 +1009,36 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
     search(&mut visual, "west");
 
     assert_eq!(stale_hit_line(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_replace_whose_sessions_cannot_be_listed_drops_the_old_databases_hits(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[("Harbour", &HARBOUR)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    Database::open(&copy, None)
+        .expect("the copy opens")
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sessions;")
+        .expect("the copy loses its sessions table");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (2)")
+    );
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert!(
+        sidebar_error(&view, &visual).is_some(),
+        "the listing failed"
+    );
+    assert_eq!(query(&view, &visual), "lighthouse");
+    assert_eq!(messages_heading(&view, &visual), None);
+    assert_eq!(hit_rows(&view, &visual), Vec::new());
 }

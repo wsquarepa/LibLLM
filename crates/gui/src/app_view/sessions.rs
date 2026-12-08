@@ -392,6 +392,7 @@ impl AppView {
                     FailedListing::ShowsNone => {
                         self.open = None;
                         self.show_in_sidebar(Vec::new(), Vec::new(), cx);
+                        self.search_messages_again(window, cx);
                         self.chat.update(cx, |chat, cx| chat.show(None, window, cx));
                     }
                 }

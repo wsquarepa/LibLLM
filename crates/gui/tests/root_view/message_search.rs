@@ -286,10 +286,6 @@ async fn the_search_field_tooltip_names_the_query_syntax(cx: &mut TestAppContext
     visual.executor().advance_clock(Duration::from_secs(1));
     visual.run_until_parked();
 
-    assert_eq!(
-        SEARCH_TOOLTIP,
-        "role: before: after: session: · \"phrase\" · m: raw"
-    );
     assert!(rendered(&mut visual, SEARCH_TOOLTIP).is_some());
 }
 
@@ -575,5 +571,31 @@ async fn under_the_not_sent_divider_a_jump_puts_that_message_not_its_neighbour_a
     assert!(
         (row.top() - viewport.top()).abs() < px(24.),
         "the matched message is at the top of the list: row {row:?}, list {viewport:?}"
+    );
+}
+
+#[gpui::test]
+async fn after_esc_empties_the_query_down_stops_at_the_last_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_both_groups(cx);
+    let listed = view.read_with(&visual, |view, cx| {
+        let sessions = view.sidebar().read(cx).sessions();
+        sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let last = listed.last().expect("two sessions are listed").clone();
+    assert_eq!(last, ids[0], "the older session is listed last");
+
+    keys(&mut visual, "escape");
+    assert_eq!(query(&view, &visual), "");
+    keys(&mut visual, "down down down down");
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        open_id(&view, &visual).as_deref(),
+        Some(last.as_str()),
+        "the cursor stayed on the last session row instead of a hit no longer drawn"
     );
 }

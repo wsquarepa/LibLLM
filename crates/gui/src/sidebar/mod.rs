@@ -370,22 +370,14 @@ impl Sidebar {
     /// The focus of every result the cursor runs through, sessions then message hits, each with
     /// its position among the list's children.
     fn cursor_stops(&self) -> Vec<(FocusHandle, usize)> {
-        let sessions = self
-            .shown_sessions()
-            .map(|session| self.row_focus[&session.id].clone());
-        let hits = self.messages.hit_focus().iter().cloned();
-        let session_count = self.shown_sessions().count();
         let first_session = self.first_session_child();
-        // The Messages group's heading stands between the sessions and the hits.
-        let first_hit = first_session + session_count + 1;
-        sessions
+        let mut stops: Vec<_> = self
+            .shown_sessions()
             .enumerate()
-            .map(|(index, focus)| (focus, first_session + index))
-            .chain(
-                hits.enumerate()
-                    .map(|(index, focus)| (focus, first_hit + index)),
-            )
-            .collect()
+            .map(|(index, session)| (self.row_focus[&session.id].clone(), first_session + index))
+            .collect();
+        stops.extend(self.hit_stops(first_session + stops.len()));
+        stops
     }
 
     /// Where the first session row is among the list's children, under the Sessions heading.

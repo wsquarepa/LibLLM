@@ -79,9 +79,17 @@ impl MessageSearch {
         }
     }
 
-    pub(super) fn hit_focus(&self) -> &[FocusHandle] {
-        &self.hit_focus
+    /// Each shown hit with the focus of its row.
+    fn shown_hits(&self) -> impl Iterator<Item = (&SearchHit, &FocusHandle)> {
+        self.hits().iter().zip(&self.hit_focus)
     }
+}
+
+/// A muted line of the Messages group's head: the heading, or a line in its place.
+struct HeadLine {
+    selector: &'static str,
+    text: String,
+    is_heading: bool,
 }
 
 /// One line of plain text with the byte ranges set in bold.
@@ -167,6 +175,7 @@ impl Sidebar {
         let search = &mut self.messages;
         if query.chars().count() < MIN_QUERY_CHARS {
             search.results = MessageResults::BelowMinimum;
+            search.hit_focus.clear();
             search.query.clear();
             search._waiting = None;
             return;
@@ -254,27 +263,55 @@ impl Sidebar {
         self.messages.hits().get(index).map(hit_row)
     }
 
+    /// The lines the Messages group's head shows, in order, which take one list child together
+    /// when there are any.
+    fn head_lines(&self) -> Vec<HeadLine> {
+        let no_matches = self.shows_no_matches().then(|| HeadLine {
+            selector: NO_MATCHES_SELECTOR,
+            text: NO_MATCHES.to_owned(),
+            is_heading: false,
+        });
+        let note = self.messages_note().map(|text| HeadLine {
+            selector: MESSAGES_NOTE_SELECTOR,
+            text,
+            is_heading: false,
+        });
+        let heading = self.messages_heading().map(|text| HeadLine {
+            selector: MESSAGES_HEADING_SELECTOR,
+            text,
+            is_heading: true,
+        });
+        [no_matches, note, heading].into_iter().flatten().collect()
+    }
+
+    /// The focus of each drawn hit row with its position among the list's children, the
+    /// Messages group starting at child `first_child`.
+    pub(super) fn hit_stops(&self, first_child: usize) -> Vec<(FocusHandle, usize)> {
+        let first_hit = first_child + usize::from(!self.head_lines().is_empty());
+        self.messages
+            .shown_hits()
+            .enumerate()
+            .map(|(index, (_, focus))| (focus.clone(), first_hit + index))
+            .collect()
+    }
+
     /// The list children of the Messages group: its heading, or the lines standing in for it,
     /// then the hit rows.
     pub(super) fn message_group(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
-        let line = |selector: &'static str, text: String| {
-            div()
-                .debug_selector(|| selector.to_owned())
-                .text_size(SECONDARY_SIZE)
-                .text_color(muted)
-                .child(text)
-        };
-        let mut lines = Vec::new();
-        if self.shows_no_matches() {
-            lines.push(line(NO_MATCHES_SELECTOR, NO_MATCHES.to_owned()));
-        }
-        if let Some(note) = self.messages_note() {
-            lines.push(line(MESSAGES_NOTE_SELECTOR, note));
-        }
-        if let Some(heading) = self.messages_heading() {
-            lines.push(line(MESSAGES_HEADING_SELECTOR, heading).font_semibold());
-        }
+        let lines: Vec<_> = self
+            .head_lines()
+            .into_iter()
+            .map(|line| {
+                let selector = line.selector;
+                div()
+                    .debug_selector(move || selector.to_owned())
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(muted)
+                    .when(line.is_heading, |line| line.font_semibold())
+                    .child(line.text)
+            })
+            .collect();
         let follows_sessions = self.shown_sessions().next().is_some();
         let head = (!lines.is_empty()).then(|| {
             v_flex()
@@ -288,9 +325,7 @@ impl Sidebar {
         });
         let rows: Vec<_> = self
             .messages
-            .hits()
-            .iter()
-            .zip(&self.messages.hit_focus)
+            .shown_hits()
             .enumerate()
             .map(|(index, (hit, focus))| self.render_hit(index, hit, focus, cx))
             .collect();

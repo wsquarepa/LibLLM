@@ -2,7 +2,7 @@
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
-use adamantine_gui::chat_view::{ChatView, STOP_SELECTOR};
+use adamantine_gui::chat_view::{ChatView, REPLYING_STATUS_SELECTOR, STOP_SELECTOR};
 use gpui::{App, Entity, Hsla, TestAppContext, VisualTestContext, rgb};
 use gpui_component::ActiveTheme as _;
 use serde_json::json;
@@ -75,6 +75,7 @@ async fn a_chain_streams_each_speaker_under_their_own_header(cx: &mut TestAppCon
         chat_reads(&view, &mut visual, |chat, _| chat.replying_announcement()),
         Some("Ada Lovelace is replying".to_owned())
     );
+    assert!(rendered(&mut visual, REPLYING_STATUS_SELECTOR).is_some());
 
     replies.release();
     wait_for_draft(&view, &mut visual, "And I am {{char}}");
@@ -91,6 +92,7 @@ async fn a_chain_streams_each_speaker_under_their_own_header(cx: &mut TestAppCon
         chat_reads(&view, &mut visual, |chat, _| chat.replying_announcement()),
         Some("Bob Builder is replying".to_owned())
     );
+    assert!(rendered(&mut visual, REPLYING_STATUS_SELECTOR).is_some());
 
     replies.release();
     wait_for_idle_chat(&view, &mut visual);
@@ -107,6 +109,7 @@ async fn a_chain_streams_each_speaker_under_their_own_header(cx: &mut TestAppCon
     assert_eq!(header(&view, &visual, 2), (BOB.to_owned(), Some(second)));
     assert_ne!(first, second);
     assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, REPLYING_STATUS_SELECTOR), None);
 }
 
 #[gpui::test]

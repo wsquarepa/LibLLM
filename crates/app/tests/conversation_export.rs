@@ -13,8 +13,10 @@ use adamantine_app::conversation_export::{
 use adamantine_app::export_file::{ExportFile, WriteMode};
 use adamantine_app::regex_rules;
 use adamantine_core::character::CharacterCard;
+use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::files::build_snapshot_body;
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID,
@@ -890,4 +892,119 @@ fn jsonl_keeps_every_file_snapshot_line_exactly_as_stored() {
         ]
     );
     assert_eq!(entries[0]["send_date"], FIRST_FILE_AT);
+}
+
+/// A group of `cast` in order, holding a user message and then one reply per entry of `replies`
+/// (its recorded speaker and text), each naming `{{char}}`. Returns its id.
+fn store_group(
+    db: &mut Database,
+    cast: &[&CharacterId],
+    replies: &[(Option<&CharacterId>, &str)],
+) -> String {
+    let mut session = Session {
+        characters: cast
+            .iter()
+            .map(|id| CharacterAttachment::new((*id).clone()))
+            .collect(),
+        ..Session::default()
+    };
+    let mut parent = Some(
+        session
+            .tree
+            .push(None, message(Role::User, "Hi all", SENT_AT)),
+    );
+    for (speaker, text) in replies {
+        let mut reply = message(Role::Assistant, text, ANSWERED_AT);
+        reply.speaker = speaker.cloned();
+        parent = Some(session.tree.push(parent, reply));
+    }
+    let id = generate_session_id();
+    db.insert_session_as(&id, &session, "Group").unwrap();
+    id
+}
+
+#[test]
+fn a_group_labels_each_reply_with_its_speaker_and_fills_char_per_message() {
+    let (_dir, mut db) = database();
+    let bob = db.insert_character(&card("Bob")).unwrap();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    let id = store_group(
+        &mut db,
+        &[&bob, &ada],
+        &[
+            (Some(&ada), "I am {{char}}"),
+            (None, "Unsigned, {{char}} here"),
+            (Some(&bob), "Bob: stays in the body, I am {{char}}"),
+        ],
+    );
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    for expected in [
+        format!("## Ada · {ANSWERED_AT}\n\nI am Ada\n"),
+        format!("## Bob · {ANSWERED_AT}\n\nUnsigned, Bob here\n"),
+        format!("## Bob · {ANSWERED_AT}\n\nBob: stays in the body, I am Bob\n"),
+    ] {
+        assert!(markdown.contains(&expected), "{markdown}");
+    }
+    assert_eq!(jsonl_names(&jsonl), ["User", "Ada", "Bob", "Bob"]);
+}
+
+#[test]
+fn a_group_is_titled_and_described_by_its_whole_cast_in_cast_order() {
+    let (_dir, mut db) = database();
+    let bob = db.insert_character(&card("Bob")).unwrap();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    let eve = db.insert_character(&card("Eve")).unwrap();
+    let id = store_group(&mut db, &[&bob, &ada, &eve], &[(Some(&ada), "Hi")]);
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(
+        markdown.starts_with("# User & Bob, Ada, Eve\n"),
+        "{markdown}"
+    );
+    assert_eq!(
+        markdown_field(&markdown, "Characters").as_deref(),
+        Some("Bob, Ada, Eve"),
+        "a member who never spoke is still named"
+    );
+    assert_eq!(markdown_field(&markdown, "Character"), None);
+    let header: serde_json::Value =
+        serde_json::from_str(text(&jsonl).lines().next().unwrap()).unwrap();
+    assert_eq!(header["character_name"], "Bob, Ada, Eve");
+}
+
+#[test]
+fn a_deleted_member_keeps_its_replies_label_and_leaves_the_cast_and_position_0_to_the_next() {
+    let (_dir, mut db) = database();
+    let bob = db.insert_character(&card("Bob")).unwrap();
+    let ada = db.insert_character(&card("Ada")).unwrap();
+    let eve = db.insert_character(&card("Eve")).unwrap();
+    let id = store_group(
+        &mut db,
+        &[&bob, &ada, &eve],
+        &[(Some(&bob), "{{char}} speaks"), (None, "{{char}} speaks")],
+    );
+    db.delete_character(&bob).unwrap();
+    let config = Config::default();
+
+    let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
+    let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
+
+    assert!(markdown.starts_with("# User & Ada, Eve\n"), "{markdown}");
+    assert_eq!(
+        markdown_field(&markdown, "Characters").as_deref(),
+        Some("Ada, Eve")
+    );
+    assert_eq!(jsonl_names(&jsonl), ["User", "Bob", "Ada"]);
+    assert_eq!(
+        jsonl_messages(&jsonl),
+        ["Hi all", "{{char}} speaks", "Ada speaks"],
+        "a deleted speaker leaves {{char}} raw; an unsigned reply is the new position 0's"
+    );
 }

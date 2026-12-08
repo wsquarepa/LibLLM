@@ -442,7 +442,8 @@ mod tests {
     }
 
     #[test]
-    fn in_a_group_each_reply_names_its_own_speaker_and_the_users_messages_keep_char() {
+    fn in_a_group_each_reply_names_its_own_speaker_or_position_0_and_the_users_messages_keep_char()
+    {
         let (_dir, db) = database();
         let ada = import_card(&db, "Ada", "", "");
         let bob = import_card(&db, "Bob", "", "");
@@ -486,7 +487,7 @@ mod tests {
                 "Hi {{char}}, I am Charles",
                 "I am Ada, Charles",
                 "I am Bob",
-                "Who is {{char}}?",
+                "Who is Ada?",
             ]
         );
     }

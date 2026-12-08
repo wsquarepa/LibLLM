@@ -807,7 +807,9 @@ async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothin
 }
 
 #[gpui::test]
-async fn each_speaker_of_a_group_chat_is_named_over_their_messages(cx: &mut TestAppContext) {
+async fn each_speaker_of_a_group_chat_is_named_over_their_messages_and_an_unsigned_reply_by_position_0(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = store_cast_session(
         &["Ada Lovelace", "Bob Builder"],
@@ -828,7 +830,13 @@ async fn each_speaker_of_a_group_chat_is_named_over_their_messages(cx: &mut Test
 
     assert_eq!(
         names,
-        ["User", "Bob Builder", "Ada Lovelace", "Assistant", "System"]
+        [
+            "User",
+            "Bob Builder",
+            "Ada Lovelace",
+            "Ada Lovelace",
+            "System"
+        ]
     );
 }
 

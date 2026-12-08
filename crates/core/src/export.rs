@@ -75,6 +75,9 @@ fn conversation(messages: &[ExportMessage]) -> impl Iterator<Item = &ExportMessa
 /// falls back to "Assistant" and "User" only where the title needs a word.
 pub struct ExportMeta<'a> {
     pub character: Option<&'a str>,
+    /// The live names of a group chat's cast, in cast order. Non-empty replaces `character` in
+    /// the title, the metadata and the JSONL header; empty for a session that is not a group.
+    pub cast: &'a [String],
     pub persona: Option<&'a str>,
     pub model: Option<&'a str>,
     pub template: Option<&'a str>,
@@ -85,8 +88,16 @@ pub struct ExportMeta<'a> {
 }
 
 impl<'a> ExportMeta<'a> {
-    fn character_label(&self) -> &str {
-        self.character.unwrap_or("Assistant")
+    fn character_label(&self) -> String {
+        if self.cast.is_empty() {
+            self.character.unwrap_or("Assistant").to_owned()
+        } else {
+            self.cast.join(", ")
+        }
+    }
+
+    fn has_character(&self) -> bool {
+        self.character.is_some() || !self.cast.is_empty()
     }
 
     fn persona_label(&self) -> &str {
@@ -94,9 +105,10 @@ impl<'a> ExportMeta<'a> {
     }
 
     fn title(&self) -> String {
-        match (self.persona, self.character) {
-            (None, None) => "Conversation".to_owned(),
-            _ => format!("{} & {}", self.persona_label(), self.character_label()),
+        if self.persona.is_none() && !self.has_character() {
+            "Conversation".to_owned()
+        } else {
+            format!("{} & {}", self.persona_label(), self.character_label())
         }
     }
 }
@@ -147,7 +159,9 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
     if let Some(template) = meta.template {
         fields.push(("Template", template.to_owned()));
     }
-    if let Some(character) = meta.character {
+    if !meta.cast.is_empty() {
+        fields.push(("Characters", meta.cast.join(", ")));
+    } else if let Some(character) = meta.character {
         fields.push(("Character", character.to_owned()));
     }
     if let Some(persona) = meta.persona {
@@ -593,17 +607,16 @@ pub fn render_html(description: &ExportDescription) -> String {
 }
 
 fn render_masthead(meta: &ExportMeta, title_escaped: &str) -> String {
-    match (meta.persona, meta.character) {
-        (None, None) => format!("      <h1>{title_escaped}</h1>\n"),
-        _ => {
-            let persona = html_escape(meta.persona_label());
-            let character = html_escape(meta.character_label());
-            format!(
-                "      <h1>\n\
-                 \x20       <span class=\"user\">{persona}</span><span class=\"ampersand\">&amp;</span><span class=\"character\">{character}</span>\n\
-                 \x20     </h1>\n"
-            )
-        }
+    if meta.persona.is_none() && !meta.has_character() {
+        format!("      <h1>{title_escaped}</h1>\n")
+    } else {
+        let persona = html_escape(meta.persona_label());
+        let character = html_escape(&meta.character_label());
+        format!(
+            "      <h1>\n\
+             \x20       <span class=\"user\">{persona}</span><span class=\"ampersand\">&amp;</span><span class=\"character\">{character}</span>\n\
+             \x20     </h1>\n"
+        )
     }
 }
 
@@ -951,6 +964,7 @@ mod tests {
     fn meta_with(character: &'static str, persona: &'static str) -> ExportMeta<'static> {
         ExportMeta {
             character: Some(character),
+            cast: &[],
             persona: Some(persona),
             model: None,
             template: None,
@@ -962,6 +976,7 @@ mod tests {
     fn meta_blank() -> ExportMeta<'static> {
         ExportMeta {
             character: None,
+            cast: &[],
             persona: None,
             model: None,
             template: None,
@@ -998,6 +1013,7 @@ mod tests {
         let worldbooks = vec!["Lore".to_owned(), "Settings".to_owned()];
         let meta = ExportMeta {
             character: Some("Alice"),
+            cast: &[],
             persona: Some("Bob"),
             model: Some("gpt-test"),
             template: Some("chatml"),
@@ -1036,6 +1052,7 @@ mod tests {
         let msgs = test_messages();
         let meta = ExportMeta {
             character: Some("Alice"),
+            cast: &[],
             persona: None,
             model: None,
             template: None,
@@ -1109,6 +1126,7 @@ mod tests {
         let worldbooks = vec!["Lore".to_owned()];
         let meta = ExportMeta {
             character: Some("Alice"),
+            cast: &[],
             persona: Some("Bob"),
             model: Some("gpt-test"),
             template: Some("chatml"),
@@ -1223,6 +1241,44 @@ mod tests {
         assert_eq!(header["user_name"], "Bob");
         assert_eq!(header["character_name"], "Alice");
         assert!(header["create_date"].is_string());
+    }
+
+    fn group_meta(cast: &[String]) -> ExportMeta<'_> {
+        ExportMeta {
+            cast,
+            ..meta_with("Solo", "Bob")
+        }
+    }
+
+    fn cast() -> [String; 2] {
+        ["Alice".to_owned(), "Carol".to_owned()]
+    }
+
+    #[test]
+    fn a_group_titles_and_lists_its_cast_in_order_instead_of_the_single_character() {
+        let msgs = test_messages();
+        let cast = cast();
+        let description = described(group_meta(&cast), &msgs, None);
+
+        let markdown = render_markdown(&description);
+        let html = render_html(&description);
+
+        assert!(markdown.starts_with("# Bob & Alice, Carol\n"), "{markdown}");
+        assert!(markdown.contains("- **Characters:** Alice, Carol\n"));
+        assert!(!markdown.contains("- **Character:**"));
+        assert!(html.contains("<title>Bob &amp; Alice, Carol"), "{html}");
+        assert!(html.contains("<dt>Characters</dt><dd>Alice, Carol</dd>"));
+        assert!(html.contains("<span class=\"character\">Alice, Carol</span>"));
+    }
+
+    #[test]
+    fn a_group_jsonl_header_joins_the_cast_names() {
+        let msgs = test_messages();
+        let cast = cast();
+        let result = render_jsonl(&described(group_meta(&cast), &msgs, None));
+        let header: serde_json::Value =
+            serde_json::from_str(result.lines().next().unwrap()).unwrap();
+        assert_eq!(header["character_name"], "Alice, Carol");
     }
 
     #[test]

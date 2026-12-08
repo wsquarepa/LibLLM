@@ -91,8 +91,9 @@ pub enum ConversationExportError {
 /// view names and fills it ([`MessageAuthors`]), so a Session without a Character card keeps its
 /// placeholders raw. The metadata names the live Character, the Persona and the World books that
 /// apply to the Session (the configuration's global ones, then its own), each by its current
-/// name; a deleted Character, a Persona that no longer exists and a World book that no longer
-/// exists are left out. It names the instruct preset `config` chooses as the Template, and the
+/// name; a group chat names its whole cast in cast order instead of one Character. A deleted
+/// Character, a Persona that no longer exists and a World book that no longer exists are left
+/// out. A reply with no recorded speaker in a group is the cast member at position 0. It names the instruct preset `config` chooses as the Template, and the
 /// reasoning preset it chooses splits the thinking. The Model is the Session's own, else
 /// `loaded_model`, which the caller passes only for the open Session, else none.
 ///
@@ -127,10 +128,12 @@ pub fn export_conversation(
         .into_iter()
         .flatten()
         .find(|model| !model.is_empty());
+    let cast = authors.live_cast_names();
     let exported_at = now_iso8601();
     let description = ExportDescription {
         meta: ExportMeta {
             character: authors.live_character_name(),
+            cast: &cast,
             persona: persona.as_ref().map(|persona| persona.name.as_str()),
             model,
             template: Some(&presets.instruct(config).preset.name),

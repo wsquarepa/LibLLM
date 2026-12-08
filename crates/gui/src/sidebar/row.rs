@@ -38,10 +38,13 @@ const PREVIEW_AGE_GAP: Pixels = px(6.);
 
 const EXPORT_AS_LABEL: &str = "Export as";
 
-/// The "Export as" submenu of the row of session `id`: one entry per format.
+/// The "Export as" submenu of the row of session `id`: one entry per format, each disabled
+/// along with the submenu when `disabled`. gpui-component 0.11 opens a disabled submenu on hover
+/// all the same, so its entries must refuse the click themselves.
 fn export_formats(
     sidebar: &WeakEntity<Sidebar>,
     id: &str,
+    disabled: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<PopupMenu> {
@@ -52,17 +55,19 @@ fn export_formats(
             let sidebar = sidebar.clone();
             let id = id.clone();
             menu.item(
-                PopupMenuItem::new(format.label()).on_click(move |_, _, cx| {
-                    // A sidebar that is gone has no row left to export.
-                    sidebar
-                        .update(cx, |_, cx| {
-                            cx.emit(SidebarEvent::Export {
-                                id: id.clone(),
-                                format,
-                            });
-                        })
-                        .ok();
-                }),
+                PopupMenuItem::new(format.label())
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        // A sidebar that is gone has no row left to export.
+                        sidebar
+                            .update(cx, |_, cx| {
+                                cx.emit(SidebarEvent::Export {
+                                    id: id.clone(),
+                                    format,
+                                });
+                            })
+                            .ok();
+                    }),
             )
         })
     })
@@ -235,7 +240,8 @@ impl Sidebar {
             menu.open_with(
                 position,
                 move |menu, window, cx| {
-                    let formats = export_formats(&sidebar, &export_target, window, cx);
+                    let formats =
+                        export_formats(&sidebar, &export_target, !has_messages, window, cx);
                     menu.item(rename)
                         .item(
                             PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)

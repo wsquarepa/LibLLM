@@ -8,13 +8,17 @@ use std::time::Duration;
 
 use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
 
 use crate::support::*;
 
 /// Down to "Export as", which follows Rename, then into its submenu, where HTML is first.
 const INTO_EXPORT_AS: &str = "down down right";
+
+/// How far right of the row menu's edge a pointer lands inside a submenu opened beside it.
+const SUBMENU_REACH: Pixels = px(30.);
 
 /// Answers the save dialog the export opens with `path`, once the export has been rendered, and
 /// returns the folder the dialog opened in.
@@ -119,6 +123,43 @@ async fn an_empty_sessions_export_submenu_is_passed_over(cx: &mut TestAppContext
 
     assert!(dialog_open(&mut visual), "Delete asks first");
     assert!(!visual.did_prompt_for_new_path());
+}
+
+/// Right-clicks the row of session `id`, points at "Export as", the middle of the menu's three
+/// entries, and clicks where the submenu's first entry, HTML, opens beside it.
+fn click_html_by_pointer(visual: &mut VisualTestContext, id: &str) {
+    right_click(visual, leak(row_selector(id)));
+    let menu = rendered(visual, ROW_MENU_SELECTOR).expect("the menu opens");
+    let export_as = menu.center();
+    visual.simulate_mouse_move(export_as, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_click(
+        point(menu.right() + SUBMENU_REACH, export_as.y),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn an_empty_sessions_export_submenu_takes_no_click_from_the_pointer(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Empty", 0), ("Alpha", 1)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    click_html_by_pointer(&mut visual, &ids[1]);
+    assert!(
+        visual.did_prompt_for_new_path(),
+        "the pointer reaches HTML in a session that has messages"
+    );
+    answer_export_dialog(&mut visual, None);
+
+    click_html_by_pointer(&mut visual, &ids[0]);
+    settle_stored_work(&mut visual);
+
+    assert!(!visual.did_prompt_for_new_path());
+    assert_eq!(toast_count(&mut visual), 0);
+    assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
 }
 
 #[gpui::test]

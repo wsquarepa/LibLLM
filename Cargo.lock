@@ -308,6 +308,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "rusqlite",
+ "same-file",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",

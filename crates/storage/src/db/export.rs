@@ -72,14 +72,14 @@ impl ExportCancel {
 ///
 /// On any error or cancel, the run leaves neither its temporary file nor its copy, and a file
 /// already at `destination` is left as it was unless the copy had replaced it. Errors:
-/// - [`DbError::ExportOntoSource`] when `destination` names `source` or its `-wal` or `-shm`
-///   file, before anything is written;
+/// - [`DbError::ExportOntoSource`] when `destination` is `source` or one of its WAL files
+///   ([`refuse_source_as_destination`]), before anything is written;
 /// - [`DbError::ExportCancelled`] when `cancel` was cancelled;
 /// - [`DbError::SchemaOutdated`] when the source's schema is older than this build's, before
 ///   anything is copied;
 /// - [`DbError::Query`] when the source cannot be attached (missing file, wrong key) or read, or
 ///   the copy cannot be written;
-/// - [`DbError::Io`] when a file cannot be removed, restricted or renamed.
+/// - [`DbError::Io`] when a file cannot be inspected, removed, restricted or renamed.
 pub fn export_database(
     source: &Path,
     key: Option<&DerivedKey>,
@@ -116,53 +116,48 @@ pub fn export_database(
 /// The files of the database at `source` that the copy, renamed into place, must not replace.
 const SOURCE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
-/// Refuses a `destination` whose directory entry is that of `source` or of its WAL files, or,
-/// when `source` is a symlink, that of the file it points to or of that file's WAL files.
+/// Refuses a `destination` that is the database at `source` or one of its WAL files, before
+/// anything asks to overwrite it or anything is written.
 ///
-/// Paths are compared by their canonical folder and their file name, which is the entry the
-/// rename replaces, and the name without ASCII case, since the file systems of Windows and macOS
-/// ignore it by default; on a case-sensitive one this also refuses a name differing from the
-/// database's only in case, in the database's own folder. A path whose folder does not resolve
-/// names no existing file, so it cannot be the source, and the run reports its own error for it.
-fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result<()> {
-    let Some((folder, name)) = resolved_entry(destination) else {
-        return Ok(());
+/// Files are compared by identity (device and inode, or the platform's file index), never by
+/// name: a hard link, a symlink or a differently cased name of the database on a file system
+/// that ignores case is refused, and a distinct file whose name differs only in case is not. A
+/// `destination` that does not exist, or is not a regular file, cannot be the database. When
+/// `source` is a symlink, the WAL files beside the file it points to, where SQLite keeps them,
+/// are checked too. Errors:
+/// - [`DbError::ExportOntoSource`] when `destination` is the database or one of its WAL files;
+/// - [`DbError::Io`] when `destination` or one of the database's files exists but cannot be
+///   inspected.
+pub fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result<()> {
+    let inspect_error = |path: &Path, error: std::io::Error| DbError::Io {
+        context: format!("failed to inspect {}", path.display()),
+        source: error,
     };
-    // A source that is a symlink is checked both as the link and as the file it points to,
-    // where SQLite keeps its WAL files.
-    let target = source
-        .canonicalize()
-        .ok()
-        .and_then(|file| resolved_entry(&file));
-    let names_source =
-        resolved_entry(source)
-            .into_iter()
-            .chain(target)
-            .any(|(source_folder, source_name)| {
-                folder == source_folder
-                    && SOURCE_FILE_SUFFIXES.iter().any(|suffix| {
-                        let mut file = source_name.clone();
-                        file.push(suffix);
-                        file.to_string_lossy()
-                            .eq_ignore_ascii_case(&name.to_string_lossy())
-                    })
-            });
-    if names_source {
-        return Err(DbError::ExportOntoSource {
-            destination: destination.to_path_buf(),
-        });
+    match std::fs::metadata(destination) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(inspect_error(destination, error)),
+    }
+    let target = source.canonicalize().ok();
+    for base in std::iter::once(source).chain(target.as_deref()) {
+        for suffix in SOURCE_FILE_SUFFIXES {
+            let mut file = OsString::from(base.as_os_str());
+            file.push(suffix);
+            let file = PathBuf::from(file);
+            match same_file::is_same_file(&file, destination) {
+                Ok(true) => {
+                    return Err(DbError::ExportOntoSource {
+                        destination: destination.to_path_buf(),
+                    });
+                }
+                Ok(false) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(inspect_error(&file, error)),
+            }
+        }
     }
     Ok(())
-}
-
-/// The canonical folder of `path` and its file name, when the folder resolves.
-fn resolved_entry(path: &Path) -> Option<(PathBuf, OsString)> {
-    let name = path.file_name()?.to_os_string();
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    Some((folder.canonicalize().ok()?, name))
 }
 
 fn temp_path(destination: &Path) -> PathBuf {

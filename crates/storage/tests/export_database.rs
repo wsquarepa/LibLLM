@@ -293,20 +293,31 @@ fn paths_that_are_not_utf8_are_exported() {
     assert_eq!(copy.list_personas().unwrap().len(), 1);
 }
 
+/// A connection to `path` kept open, so SQLite keeps its `-wal` and `-shm` files on disk as it
+/// does for the live database.
+fn hold_open(path: &Path) -> Database {
+    let db = Database::open(path, None).unwrap();
+    db.list_personas().unwrap();
+    db
+}
+
 #[test]
-fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_is_written() {
+fn a_destination_that_is_the_source_or_its_wal_files_is_refused_and_nothing_is_written() {
     let source_dir = TempDir::new().unwrap();
     let source = seeded_source(source_dir.path(), None);
+    let _open = hold_open(&source);
     let before = std::fs::read(&source).unwrap();
-    let listed = entries(source_dir.path());
     std::fs::create_dir(source_dir.path().join("sub")).unwrap();
+    let hard_link = source_dir.path().join("sub").join("linked.db");
+    std::fs::hard_link(&source, &hard_link).unwrap();
+    let listed = entries(source_dir.path());
 
     for destination in [
         source.clone(),
         source_dir.path().join("data.db-wal"),
         source_dir.path().join("data.db-shm"),
         source_dir.path().join("sub").join("..").join("data.db"),
-        source_dir.path().join("DATA.db"),
+        hard_link,
     ] {
         let exported = export_database(&source, None, &destination, &ExportCancel::default());
 
@@ -316,9 +327,26 @@ fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_i
             destination.display()
         );
     }
-    std::fs::remove_dir(source_dir.path().join("sub")).unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), before);
     assert_eq!(entries(source_dir.path()), listed);
+}
+
+/// Linux file systems tell names apart by case, so a name differing from the database's only
+/// in case is another file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_distinct_file_whose_name_differs_from_the_source_only_in_case_is_written() {
+    let source_dir = TempDir::new().unwrap();
+    let source = seeded_source(source_dir.path(), None);
+    let before = std::fs::read(&source).unwrap();
+    let destination = source_dir.path().join("DATA.db");
+    std::fs::write(&destination, b"an earlier copy").unwrap();
+
+    export_database(&source, None, &destination, &ExportCancel::default()).unwrap();
+
+    let copy = Database::open_for_reading(&destination, None).unwrap();
+    assert_eq!(copy.list_personas().unwrap().len(), 1);
+    assert_eq!(std::fs::read(&source).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -326,6 +354,7 @@ fn a_destination_that_names_the_source_or_its_wal_files_is_refused_and_nothing_i
 fn a_destination_at_the_target_of_a_symlinked_source_is_refused() {
     let real_dir = TempDir::new().unwrap();
     let real = seeded_source(real_dir.path(), None);
+    let _open = hold_open(&real);
     let before = std::fs::read(&real).unwrap();
     let link_dir = TempDir::new().unwrap();
     let link = link_dir.path().join("data.db");

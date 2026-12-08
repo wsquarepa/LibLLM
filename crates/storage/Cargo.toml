@@ -7,6 +7,7 @@ edition.workspace = true
 adamantine-core = { workspace = true }
 blake3.workspace = true
 rusqlite.workspace = true
+same-file.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true

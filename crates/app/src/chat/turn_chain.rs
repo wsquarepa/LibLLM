@@ -405,15 +405,20 @@ struct Progress {
     budget: f32,
 }
 
-/// Who replies next, how long the turn takes, and how it changes the action values.
+/// Who replies next, what the turn takes from the message's time budget, and how it changes the
+/// action values.
 struct Choice {
     speaker: CharacterId,
-    elapsed: f32,
+    charged: f32,
     change: Option<ActionValueChange>,
 }
 
 /// The member the speaker mode of `session` chooses after `progress`, drawn with `rng` when the
 /// choice is left to chance; or why the chain ends instead.
+///
+/// The time budget is measured from the chain's first reply: that reply is always allowed and is
+/// not charged, so a `/next` whose first speaker waited long still leaves the others the whole
+/// budget.
 fn next_turn(
     session: &Session,
     progress: &Progress,
@@ -452,7 +457,7 @@ fn next_turn(
             elapsed,
         }),
         speaker,
-        elapsed,
+        charged: if progress.replies == 0 { 0.0 } else { elapsed },
     })
 }
 
@@ -507,7 +512,7 @@ impl ChainTask {
             let turn = self
                 .prepare(move |session| next_turn(session, &seen, cap, &mut rand::rng()))
                 .await;
-            let (turn, elapsed) = match turn {
+            let (turn, charged) = match turn {
                 Ok(prepared) => prepared,
                 Err(end) => return end,
             };
@@ -517,7 +522,7 @@ impl ChainTask {
             }
             progress.round.insert(speaker);
             progress.replies += 1;
-            progress.budget -= elapsed;
+            progress.budget -= charged;
         }
     }
 
@@ -528,7 +533,7 @@ impl ChainTask {
         }
         let forced = Choice {
             speaker,
-            elapsed: 0.0,
+            charged: 0.0,
             change: None,
         };
         match self.prepare(move |_| Ok(forced)).await {
@@ -546,7 +551,7 @@ impl ChainTask {
     }
 
     /// Reads the session on the blocking pool, lets `choose` make the [`Choice`] from it, and
-    /// reads the chosen speaker's turn, which takes the time the choice says.
+    /// reads the chosen speaker's turn, with what the choice charges to the time budget.
     async fn prepare(
         &self,
         choose: impl FnOnce(&Session) -> Result<Choice, ChainEnd> + Send + 'static,
@@ -560,7 +565,7 @@ impl ChainTask {
             let (db, session) = open_session(&ctx, &session_id).map_err(unreadable)?;
             let Choice {
                 speaker,
-                elapsed,
+                charged,
                 change,
             } = choose(&session)?;
             let placement = Placement::Next(change);
@@ -573,7 +578,7 @@ impl ChainTask {
                 speaker,
                 placement,
             )
-            .map(|turn| (turn, elapsed))
+            .map(|turn| (turn, charged))
             .map_err(unreadable)
         })
         .await;
@@ -1348,6 +1353,23 @@ mod tests {
         let alice = snapshot.get(&group.id("Alice")).unwrap();
         let bob = snapshot.get(&group.id("Bob")).unwrap();
         close(&[alice, bob], &values_after_the_round);
+    }
+
+    #[tokio::test]
+    async fn a_rerun_measures_the_time_budget_from_its_first_reply() {
+        // After a round both members sit at their base action value 2; the first reply of the
+        // rerun takes that long, which is not charged to the budget.
+        let group = group(ChatMode::ActionValue, &[(0.5, 0.0), (0.5, 0.0)], &[]);
+        let server = replying(&["Hi."]).await;
+        let ctx = group.ctx(&api_url(&server));
+        run(&ctx, after("Hello")).await;
+        close(&group.action_values(), &[2.0, 2.0]);
+
+        let rerun = run(&ctx, ChainStart::Rerun).await;
+
+        let mut spoke = speakers(&rerun);
+        spoke.sort_unstable();
+        assert_eq!(spoke, ["Alice", "Bob"]);
     }
 
     #[tokio::test]

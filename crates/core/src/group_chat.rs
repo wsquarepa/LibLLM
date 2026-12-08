@@ -253,8 +253,9 @@ impl ChatMode {
 /// How close two action values are to count as a tie, absorbing the rounding of repeated advances.
 const ACTION_VALUE_TIE: f32 = 1e-5;
 
-/// The time one user message gives the members to speak in Action value mode. The first reply of
-/// a turn chain is always allowed; each later one only while its turn fits in what is left.
+/// The time one turn chain gives the members to speak in Action value mode, measured from its first
+/// reply: that reply is always allowed and not charged, and each later one only while its turn fits
+/// in what is left.
 pub const DEFAULT_TURN_TIME_BUDGET: f32 = 1.0;
 
 /// The members who spoke automatically in the current round, by card UUID.
@@ -698,7 +699,9 @@ mod tests {
                         break;
                     }
                     let speaker = next.draw(&mut rng).clone();
-                    budget -= next.elapsed();
+                    if !spoke.is_empty() {
+                        budget -= next.elapsed();
+                    }
                     ActionValueChange::Turn {
                         speaker: speaker.clone(),
                         elapsed: next.elapsed(),

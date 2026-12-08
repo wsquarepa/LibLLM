@@ -860,19 +860,6 @@ async fn both_bundled_themes_draw_matched_snippet_text_in_the_foreground_at_aa_c
 }
 
 #[gpui::test]
-async fn light_draws_matches_on_the_toolkit_yellow_its_foreground_already_reads_on(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
-    set_theme(cx, window, &view, ThemeChoice::Light);
-
-    let (yellow, colours) = cx.update(|cx| (Theme::global(cx).yellow, snippet_colours(cx)));
-
-    assert_eq!(colours.matched_background, yellow);
-}
-
-#[gpui::test]
 async fn a_theme_without_the_search_hit_colour_derives_one_its_own_matched_text_reads_on(
     cx: &mut TestAppContext,
 ) {

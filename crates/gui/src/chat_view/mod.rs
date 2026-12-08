@@ -961,6 +961,9 @@ pub struct ChatView {
     /// The latest change to the sessions, such as the open one's sampling preset or persona,
     /// which a request waits for so that it reads what the user picked.
     session_write: Option<PendingWrite>,
+    /// The writes under way that move a stored Branch path, during which nothing is sent: a
+    /// message sent then would show on the Branch the write leaves.
+    path_writes: usize,
     /// The database reads of counts, which go on after their task is dropped.
     prompt_reads: PromptReads,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -1095,6 +1098,7 @@ impl ChatView {
             context_limit: None,
             count_task: None,
             session_write: None,
+            path_writes: 0,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1112,6 +1116,24 @@ impl ChatView {
     /// reads the session.
     pub(crate) fn wait_for_session_write(&mut self, write: PendingWrite) {
         self.session_write = Some(write);
+    }
+
+    /// Holds sending until the matching [`path_write_ended`](Self::path_write_ended), for a
+    /// write that moves a stored Branch path.
+    pub(crate) fn path_write_started(&mut self, cx: &mut Context<Self>) {
+        self.path_writes += 1;
+        cx.notify();
+    }
+
+    /// Ends the hold [`path_write_started`](Self::path_write_started) took, once its write has
+    /// landed or failed.
+    pub(crate) fn path_write_ended(&mut self, cx: &mut Context<Self>) {
+        debug_assert!(
+            self.path_writes > 0,
+            "a path write ended that never started"
+        );
+        self.path_writes = self.path_writes.saturating_sub(1);
+        cx.notify();
     }
 
     /// The chips of the composer footer.
@@ -1654,6 +1676,7 @@ impl ChatView {
         if self.generation.is_some()
             || self.attachments.is_reading()
             || self.awaiting_reload
+            || self.path_writes > 0
             || self.shown.is_none()
             || self.connection.is_none()
             || self.character_deleted(cx)

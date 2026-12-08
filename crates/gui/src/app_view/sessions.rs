@@ -269,16 +269,31 @@ impl AppView {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
+        self.path_write_started(cx);
         self.write_sessions(
             "switch_branch",
             move |db| branches::switch_branch(db, &id, node_id, direction),
-            |view, _, cx| view.refresh_open_session(cx),
+            |view, _, cx| {
+                view.path_write_ended(cx);
+                view.refresh_open_session(cx);
+            },
             |view, message, cx| {
+                view.path_write_ended(cx);
                 view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
             },
             cx,
         );
+    }
+
+    /// Holds sending in the chat while a write moves a stored Branch path, until the matching
+    /// [`Self::path_write_ended`].
+    pub(super) fn path_write_started(&mut self, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.path_write_started(cx));
+    }
+
+    pub(super) fn path_write_ended(&mut self, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.path_write_ended(cx));
     }
 
     /// Whether the sessions or the characters and personas shown with them are being read, or a

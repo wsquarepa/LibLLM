@@ -1,7 +1,6 @@
 //! A message row: keys, fork, unsaved replies, headers and layout, the action pill and the
 //! message menu.
 
-use adamantine_app::sessions_store::{self};
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
@@ -15,7 +14,6 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
-use adamantine_gui::launch::Startup;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_storage::db::Database;
@@ -368,43 +366,6 @@ async fn retry_is_not_a_key_of_a_user_message(cx: &mut TestAppContext) {
 fn header_of(view: &Entity<AppView>, visual: &VisualTestContext, index: usize) -> MessageHeader {
     chat_value(view, visual, |chat, cx| chat.message_header(index, cx))
         .unwrap_or_else(|| panic!("row {index} has a header"))
-}
-
-const SENT_AT: &str = "2020-03-04T12:00:00Z";
-
-/// Stores a session of the characters with `characters`, the first of them being the solo
-/// character when there is only one, with `persona` and the `(role, speaker)` messages, all sent
-/// at [`SENT_AT`].
-pub(crate) fn store_cast_session(
-    characters: &[&str],
-    persona: Option<&str>,
-    messages: &[(Role, Option<&str>)],
-) -> (Startup, String) {
-    let (startup, id) = startup_with_roles(&[]);
-    let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
-        .expect("the database opens");
-    let mut session = sessions_store::open_session(&db, &id).expect("session opens");
-    match characters {
-        [solo] => session.character = Some(character_id(solo)),
-        group => {
-            session.characters = group
-                .iter()
-                .map(|name| {
-                    adamantine_core::group_chat::CharacterAttachment::new(character_id(name))
-                })
-                .collect();
-        }
-    }
-    session.persona = persona.map(persona_id);
-    let mut parent = None;
-    for (role, speaker) in messages {
-        let mut message = adamantine_core::session::Message::new(*role, "Words".to_owned());
-        message.timestamp = SENT_AT.to_owned();
-        message.speaker = speaker.map(character_id);
-        parent = Some(session.tree.push(parent, message));
-    }
-    db.save_session(&id, &session).expect("session is stored");
-    (startup, id)
 }
 
 #[gpui::test]

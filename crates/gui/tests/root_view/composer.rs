@@ -22,7 +22,6 @@ use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use tokio::runtime::Runtime;
 
-use crate::messages::store_cast_session;
 use crate::support::*;
 
 fn send_hint(view: &Entity<AppView>, visual: &VisualTestContext) -> &'static str {

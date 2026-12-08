@@ -2240,7 +2240,7 @@ pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
     panic!("the config writes did not settle within {WAIT_STEPS} polls");
 }
 
-/// Waits for Macro, sampling preset, regex rule and World book database work, new chats started
+/// Waits for Macro, preset, regex rule and World book database work, new chats started
 /// by the wizard, session reads and writes, and `config.toml` writes on the GUI's
 /// tokio runtime. Every other kind of work is left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
@@ -2265,6 +2265,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                             || view.sessions_busy()
                             || view.message_search_busy()
                             || view.themes_busy()
+                            || view.global_presets_busy()
                             || view.config_writes_busy(),
                     )
                 })

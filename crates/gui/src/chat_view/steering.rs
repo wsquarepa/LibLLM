@@ -63,9 +63,10 @@ pub struct SpeakerChoices {
 }
 
 /// Whether a turn chain that ended with `end`, in speaker `mode`, after storing `replies`
-/// replies, leaves the choice of the next speaker to the user: nobody was eligible, or Directed
-/// mode handed the turn back without anyone replying. A chain that reached the turn cap or spent
-/// its time budget ended normally and asks nothing.
+/// replies, leaves the choice of the next speaker to the user: nobody was eligible to give the
+/// chain any reply, or Directed mode handed the turn back without anyone replying. A chain that
+/// handed back after its round, reached the turn cap or spent its time budget ended normally and
+/// asks nothing.
 fn asks_who_speaks(end: &ChainEnd, mode: ChatMode, replies: usize) -> bool {
     match end {
         ChainEnd::NoMemberEligible => true,
@@ -209,7 +210,7 @@ mod tests {
             ChatMode::Directed,
         ] {
             assert!(
-                asks_who_speaks(&ChainEnd::NoMemberEligible, mode, 2),
+                asks_who_speaks(&ChainEnd::NoMemberEligible, mode, 0),
                 "{mode:?}"
             );
         }
@@ -236,6 +237,11 @@ mod tests {
             &ChainEnd::HandedBack,
             ChatMode::WeightedRandom,
             1
+        ));
+        assert!(!asks_who_speaks(
+            &ChainEnd::HandedBack,
+            ChatMode::ActionValue,
+            2
         ));
     }
 

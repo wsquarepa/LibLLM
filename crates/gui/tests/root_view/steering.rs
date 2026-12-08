@@ -116,7 +116,7 @@ async fn in_directed_mode_the_banner_asks_who_speaks_and_a_member_button_forces_
 }
 
 #[gpui::test]
-async fn once_everyone_has_spoken_the_banner_offers_next_which_runs_a_new_round(
+async fn a_round_in_which_everyone_spoke_shows_no_banner_and_next_runs_a_new_round(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -132,9 +132,10 @@ async fn once_everyone_has_spoken_the_banner_offers_next_which_runs_a_new_round(
     );
     send(&mut visual, "Hello both");
     release_until_idle(&view, &mut visual, &replies);
-    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
+    assert_eq!(stored_speakers(&id).len(), 2, "both members replied");
+    assert_eq!(who_speaks_next(&view, &visual), None);
 
-    click(&mut visual, NEXT_ROUND_SELECTOR);
+    submit(&mut visual, "/next");
     release_until_idle(&view, &mut visual, &replies);
 
     let mut spoke = stored_speakers(&id);
@@ -142,6 +143,36 @@ async fn once_everyone_has_spoken_the_banner_offers_next_which_runs_a_new_round(
     let (ada, bob) = (Some(ADA.to_owned()), Some(BOB.to_owned()));
     assert_eq!(spoke, [ada.clone(), ada, bob.clone(), bob]);
     assert_eq!(stored_messages(&id).len(), 5, "Next posts nothing");
+    assert_eq!(who_speaks_next(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn with_everyone_muted_the_banner_offers_next_which_asks_again(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
+    let _data_dir = isolated_data_dir();
+    let everyone_muted = GroupSetup {
+        members: [(0.0, f32::INFINITY), (0.0, f32::INFINITY)],
+        ..GroupSetup::default()
+    };
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        everyone_muted,
+        &[],
+        None,
+    );
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
+
+    click(&mut visual, NEXT_ROUND_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(replies.requests(), 0);
+    assert_eq!(stored_messages(&id).len(), 1, "Next posts nothing");
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
 }
 
 #[gpui::test]

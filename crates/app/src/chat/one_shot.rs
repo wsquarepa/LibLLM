@@ -529,12 +529,11 @@ fn chain_ended(
             "This group is in Directed mode, so no member replies on their own; name one with \
              --speaker.",
         ),
-        ChainEnd::NoMemberEligible if replies == 0 => Some(
+        ChainEnd::NoMemberEligible => Some(
             "No member of this group can reply on their own, since every member is muted; name \
              one with --speaker.",
         ),
         ChainEnd::HandedBack
-        | ChainEnd::NoMemberEligible
         | ChainEnd::TurnCap
         | ChainEnd::TimeBudgetSpent
         | ChainEnd::Stopped { .. } => None,

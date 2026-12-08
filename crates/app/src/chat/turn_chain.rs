@@ -85,9 +85,11 @@ pub enum ChainEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainEnd {
     /// The turn is the user's again: Directed always hands it back, Round robin and Weighted
-    /// random after one reply, and a forced, retried or continued turn after its reply.
+    /// random after one reply, Action value once every member has spoken this round or is muted,
+    /// and a forced, retried or continued turn after its reply.
     HandedBack,
-    /// No member is eligible to be chosen: each has spoken this round or is muted.
+    /// The chain could not produce any reply, because no member is eligible to be chosen: each
+    /// has spoken this round or is muted.
     NoMemberEligible,
     /// The chain reached `[group_chat] max_consecutive_turns` replies.
     TurnCap,
@@ -425,8 +427,13 @@ fn next_turn(
     cap: u32,
     rng: &mut impl rand::Rng,
 ) -> Result<Choice, ChainEnd> {
+    let nobody_eligible = if progress.replies == 0 {
+        ChainEnd::NoMemberEligible
+    } else {
+        ChainEnd::HandedBack
+    };
     if !session.is_group() {
-        return Err(ChainEnd::NoMemberEligible);
+        return Err(nobody_eligible);
     }
     let hands_back = match session.chat_mode {
         ChatMode::Directed => true,
@@ -445,7 +452,7 @@ fn next_turn(
         &progress.round,
         &session.tree.branch_path(),
     )
-    .ok_or(ChainEnd::NoMemberEligible)?;
+    .ok_or(nobody_eligible)?;
     let elapsed = candidates.elapsed();
     if progress.replies > 0 && elapsed > progress.budget {
         return Err(ChainEnd::TimeBudgetSpent);
@@ -1037,7 +1044,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_member_speaks_at_most_once_a_round_and_then_no_member_is_eligible() {
+    async fn every_member_speaks_at_most_once_a_round_and_then_the_chain_hands_back() {
         let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
         let server = replying(&["Hi."]).await;
 
@@ -1046,7 +1053,7 @@ mod tests {
         let mut spoke = speakers(&events);
         spoke.sort_unstable();
         assert_eq!(spoke, ["Alice", "Bob"]);
-        assert_eq!(end(&events), &ChainEnd::NoMemberEligible);
+        assert_eq!(end(&events), &ChainEnd::HandedBack);
     }
 
     #[tokio::test]
@@ -1148,7 +1155,7 @@ mod tests {
         let events = run(&group.ctx(&api_url(&server)), after("Hello")).await;
 
         assert_eq!(speakers(&events), ["Bob"]);
-        assert_eq!(end(&events), &ChainEnd::NoMemberEligible);
+        assert_eq!(end(&events), &ChainEnd::HandedBack);
     }
 
     #[tokio::test]
@@ -1331,7 +1338,7 @@ mod tests {
         let server = replying(&["Hi."]).await;
         let ctx = group.ctx(&api_url(&server));
         let first = run(&ctx, after("Hello")).await;
-        assert_eq!(end(&first), &ChainEnd::NoMemberEligible);
+        assert_eq!(end(&first), &ChainEnd::HandedBack);
         let values_after_the_round = group.action_values();
 
         let rerun = run(&ctx, ChainStart::Rerun).await;
@@ -1339,7 +1346,7 @@ mod tests {
         let mut spoke = speakers(&rerun);
         spoke.sort_unstable();
         assert_eq!(spoke, ["Alice", "Bob"]);
-        assert_eq!(end(&rerun), &ChainEnd::NoMemberEligible);
+        assert_eq!(end(&rerun), &ChainEnd::HandedBack);
         assert_eq!(group.branch().len(), 5, "nothing is posted");
         let session = group.stored();
         let first_of_the_rerun = session.tree.branch_path()[3];
@@ -1370,6 +1377,7 @@ mod tests {
         let mut spoke = speakers(&rerun);
         spoke.sort_unstable();
         assert_eq!(spoke, ["Alice", "Bob"]);
+        assert_eq!(end(&rerun), &ChainEnd::HandedBack);
     }
 
     #[tokio::test]

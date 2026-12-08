@@ -235,11 +235,10 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_colour_moved_to_contrast_lands_on_the_8_bit_levels_the_window_draws() {
-        let grey = Hsla::from(rgb(0x737373));
-        let moved = Rgba::from(legible(Hsla::from(rgb(0xca8a04)), grey));
-
+    /// Asserts that `moved` lies on the window's 8-bit levels and, drawn there, reaches WCAG AA
+    /// text contrast with `other`.
+    fn assert_drawn_legible(moved: Hsla, other: Hsla) {
+        let moved = Rgba::from(moved);
         let levels = [moved.r, moved.g, moved.b].map(|channel| f64::from(channel) * 255.0);
         for level in levels {
             assert!((level - level.round()).abs() < 1e-3, "{levels:?}");
@@ -251,7 +250,27 @@ mod tests {
             b: drawn[2],
             a: 1.0,
         };
-        assert!(contrast_ratio(drawn, grey.into()) >= WCAG_AA_TEXT_CONTRAST);
+        assert!(contrast_ratio(drawn, other.into()) >= WCAG_AA_TEXT_CONTRAST);
+    }
+
+    #[test]
+    fn a_colour_moved_toward_white_lands_on_the_8_bit_levels_the_window_draws() {
+        let (amber, grey) = (Hsla::from(rgb(0xca8a04)), Hsla::from(rgb(0x737373)));
+
+        let moved = legible(amber, grey);
+
+        assert!(moved.l > amber.l, "{moved:?}");
+        assert_drawn_legible(moved, grey);
+    }
+
+    #[test]
+    fn a_colour_moved_toward_black_lands_on_the_8_bit_levels_the_window_draws() {
+        let (amber, white) = (Hsla::from(rgb(0xca8a04)), Hsla::from(rgb(0xffffff)));
+
+        let moved = legible(amber, white);
+
+        assert!(moved.l < amber.l, "{moved:?}");
+        assert_drawn_legible(moved, white);
     }
 
     #[gpui::test]

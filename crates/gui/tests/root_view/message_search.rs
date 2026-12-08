@@ -1361,3 +1361,30 @@ async fn revealing_a_hit_on_the_branch_drops_the_line_a_refused_hit_left(cx: &mu
     click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 }
+
+#[gpui::test]
+async fn a_reasoning_hit_in_the_session_generating_opens_its_reasoning(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[("Thoughtful", &THOUGHTFUL)]);
+    let (view, mut visual) =
+        open_chatting_configured(cx, reasoning_config(), &stream.api_url, startup);
+    type_message(&mut visual, "And then?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| draft(&view, visual).is_some());
+    assert!(!reasoning_open(&view, &visual, 1));
+
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert!(
+        is_generating(&view, &visual),
+        "the jump left the reply running"
+    );
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(reasoning_open(&view, &visual, 1));
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+}

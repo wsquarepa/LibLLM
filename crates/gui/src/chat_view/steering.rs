@@ -57,8 +57,9 @@ pub(super) enum WhoSpeaksNext {
 pub struct SpeakerChoices {
     /// A button per cast member, in cast order, each a forced turn that posts nothing.
     pub members: Vec<String>,
-    /// Whether Next, which runs the turn chain again in a new round, is offered. Directed mode
-    /// never picks a speaker, so it has none.
+    /// Whether Next, which runs the turn chain again in a new round, is offered: only when that
+    /// round finds a member to speak. Directed mode never picks a speaker, and with every member
+    /// muted Next would only ask again, so neither has it.
     pub next: bool,
 }
 
@@ -82,7 +83,7 @@ impl ChatView {
             return None;
         }
         let shown = self.shown.as_ref()?;
-        let mode = shown.speaker_mode?;
+        shown.speaker_mode?;
         Some(SpeakerChoices {
             members: shown
                 .authors
@@ -90,7 +91,7 @@ impl ChatView {
                 .into_iter()
                 .map(|(_, name)| name.to_owned())
                 .collect(),
-            next: mode != ChatMode::Directed,
+            next: shown.new_round_speaks,
         })
     }
 

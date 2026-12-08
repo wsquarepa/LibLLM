@@ -147,7 +147,9 @@ async fn a_round_in_which_everyone_spoke_shows_no_banner_and_next_runs_a_new_rou
 }
 
 #[gpui::test]
-async fn with_everyone_muted_the_banner_offers_next_which_asks_again(cx: &mut TestAppContext) {
+async fn with_everyone_muted_in_action_value_mode_the_banner_offers_no_next(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
     let _data_dir = isolated_data_dir();
@@ -165,14 +167,12 @@ async fn with_everyone_muted_the_banner_offers_next_which_asks_again(cx: &mut Te
     );
     send(&mut visual, "Hello both");
     wait_for_idle_chat(&view, &mut visual);
-    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
-
-    click(&mut visual, NEXT_ROUND_SELECTOR);
-    wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(replies.requests(), 0);
-    assert_eq!(stored_messages(&id).len(), 1, "Next posts nothing");
-    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], true));
+    assert_eq!(stored_messages(&id).len(), 1);
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
+    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
 }
 
 #[gpui::test]

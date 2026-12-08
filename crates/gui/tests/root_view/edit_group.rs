@@ -7,6 +7,7 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_gui::app_view::AppView;
+use adamantine_gui::chat_view::NEXT_ROUND_SELECTOR;
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, ChipKind, cast_member_selector,
     cast_next_likely_selector, cast_speaking_selector,
@@ -341,4 +342,45 @@ async fn an_edit_during_a_chain_applies_from_the_next_speaker_choice(cx: &mut Te
         shown_texts(&view, &visual),
         ["Hello both", "I am Ada Lovelace"]
     );
+}
+
+#[gpui::test]
+async fn an_edit_that_lets_a_new_round_find_a_speaker_offers_next_on_the_banner(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Ada again."]);
+    let _data_dir = isolated_data_dir();
+    let everyone_muted = GroupSetup {
+        members: [(0.0, f32::INFINITY), (0.0, f32::INFINITY)],
+        ..GroupSetup::default()
+    };
+    let (view, mut visual, id, _) = open_group_and_cyd(cx, &replies.api_url, everyone_muted);
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+    let next_offered = |visual: &VisualTestContext| {
+        chat_value(&view, visual, |chat, _| chat.who_speaks_next()).map(|choices| choices.next)
+    };
+    assert_eq!(next_offered(&visual), Some(false));
+
+    open_edit_group(&view, &mut visual);
+    click(&mut visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    click(&mut visual, speaker_mode_selector(ChatMode::RoundRobin));
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        next_offered(&visual),
+        Some(true),
+        "Round robin asks muted members too"
+    );
+
+    click(&mut visual, NEXT_ROUND_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        replies.release();
+        !is_generating(&view, visual)
+    });
+    settle_stored_work(&mut visual);
+
+    assert_eq!(stored_speakers(&id), [Some(ADA.to_owned())]);
+    assert_eq!(next_offered(&visual), None, "the reply answers the banner");
 }

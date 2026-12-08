@@ -382,6 +382,29 @@ fn search_punctuation_only_query_exits_two_as_empty() {
 }
 
 #[test]
+fn search_prints_nothing_of_a_stored_escape_sequence_a_match_falls_inside() {
+    let dir = common::seed_search_db(&[("alpha", "user", "before \u{1b}]52;c;redact\u{7} after")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact"])
+        .output()
+        .expect("client search did not run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let body: Vec<&str> = stdout.lines().filter(|line| line.starts_with("  ")).collect();
+    assert_eq!(body, ["  before  after"], "stdout: {stdout:?}");
+    assert!(stdout.contains("1 hits."), "stdout: {stdout:?}");
+}
+
+#[test]
 fn search_drops_a_term_of_combining_marks_alone() {
     let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
 

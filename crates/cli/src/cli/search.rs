@@ -72,6 +72,10 @@ fn write_text(hits: &[search::SearchHit], full: bool) -> Result<()> {
     Ok(())
 }
 
+/// `segments` as one line for the terminal, matched runs in bold on a TTY and between `**`
+/// otherwise. The segments are joined with the index markers and stripped as one text, so an
+/// escape sequence that a match splits is dropped whole, matched part included, and only the
+/// markers left after stripping become delimiters.
 fn render_hl(segments: &[HighlightSegment], tty: bool) -> String {
     let (open, close) = if tty {
         ("\x1b[1m", "\x1b[0m")
@@ -79,14 +83,11 @@ fn render_hl(segments: &[HighlightSegment], tty: bool) -> String {
         ("**", "**")
     };
     let mut out = String::new();
-    for segment in segments {
-        let text = strip_terminal_controls(&segment.text);
-        if segment.matched {
-            out.push_str(open);
-            out.push_str(&text);
-            out.push_str(close);
-        } else {
-            out.push_str(&text);
+    for c in strip_terminal_controls(&to_marked(segments)).chars() {
+        match c {
+            HIGHLIGHT_START => out.push_str(open),
+            HIGHLIGHT_END => out.push_str(close),
+            other => out.push(other),
         }
     }
     out

@@ -24,7 +24,6 @@ use crate::message_header::MessageAuthors;
 use crate::presets::PresetLibrary;
 use crate::prompt::global_worldbook_ids;
 use crate::regex_rules;
-use crate::sessions::load_active_persona;
 use crate::sessions_store::{SessionStoreError, open_session};
 use crate::worldbooks::applying_ids;
 
@@ -128,7 +127,6 @@ pub fn export_conversation(
     for message in messages.iter_mut().take(condensed) {
         message.condensed = true;
     }
-    let persona = load_active_persona(&session, Some(db))?;
     let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
     let model = [session.model.as_deref(), loaded_model]
@@ -141,7 +139,7 @@ pub fn export_conversation(
         meta: ExportMeta {
             character: authors.live_character_name(),
             cast: &cast,
-            persona: persona.as_ref().map(|persona| persona.name.as_str()),
+            persona: authors.live_persona_name(),
             model,
             template: Some(&presets.instruct(config).preset.name),
             worldbooks: &worldbooks,

@@ -12,7 +12,8 @@ use adamantine_storage::db::{Database, ResolvedCharacter};
 use adamantine_storage::search::SearchHit;
 use chrono::{DateTime, Local, TimeZone};
 
-use crate::prompt::{RoleNames, persona_name};
+use crate::prompt::{RoleNames, user_name};
+use crate::sessions::load_active_persona;
 
 /// The name a message of `role` goes by when nobody is known to have written it: a message from
 /// a session's user who has no persona, a reply no character is known to have written, or a
@@ -51,7 +52,10 @@ struct Member<Id> {
 /// named by its role.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageAuthors {
+    /// The session's persona, named as the unnamed user when it no longer exists.
     persona: Option<Member<PersonaId>>,
+    /// Whether the session's persona no longer exists.
+    persona_deleted: bool,
     /// The solo character.
     character: Option<Member<CharacterId>>,
     /// Whether the solo character is a deleted character, whose name fills no placeholder.
@@ -88,12 +92,18 @@ impl MessageAuthors {
         recorded: impl IntoIterator<Item = &'a CharacterId>,
         db: &Database,
     ) -> Result<Self, DbError> {
-        let persona = match session.persona.as_ref() {
-            Some(id) => Some(Member {
-                id: id.clone(),
-                name: persona_name(session, Some(db))?,
-            }),
-            None => None,
+        let (persona, persona_deleted) = match session.persona.as_ref() {
+            Some(id) => {
+                let loaded = load_active_persona(session, Some(db))?;
+                (
+                    Some(Member {
+                        id: id.clone(),
+                        name: user_name(loaded.as_ref()),
+                    }),
+                    loaded.is_none(),
+                )
+            }
+            None => (None, false),
         };
         let (character, character_deleted) = match session.character.as_ref() {
             Some(id) => {
@@ -133,6 +143,7 @@ impl MessageAuthors {
         }
         Ok(Self {
             persona,
+            persona_deleted,
             character,
             character_deleted,
             speakers,
@@ -196,9 +207,16 @@ impl MessageAuthors {
         self.character_name().filter(|_| !self.character_deleted)
     }
 
-    /// The name of the session's persona. `None` for a session without one.
+    /// The name of the session's persona, or the unnamed user's for one that no longer exists.
+    /// `None` for a session without one.
     pub fn persona_name(&self) -> Option<&str> {
         self.persona.as_ref().map(|persona| persona.name.as_str())
+    }
+
+    /// The name of the session's persona while it exists. `None` for a session without one or
+    /// with one that no longer exists.
+    pub fn live_persona_name(&self) -> Option<&str> {
+        self.persona_name().filter(|_| !self.persona_deleted)
     }
 
     /// The names that fill `{{char}}` and `{{user}}` in a message of `role` recording `speaker`,

@@ -1259,3 +1259,41 @@ async fn a_hit_a_display_rule_puts_inside_the_reasoning_opens_it(cx: &mut TestAp
     assert_eq!(focused_message(&view, &mut visual), Some(1));
     assert!(reasoning_open(&view, &visual, 1));
 }
+
+#[gpui::test]
+async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_sessions(vec![("Crossroads", branched_session())]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    type_message(&mut visual, "And then?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        unopened_hit_line(&view, &visual),
+        Some("Wait for the reply to finish to open that Branch")
+    );
+    assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
+    assert_eq!(toast_count(&mut visual), 0, "the refusal is never a toast");
+
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        unopened_hit_line(&view, &visual),
+        None,
+        "the results searched again once the reply ended replace the line"
+    );
+}

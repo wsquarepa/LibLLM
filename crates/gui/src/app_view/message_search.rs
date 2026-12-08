@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, Context, Window};
 use super::sessions::Opening;
 use super::worker::read_database;
 use super::{AppView, feedback};
+use crate::chat_view::JumpInShown;
 use crate::sidebar::message_hits::{MessageResults, UnopenedHit};
 
 const SEARCH_FAILED: &str = "Message search failed";
@@ -104,7 +105,7 @@ impl AppView {
     /// opens the session with that message focused at the top of the transcript, its reasoning
     /// expanded when `first_match`, a byte offset in its stored text, lies inside it. Into the
     /// open session the chat view decides first, as it does for a Branch switch: while a reply
-    /// generates nothing is stored. An open edit of that session is dropped only once the jump is
+    /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of that session is dropped only once the jump is
     /// stored, so a hit that was gone leaves it.
     pub(super) fn open_message(
         &mut self,
@@ -125,11 +126,18 @@ impl AppView {
             return;
         };
         if self.open_session_id() == Some(session_id.as_str()) {
-            let may_move = self.chat.update(cx, |chat, cx| {
+            let jump = self.chat.update(cx, |chat, cx| {
                 chat.make_way_for_jump(message, first_match, window, cx)
             });
-            if !may_move {
-                return;
+            match jump {
+                JumpInShown::Store => {}
+                JumpInShown::Revealed => return,
+                JumpInShown::Refused => {
+                    self.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.say_hit_unopened(UnopenedHit::ReplyGenerating, cx);
+                    });
+                    return;
+                }
             }
         }
         let id = session_id.clone();

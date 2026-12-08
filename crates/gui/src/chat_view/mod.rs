@@ -410,6 +410,17 @@ pub struct ShownSession {
     pub(crate) role_problem: Option<SharedString>,
 }
 
+/// What a jump to a message of the shown session may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JumpInShown {
+    /// Move the stored path to the message.
+    Store,
+    /// Nothing: a reply generates, and the message, on the Branch shown, was revealed.
+    Revealed,
+    /// Nothing: a reply generates and the message is off the Branch shown.
+    Refused,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatViewEvent {
     /// A generation ended: the reply, the partial reply or only the user message is stored.
@@ -2257,21 +2268,24 @@ impl ChatView {
         self.forget_draft();
     }
 
-    /// Whether a jump to message `node` of the shown session may move its stored path. While a
-    /// reply generates it may not, as the Branch controls may not, and a message on the Branch
-    /// shown is revealed instead, as [`reveal_message`](Self::reveal_message) reveals it.
+    /// What a jump to message `node` of the shown session may do. While a reply generates it may
+    /// not move the stored path, as the Branch controls may not: a message on the Branch shown is
+    /// revealed instead, as [`reveal_message`](Self::reveal_message) reveals it, and any other is
+    /// refused.
     pub(crate) fn make_way_for_jump(
         &mut self,
         node: NodeId,
         first_match: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.generation.is_some() {
-            self.reveal_message(node, first_match, window, cx);
-            return false;
+    ) -> JumpInShown {
+        if self.generation.is_none() {
+            JumpInShown::Store
+        } else if self.reveal_message(node, first_match, window, cx) {
+            JumpInShown::Revealed
+        } else {
+            JumpInShown::Refused
         }
-        true
     }
 
     /// Drops what belonged to the Branch on screen once a jump has moved the stored path of the

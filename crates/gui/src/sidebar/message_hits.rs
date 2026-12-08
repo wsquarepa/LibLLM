@@ -59,6 +59,8 @@ pub(crate) enum MessageResults {
 pub(crate) enum UnopenedHit {
     SessionGone,
     MessageGone,
+    /// The hit is off the Branch shown while its reply generates, which may not move.
+    ReplyGenerating,
 }
 
 impl UnopenedHit {
@@ -66,6 +68,7 @@ impl UnopenedHit {
         match self {
             Self::SessionGone => "That session no longer exists",
             Self::MessageGone => "That message no longer exists",
+            Self::ReplyGenerating => "Wait for the reply to finish to open that Branch",
         }
     }
 }
@@ -315,6 +318,12 @@ impl Sidebar {
         if self.messages.query == query {
             self.messages.unopened = Some(gone);
         }
+    }
+
+    /// Says why the hit chosen last did not open, with the results as they are.
+    pub(crate) fn say_hit_unopened(&mut self, unopened: UnopenedHit, cx: &mut Context<Self>) {
+        self.messages.unopened = Some(unopened);
+        cx.notify();
     }
 
     /// The line saying why the hit chosen last did not open, until the next results replace the

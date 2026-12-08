@@ -14,7 +14,7 @@ use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
     SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, hit_row_selector, row_selector,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
 use gpui_component::ActiveTheme as _;
 
 use crate::support::*;
@@ -405,28 +405,56 @@ async fn one_cursor_runs_from_the_field_through_sessions_then_messages_and_back(
 async fn hit_rows_draw_their_focus_ring_only_for_the_keyboard(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded(&[("Harbour", &HARBOUR)]);
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "lighthouse");
 
     keys(&mut visual, "down");
     assert!(ring_drawn_around(&mut visual, leak(hit_row_selector(0))));
 
-    click(&mut visual, leak(hit_row_selector(1)));
-    settle_stored_work(&mut visual);
-    assert!(!ring_drawn_around(&mut visual, leak(hit_row_selector(1))));
+    // The pointer moving leaves the keyboard focus on the row but hides its ring.
+    let row = bounds_of(&mut visual, leak(hit_row_selector(0)));
+    visual.simulate_mouse_move(row.center(), None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(!ring_drawn_around(&mut visual, leak(hit_row_selector(0))));
+    keys(&mut visual, "escape");
+    assert_eq!(
+        query(&view, &visual),
+        "lighthouse",
+        "Esc on the still focused row went back to the field, not into it"
+    );
 }
 
-/// Whether a quad in the theme's ring colour is drawn around the element at `selector`.
+#[gpui::test]
+async fn the_jumped_message_shows_its_ring_after_enter_and_not_after_a_click(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_branched(cx);
+    search(&mut visual, "lighthouse");
+
+    click(&mut visual, leak(hit_row_selector(0)));
+    settle_stored_work(&mut visual);
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(!ring_drawn_around(&mut visual, leak(message_selector(1))));
+
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert!(ring_drawn_around(&mut visual, leak(message_selector(1))));
+}
+
+/// Whether a quad in the theme's ring colour is drawn within the element at `selector`.
 fn ring_drawn_around(visual: &mut VisualTestContext, selector: &'static str) -> bool {
     draw_again(visual);
-    let row = bounds_of(visual, selector);
+    let element = bounds_of(visual, selector);
     visual.update(|window, cx| {
         let ring = cx.theme().ring;
-        let row = row.scale(window.scale_factor());
-        window
-            .painted_quads()
-            .into_iter()
-            .any(|quad| quad.border_color == ring && quad.bounds == row)
+        let element = element.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == ring
+                && quad.border_widths.top > ScaledPixels(0.)
+                && element.union(&quad.bounds) == element
+        })
     })
 }
 

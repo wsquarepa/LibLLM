@@ -64,22 +64,20 @@ fn mention_chip(speaker: &CharacterId, name: &str) -> InlineToken {
 }
 
 /// `text` as the composer takes it, with the mention chip of `chip`'s member over the name at its
-/// range when there is one. A range that no longer holds a whole name in `text` leaves it plain.
-pub(super) fn with_chip(text: &str, chip: Option<(&CharacterId, Range<usize>)>) -> InputContent {
+/// range when there is one. Errors with the reason the chip cannot be placed when the range does
+/// not hold a whole name in `text`.
+pub(super) fn with_chip(
+    text: &str,
+    chip: Option<(&CharacterId, Range<usize>)>,
+) -> Result<InputContent, InlineTokenError> {
     let plain = InputContent::new(text.to_owned());
     let Some((speaker, range)) = chip else {
-        return plain;
+        return Ok(plain);
     };
-    let Some(name) = text.get(range.clone()) else {
-        return plain;
-    };
-    plain
-        .clone()
-        .with_token(range, mention_chip(speaker, name))
-        .unwrap_or_else(|error| {
-            tracing::warn!(error = %error, "chat_view.mention_chip_restore");
-            plain
-        })
+    let name = text
+        .get(range.clone())
+        .ok_or(InlineTokenError::InvalidRange)?;
+    plain.with_token(range, mention_chip(speaker, name))
 }
 
 impl ChatView {
@@ -278,5 +276,35 @@ impl ChatView {
             .collect();
         let rows = self.drawer_rows("mention-drawer-rows", rows);
         Some(self.floating_drawer(MENTION_DRAWER_SELECTOR, TITLE, HEADING, rows, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_refused_mention_goes_back_as_a_chip_over_its_name() {
+        let bob = CharacterId::from_uuid(Uuid::nil());
+
+        let content = with_chip("Bob hi", Some((&bob, 0..3))).expect("the chip fits its name");
+
+        let spans: Vec<(usize, usize)> = content
+            .tokens()
+            .iter()
+            .map(|span| (span.range().start, span.range().end))
+            .collect();
+        assert_eq!(spans, [(0, 3)]);
+    }
+
+    #[test]
+    fn a_chip_whose_range_holds_no_name_is_an_error() {
+        let bob = CharacterId::from_uuid(Uuid::nil());
+
+        let error = with_chip("Bob", Some((&bob, 0..9))).expect_err("the range is past the text");
+
+        assert_eq!(error, InlineTokenError::InvalidRange);
     }
 }

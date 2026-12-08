@@ -37,7 +37,7 @@ use gpui::{
     Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Enter, Escape, InputEvent, Position, TextareaState};
+use gpui_component::input::{Enter, Escape, InputContent, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, v_flex};
 use tokio::sync::oneshot;
@@ -2108,7 +2108,8 @@ impl ChatView {
     /// Puts a refused message back in the composer with its files, ahead of those attached
     /// meanwhile, or in the draft an open edit set aside. Its text goes back only where the
     /// draft is empty, so nothing typed meanwhile is lost, with the mention `chip` of a forced
-    /// turn, its member and where its name is, as it was typed.
+    /// turn, its member and where its name is, as it was typed. A chip that cannot be placed
+    /// again is reported under the messages, and its name goes back as plain text.
     fn return_refused_send(
         &mut self,
         text: &str,
@@ -2128,7 +2129,11 @@ impl ChatView {
             return;
         }
         if self.composer.read(cx).value().is_empty() {
-            let content = mention_drawer::with_chip(text, chip);
+            let content = mention_drawer::with_chip(text, chip).unwrap_or_else(|error| {
+                tracing::error!(error = %error, "chat_view.mention_chip_restore");
+                self.show_note(format!("The mention could not be restored: {error}"), cx);
+                InputContent::new(text.to_owned())
+            });
             self.composer
                 .update(cx, |composer, cx| composer.set_value(content, window, cx));
             self.draft_changed(cx);

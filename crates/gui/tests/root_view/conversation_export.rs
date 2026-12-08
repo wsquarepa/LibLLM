@@ -309,7 +309,7 @@ async fn a_message_still_being_stored_has_a_disabled_export_submenu_that_is_pass
     let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
     type_message(&mut visual, "Hello");
     press_enter(&mut visual);
-    wait_until(&mut visual, |visual| {
+    wait_until(&mut visual, |_| {
         runtime
             .block_on(server.received_requests())
             .expect("requests are recorded")

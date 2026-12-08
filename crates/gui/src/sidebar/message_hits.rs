@@ -2,8 +2,8 @@
 //! hits under the Sessions group with their rows, the inline query error and "No matches".
 //!
 //! The sidebar asks for a search with [`SidebarEvent::SearchMessages`] once the query has rested
-//! for [`SEARCH_DELAY`]; [`AppView`](crate::app_view::AppView) runs it and hands the outcome to
-//! [`Sidebar::show_message_results`].
+//! for 150 ms; [`AppView`](crate::app_view::AppView) runs it and hands the outcome back to the
+//! sidebar.
 
 use std::ops::Range;
 use std::time::{Duration, SystemTime};

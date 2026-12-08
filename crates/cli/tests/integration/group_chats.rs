@@ -610,3 +610,53 @@ async fn an_invalid_group_cast_exits_2_naming_the_problem() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+/// The prompt of every completion request `server` received, in order.
+async fn prompts(server: &wiremock::MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/completions")
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            body["prompt"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_system_prompt_and_note_reach_every_group_turn_and_the_note_is_not_stored() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = replying("Grr.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &[
+            "-c",
+            "alice",
+            "-c",
+            "bob",
+            "-p",
+            "me",
+            "-r",
+            "RUN-SYSTEM",
+            "--note",
+            "RUN-NOTE",
+            "-m",
+            "hello",
+        ],
+    )
+    .await;
+
+    let group = started_session(&output);
+    let sent = prompts(&server).await;
+    assert_eq!(sent.len(), 2, "both members reply: {sent:?}");
+    for prompt in &sent {
+        assert!(prompt.contains("RUN-SYSTEM"), "{prompt}");
+        assert!(prompt.contains("RUN-NOTE"), "{prompt}");
+    }
+    assert_eq!(stored(ws.path(), &group).author_note, None);
+}

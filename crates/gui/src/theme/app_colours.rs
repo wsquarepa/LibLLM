@@ -118,9 +118,17 @@ fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
     let lightness = |l: f32| Hsla { l, ..colour };
     let black_contrast = contrast_ratio(lightness(0.0).into(), other.into());
     let white_contrast = contrast_ratio(lightness(1.0).into(), other.into());
-    let toward_white = white_contrast > black_contrast;
-    let at = |l: f32| on_drawn_levels(lightness(l), toward_white);
-    let (mut legible, mut illegible) = (if toward_white { 1.0 } else { 0.0 }, colour.l);
+    let toward = if white_contrast > black_contrast {
+        Toward::White
+    } else {
+        Toward::Black
+    };
+    let at = |l: f32| on_drawn_levels(lightness(l), toward);
+    let end = match toward {
+        Toward::White => 1.0,
+        Toward::Black => 0.0,
+    };
+    let (mut legible, mut illegible) = (end, colour.l);
     for _ in 0..LIGHTNESS_STEPS {
         let middle = (legible + illegible) / 2.0;
         if reaches(at(middle)) {
@@ -135,15 +143,25 @@ fn contrasting(colour: Hsla, other: Hsla) -> Hsla {
 /// The levels of each channel the window's 8-bit surface draws, the top one full intensity.
 const DRAWN_LEVELS: f32 = 255.0;
 
-/// `colour` with each channel on one of the window's 8-bit levels: the next one up when `up`,
-/// otherwise the next one down. A colour between levels is drawn at the nearest, which can
-/// fall on the illegible side of a threshold it was measured to reach; moving toward the
-/// legible side only ever adds contrast.
-fn on_drawn_levels(colour: Hsla, up: bool) -> Hsla {
+/// Which end of the lightness range a colour moves toward.
+#[derive(Clone, Copy)]
+enum Toward {
+    Black,
+    White,
+}
+
+/// `colour` with each channel on one of the window's 8-bit levels, the next one `toward` that
+/// end. A colour between levels is drawn at the nearest, which can fall on the illegible side
+/// of a threshold it was measured to reach; moving toward the legible side only ever adds
+/// contrast.
+fn on_drawn_levels(colour: Hsla, toward: Toward) -> Hsla {
     let rgba = Rgba::from(colour);
     let snap = |channel: f32| {
         let level = channel * DRAWN_LEVELS;
-        let level = if up { level.ceil() } else { level.floor() };
+        let level = match toward {
+            Toward::White => level.ceil(),
+            Toward::Black => level.floor(),
+        };
         level.clamp(0.0, DRAWN_LEVELS) / DRAWN_LEVELS
     };
     Rgba {

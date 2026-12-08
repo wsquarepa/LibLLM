@@ -76,7 +76,8 @@ impl UnopenedHit {
 /// The Messages group's state within [`Sidebar`].
 pub(super) struct MessageSearch {
     results: MessageResults,
-    /// Why the hit chosen last did not open; said until the next results replace the group.
+    /// Why the hit chosen last did not open; said until the next results replace the group or a
+    /// hit chosen since is revealed.
     unopened: Option<UnopenedHit>,
     /// The trimmed query the results are for or are being searched for.
     query: String,
@@ -326,8 +327,14 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Drops the line saying why a hit did not open, once a hit chosen since has been revealed.
+    pub(crate) fn hit_opened(&mut self, cx: &mut Context<Self>) {
+        self.messages.unopened = None;
+        cx.notify();
+    }
+
     /// The line saying why the hit chosen last did not open, until the next results replace the
-    /// group.
+    /// group or a hit chosen since is revealed.
     pub fn unopened_hit_line(&self) -> Option<&'static str> {
         self.messages.unopened.map(UnopenedHit::line)
     }

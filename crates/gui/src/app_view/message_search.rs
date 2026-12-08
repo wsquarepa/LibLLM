@@ -132,7 +132,11 @@ impl AppView {
             });
             match jump {
                 JumpInShown::Store => {}
-                JumpInShown::Revealed => return,
+                JumpInShown::Revealed => {
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.hit_opened(cx));
+                    return;
+                }
                 JumpInShown::Refused => {
                     self.sidebar.update(cx, |sidebar, cx| {
                         sidebar.say_hit_unopened(UnopenedHit::ReplyGenerating, cx);
@@ -227,7 +231,10 @@ impl AppView {
         let shown = self.chat.update(cx, |chat, cx| {
             chat.reveal_message(reveal.message, reveal.first_match, window, cx)
         });
-        if !shown {
+        if shown {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.hit_opened(cx));
+        } else {
             tracing::warn!(
                 session_id = reveal.session_id,
                 message = reveal.message,

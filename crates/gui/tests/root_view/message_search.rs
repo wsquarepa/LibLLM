@@ -1297,3 +1297,67 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
         "the results searched again once the reply ended replace the line"
     );
 }
+
+/// A session whose question has two replies that both name the harbour, with the first, "Go
+/// west", the one stored as shown.
+fn harbour_crossroads() -> Session {
+    let mut session = Session::default();
+    let question = session
+        .tree
+        .push(None, Message::new(Role::User, "Which way?".to_owned()));
+    let west = session.tree.push(
+        Some(question),
+        Message::new(Role::Assistant, "Go west to the harbour.".to_owned()),
+    );
+    session.tree.push(
+        Some(question),
+        Message::new(
+            Role::Assistant,
+            "Follow the lighthouse to the harbour.".to_owned(),
+        ),
+    );
+    session.tree.switch_to(west);
+    session
+}
+
+/// Moves the cursor from the search field to the hit whose snippet holds `text`, with the
+/// session rows of the query none, and enters it.
+fn enter_hit_holding(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str) {
+    let index = hit_rows(view, visual)
+        .iter()
+        .position(|row| row.snippet.text.contains(text))
+        .unwrap_or_else(|| panic!("no hit holds {text}"));
+    click(visual, SEARCH_FIELD_SELECTOR);
+    for _ in 0..=index {
+        keys(visual, "down");
+    }
+    activate_focused(visual);
+}
+
+#[gpui::test]
+async fn revealing_a_hit_on_the_branch_drops_the_line_a_refused_hit_left(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_sessions(vec![("Crossroads", harbour_crossroads())]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    type_message(&mut visual, "And then?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+    search(&mut visual, "harbour");
+    enter_hit_holding(&view, &mut visual, "lighthouse");
+    assert_eq!(
+        unopened_hit_line(&view, &visual),
+        Some("Wait for the reply to finish to open that Branch")
+    );
+
+    enter_hit_holding(&view, &mut visual, "west");
+
+    assert!(is_generating(&view, &visual));
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert_eq!(unopened_hit_line(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, UNOPENED_HIT_SELECTOR), None);
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+}

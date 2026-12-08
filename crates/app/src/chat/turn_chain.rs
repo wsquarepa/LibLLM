@@ -28,8 +28,8 @@ use crate::attachments::Attachment;
 use crate::branches;
 use crate::chat::{
     ChatContext, ChatError, ChatEvent, Generation, GroupReply, ReplyStorage, StopHandle,
-    TurnOverrides, UnsavedReply, load_turn_prompt, open_session, push_nodes, snapshot_messages,
-    spawn_reply,
+    TurnOverrides, UnsavedReply, append_nodes, load_turn_prompt, open_session, push_nodes,
+    snapshot_messages, spawn_reply,
 };
 use crate::prompt::TurnPrompt;
 use crate::sampling_presets;
@@ -410,10 +410,7 @@ fn post(
         }
     };
     let (_, nodes) = push_nodes(session, parent, snapshots, stored);
-    match change {
-        Some(change) => db.append_nodes_changing_action_values(session_id, &nodes, change)?,
-        None => db.append_nodes(session_id, &nodes)?,
-    }
+    append_nodes(db, session_id, &nodes, change)?;
     Ok(())
 }
 

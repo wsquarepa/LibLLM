@@ -937,13 +937,22 @@ pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<No
         Vec::new(),
         reply.message.clone(),
     );
-    match &reply.change {
-        Some(change) => {
-            db.append_nodes_changing_action_values(&reply.session_id, &nodes, change)?;
-        }
-        None => db.append_nodes(&reply.session_id, &nodes)?,
-    }
+    append_nodes(&mut db, &reply.session_id, &nodes, reply.change.as_ref())?;
     Ok(id)
+}
+
+/// Stores `nodes` in session `session_id` and, when there is a `change`, applies it to the
+/// group's action values as stored, all or nothing.
+pub(crate) fn append_nodes(
+    db: &mut Database,
+    session_id: &str,
+    nodes: &[Node],
+    change: Option<&ActionValueChange>,
+) -> Result<(), DbError> {
+    match change {
+        Some(change) => db.append_nodes_changing_action_values(session_id, nodes, change),
+        None => db.append_nodes(session_id, nodes),
+    }
 }
 
 /// What storing a reply needs. SQLite calls block, so this moves to the blocking pool to store.
@@ -1017,13 +1026,7 @@ impl ReplyStorage {
         }
         let change = self.group.and_then(|group| group.change);
         let (id, nodes) = push_nodes(&mut session, self.parent, Vec::new(), message);
-        match change {
-            Some(change) => {
-                self.db
-                    .append_nodes_changing_action_values(&self.session_id, &nodes, &change)?;
-            }
-            None => self.db.append_nodes(&self.session_id, &nodes)?,
-        }
+        append_nodes(&mut self.db, &self.session_id, &nodes, change.as_ref())?;
         Ok(id)
     }
 }

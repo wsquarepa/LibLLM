@@ -7,9 +7,22 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::search::query::CompiledQuery;
-use adamantine_core::session::Role;
+use adamantine_core::character::CharacterId;
+use adamantine_core::session::{ParseRoleError, Role};
 
 pub const DEFAULT_MAX_HITS: usize = 200;
+
+/// The character the index puts before each matched span; the SQL passes it as `char(1)`.
+pub const HIGHLIGHT_START: char = '\u{1}';
+/// The character the index puts after each matched span; the SQL passes it as `char(2)`.
+pub const HIGHLIGHT_END: char = '\u{2}';
+
+/// One piece of a hit's text: a run the query matched, or the text between matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSegment {
+    pub text: String,
+    pub matched: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -17,9 +30,14 @@ pub struct SearchHit {
     pub session_name: String,
     pub message_id: i64,
     pub role: Role,
+    /// The character recorded as the message's author, if any.
+    pub speaker: Option<CharacterId>,
     pub timestamp: OffsetDateTime,
-    pub snippet: String,
-    pub preview_text: String,
+    /// At most 16 tokens around the best match, with `...` where the message was cut.
+    pub snippet: Vec<HighlightSegment>,
+    /// The whole message text.
+    pub full_text: Vec<HighlightSegment>,
+    /// The bm25 rank: lower is a better match.
     pub score: f64,
 }
 
@@ -29,8 +47,35 @@ pub enum SearchError {
     Db(#[from] rusqlite::Error),
     #[error("invalid match expression: {0}")]
     InvalidMatch(String),
+    #[error("message {message_id} of session {session_id} cannot be read")]
+    CorruptRow {
+        session_id: String,
+        message_id: i64,
+        #[source]
+        source: CorruptColumn,
+    },
 }
 
+/// The stored column of a [`SearchError::CorruptRow`] that does not parse.
+#[derive(Debug, thiserror::Error)]
+pub enum CorruptColumn {
+    #[error("stored role is invalid")]
+    Role(#[source] ParseRoleError),
+    #[error("stored timestamp {value:?} is not RFC 3339")]
+    Timestamp {
+        value: String,
+        #[source]
+        source: time::error::Parse,
+    },
+}
+
+/// Runs `query` against every stored message and returns at most `limit` hits, best first.
+///
+/// # Errors
+///
+/// [`SearchError::InvalidMatch`] when SQLite rejects the match expression,
+/// [`SearchError::CorruptRow`] when a matched message's stored role or timestamp does not parse,
+/// and [`SearchError::Db`] for any other database failure.
 pub fn search(
     db: &crate::db::Database,
     query: &CompiledQuery,
@@ -63,6 +108,7 @@ fn run(
                 m.id, \
                 m.role, \
                 m.timestamp, \
+                m.speaker_id, \
                 snippet(messages_fts, 0, char(1), char(2), '...', 16), \
                 highlight(messages_fts, 0, char(1), char(2)), \
                 bm25(messages_fts) \
@@ -109,42 +155,22 @@ fn run(
     let mut stmt = conn.prepare(&sql).map_err(map_match_error)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            let role_str: String = row.get(3)?;
-            let timestamp_str: String = row.get(4)?;
             Ok(RawHit {
                 session_id: row.get(0)?,
                 session_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 message_id: row.get(2)?,
-                role_raw: role_str,
-                timestamp_raw: timestamp_str,
-                snippet: row.get(5)?,
-                preview_text: row.get(6)?,
-                score: row.get(7)?,
+                role_raw: row.get(3)?,
+                timestamp_raw: row.get(4)?,
+                speaker: crate::db::read_optional_uuid(row, 5)?.map(CharacterId::from_uuid),
+                snippet: row.get(6)?,
+                full_text: row.get(7)?,
+                score: row.get(8)?,
             })
         })
         .map_err(map_match_error)?;
 
-    let mut hits: Vec<SearchHit> = Vec::new();
-    for row in rows {
-        let raw = row.map_err(map_match_error)?;
-        let role: Role = raw.role_raw.parse().map_err(|e| {
-            SearchError::InvalidMatch(format!("unrecognised role '{}': {e}", raw.role_raw))
-        })?;
-        let timestamp = parse_iso(&raw.timestamp_raw).map_err(|e| {
-            SearchError::InvalidMatch(format!("bad timestamp '{}': {e}", raw.timestamp_raw))
-        })?;
-        hits.push(SearchHit {
-            session_id: raw.session_id,
-            session_name: raw.session_name,
-            message_id: raw.message_id,
-            role,
-            timestamp,
-            snippet: raw.snippet,
-            preview_text: raw.preview_text,
-            score: raw.score,
-        });
-    }
-    Ok(hits)
+    rows.map(|row| row.map_err(map_match_error)?.into_hit())
+        .collect()
 }
 
 struct RawHit {
@@ -153,13 +179,77 @@ struct RawHit {
     message_id: i64,
     role_raw: String,
     timestamp_raw: String,
+    speaker: Option<CharacterId>,
     snippet: String,
-    preview_text: String,
+    full_text: String,
     score: f64,
 }
 
-fn parse_iso(s: &str) -> Result<OffsetDateTime, time::error::Parse> {
-    OffsetDateTime::parse(s, &Rfc3339)
+impl RawHit {
+    fn into_hit(self) -> Result<SearchHit, SearchError> {
+        let corrupt = |source| SearchError::CorruptRow {
+            session_id: self.session_id.clone(),
+            message_id: self.message_id,
+            source,
+        };
+        let role: Role = self
+            .role_raw
+            .parse()
+            .map_err(|source| corrupt(CorruptColumn::Role(source)))?;
+        let timestamp = OffsetDateTime::parse(&self.timestamp_raw, &Rfc3339).map_err(|source| {
+            corrupt(CorruptColumn::Timestamp {
+                value: self.timestamp_raw.clone(),
+                source,
+            })
+        })?;
+        Ok(SearchHit {
+            session_id: self.session_id,
+            session_name: self.session_name,
+            message_id: self.message_id,
+            role,
+            speaker: self.speaker,
+            timestamp,
+            snippet: parse_highlights(&self.snippet),
+            full_text: parse_highlights(&self.full_text),
+            score: self.score,
+        })
+    }
+}
+
+/// Splits text the index marked with [`HIGHLIGHT_START`] and [`HIGHLIGHT_END`] into segments,
+/// dropping the markers and never yielding an empty segment.
+///
+/// A marker character already present in the stored text is dropped like a real one and splits
+/// the text there. Ceiling: such a message shows a wrong matched span; the markers are control
+/// characters the display strips anyway.
+fn parse_highlights(marked: &str) -> Vec<HighlightSegment> {
+    let mut segments = Vec::new();
+    let mut current = HighlightSegment {
+        text: String::new(),
+        matched: false,
+    };
+    for c in marked.chars() {
+        let matched = match c {
+            HIGHLIGHT_START => true,
+            HIGHLIGHT_END => false,
+            other => {
+                current.text.push(other);
+                continue;
+            }
+        };
+        let next = HighlightSegment {
+            text: String::new(),
+            matched,
+        };
+        let done = std::mem::replace(&mut current, next);
+        if !done.text.is_empty() {
+            segments.push(done);
+        }
+    }
+    if !current.text.is_empty() {
+        segments.push(current);
+    }
+    segments
 }
 
 fn map_match_error(err: rusqlite::Error) -> SearchError {
@@ -215,8 +305,8 @@ mod executor_tests {
         let q = query::compile("redact", &db).unwrap();
         let hits = search(&db, &q, DEFAULT_MAX_HITS).unwrap();
         assert_eq!(hits.len(), 3);
-        assert!(hits[0].snippet.contains('\u{1}'));
-        assert!(hits[0].preview_text.contains('\u{1}'));
+        assert!(hits[0].snippet.iter().any(|s| s.matched));
+        assert!(hits[0].full_text.iter().any(|s| s.matched));
     }
 
     #[test]

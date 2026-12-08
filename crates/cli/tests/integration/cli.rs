@@ -446,6 +446,82 @@ fn search_json_output_is_parseable_array() {
 }
 
 #[test]
+fn search_json_keeps_its_fields_and_raw_highlight_markers() {
+    let dir = common::seed_search_db(&[("alpha", "user", "please redact the redaction log")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact", "--json"])
+        .output()
+        .expect("client search did not run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let hit = value[0].as_object().expect("expected one hit object");
+    let mut keys: Vec<&str> = hit.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "message_id",
+            "preview_text",
+            "role",
+            "score",
+            "session_display_name",
+            "session_id",
+            "snippet",
+            "timestamp"
+        ]
+    );
+    let marked = "please \u{1}redact\u{2} the \u{1}redaction\u{2} log";
+    assert_eq!(hit["snippet"], marked);
+    assert_eq!(hit["preview_text"], marked);
+    assert_eq!(hit["session_id"], "sess-alpha");
+    assert_eq!(hit["session_display_name"], "alpha");
+    assert_eq!(hit["message_id"], 0);
+    assert_eq!(hit["role"], "user");
+    assert_eq!(hit["timestamp"], "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn search_a_stored_row_with_a_corrupt_role_fails_as_a_database_error() {
+    let dir = common::seed_search_db(&[
+        ("alpha", "user", "nothing here"),
+        ("alpha", "wizard", "redact this"),
+    ]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "redact"])
+        .output()
+        .expect("client search did not run");
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("message 1 of session sess-alpha"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("invalid match expression"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("wizard").count(),
+        1,
+        "the cause must print once, stderr: {stderr}"
+    );
+}
+
+#[test]
 fn search_full_prints_highlight_text() {
     let dir = common::seed_search_db(&[("alpha", "user", "remember to redact PII before sending")]);
 

@@ -98,7 +98,7 @@ fn read_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
 }
 
 /// Reads the UUID stored as text in column `index` of `row`, if the column is not null.
-fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
+pub(crate) fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Uuid>> {
     match row.get_ref(index)? {
         rusqlite::types::ValueRef::Null => Ok(None),
         _ => read_uuid(row, index).map(Some),

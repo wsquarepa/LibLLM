@@ -41,6 +41,22 @@ pub struct SearchHit {
     pub score: f64,
 }
 
+impl SearchHit {
+    /// The byte offset in the stored message text where the first matched piece starts, or
+    /// `None` when no piece matched. Ceiling: a highlight marker character that sat in the stored
+    /// text before the match is dropped from [`full_text`](Self::full_text), so the offset is
+    /// short by one byte for each.
+    pub fn first_match_offset(&self) -> Option<usize> {
+        let first_matched = self.full_text.iter().position(|segment| segment.matched)?;
+        Some(
+            self.full_text[..first_matched]
+                .iter()
+                .map(|segment| segment.text.len())
+                .sum(),
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
     #[error("database error")]

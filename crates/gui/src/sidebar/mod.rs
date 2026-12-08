@@ -130,6 +130,10 @@ pub enum SidebarEvent {
     OpenMessage {
         session_id: String,
         message_id: i64,
+        /// Where the hit's first match starts in the stored text, as
+        /// [`SearchHit::first_match_offset`](adamantine_storage::search::SearchHit::first_match_offset)
+        /// gives it.
+        first_match: Option<usize>,
     },
 }
 

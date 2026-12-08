@@ -56,6 +56,25 @@ impl DisplaySettings {
         }
     }
 
+    /// Whether byte `offset` of the stored text `raw` of a `role` message lies inside the
+    /// thinking that [`shown`](Self::shown) splits off it as the reasoning.
+    ///
+    /// Ceiling: the split runs on the stored text, while `shown` runs it after the display rules
+    /// and the names are filled in. A display rule that adds, moves or removes the thinking
+    /// markers, or moves text across them, makes this answer for the stored text and not for what
+    /// is shown. Upgrade path: carry the offset through each rule's replacements.
+    pub fn reasoning_holds(&self, role: Role, raw: &str, offset: usize) -> bool {
+        if role != Role::Assistant {
+            return false;
+        }
+        let split = split_first_think_block(raw, self.reasoning.as_ref());
+        let Some(thought) = split.thought.filter(|_| split.closed) else {
+            return false;
+        };
+        let start = thought.as_ptr().addr() - raw.as_ptr().addr();
+        (start..start + thought.len()).contains(&offset)
+    }
+
     fn matched_display_rules(&self, role: Role, raw: &str) -> Vec<String> {
         regex_rules::applicable_rules(&self.rules, Scope::Display, role, raw)
             .filter(|compiled| compiled.re.is_match(raw))

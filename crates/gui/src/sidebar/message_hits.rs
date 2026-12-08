@@ -444,10 +444,12 @@ impl Sidebar {
         let row = hit_row(hit);
         let session_id = hit.hit.session_id.clone();
         let message_id = hit.hit.message_id;
+        let first_match = hit.hit.first_match_offset();
         let open = move |sidebar: &mut Sidebar, cx: &mut Context<Sidebar>| {
             cx.emit(SidebarEvent::OpenMessage {
                 session_id: session_id.clone(),
                 message_id,
+                first_match,
             });
             sidebar.error = None;
         };

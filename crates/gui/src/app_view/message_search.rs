@@ -21,6 +21,8 @@ const OPEN_MESSAGE_FAILED: &str = "Could not open the message";
 pub(super) struct MessageToReveal {
     session_id: String,
     message: NodeId,
+    /// Where the hit's first match starts in the message's stored text.
+    first_match: Option<usize>,
 }
 
 /// What searching `db` for `query` shows: the hits with their authors, or the query's own error
@@ -85,13 +87,15 @@ impl AppView {
     }
 
     /// Makes message `message_id` of session `session_id` part of its stored Branch path, then
-    /// opens the session with that message focused at the top of the transcript. Into the open
-    /// session the chat view decides first, as it does for a Branch switch: while a reply
+    /// opens the session with that message focused at the top of the transcript, its reasoning
+    /// expanded when `first_match`, a byte offset in its stored text, lies inside it. Into the
+    /// open session the chat view decides first, as it does for a Branch switch: while a reply
     /// generates nothing is stored.
     pub(super) fn open_message(
         &mut self,
         session_id: String,
         message_id: i64,
+        first_match: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -106,9 +110,9 @@ impl AppView {
             return;
         };
         if self.open_session_id() == Some(session_id.as_str()) {
-            let may_move = self
-                .chat
-                .update(cx, |chat, cx| chat.make_way_for_jump(message, window, cx));
+            let may_move = self.chat.update(cx, |chat, cx| {
+                chat.make_way_for_jump(message, first_match, window, cx)
+            });
             if !may_move {
                 return;
             }
@@ -117,7 +121,7 @@ impl AppView {
         self.write_sessions(
             "jump_to_message",
             move |db| anyhow::Ok(branches::jump_to_message(db, &id, message)),
-            move |view, jumped, cx| view.jumped(session_id, message, jumped, cx),
+            move |view, jumped, cx| view.jumped(session_id, message, first_match, jumped, cx),
             |view, report, cx| view.report_jump_failure(report, cx),
             cx,
         );
@@ -127,6 +131,7 @@ impl AppView {
         &mut self,
         session_id: String,
         message: NodeId,
+        first_match: Option<usize>,
         jumped: Result<NodeId, ChatError>,
         cx: &mut Context<Self>,
     ) {
@@ -135,6 +140,7 @@ impl AppView {
                 self.message_to_reveal = Some(MessageToReveal {
                     session_id: session_id.clone(),
                     message,
+                    first_match,
                 });
                 self.show_sessions(Opening::Session(session_id), cx);
             }
@@ -197,7 +203,7 @@ impl AppView {
             return;
         }
         let shown = self.chat.update(cx, |chat, cx| {
-            chat.reveal_message(reveal.message, window, cx)
+            chat.reveal_message(reveal.message, reveal.first_match, window, cx)
         });
         if !shown {
             tracing::warn!(

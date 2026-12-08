@@ -732,7 +732,8 @@ impl AppView {
             SidebarEvent::OpenMessage {
                 session_id,
                 message_id,
-            } => self.open_message(session_id, message_id, window, cx),
+                first_match,
+            } => self.open_message(session_id, message_id, first_match, window, cx),
         }
     }
 }

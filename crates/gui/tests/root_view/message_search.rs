@@ -9,7 +9,9 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector};
+use adamantine_gui::chat_view::{
+    MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector, reasoning_toggle_selector,
+};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::Section;
@@ -672,6 +674,72 @@ async fn the_query_and_results_remain_after_a_jump(cx: &mut TestAppContext) {
         Some("Messages (1)")
     );
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
+}
+
+/// A reply that thought about the lighthouse and answers about the beacon.
+const THOUGHTFUL: [(Role, &str); 2] = [
+    (Role::User, "Why?"),
+    (
+        Role::Assistant,
+        "<think>\nthe lighthouse keeper is asleep\n</think>\n\nThe beacon is dark.",
+    ),
+];
+
+/// A start-up with the reasoning preset whose sessions are [`THOUGHTFUL`] and, opened, an empty
+/// one. Returns the ids in that order.
+fn open_thoughtful(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext, Vec<String>) {
+    let (startup, ids) = seeded(&[("Thoughtful", &THOUGHTFUL), ("Elsewhere", &[])]);
+    adamantine_config::save(&reasoning_config()).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, reasoning_config(), startup);
+    click_row(&mut visual, &ids[1]);
+    settle_stored_work(&mut visual);
+    (view, visual, ids)
+}
+
+/// Enters the first hit for `query`.
+fn jump_to_first_hit(visual: &mut VisualTestContext, query: &str) {
+    search(visual, query);
+    keys(visual, "down");
+    activate_focused(visual);
+}
+
+#[gpui::test]
+async fn a_hit_inside_the_reasoning_opens_it_on_the_focused_message(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_thoughtful(cx);
+
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(reasoning_open(&view, &visual, 1));
+}
+
+#[gpui::test]
+async fn a_hit_in_the_reply_text_leaves_the_reasoning_collapsed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_thoughtful(cx);
+
+    jump_to_first_hit(&mut visual, "beacon");
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(!reasoning_open(&view, &visual, 1));
+}
+
+#[gpui::test]
+async fn a_hit_inside_reasoning_already_expanded_keeps_it_expanded(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_thoughtful(cx);
+    click_row(&mut visual, &ids[0]);
+    settle_stored_work(&mut visual);
+    click(&mut visual, leak(reasoning_toggle_selector(1)));
+    assert!(reasoning_open(&view, &visual, 1));
+
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert_eq!(focused_message(&view, &mut visual), Some(1));
+    assert!(reasoning_open(&view, &visual, 1));
 }
 
 #[gpui::test]

@@ -2259,16 +2259,17 @@ impl ChatView {
 
     /// Readies the shown session for a jump to its message `node`, as a Branch switch readies
     /// it. Returns whether the jump may move the stored path. While a reply generates it may
-    /// not, as the Branch controls may not, and a message on the Branch shown is focused at the
-    /// top of the transcript instead.
+    /// not, as the Branch controls may not, and a message on the Branch shown is revealed
+    /// instead, as [`reveal_message`](Self::reveal_message) reveals it.
     pub(crate) fn make_way_for_jump(
         &mut self,
         node: NodeId,
+        first_match: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.generation.is_some() {
-            self.reveal_message(node, window, cx);
+            self.reveal_message(node, first_match, window, cx);
             return false;
         }
         self.leave_branch();
@@ -2735,10 +2736,13 @@ impl ChatView {
 
     /// Gives the row of stored message `node` the keyboard focus and scrolls it to the top of the
     /// transcript without following the end, as a jump to a search hit does. A file snapshot's
-    /// row is the one it is attached to. Returns whether the shown branch holds the message.
+    /// row is the one it is attached to. When `first_match`, a byte offset in the message's
+    /// stored text, lies inside its reasoning, the reasoning is expanded; otherwise its toggle is
+    /// left as it was. Returns whether the shown branch holds the message.
     pub(crate) fn reveal_message(
         &mut self,
         node: NodeId,
+        first_match: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2751,6 +2755,16 @@ impl ChatView {
         }) else {
             return false;
         };
+        let message = &self.messages()[index];
+        let match_in_reasoning = message.node_id == Some(node)
+            && message.reasoning.is_some()
+            && first_match.is_some_and(|offset| {
+                self.display
+                    .reasoning_holds(message.role, &message.stored_text, offset)
+            });
+        if match_in_reasoning {
+            self.reasoning_choices.insert(node, true);
+        }
         self.sync_message_focus(cx);
         window.focus(&self.message_focus[index], cx);
         self.follow.following = false;

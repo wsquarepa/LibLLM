@@ -2924,7 +2924,6 @@ impl Render for ChatView {
             .aria_label("Messages")
             .track_focus(&self.focus_handle)
             .key_context(MESSAGES_CONTEXT)
-            .tab_stop(true)
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)

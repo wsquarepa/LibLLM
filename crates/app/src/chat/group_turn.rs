@@ -395,21 +395,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_nudge_sends_none() {
-        let Group { _dir, mut db, .. } = group();
-        let server = replying(&["Hi."]).await;
-        let silent = GroupChatConfig {
-            nudge_prompt: String::new(),
-            ..GroupChatConfig::default()
-        };
+    async fn an_empty_or_whitespace_nudge_sends_none() {
+        for blank in ["", " \n\t "] {
+            let Group { _dir, mut db, .. } = group();
+            let server = replying(&["Hi."]).await;
+            let silent = GroupChatConfig {
+                nudge_prompt: blank.to_owned(),
+                ..GroupChatConfig::default()
+            };
 
-        force(&mut db, &server, silent, SESSION, "alice")
-            .await
-            .unwrap();
+            force(&mut db, &server, silent, SESSION, "alice")
+                .await
+                .unwrap();
 
-        let (prompt, _) = request_sent(&server).await;
-        assert!(!prompt.contains("[Write the next reply"), "{prompt}");
-        assert!(prompt.ends_with("Alice: "), "{prompt}");
+            let (prompt, _) = request_sent(&server).await;
+            assert!(
+                !prompt.contains("[Write the next reply"),
+                "{blank:?}: {prompt}"
+            );
+            assert!(prompt.ends_with("Alice: "), "{blank:?}: {prompt}");
+        }
     }
 
     #[tokio::test]

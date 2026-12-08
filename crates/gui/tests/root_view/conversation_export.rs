@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText};
+use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText, ModelStatus};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
@@ -110,6 +110,43 @@ async fn a_session_that_is_not_open_exports_from_its_right_click_menu(cx: &mut T
         open_id(&view, &visual).as_ref(),
         Some(&ids[1]),
         "exporting opens no session"
+    );
+}
+
+#[gpui::test]
+async fn only_the_open_sessions_export_falls_back_to_the_loaded_model(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual).model == ModelStatus::Ready(MOCK_MODEL.to_owned())
+    });
+    assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let open = out.path().join("gamma.md");
+    let closed = out.path().join("alpha.md");
+    let model_line = format!("- **Model:** {MOCK_MODEL}\n");
+
+    right_click(&mut visual, leak(row_selector(&ids[1])));
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "down enter");
+    answer_export_dialog(&mut visual, Some(open.clone()));
+    wait_until(&mut visual, |_| open.exists());
+    right_click(&mut visual, leak(row_selector(&ids[0])));
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "down enter");
+    answer_export_dialog(&mut visual, Some(closed.clone()));
+    wait_until(&mut visual, |_| closed.exists());
+
+    let open_markdown = written(&open);
+    assert!(open_markdown.contains(&model_line), "{open_markdown}");
+    let closed_markdown = written(&closed);
+    assert!(
+        !closed_markdown.contains("- **Model:**"),
+        "a session that is not open records no model: {closed_markdown}"
     );
 }
 

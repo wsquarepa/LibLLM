@@ -43,8 +43,8 @@ impl AppView {
     }
 
     /// Renders the Branch path of the stored session `id` up to `end` in `format` off the
-    /// foreground, then saves it through [`Self::save_export`]. The open session's Model falls back to the model
-    /// the server has loaded.
+    /// foreground, then saves it through [`Self::save_export`]. The open session's Model falls
+    /// back to the model the server has loaded.
     pub(super) fn export_conversation(
         &mut self,
         id: String,

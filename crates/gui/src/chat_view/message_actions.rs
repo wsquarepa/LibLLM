@@ -415,7 +415,8 @@ impl ChatView {
                     })
             })
             .collect();
-        // The streaming reply is no stored message; a row with no node has no path to export.
+        // The streaming reply is no message yet. A message row with no node, such as a sent message
+        // still being stored, has no path to export, so its submenu is disabled.
         if index < self.messages().len() {
             let node_id = self.message_node(index);
             let export_view = view.clone();

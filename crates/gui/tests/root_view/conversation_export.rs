@@ -12,6 +12,7 @@ use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
+use tokio::runtime::Runtime;
 
 use crate::support::*;
 
@@ -292,4 +293,48 @@ async fn the_menu_key_opens_a_messages_export_submenu_as_well(cx: &mut TestAppCo
 
     let lines = written(&file).lines().count();
     assert_eq!(lines, 2, "a header and the one message");
+}
+
+#[gpui::test]
+async fn a_message_still_being_stored_has_a_disabled_export_submenu_that_is_passed_over(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        request.contains(r#""stream":true"#)
+    });
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        runtime
+            .block_on(server.received_requests())
+            .expect("requests are recorded")
+            .iter()
+            .any(|request| request.url.path() == "/v1/completions")
+    });
+    assert_eq!(
+        shown_messages(&view, &visual).len(),
+        1,
+        "the sent message is shown"
+    );
+
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "shift-f10");
+    // The sent message has no stored node yet: Copy, then a disabled "Export as" that Down passes
+    // over, so a second Down wraps back to Copy.
+    keys(&mut visual, "down down enter");
+    held.release();
+
+    assert!(!visual.did_prompt_for_new_path());
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("Hello")
+    );
 }

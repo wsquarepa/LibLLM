@@ -1722,12 +1722,11 @@ impl ChatView {
     }
 
     /// Who answers in the open session: its group's cast, or one reply.
-    fn answerer(&self, cx: &App) -> Answerer {
+    fn answerer(&self) -> Answerer {
         if self
-            .chips
-            .read(cx)
-            .chosen()
-            .is_some_and(|chosen| chosen.group.is_some())
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.speaker_mode.is_some())
         {
             Answerer::Cast
         } else {
@@ -1855,7 +1854,7 @@ impl ChatView {
         };
         let session_id = shown.id.clone();
         let before = shown.messages.clone();
-        let answerer = self.answerer(cx);
+        let answerer = self.answerer();
         self.error = None;
         self.retry = None;
         self.note = None;
@@ -2597,7 +2596,7 @@ impl ChatView {
             self.macro_suggestions(&text, cx)
         } else {
             self.macro_listing = MacroListing::Idle;
-            let answerer = self.answerer(cx);
+            let answerer = self.answerer();
             Suggestions::for_text(&text).and_then(|suggestions| {
                 suggestions.keeping(|command| {
                     answerer == Answerer::Cast || !slash_commands::group_only(command)

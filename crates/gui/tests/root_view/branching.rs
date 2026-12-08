@@ -264,6 +264,50 @@ async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
 }
 
 #[gpui::test]
+async fn nothing_is_sent_until_a_branch_switch_is_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta", "gamma"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    // `click` would wait for the write, so the click is dispatched without it.
+    let previous = bounds_of(&mut visual, leak(previous_selector(1)));
+    visual.simulate_click(previous.center(), Modifiers::none());
+
+    // `type_message` clicks, which would wait for the write too.
+    let composer = chat_value(&view, &visual, |chat, cx| chat.composer_focus(cx));
+    visual.update(|window, cx| window.focus(&composer, cx));
+    type_text(&mut visual, "Next question");
+    press_enter(&mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert!(chat_value(&view, &visual, |chat, cx| {
+        chat.send_unavailable_reason(cx).is_some()
+    }));
+    assert_eq!(composer_text(&view, &visual), "Next question");
+    assert_eq!(shown_texts(&view, &visual), ["Opening question", "beta"]);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        branch_labels(&view, visual)[1] == Some("1/2".to_owned())
+    });
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Opening question", "alpha", "Next question", "gamma"]
+    );
+    assert_eq!(completion_prompts(&runtime, &server).len(), 3);
+    assert_eq!(stored_messages(&id).len(), 5);
+}
+
+#[gpui::test]
 async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);

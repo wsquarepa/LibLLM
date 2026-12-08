@@ -107,6 +107,7 @@ impl AppView {
     /// open session the chat view decides first, as it does for a Branch switch: while a reply
     /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of
     /// that session is dropped only once the jump is stored, so a hit that was gone leaves it.
+    /// Nothing is sent until the jump is stored or has failed.
     pub(super) fn open_message(
         &mut self,
         session_id: String,
@@ -141,11 +142,18 @@ impl AppView {
             }
         }
         let id = session_id.clone();
+        self.path_write_started(cx);
         self.write_sessions(
             "jump_to_message",
             move |db| anyhow::Ok(branches::jump_to_message(db, &id, message)),
-            move |view, jumped, cx| view.jumped(session_id, message, first_match, jumped, cx),
-            |view, report, cx| view.report_jump_failure(report, cx),
+            move |view, jumped, cx| {
+                view.path_write_ended(cx);
+                view.jumped(session_id, message, first_match, jumped, cx);
+            },
+            |view, report, cx| {
+                view.path_write_ended(cx);
+                view.report_jump_failure(report, cx);
+            },
             cx,
         );
     }

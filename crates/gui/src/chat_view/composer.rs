@@ -66,6 +66,7 @@ const NO_SESSION_REASON: &str = "Open or start a session to send a message.";
 const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
+const MOVING_BRANCH_REASON: &str = "Wait for the Branch to be stored.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
@@ -259,6 +260,8 @@ impl ChatView {
             )
         } else if self.character_deleted(cx) {
             Some(CHARACTER_DELETED.into())
+        } else if self.path_writes > 0 {
+            Some(MOVING_BRANCH_REASON.into())
         } else if self.attachments.is_reading() {
             Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {

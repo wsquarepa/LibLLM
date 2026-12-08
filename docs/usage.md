@@ -106,8 +106,15 @@ last message as the message list shows it, and how long ago that message was sen
 `2h` or `3d`. A session with no messages shows how long ago it last changed.
 
 The search field filters the rows by name as you type, ignoring case, under a **Sessions (N)**
-heading that counts the rows shown. It does not search the text of messages. Beside it are the
-**Library** and **New session** buttons. The gear at the bottom opens Settings.
+heading that counts the rows shown. From three characters it also searches the text of every
+stored message, on every Branch and of every role, and lists the hits under **Messages (N)**, best
+first and at most 200, each with its session, its author, its age and a line around the match. The
+field takes the query language of `admc search` (see [Search](#search)): words matched as
+prefixes, quoted phrases, the `role:`, `before:`, `after:` and `session:` filters, and `m:` for
+raw FTS5. Ctrl+F (Cmd+F on macOS) goes to the field from anywhere in the main window. Down moves
+into the results, and Enter on a message hit opens its session at that message, with the query
+and results kept. Beside the field are the **Library** and **New session** buttons. The gear at
+the bottom opens Settings.
 
 The window has no operating system title bar. The app draws its own bar across the top, on
 every screen, with the **ADMC** wordmark and, once the data directory is open, the sidebar toggle

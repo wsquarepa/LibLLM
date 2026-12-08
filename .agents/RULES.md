@@ -6,7 +6,7 @@ Adamantine Chat is a Rust chat client for the llama.cpp completions API: a GPUI 
 
 ## Verify
 
-`cargo xtask ci` runs everything: repository rules (`cargo xtask lint`), fmt, clippy with `-D warnings`, nextest, doctests, rustdoc. It takes 1 to 5+ minutes and tees every step to one log whose path it prints first. Re-read that log instead of re-running:
+`cargo xtask ci` runs everything: repository rules (`cargo xtask lint`), fmt, clippy with `-D warnings`, nextest, doctests, rustdoc with `-D warnings`. It takes 1 to 5+ minutes and tees every step to one log whose path it prints first. Re-read that log instead of re-running:
 
 - failures: `grep -A30 -E "^ +FAIL \[|^---- .* stdout ----|^error" <log>`
 - results: `grep -E "^ +Summary|^test result:" <log>`

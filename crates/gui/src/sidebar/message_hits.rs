@@ -502,7 +502,6 @@ impl Sidebar {
             .aria_label(row.label)
             .key_context(MESSAGE_HIT_CONTEXT)
             .track_focus(focus)
-            .tab_stop(true)
             .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
                 on_key(sidebar, cx);
             }))

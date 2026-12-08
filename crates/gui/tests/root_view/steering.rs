@@ -592,3 +592,32 @@ async fn up_and_down_wrap_through_the_mention_drawer_escape_closes_it_and_a_clic
     assert!(mentions_listed(&view, &visual).is_empty());
     assert!(composer_focused(&view, &mut visual));
 }
+
+#[gpui::test]
+async fn a_refused_forced_send_comes_back_with_its_mention_chip(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    type_message(&mut visual, "@b");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    type_into_focus(&mut visual, "hi");
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert_eq!(mention_chip(&view, &visual).as_deref(), Some(BOB));
+    assert_eq!(composer_text(&view, &visual), "Bob Builder hi");
+    assert_eq!(stored_messages(&id), Vec::new());
+    assert_eq!(replies.requests(), 0);
+}

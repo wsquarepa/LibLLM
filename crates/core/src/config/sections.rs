@@ -217,14 +217,16 @@ impl GroupChatConfig {
     /// The largest `max_consecutive_turns`. The smallest is 1.
     pub const MAX_CONSECUTIVE_TURNS_LIMIT: u32 = 50;
 
-    /// Clamp `max_consecutive_turns` into `[1, 50]` at read time. Emits a warn when
-    /// the stored value is out of range. Called at each use site instead of at load to
-    /// avoid the loader's current "return defaults on parse error" contract.
+    /// Clamp `max_consecutive_turns` into 1 to [`Self::MAX_CONSECUTIVE_TURNS_LIMIT`] at read
+    /// time. Emits a warn when the stored value is out of range. Called at each use site instead
+    /// of at load to avoid the loader's current "return defaults on parse error" contract.
     pub fn effective_max_consecutive_turns(&self) -> u32 {
         if !(1..=Self::MAX_CONSECUTIVE_TURNS_LIMIT).contains(&self.max_consecutive_turns) {
             tracing::warn!(
                 value = self.max_consecutive_turns,
-                "group_chat.max_consecutive_turns out of range [1, 50]; clamping",
+                min = 1,
+                max = Self::MAX_CONSECUTIVE_TURNS_LIMIT,
+                "group_chat.max_consecutive_turns out of range; clamping",
             );
         }
         self.max_consecutive_turns

@@ -42,12 +42,13 @@ impl AppView {
         self.last_export_folder = written.parent().map(Path::to_path_buf);
     }
 
-    /// Renders the Branch path of the stored session `id` in `format` off the foreground, then
-    /// saves it through [`Self::save_export`]. The open session's Model falls back to the model
+    /// Renders the Branch path of the stored session `id` up to `end` in `format` off the
+    /// foreground, then saves it through [`Self::save_export`]. The open session's Model falls back to the model
     /// the server has loaded.
     pub(super) fn export_conversation(
         &mut self,
         id: String,
+        end: RangeEnd,
         format: ExportFormat,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -69,14 +70,7 @@ impl AppView {
         };
         let config = self.saved_config.clone();
         let rendering = read_database(cx, location, move |db| {
-            export_conversation(
-                db,
-                &config,
-                &id,
-                RangeEnd::Head,
-                format,
-                loaded_model.as_deref(),
-            )
+            export_conversation(db, &config, &id, end, format, loaded_model.as_deref())
         });
         cx.spawn_in(window, async move |this, cx| {
             let rendered = rendering.await;

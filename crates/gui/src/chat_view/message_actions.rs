@@ -16,15 +16,16 @@ use gpui_kit_assets::IconName;
 use super::message_row;
 use super::summary_row::summary_regenerate_selector;
 use super::{
-    ChatMessage, ChatView, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, branch_indicator_selector,
-    copy_selector, edit_selector, fork_selector, next_selector, previous_selector,
-    raw_toggle_selector, retry_row_selector, shown_actions_selector,
+    ChatMessage, ChatView, ChatViewEvent, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
+    branch_indicator_selector, copy_selector, edit_selector, fork_selector, next_selector,
+    previous_selector, raw_toggle_selector, retry_row_selector, shown_actions_selector,
 };
 use crate::copy_feedback::{CopyState, copied_status};
 use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
 };
+use crate::row_menu::{EXPORT_AS_LABEL, export_formats};
 use crate::tooltip::tooltipped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +415,27 @@ impl ChatView {
                     })
             })
             .collect();
+        // The streaming reply is no stored message; a row with no node has no path to export.
+        if index < self.messages().len() {
+            let node_id = self.message_node(index);
+            let export_view = view.clone();
+            let formats = export_formats(
+                node_id.is_none(),
+                move |format, cx| {
+                    let Some(node_id) = node_id else { return };
+                    // A chat view that is gone has no message left to export.
+                    export_view
+                        .update(cx, |_, cx| {
+                            cx.emit(ChatViewEvent::Export { node_id, format })
+                        })
+                        .ok();
+                },
+                window,
+                cx,
+            );
+            items
+                .push(PopupMenuItem::submenu(EXPORT_AS_LABEL, formats).disabled(node_id.is_none()));
+        }
         let files = self.attachment_entries(index);
         if !files.is_empty() {
             items.push(PopupMenuItem::separator());

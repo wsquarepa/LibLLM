@@ -1,11 +1,12 @@
-//! Exporting a conversation from the "Export as" submenu of a session row: the save dialog, the
-//! written file, the toasts, and the folder the next dialog opens in.
+//! Exporting a conversation from the "Export as" submenu of a session row or of a message: the
+//! save dialog, the written file, the toasts, and the folder the next dialog opens in.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use adamantine_core::session::Role;
 use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -234,4 +235,61 @@ async fn the_next_export_opens_the_dialog_in_the_folder_of_the_last(cx: &mut Tes
     let opened_in = answer_export_dialog(&mut visual, None);
 
     assert_eq!(opened_in, out.path());
+}
+
+/// A reply's menu lists Retry, Copy, Edit, Fork and Raw before "Export as".
+const DOWN_TO_EXPORT_AS_ON_A_REPLY: &str = "down down down down down down right";
+
+#[gpui::test]
+async fn a_messages_menu_exports_the_conversation_up_to_that_message_from_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &FOUR_MESSAGES);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("answer.md");
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "shift-f10");
+    keys(&mut visual, DOWN_TO_EXPORT_AS_ON_A_REPLY);
+    keys(&mut visual, "down enter");
+    answer_export_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let markdown = written(&file);
+    assert!(
+        markdown.contains("Question") && markdown.contains("Answer"),
+        "{markdown}"
+    );
+    assert!(
+        !markdown.contains("More") && !markdown.contains("Even more"),
+        "the later messages are left out: {markdown}"
+    );
+    #[cfg(unix)]
+    assert_eq!(mode(&file), 0o600);
+    assert_toast_mentions(&shown, &[&file.display().to_string()]);
+}
+
+#[gpui::test]
+async fn the_menu_key_opens_a_messages_export_submenu_as_well(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+    );
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("question.jsonl");
+
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "menu");
+    // A user message lists Copy, Edit, Fork and Raw before "Export as".
+    keys(&mut visual, "down down down down down right");
+    keys(&mut visual, "down down enter");
+    answer_export_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    let lines = written(&file).lines().count();
+    assert_eq!(lines, 2, "a header and the one message");
 }

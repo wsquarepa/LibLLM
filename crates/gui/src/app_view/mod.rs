@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
+use adamantine_app::conversation_export::RangeEnd;
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
@@ -480,6 +481,17 @@ impl AppView {
                     view.switch_branch(node_id, direction, cx);
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
+                ChatViewEvent::Export { node_id, format } => {
+                    if let Some(id) = view.open_session_id().map(str::to_owned) {
+                        view.export_conversation(
+                            id,
+                            RangeEnd::Message(node_id),
+                            format,
+                            window,
+                            cx,
+                        );
+                    }
+                }
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
@@ -727,7 +739,7 @@ impl AppView {
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
             SidebarEvent::Export { id, format } => {
-                self.export_conversation(id, format, window, cx);
+                self.export_conversation(id, RangeEnd::Head, format, window, cx);
             }
         }
     }

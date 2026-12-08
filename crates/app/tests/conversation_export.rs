@@ -18,7 +18,7 @@ use adamantine_core::preset::{
     DEEPSEEK_REASONING_PRESET_ID, InstructPreset, RAW_INSTRUCT_PRESET_ID,
 };
 use adamantine_core::regex_rules::{RegexRule, Scope, Target};
-use adamantine_core::session::{Message, Role, Session, generate_session_id};
+use adamantine_core::session::{Message, NodeId, Role, Session, generate_session_id};
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
 
@@ -311,5 +311,85 @@ fn each_format_has_its_menu_label_and_extension() {
     assert_eq!(
         shown,
         [("HTML", "html"), ("Markdown", "md"), ("JSONL", "jsonl")]
+    );
+}
+
+/// "Hello", its answer "Hi there" and a follow-up, with an earlier answer "Abandoned" on another
+/// branch. Returns the id and the nodes of "Abandoned" and "Hi there".
+fn two_answers(db: &mut Database) -> (String, NodeId, NodeId) {
+    let mut session = Session::default();
+    let hello = session
+        .tree
+        .push(None, message(Role::User, "Hello", SENT_AT));
+    let abandoned = session.tree.push(
+        Some(hello),
+        message(Role::Assistant, "Abandoned", ANSWERED_AT),
+    );
+    let answer = session.tree.push(
+        Some(hello),
+        message(Role::Assistant, "Hi there", ANSWERED_AT),
+    );
+    session
+        .tree
+        .push(Some(answer), message(Role::User, "Thanks", ANSWERED_AT));
+    let id = generate_session_id();
+    db.insert_session_as(&id, &session, "Two answers").unwrap();
+    (id, abandoned, answer)
+}
+
+#[test]
+fn a_range_ending_at_a_message_stops_there() {
+    let (_dir, mut db) = database();
+    let (id, _, answer) = two_answers(&mut db);
+
+    let file = export_conversation(
+        &db,
+        &Config::default(),
+        &id,
+        RangeEnd::Message(answer),
+        ExportFormat::Jsonl,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(jsonl_messages(&file), ["Hello", "Hi there"]);
+}
+
+#[test]
+fn a_range_ending_on_a_branch_that_is_not_active_exports_that_branch() {
+    let (_dir, mut db) = database();
+    let (id, abandoned, _) = two_answers(&mut db);
+
+    let file = export_conversation(
+        &db,
+        &Config::default(),
+        &id,
+        RangeEnd::Message(abandoned),
+        ExportFormat::Jsonl,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(jsonl_messages(&file), ["Hello", "Abandoned"]);
+}
+
+#[test]
+fn a_range_ending_at_a_message_the_session_lacks_is_refused() {
+    let (_dir, mut db) = database();
+    let (id, _, _) = two_answers(&mut db);
+    let missing: NodeId = 100;
+
+    let refused = export_conversation(
+        &db,
+        &Config::default(),
+        &id,
+        RangeEnd::Message(missing),
+        ExportFormat::Html,
+        None,
+    );
+
+    assert!(
+        matches!(&refused, Err(ConversationExportError::MessageNotFound { session_id, node_id }) if *session_id == id && *node_id == missing),
+        "{refused:?}"
     );
 }

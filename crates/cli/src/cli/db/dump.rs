@@ -2,13 +2,14 @@
 
 use std::path::Path;
 
-use adamantine_storage::db::export::{ExportCancel, export_database};
+use adamantine_storage::db::export::{ExportCancel, export_database, refuse_source_as_destination};
 use anyhow::Result;
 
 use super::{DbContext, confirm_yes};
 use crate::exit;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
+    refuse_source_as_destination(&ctx.db_path, path)?;
     if path.exists() && !yes {
         let prompt = format!("Overwrite {}?", path.display());
         if !confirm_yes(&prompt)? {

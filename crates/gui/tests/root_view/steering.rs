@@ -389,6 +389,23 @@ async fn next_is_refused_inline_in_a_one_character_chat(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn next_with_a_name_is_refused_as_outside_a_group_in_a_one_character_chat(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
+
+    submit(&mut visual, "/next Bob");
+
+    assert_eq!(
+        chat_note(&view, &visual).as_deref(),
+        Some(NEXT_OUTSIDE_A_GROUP)
+    );
+    assert_eq!(composer_text(&view, &visual), "", "as a bare /next is");
+    assert_eq!(stored_messages(&id).len(), 1);
+}
+
+#[gpui::test]
 async fn next_is_refused_in_directed_mode_with_a_hint_to_use_a_mention(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &["Never asked"]);

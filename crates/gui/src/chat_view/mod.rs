@@ -1592,8 +1592,11 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Acts on what is in the composer: a command is handed to the owner, an unknown one is
-    /// refused with its text kept for fixing, anything else is sent as a message.
+    /// Acts on what is in the composer: a command is handed to the owner, an unknown one, or
+    /// `/next` given a name in a group, is refused with its text kept for fixing, anything else is
+    /// sent as a message. A command the open chat cannot run, such as `/next` outside a group, is
+    /// handed on and refused by its own handler, which clears the composer as every command
+    /// run does.
     fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         if text.trim().is_empty() {
@@ -1615,7 +1618,9 @@ impl ChatView {
                 cx.emit(ChatViewEvent::RunMacro(text));
             }
             Input::Command { command, args }
-                if slash_commands::group_only(command) && !args.is_empty() =>
+                if slash_commands::group_only(command)
+                    && !args.is_empty()
+                    && self.answerer() == Answerer::Cast =>
             {
                 self.forget_command_listing();
                 self.show_note(steering::NEXT_TAKES_NO_NAME, cx);

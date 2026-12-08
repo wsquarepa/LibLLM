@@ -94,11 +94,12 @@ pub enum ConversationExportError {
 /// apply to the Session (the configuration's global ones, then its own), each by its current
 /// name; a group chat names its whole cast in cast order instead of one Character. A deleted
 /// Character, a Persona that no longer exists and a World book that no longer exists are left
-/// out. Each message above the Session's last Summary is marked condensed, as the chat view
-/// draws it faint under its "Not sent to the model" divider. A reply with no recorded speaker
-/// in a group is the cast member at position 0. It names the instruct preset `config` chooses
-/// as the Template, and the reasoning preset it chooses splits the thinking. The Model is the Session's own, else `loaded_model`, which the caller
-/// passes only for the open Session, else none.
+/// out. Each message the chat view draws faint under its "Not sent to the model" divider is
+/// marked condensed ([`condensed_rows`]), even when the range ends above the last Summary. A
+/// reply with no recorded speaker in a group is the cast member at position 0. It names the
+/// instruct preset `config` chooses as the Template, and the reasoning preset it chooses splits
+/// the thinking. The Model is the Session's own, else `loaded_model`, which the caller passes
+/// only for the open Session, else none.
 ///
 /// Errors with [`ConversationExportError::EmptyBranchPath`] when the range holds no message,
 /// `MessageNotFound` for an `end` the Session does not have, and a session store or database
@@ -119,13 +120,12 @@ pub fn export_conversation(
     let path = range(&session, session_id, end)?;
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
     let authors = MessageAuthors::of(&session, db)?;
-    let mut messages: Vec<ExportMessage> =
-        fold_file_snapshots(path, attached_file, |message| message.role == Role::User)
-            .into_iter()
-            .map(|row| exported(row, &compiled, &authors))
-            .collect();
-    let condensed = condensed_count(messages.iter().map(|message| message.role));
-    for message in &mut messages[..condensed] {
+    let condensed = condensed_rows(&session, end, &path);
+    let mut messages: Vec<ExportMessage> = fold_file_snapshots(path, attached_file, is_user)
+        .into_iter()
+        .map(|row| exported(row, &compiled, &authors))
+        .collect();
+    for message in messages.iter_mut().take(condensed) {
         message.condensed = true;
     }
     let persona = load_active_persona(&session, Some(db))?;
@@ -161,6 +161,25 @@ pub fn export_conversation(
         contents: rendered.into_bytes(),
         mode: WriteMode::OwnerOnly,
     })
+}
+
+/// How many of the first rows of the exported range, `range` ending at `end`, the chat view
+/// draws as not sent to the model: the rows above the last Summary of the stored head path, which
+/// the chat shows and whose messages are the only ones its message menu offers to end a range at.
+/// A range ending off that path, which the chat cannot offer, is counted over itself instead.
+fn condensed_rows(session: &Session, end: RangeEnd, range: &[&Message]) -> usize {
+    let shown = match end {
+        RangeEnd::Message(node) if !session.tree.current_branch_ids().contains(&node) => {
+            range.to_vec()
+        }
+        RangeEnd::Head | RangeEnd::Message(_) => session.tree.branch_path(),
+    };
+    let rows = fold_file_snapshots(shown, attached_file, is_user);
+    condensed_count(rows.iter().map(|row| row.item.role))
+}
+
+fn is_user(message: &&Message) -> bool {
+    message.role == Role::User
 }
 
 /// The file `message` is the snapshot of, as an export lists it, or `None` for any other message.

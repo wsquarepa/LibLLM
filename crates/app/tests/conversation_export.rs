@@ -46,17 +46,27 @@ fn message(role: Role, content: &str, timestamp: &str) -> Message {
 
 /// Stores `messages` one under the other as a session named `name`, and returns its id.
 fn store(db: &mut Database, name: &str, model: Option<&str>, messages: &[Message]) -> String {
+    store_nodes(db, name, model, messages).0
+}
+
+/// [`store`], also returning the node of each of `messages`, in order.
+fn store_nodes(
+    db: &mut Database,
+    name: &str,
+    model: Option<&str>,
+    messages: &[Message],
+) -> (String, Vec<NodeId>) {
     let mut session = Session {
         model: model.map(str::to_owned),
         ..Session::default()
     };
-    let mut parent = None;
+    let mut nodes = Vec::with_capacity(messages.len());
     for message in messages {
-        parent = Some(session.tree.push(parent, message.clone()));
+        nodes.push(session.tree.push(nodes.last().copied(), message.clone()));
     }
     let id = generate_session_id();
     db.insert_session_as(&id, &session, name).unwrap();
-    id
+    (id, nodes)
 }
 
 /// "Hello" and its answer "Hi there", with an earlier answer left on another branch.
@@ -1015,8 +1025,13 @@ const REPLIED_AT: &str = "2026-03-01T10:03:00Z";
 /// A condensed conversation: "old question" with a file attached and its answer, a Summary of
 /// them, then "new question" and its answer.
 fn condensed(db: &mut Database) -> String {
+    condensed_nodes(db).0
+}
+
+/// [`condensed`], also returning the node of "old answer".
+fn condensed_nodes(db: &mut Database) -> (String, NodeId) {
     let notes = build_snapshot_body("notes.txt", "abc");
-    store(
+    let (id, nodes) = store_nodes(
         db,
         "Condensed",
         None,
@@ -1028,7 +1043,8 @@ fn condensed(db: &mut Database) -> String {
             message(Role::User, "new question", SUMMARISED_AT),
             message(Role::Assistant, "new answer", REPLIED_AT),
         ],
-    )
+    );
+    (id, nodes[2])
 }
 
 #[test]
@@ -1066,6 +1082,38 @@ fn markdown_opens_the_condensed_run_with_a_divider_and_marks_each_heading() {
         "{markdown}"
     );
     assert_eq!(markdown.matches("Not sent to the model").count(), 1);
+}
+
+#[test]
+fn a_range_ending_above_the_last_summary_marks_the_rows_the_chat_marks() {
+    let (_dir, mut db) = database();
+    let (id, old_answer) = condensed_nodes(&mut db);
+
+    let markdown = text(
+        &export_conversation(
+            &db,
+            &Config::default(),
+            &id,
+            RangeEnd::Message(old_answer),
+            ExportFormat::Markdown,
+            None,
+        )
+        .unwrap(),
+    );
+
+    let (_, body) = markdown.split_once("\n---\n\n").unwrap();
+    let headings: Vec<&str> = body.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        headings,
+        [
+            format!("## User · {SENT_AT} · condensed"),
+            format!("## Assistant · {ANSWERED_AT} · condensed"),
+        ]
+    );
+    assert!(
+        body.starts_with("*Not sent to the model*\n\n---\n\n## User"),
+        "{markdown}"
+    );
 }
 
 #[test]

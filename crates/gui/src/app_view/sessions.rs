@@ -87,6 +87,7 @@ fn load_open_session(
         messages: visible_messages(&session, shown),
         authors,
         speaker_mode: session.is_group().then_some(session.chat_mode),
+        new_round_speaks: likely_next_speaker(&session).is_some(),
         role_problem,
     })
 }
@@ -116,6 +117,7 @@ pub(super) struct OpenSession {
     messages: Vec<ChatMessage>,
     authors: MessageAuthors,
     speaker_mode: Option<ChatMode>,
+    new_round_speaks: bool,
     role_problem: Option<String>,
 }
 
@@ -544,6 +546,7 @@ impl AppView {
                     messages: open.messages.clone(),
                     authors: open.authors.clone(),
                     speaker_mode: open.speaker_mode,
+                    new_round_speaks: open.new_round_speaks,
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });

@@ -403,6 +403,11 @@ pub struct ShownSession {
     pub authors: MessageAuthors,
     /// How a group picks its next speaker; `None` for a session that is not a group.
     pub(crate) speaker_mode: Option<ChatMode>,
+    /// Whether a new round of the group's turn chain finds a member to speak, as
+    /// [`likely_next_speaker`] gives it; `false` for a session that is not a group.
+    ///
+    /// [`likely_next_speaker`]: adamantine_app::sessions::likely_next_speaker
+    pub(crate) new_round_speaks: bool,
     pub(crate) role_problem: Option<SharedString>,
 }
 
@@ -2130,8 +2135,11 @@ impl ChatView {
         }
         if self.composer.read(cx).value().is_empty() {
             let content = mention_drawer::with_chip(text, chip).unwrap_or_else(|error| {
-                tracing::error!(error = %error, "chat_view.mention_chip_restore");
-                self.show_note(format!("The mention could not be restored: {error}"), cx);
+                tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
+                self.show_note(
+                    format!("The mention could not be restored: {}", error_chain(&error)),
+                    cx,
+                );
                 InputContent::new(text.to_owned())
             });
             self.composer
@@ -3089,6 +3097,7 @@ mod tests {
                     messages,
                     authors: MessageAuthors::default(),
                     speaker_mode: None,
+                    new_round_speaks: false,
                     role_problem: None,
                 }),
                 window,

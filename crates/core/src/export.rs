@@ -2,7 +2,13 @@
 
 use crate::preset::ReasoningPreset;
 use crate::session::{self, Role};
+use crate::text::format_size;
 use crate::thought;
+
+/// The JSONL `name` of a file snapshot line, which is a System message.
+const FILE_SNAPSHOT_SPEAKER: &str = "System";
+/// The speaker of a "File" row.
+pub const FILE_ROW_SPEAKER: &str = "File";
 
 /// What a conversation export shows, with every name already resolved, so the renderers name
 /// and substitute nothing themselves.
@@ -26,6 +32,40 @@ pub struct ExportMessage {
     pub content: String,
     pub timestamp: String,
     pub thought_seconds: Option<u32>,
+    /// The file snapshots right above a user message, in order. A System message with some is a
+    /// "File" row: a run of file snapshots with no user message after it, whose `timestamp` is
+    /// its last snapshot's and whose `content` is empty.
+    pub attachments: Vec<ExportAttachment>,
+}
+
+impl ExportMessage {
+    /// Whether this is a "File" row, which is not a message of the conversation.
+    pub fn is_file_row(&self) -> bool {
+        self.role == Role::System && !self.attachments.is_empty()
+    }
+}
+
+/// A file snapshot as an export shows it: Markdown and HTML list its name and size, JSONL keeps
+/// the whole stored text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportAttachment {
+    pub name: String,
+    /// The bytes of the file's text, which the attachment chip shows.
+    pub size: u64,
+    /// The snapshot message's content exactly as stored.
+    pub stored: String,
+    pub timestamp: String,
+}
+
+impl ExportAttachment {
+    fn line(&self) -> String {
+        format!("Attached: {} ({})", self.name, format_size(self.size))
+    }
+}
+
+/// The messages of `messages` that are part of the conversation: all but the "File" rows.
+fn conversation(messages: &[ExportMessage]) -> impl Iterator<Item = &ExportMessage> {
+    messages.iter().filter(|message| !message.is_file_row())
 }
 
 /// The conversation-wide metadata of an export.
@@ -70,8 +110,8 @@ fn thought_label(seconds: Option<u32>) -> String {
 }
 
 fn period_range(messages: &[ExportMessage]) -> Option<(String, String)> {
-    let first = messages.first()?.timestamp.clone();
-    let last = messages.last()?.timestamp.clone();
+    let first = conversation(messages).next()?.timestamp.clone();
+    let last = conversation(messages).last()?.timestamp.clone();
     Some((first, last))
 }
 
@@ -116,7 +156,7 @@ fn export_fields(meta: &ExportMeta, messages: &[ExportMessage]) -> Vec<(&'static
     if !meta.worldbooks.is_empty() {
         fields.push(("Worldbooks", meta.worldbooks.join(", ")));
     }
-    fields.push(("Messages", messages.len().to_string()));
+    fields.push(("Messages", conversation(messages).count().to_string()));
     fields
 }
 
@@ -156,9 +196,23 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         } else {
             msg.content.clone()
         };
+        let attached: Vec<String> = msg
+            .attachments
+            .iter()
+            .map(|file| format!("*{}*", file.line()))
+            .collect();
+        let sections: Vec<String> = [
+            (!msg.is_file_row()).then_some(body),
+            (!attached.is_empty()).then(|| attached.join("\n")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         out.push_str(&format!(
-            "## {} · {}\n\n{body}\n\n---\n\n",
-            msg.speaker, msg.timestamp
+            "## {} · {}\n\n{}\n\n---\n\n",
+            msg.speaker,
+            msg.timestamp,
+            sections.join("\n\n")
         ));
     }
     tracing::info!(phase = "done", output_bytes = out.len(), "export.markdown");
@@ -192,12 +246,27 @@ pub fn render_html(description: &ExportDescription) -> String {
             "      <li class=\"turn {class}\" style=\"--i: {idx};\">\n\
              \x20       <div class=\"speaker\">{}</div>\n\
              \x20       <div class=\"utterance\">\n\
-             \x20         <div class=\"body\">{formatted}</div>\n\
+             {body}{attached}\
              \x20         <time>{}</time>\n\
              \x20       </div>\n\
              \x20     </li>\n",
             html_escape(&msg.speaker),
             html_escape(&msg.timestamp),
+            body = if msg.is_file_row() {
+                String::new()
+            } else {
+                format!("          <div class=\"body\">{formatted}</div>\n")
+            },
+            attached = msg
+                .attachments
+                .iter()
+                .map(|file| {
+                    format!(
+                        "          <div class=\"attached\">{}</div>\n",
+                        html_escape(&file.line())
+                    )
+                })
+                .collect::<String>(),
         ));
     }
 
@@ -402,6 +471,14 @@ pub fn render_html(description: &ExportDescription) -> String {
       font-style: italic;
     }}
 
+    .attached {{
+      margin-top: 0.5rem;
+      font-family: ui-monospace, monospace;
+      font-size: 0.78rem;
+      color: var(--ink-faint);
+      word-break: break-word;
+    }}
+
     .body strong {{ font-weight: 600; }}
     .body em {{ font-style: italic; color: var(--ink-soft); }}
 
@@ -543,7 +620,7 @@ fn render_dossier(meta: &ExportMeta, messages: &[ExportMessage]) -> String {
 }
 
 fn render_dateline(messages: &[ExportMessage]) -> String {
-    let count = messages.len();
+    let count = conversation(messages).count();
     let exchange_word = if count == 1 { "exchange" } else { "exchanges" };
     match period_range(messages) {
         Some((first, last)) if first == last => {
@@ -656,6 +733,17 @@ fn html_format_assistant_body(
     }
 }
 
+fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str) -> String {
+    let entry = serde_json::json!({
+        "name": name,
+        "is_user": role == Role::User,
+        "is_system": role == Role::System,
+        "mes": mes,
+        "send_date": send_date,
+    });
+    serde_json::to_string(&entry).unwrap_or_default()
+}
+
 /// The SillyTavern chat-log lines of `description`: a header naming the persona and character
 /// (or "User" and "Assistant" without them), then one line per message. Reasoning is not split.
 pub fn render_jsonl(description: &ExportDescription) -> String {
@@ -671,14 +759,22 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
     lines.push(serde_json::to_string(&header).unwrap_or_default());
 
     for msg in *messages {
-        let entry = serde_json::json!({
-            "name": msg.speaker,
-            "is_user": msg.role == Role::User,
-            "is_system": msg.role == Role::System,
-            "mes": msg.content,
-            "send_date": msg.timestamp,
-        });
-        lines.push(serde_json::to_string(&entry).unwrap_or_default());
+        for file in &msg.attachments {
+            lines.push(jsonl_line(
+                FILE_SNAPSHOT_SPEAKER,
+                Role::System,
+                &file.stored,
+                &file.timestamp,
+            ));
+        }
+        if !msg.is_file_row() {
+            lines.push(jsonl_line(
+                &msg.speaker,
+                msg.role,
+                &msg.content,
+                &msg.timestamp,
+            ));
+        }
     }
 
     let mut result = lines.join("\n");
@@ -698,6 +794,7 @@ mod tests {
             content: content.to_owned(),
             timestamp: timestamp.to_owned(),
             thought_seconds: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -736,6 +833,86 @@ mod tests {
             prefix: "<think>\n".to_owned(),
             suffix: "\n</think>".to_owned(),
         }
+    }
+
+    fn attachment(name: &str, size: u64, stored: &str, timestamp: &str) -> ExportAttachment {
+        ExportAttachment {
+            name: name.to_owned(),
+            size,
+            stored: stored.to_owned(),
+            timestamp: timestamp.to_owned(),
+        }
+    }
+
+    /// A user message with a 2048 byte "a<b.txt" above it, then a "File" row of "late.md".
+    fn with_files() -> [ExportMessage; 3] {
+        [
+            ExportMessage {
+                attachments: vec![attachment(
+                    "a<b.txt",
+                    2048,
+                    "STORED A",
+                    "2026-01-15T09:59:00Z",
+                )],
+                ..user_msg("look")
+            },
+            assistant_msg("seen"),
+            ExportMessage {
+                attachments: vec![attachment("late.md", 7, "STORED L", "2026-01-15T11:00:00Z")],
+                ..exported(Role::System, FILE_ROW_SPEAKER, "", "2026-01-15T11:00:00Z")
+            },
+        ]
+    }
+
+    #[test]
+    fn markdown_lists_attachments_in_italics_and_a_file_row_has_no_body() {
+        let messages = with_files();
+        let out = render_markdown(&described(meta_blank(), &messages, None));
+        assert!(
+            out.contains("\n\nlook\n\n*Attached: a<b.txt (2.0 KB)*\n\n---"),
+            "{out}"
+        );
+        assert!(
+            out.contains("## File · 2026-01-15T11:00:00Z\n\n*Attached: late.md (7 B)*\n\n---"),
+            "{out}"
+        );
+        assert!(!out.contains("STORED"), "{out}");
+        assert!(out.contains("- **Messages:** 2"), "{out}");
+        assert!(
+            out.contains("- **Period:** 2026-01-15T10:00:00Z – 2026-01-15T10:00:05Z"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn html_lists_attachments_escaped_and_counts_only_messages() {
+        let messages = with_files();
+        let out = render_html(&described(meta_blank(), &messages, None));
+        assert!(
+            out.contains("<div class=\"attached\">Attached: a&lt;b.txt (2.0 KB)</div>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<div class=\"attached\">Attached: late.md (7 B)</div>"),
+            "{out}"
+        );
+        assert!(!out.contains("STORED"), "{out}");
+        assert!(out.contains("2 exchanges"), "{out}");
+    }
+
+    #[test]
+    fn jsonl_puts_each_snapshot_line_above_its_message_and_skips_the_file_row_itself() {
+        let messages = with_files();
+        let lines: Vec<serde_json::Value> = render_jsonl(&described(meta_blank(), &messages, None))
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mes: Vec<&str> = lines.iter().map(|l| l["mes"].as_str().unwrap()).collect();
+        assert_eq!(mes, ["STORED A", "look", "seen", "STORED L"]);
+        assert_eq!(lines[0]["name"], "System");
+        assert_eq!(lines[0]["is_system"], true);
+        assert_eq!(lines[0]["send_date"], "2026-01-15T09:59:00Z");
     }
 
     #[test]

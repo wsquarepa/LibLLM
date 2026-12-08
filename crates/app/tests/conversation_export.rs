@@ -741,3 +741,153 @@ fn a_failed_read_of_a_name_fails_the_export() {
         "{failed:?}"
     );
 }
+
+const FIRST_FILE_AT: &str = "2026-03-01T09:58:00Z";
+const SECOND_FILE_AT: &str = "2026-03-01T09:59:00Z";
+
+/// A "notes.txt" of 1536 bytes and a "todo.md" of 13 bytes, each above the user message that
+/// follows, then an answer.
+fn attached(db: &mut Database) -> (String, [String; 2]) {
+    let notes = build_snapshot_body("notes.txt", &"n".repeat(1536));
+    let todo = build_snapshot_body("todo.md", "buy {{user}}!");
+    let id = store(
+        db,
+        "Attached",
+        None,
+        &[
+            message(Role::System, &notes, FIRST_FILE_AT),
+            message(Role::System, &todo, SECOND_FILE_AT),
+            message(Role::User, "see files", SENT_AT),
+            message(Role::Assistant, "ok", ANSWERED_AT),
+        ],
+    );
+    (id, [notes, todo])
+}
+
+#[test]
+fn markdown_lists_each_attached_file_under_its_user_message_in_the_chips_size_format() {
+    let (_dir, mut db) = database();
+    let (id, [_, todo]) = attached(&mut db);
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(
+        markdown.contains(&format!(
+            "## User · {SENT_AT}\n\nsee files\n\n*Attached: notes.txt (1.5 KB)*\n*Attached: todo.md (13 B)*\n\n---"
+        )),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("<<<FILE"), "{markdown}");
+    assert!(!markdown.contains(&"n".repeat(20)), "{markdown}");
+    assert!(!markdown.contains(&todo), "{markdown}");
+    assert!(
+        !markdown.contains("## System"),
+        "a file snapshot is never a message: {markdown}"
+    );
+    assert!(markdown.contains("- **Messages:** 2"), "{markdown}");
+    assert!(
+        markdown.contains(&format!("- **Period:** {SENT_AT} – {ANSWERED_AT}")),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn html_lists_attached_files_muted_and_counts_only_messages() {
+    let (_dir, mut db) = database();
+    let (id, _) = attached(&mut db);
+
+    let html = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Html,
+        None,
+    ));
+
+    assert!(
+        html.contains("<div class=\"attached\">Attached: notes.txt (1.5 KB)</div>")
+            && html.contains("<div class=\"attached\">Attached: todo.md (13 B)</div>"),
+        "{html}"
+    );
+    assert!(!html.contains("<<<FILE"), "{html}");
+    assert!(html.contains("<dt>Messages</dt><dd>2</dd>"), "{html}");
+    assert!(
+        html.contains(&format!("{SENT_AT} → {ANSWERED_AT} · 2 exchanges")),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_run_of_file_snapshots_with_no_user_message_after_it_is_a_file_row() {
+    let (_dir, mut db) = database();
+    let notes = build_snapshot_body("notes.txt", "abc");
+    let id = store(
+        &mut db,
+        "Orphans",
+        None,
+        &[
+            message(Role::User, "hello", SENT_AT),
+            message(Role::Assistant, "hi", ANSWERED_AT),
+            message(Role::System, &notes, "2026-03-01T10:05:00Z"),
+        ],
+    );
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(
+        markdown.contains("## File · 2026-03-01T10:05:00Z\n\n*Attached: notes.txt (3 B)*\n\n---"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- **Messages:** 2"), "{markdown}");
+    assert!(
+        markdown.contains(&format!("- **Period:** {SENT_AT} – {ANSWERED_AT}")),
+        "the file row is outside the period: {markdown}"
+    );
+}
+
+#[test]
+fn jsonl_keeps_every_file_snapshot_line_exactly_as_stored() {
+    let (_dir, mut db) = database();
+    let (id, [notes, todo]) = attached(&mut db);
+    regex_rules::create(&db, &export_rule("n", "X", &[Target::System])).unwrap();
+
+    let file = export(&db, &Config::default(), &id, ExportFormat::Jsonl, None);
+
+    let entries: Vec<serde_json::Value> = text(&file)
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let shown: Vec<(&str, bool, &str)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap(),
+                entry["is_system"].as_bool().unwrap(),
+                entry["mes"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("System", true, notes.as_str()),
+            ("System", true, todo.as_str()),
+            ("User", false, "see files"),
+            ("Assistant", false, "ok"),
+        ]
+    );
+    assert_eq!(entries[0]["send_date"], FIRST_FILE_AT);
+}

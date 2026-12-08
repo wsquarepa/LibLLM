@@ -7,6 +7,7 @@ use xxhash_rust::xxh3::xxh3_128;
 mod attach;
 mod classify;
 mod error;
+mod fold;
 mod parse;
 mod rewrite;
 mod snapshot;
@@ -14,6 +15,7 @@ mod summary;
 
 pub use attach::{ExtractedFile, STDIN_NAME, check_message_total, extract_file, extract_stdin};
 pub use error::FileError;
+pub use fold::{FoldedRow, fold_file_snapshots};
 pub use parse::{FileReference, expand_path, file_reference_ranges};
 pub use rewrite::rewrite_user_message;
 pub use snapshot::{build_snapshot_body, is_snapshot, snapshot_basename, snapshot_inner_text};

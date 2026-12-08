@@ -5,10 +5,14 @@ use std::collections::HashMap;
 
 use adamantine_core::config::Config;
 use adamantine_core::export::{
-    ExportDescription, ExportMessage, ExportMeta, render_html, render_jsonl, render_markdown,
+    ExportAttachment, ExportDescription, ExportMessage, ExportMeta, FILE_ROW_SPEAKER, render_html,
+    render_jsonl, render_markdown,
+};
+use adamantine_core::files::{
+    FoldedRow, fold_file_snapshots, is_snapshot, snapshot_basename, snapshot_inner_text,
 };
 use adamantine_core::regex_rules::{self as rules, CompiledRule, Scope};
-use adamantine_core::session::{Message, NodeId, Session, now_iso8601};
+use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
@@ -111,10 +115,11 @@ pub fn export_conversation(
     let path = range(&session, session_id, end)?;
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
     let authors = MessageAuthors::of(&session, db)?;
-    let messages: Vec<ExportMessage> = path
-        .into_iter()
-        .map(|message| exported(message, &compiled, &authors))
-        .collect();
+    let messages: Vec<ExportMessage> =
+        fold_file_snapshots(path, attached_file, |message| message.role == Role::User)
+            .into_iter()
+            .map(|row| exported(row, &compiled, &authors))
+            .collect();
     let persona = load_active_persona(&session, Some(db))?;
     let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
@@ -148,13 +153,42 @@ pub fn export_conversation(
     })
 }
 
-/// `message` as exported: rewritten by the export-scope rules in `compiled`, then labelled and
-/// filled with the names `authors` gives it, as the chat view shows it.
+/// The file `message` is the snapshot of, as an export lists it, or `None` for any other message.
+fn attached_file(message: &&Message) -> Option<ExportAttachment> {
+    if message.role != Role::System || !is_snapshot(&message.content) {
+        return None;
+    }
+    Some(ExportAttachment {
+        name: snapshot_basename(&message.content)?,
+        size: snapshot_inner_text(&message.content).len() as u64,
+        stored: message.content.clone(),
+        timestamp: message.timestamp.clone(),
+    })
+}
+
+/// `row` as exported: its message rewritten by the export-scope rules in `compiled`, then
+/// labelled and filled with the names `authors` gives it, as the chat view shows it. A "File" row
+/// has no text, and its file snapshots are neither rewritten nor filled.
 fn exported(
-    message: &Message,
+    row: FoldedRow<&Message, ExportAttachment>,
     compiled: &[CompiledRule],
     authors: &MessageAuthors,
 ) -> ExportMessage {
+    let FoldedRow {
+        item: message,
+        files: attachments,
+        file_row,
+    } = row;
+    if file_row {
+        return ExportMessage {
+            role: Role::System,
+            speaker: FILE_ROW_SPEAKER.to_owned(),
+            content: String::new(),
+            timestamp: message.timestamp.clone(),
+            thought_seconds: None,
+            attachments,
+        };
+    }
     let ruled = rules::apply(compiled, Scope::Export, message.role, &message.content);
     let content = match authors.role_names(message.role, message.speaker.as_ref()) {
         Some(names) => names.fill(&ruled),
@@ -169,6 +203,7 @@ fn exported(
         content,
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,
+        attachments,
     }
 }
 

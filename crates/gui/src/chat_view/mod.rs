@@ -1868,6 +1868,9 @@ impl ChatView {
         // A chain's reply row appears once its speaker is known.
         self.draft =
             (request.generates() && request.chain_start(answerer).is_none()).then(String::new);
+        if answerer == Answerer::Cast && request.generates() {
+            self.show_chain_turn(ChainTurn::Running { speaking: None }, cx);
+        }
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
@@ -2349,6 +2352,7 @@ impl ChatView {
     /// Ends the generation and asks the owner to show what it stored, keeping the reply on
     /// screen until it does.
     fn finish_generation(&mut self, cx: &mut Context<Self>) {
+        self.show_chain_turn(ChainTurn::Idle, cx);
         self.generation = None;
         self.awaiting_reload = true;
         cx.emit(ChatViewEvent::Settled);

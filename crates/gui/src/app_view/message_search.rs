@@ -105,8 +105,8 @@ impl AppView {
     /// opens the session with that message focused at the top of the transcript, its reasoning
     /// expanded when `first_match`, a byte offset in its stored text, lies inside it. Into the
     /// open session the chat view decides first, as it does for a Branch switch: while a reply
-    /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of that session is dropped only once the jump is
-    /// stored, so a hit that was gone leaves it.
+    /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of
+    /// that session is dropped only once the jump is stored, so a hit that was gone leaves it.
     pub(super) fn open_message(
         &mut self,
         session_id: String,

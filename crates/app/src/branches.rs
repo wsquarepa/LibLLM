@@ -117,7 +117,38 @@ pub fn switch_branch(
     }
     .ok_or(ChatError::NoSibling { node_id, direction })?;
     let target = versions(&session, node_id)[target_index];
+    select_path_through(db, session_id, &mut session, target)
+}
 
+/// Makes message `message_id` of the session part of its Branch path, as choosing a message
+/// search hit does: the head moves to the leaf reached by following preferred children down from
+/// the message, and the head and the branch choices along the path are stored in one write, as
+/// [`switch_branch`] stores them. Returns that head. A message id is its node index.
+///
+/// Errors with [`ChatError::SessionNotFound`] for a session that is gone,
+/// [`ChatError::NodeNotFound`] for a message the session does not hold, and
+/// [`ChatError::Storage`].
+pub fn jump_to_message(
+    db: &mut Database,
+    session_id: &str,
+    message_id: NodeId,
+) -> Result<NodeId, ChatError> {
+    let mut session = load_existing(db, session_id)?;
+    if session.tree.node(message_id).is_none() {
+        return Err(ChatError::NodeNotFound { id: message_id });
+    }
+    select_path_through(db, session_id, &mut session, message_id)
+}
+
+/// Moves the head of `session` to the leaf reached through preferred children from `target`,
+/// which the caller checked is a node of it, and stores that head with the branch choices along
+/// the whole path. Returns the head.
+fn select_path_through(
+    db: &mut Database,
+    session_id: &str,
+    session: &mut Session,
+    target: NodeId,
+) -> Result<NodeId, ChatError> {
     session.tree.switch_to(target);
     let path = session.tree.current_branch_ids();
     let choices: Vec<(NodeId, NodeId)> = path.windows(2).map(|pair| (pair[0], pair[1])).collect();

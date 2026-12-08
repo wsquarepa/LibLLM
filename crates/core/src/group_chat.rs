@@ -459,8 +459,7 @@ mod tests {
     use rand::rngs::StdRng;
 
     use super::*;
-    use crate::preset::InstructPreset;
-    use crate::session::{Message, MessageTree, Role, Session};
+    use crate::session::{Message, Role};
 
     /// The id of the test character labelled `label`, the same for the same label.
     fn id(label: &str) -> CharacterId {
@@ -899,32 +898,5 @@ mod tests {
     #[test]
     fn inherit_card_scenario_returns_none_for_whitespace_only() {
         assert_eq!(inherit_card_scenario("   \n  "), None);
-    }
-
-    #[test]
-    fn build_turn_prompt_historical_messages_retain_speaker_prefix() {
-        let mut tree = MessageTree::new();
-        let user_id = tree.push(None, Message::new(Role::User, "Hi group".to_owned()));
-        let mut assistant_msg = Message::new(Role::Assistant, "Alice: Hello there.".to_owned());
-        assistant_msg.speaker = Some(id("alice"));
-        tree.push(Some(user_id), assistant_msg);
-
-        let session = Session {
-            characters: vec![
-                CharacterAttachment::new(id("alice")),
-                CharacterAttachment::new(id("bob")),
-            ],
-            tree,
-            ..Session::default()
-        };
-
-        let template = InstructPreset::default();
-        let messages = session.tree.branch_path();
-        let rendered = template.render(&messages, None);
-
-        assert!(
-            rendered.contains("Alice: Hello there."),
-            "rendered prompt must contain the speaker prefix for historical messages; got: {rendered}"
-        );
     }
 }

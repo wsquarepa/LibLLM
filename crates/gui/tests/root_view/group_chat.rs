@@ -2,12 +2,15 @@
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
-use adamantine_gui::chat_view::{ChatView, REPLYING_STATUS_SELECTOR, STOP_SELECTOR};
+use adamantine_gui::chat_view::{
+    ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR,
+};
 use gpui::{App, Entity, Hsla, TestAppContext, VisualTestContext, rgb};
 use gpui_component::ActiveTheme as _;
 use serde_json::json;
 use tokio::runtime::Runtime;
-use wiremock::ResponseTemplate;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 use adamantine_gui::app_view::AppView;
 
@@ -171,13 +174,22 @@ async fn stop_during_the_second_speaker_keeps_both_replies_with_their_speakers(
 }
 
 #[gpui::test]
-async fn a_stream_error_ends_the_chain_and_is_shown_as_for_a_solo_reply(cx: &mut TestAppContext) {
+async fn a_stream_error_ends_the_chain_and_is_shown_as_for_a_solo_reply_with_a_retry_that_reruns_it(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("model crashed"))
+            .up_to_n_times(1)
+            .mount(&server),
+    );
     mount_completions(
         &runtime,
         &server,
-        ResponseTemplate::new(500).set_body_string("model crashed"),
+        ResponseTemplate::new(200).set_body_string(sse_body(&["Again."])),
     );
     let _data_dir = isolated_data_dir();
     let api_url = mock_backend_url(&server);
@@ -195,6 +207,18 @@ async fn a_stream_error_ends_the_chain_and_is_shown_as_for_a_solo_reply(cx: &mut
         stored_messages(&id),
         [(Role::User, "Hello both".to_owned())]
     );
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 3);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(
+        stored_speakers(&id),
+        [Some(ADA.to_owned()), Some(BOB.to_owned())]
+    );
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_eq!(completion_prompts(&runtime, &server).len(), 3);
 }
 
 #[gpui::test]

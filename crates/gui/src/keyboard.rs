@@ -28,6 +28,8 @@ pub(crate) const ROW_MENU_CONTEXT: &str = "RowMenu";
 pub(crate) const ATTACHMENT_CONTEXT: &str = "ComposerAttachment";
 pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub(crate) const SESSION_ROW_CONTEXT: &str = "SessionRow";
+/// One row of the sidebar's message search hits.
+pub(crate) const MESSAGE_HIT_CONTEXT: &str = "MessageHit";
 pub(crate) const LIBRARY_CONTEXT: &str = "Library";
 pub(crate) const LIBRARY_RAIL_CONTEXT: &str = "LibraryRail";
 pub(crate) const CARD_GRID_CONTEXT: &str = "CardGrid";
@@ -86,6 +88,13 @@ const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-f"
 } else {
     "ctrl-f"
+};
+
+/// [`FILTER_KEYS`] as the UI names it.
+pub(crate) const FILTER_KEYS_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd+F"
+} else {
+    "Ctrl+F"
 };
 
 /// Sidebar, messages and composer focus shortcuts, in that order.
@@ -165,6 +174,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ActivateItem, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("f2", RenameSession, Some(SESSION_ROW_CONTEXT)),
         KeyBinding::new("delete", DeleteSession, Some(SESSION_ROW_CONTEXT)),
+        KeyBinding::new("enter", ActivateItem, Some(MESSAGE_HIT_CONTEXT)),
         KeyBinding::new(FILTER_KEYS, FocusFilter, Some(LIBRARY_CONTEXT)),
         // The dialog binds Enter to its own confirmation, which would take the key from the
         // focused button. The Library confirms nothing, so the binding is switched off in it.

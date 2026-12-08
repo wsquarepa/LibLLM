@@ -2701,6 +2701,41 @@ impl ChatView {
         );
     }
 
+    /// Gives each row a focus handle of its own, the streaming one included. A reply keeps the
+    /// handle it streamed under once it is stored.
+    fn sync_message_focus(&mut self, cx: &mut Context<Self>) {
+        let row_count = self.row_count();
+        self.message_focus
+            .resize_with(row_count, || cx.focus_handle());
+    }
+
+    /// Gives the row of stored message `node` the keyboard focus and scrolls it to the top of the
+    /// transcript without following the end, as a jump to a search hit does. A file snapshot's
+    /// row is the one it is attached to. Returns whether the shown branch holds the message.
+    pub(crate) fn reveal_message(
+        &mut self,
+        node: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.messages().iter().position(|message| {
+            message.node_id == Some(node)
+                || message
+                    .attachments
+                    .iter()
+                    .any(|file| file.node_id == Some(node))
+        }) else {
+            return false;
+        };
+        self.sync_message_focus(cx);
+        window.focus(&self.message_focus[index], cx);
+        self.follow.following = false;
+        self.scroll
+            .scroll_to_top_of_item(self.list_child_index(index));
+        cx.notify();
+        true
+    }
+
     fn move_message(
         &mut self,
         direction: CursorDirection,
@@ -2771,11 +2806,8 @@ impl Render for ChatView {
             self.scroll.scroll_to_bottom();
         }
         self.sync_markdown(cx);
-        // Each row, the streaming one included, has its own focus handle. A reply keeps the
-        // handle it streamed under once it is stored.
+        self.sync_message_focus(cx);
         let row_count = self.row_count();
-        self.message_focus
-            .resize_with(row_count, || cx.focus_handle());
         self.portrait_focus
             .resize_with(row_count, || cx.focus_handle().tab_stop(true));
         self.sync_chip_focus(cx);

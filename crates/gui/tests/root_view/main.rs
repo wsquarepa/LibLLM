@@ -22,6 +22,7 @@ mod group_branches;
 mod group_chat;
 mod import;
 mod library;
+mod message_search;
 mod messages;
 mod new_chat;
 mod new_group;

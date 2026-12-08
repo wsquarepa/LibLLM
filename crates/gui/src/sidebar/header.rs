@@ -1,18 +1,20 @@
 //! The top of the sidebar: the search field with the Library and New session buttons.
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
+use gpui_component::input::{Escape, Input, MoveDown};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 
 use crate::dialog_controls::icon_button;
 
 use super::{
-    CONTROL_SIZE, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, Sidebar,
-    SidebarEvent,
+    CONTROL_SIZE, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR,
+    SEARCH_TOOLTIP, Sidebar, SidebarEvent,
 };
 
 const ACTION_GAP: Pixels = px(6.);
@@ -43,6 +45,7 @@ impl Sidebar {
             Input::new(&self.search)
                 .py_0()
                 .text_base()
+                .cleanable(true)
                 .aria_label("Search sessions")
                 .prefix(
                     Icon::new(IconName::Search)
@@ -57,12 +60,40 @@ impl Sidebar {
             .gap(ACTION_GAP)
             .child(
                 div()
+                    .id("sidebar-search-field")
                     .debug_selector(|| SEARCH_FIELD_SELECTOR.to_owned())
                     .flex_1()
                     .min_w_0()
+                    .tooltip(|window, cx| {
+                        Tooltip::element(|_, _| {
+                            div()
+                                .debug_selector(|| SEARCH_TOOLTIP.to_owned())
+                                .child(SEARCH_TOOLTIP)
+                        })
+                        .build(window, cx)
+                    })
+                    .capture_action(cx.listener(|sidebar, _: &MoveDown, window, cx| {
+                        sidebar.enter_results(window, cx);
+                    }))
+                    .capture_action(cx.listener(|sidebar, _: &Escape, window, cx| {
+                        sidebar.clear_search(window, cx);
+                    }))
                     .child(search),
             )
             .child(named(LIBRARY_BUTTON_SELECTOR, library))
             .child(named(NEW_CHAT_SELECTOR, new_chat))
+    }
+}
+
+impl Sidebar {
+    /// Empties a search field that holds text, which Esc in the field does. An empty field leaves
+    /// the key to what is outside it.
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).value().is_empty() {
+            return;
+        }
+        self.search
+            .update(cx, |search, cx| search.clean(window, cx));
+        cx.stop_propagation();
     }
 }

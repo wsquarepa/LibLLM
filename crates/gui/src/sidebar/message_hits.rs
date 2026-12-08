@@ -1,0 +1,433 @@
+//! The Messages group of the sidebar's search: the hint below three characters, the full-text
+//! hits under the Sessions group with their rows, the inline query error and "No matches".
+//!
+//! The sidebar asks for a search with [`SidebarEvent::SearchMessages`] once the query has rested
+//! for [`SEARCH_DELAY`]; [`AppView`](crate::app_view::AppView) runs it and hands the outcome to
+//! [`Sidebar::show_message_results`].
+
+use std::ops::Range;
+use std::time::{Duration, SystemTime};
+
+use adamantine_app::sessions_store::age_label_since;
+use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment, SearchHit};
+use gpui::{
+    AnyElement, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName as ExtraIcon;
+
+use super::{
+    MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR, SECTION_GAP,
+    SESSION_ROW_GAP, Sidebar, SidebarEvent, hit_row_selector,
+};
+use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
+use crate::theme;
+use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
+
+/// How long the query rests after the last keystroke before the messages are searched.
+const SEARCH_DELAY: Duration = Duration::from_millis(150);
+/// The fewest characters of the trimmed query that search the messages.
+const MIN_QUERY_CHARS: usize = 3;
+const NO_MATCHES: &str = "No matches";
+
+const ROW_PADDING: Pixels = px(8.);
+const ICON_GAP: Pixels = px(10.);
+const ICON_SIZE: Pixels = px(16.);
+const TITLE_SNIPPET_GAP: Pixels = px(1.);
+const NAME_AGE_GAP: Pixels = px(6.);
+
+/// What the Messages group shows for the query.
+pub(crate) enum MessageResults {
+    /// The trimmed query is shorter than [`MIN_QUERY_CHARS`], so only the hint shows.
+    BelowMinimum,
+    /// Nothing yet: the search has not answered, or it failed and a toast said why.
+    NotShown,
+    /// The hits, best first, at most [`DEFAULT_MAX_HITS`].
+    Hits(Vec<SearchHit>),
+    /// The query cannot be searched, for the reason given, which shows in place of the group.
+    Invalid(String),
+}
+
+/// The Messages group's state within [`Sidebar`].
+pub(super) struct MessageSearch {
+    results: MessageResults,
+    /// The trimmed query the results are for or are being searched for.
+    query: String,
+    /// The focus of each hit row, by position.
+    hit_focus: Vec<FocusHandle>,
+    /// Asks for the search once the query has rested; replacing it drops the request before it.
+    _waiting: Option<Task<()>>,
+}
+
+impl MessageSearch {
+    pub(super) fn new() -> Self {
+        Self {
+            results: MessageResults::BelowMinimum,
+            query: String::new(),
+            hit_focus: Vec::new(),
+            _waiting: None,
+        }
+    }
+
+    pub(super) fn hits(&self) -> &[SearchHit] {
+        match &self.results {
+            MessageResults::Hits(hits) => hits,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn hit_focus(&self) -> &[FocusHandle] {
+        &self.hit_focus
+    }
+}
+
+/// One line of plain text with the byte ranges set in bold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetLine {
+    pub text: String,
+    pub bold: Vec<Range<usize>>,
+}
+
+/// What a hit row shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitRow {
+    pub session: String,
+    /// How long ago the message was sent, in the session rows' format.
+    pub age: String,
+    pub snippet: SnippetLine,
+}
+
+/// `segments` as one line of plain text: each run of line breaks and other whitespace controls
+/// becomes one space, every other control character is dropped, and the matched segments are
+/// bold. The text is never read as Markdown and no display rule applies, because the highlight
+/// positions belong to the stored text.
+fn snippet_line(segments: &[HighlightSegment]) -> SnippetLine {
+    let mut line = SnippetLine {
+        text: String::new(),
+        bold: Vec::new(),
+    };
+    let mut after_fold = false;
+    for segment in segments {
+        let start = line.text.len();
+        for c in segment.text.chars() {
+            match plain_char(c) {
+                Shown::As(c) => {
+                    line.text.push(c);
+                    after_fold = false;
+                }
+                Shown::Folded if !after_fold => {
+                    line.text.push(' ');
+                    after_fold = true;
+                }
+                Shown::Folded | Shown::Dropped => {}
+            }
+        }
+        if segment.matched && line.text.len() > start {
+            line.bold.push(start..line.text.len());
+        }
+    }
+    line
+}
+
+/// How a character of a stored message shows in a one-line snippet.
+enum Shown {
+    As(char),
+    /// A line break or other whitespace control, which a run of shows as one space.
+    Folded,
+    Dropped,
+}
+
+fn plain_char(c: char) -> Shown {
+    let separator = matches!(c, '\u{2028}' | '\u{2029}');
+    if separator || (c.is_control() && c.is_whitespace()) {
+        Shown::Folded
+    } else if c.is_control() {
+        Shown::Dropped
+    } else {
+        Shown::As(c)
+    }
+}
+
+fn hit_row(hit: &SearchHit) -> HitRow {
+    HitRow {
+        session: hit.session_name.clone(),
+        age: age_label_since(SystemTime::from(hit.timestamp)),
+        snippet: snippet_line(&hit.snippet),
+    }
+}
+
+impl Sidebar {
+    /// Starts over the Messages group for the query now in the field: the hint below
+    /// [`MIN_QUERY_CHARS`], otherwise a search asked for once the query has rested.
+    pub(super) fn messages_follow_query(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.trim().to_owned();
+        let search = &mut self.messages;
+        if query.chars().count() < MIN_QUERY_CHARS {
+            search.results = MessageResults::BelowMinimum;
+            search.query.clear();
+            search._waiting = None;
+            return;
+        }
+        if matches!(search.results, MessageResults::BelowMinimum) {
+            search.results = MessageResults::NotShown;
+        }
+        search.query.clone_from(&query);
+        search._waiting = Some(cx.spawn(async move |sidebar, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            // A sidebar that is gone has no group left to fill.
+            sidebar
+                .update(cx, |_, cx| cx.emit(SidebarEvent::SearchMessages(query)))
+                .ok();
+        }));
+    }
+
+    /// Shows `results` of searching the messages for `query`, unless the field has moved on to
+    /// another query since. A focused hit row that goes away hands the keyboard to the field.
+    pub(crate) fn show_message_results(
+        &mut self,
+        query: &str,
+        results: MessageResults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.messages.query != query {
+            return;
+        }
+        self.messages.results = results;
+        let count = self.messages.hits().len();
+        let focused_row_goes = self
+            .messages
+            .hit_focus
+            .iter()
+            .skip(count)
+            .any(|focus| focus.is_focused(window));
+        self.messages
+            .hit_focus
+            .resize_with(count, || cx.focus_handle());
+        if focused_row_goes {
+            self.focus_search(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The heading of the Messages group, "Messages (N)" or "Messages (200+)" at the cap, or
+    /// `None` when the group is left out.
+    pub fn messages_heading(&self) -> Option<String> {
+        let count = self.messages.hits().len();
+        match count {
+            0 => None,
+            DEFAULT_MAX_HITS.. => Some(format!("Messages ({DEFAULT_MAX_HITS}+)")),
+            _ => Some(format!("Messages ({count})")),
+        }
+    }
+
+    /// The muted line where the Messages group would be: the hint below three characters, or
+    /// why the query cannot be searched.
+    pub fn messages_note(&self) -> Option<String> {
+        if self.query.is_empty() {
+            return None;
+        }
+        match &self.messages.results {
+            MessageResults::BelowMinimum => Some(format!(
+                "Messages search from {MIN_QUERY_CHARS} characters · {FILTER_KEYS_LABEL}"
+            )),
+            MessageResults::Invalid(reason) => Some(reason.clone()),
+            MessageResults::NotShown | MessageResults::Hits(_) => None,
+        }
+    }
+
+    /// Whether the search found neither a session nor a message.
+    pub fn shows_no_matches(&self) -> bool {
+        let messages_found_nothing = match &self.messages.results {
+            MessageResults::BelowMinimum => true,
+            MessageResults::Hits(hits) => hits.is_empty(),
+            MessageResults::NotShown | MessageResults::Invalid(_) => false,
+        };
+        !self.query.is_empty() && messages_found_nothing && self.shown_sessions().next().is_none()
+    }
+
+    /// What hit row `index` shows, if there is one.
+    pub fn hit_row(&self, index: usize) -> Option<HitRow> {
+        self.messages.hits().get(index).map(hit_row)
+    }
+
+    /// The list children of the Messages group: its heading, or the lines standing in for it,
+    /// then the hit rows.
+    pub(super) fn message_group(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let line = |selector: &'static str, text: String| {
+            div()
+                .debug_selector(|| selector.to_owned())
+                .text_size(SECONDARY_SIZE)
+                .text_color(muted)
+                .child(text)
+        };
+        let mut lines = Vec::new();
+        if self.shows_no_matches() {
+            lines.push(line(NO_MATCHES_SELECTOR, NO_MATCHES.to_owned()));
+        }
+        if let Some(note) = self.messages_note() {
+            lines.push(line(MESSAGES_NOTE_SELECTOR, note));
+        }
+        if let Some(heading) = self.messages_heading() {
+            lines.push(line(MESSAGES_HEADING_SELECTOR, heading).font_semibold());
+        }
+        let follows_sessions = self.shown_sessions().next().is_some();
+        let head = (!lines.is_empty()).then(|| {
+            v_flex()
+                .flex_shrink_0()
+                .when(follows_sessions, |head| {
+                    head.pt(SECTION_GAP - SESSION_ROW_GAP)
+                })
+                .pb(SECTION_GAP - SESSION_ROW_GAP)
+                .children(lines)
+                .into_any_element()
+        });
+        let rows: Vec<_> = self
+            .messages
+            .hits()
+            .iter()
+            .zip(&self.messages.hit_focus)
+            .enumerate()
+            .map(|(index, (hit, focus))| self.render_hit(index, hit, focus, cx))
+            .collect();
+        head.into_iter().chain(rows).collect()
+    }
+
+    fn render_hit(
+        &self,
+        index: usize,
+        hit: &SearchHit,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = hit_row(hit);
+        let session_id = hit.session_id.clone();
+        let message_id = hit.message_id;
+        let open = move |sidebar: &mut Sidebar, cx: &mut Context<Sidebar>| {
+            cx.emit(SidebarEvent::OpenMessage {
+                session_id: session_id.clone(),
+                message_id,
+            });
+            sidebar.error = None;
+        };
+        let on_key = open.clone();
+        let label = format!("{}, {}: {}", row.session, row.age, row.snippet.text);
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let snippet = StyledText::new(row.snippet.text.clone())
+            .with_highlights(row.snippet.bold.iter().map(|range| (range.clone(), bold)));
+        let element_id: ElementId = SharedString::from(format!("message-hit-{index}")).into();
+        div()
+            .id(element_id)
+            .debug_selector(|| hit_row_selector(index))
+            .role(gpui::Role::ListItem)
+            .aria_label(label)
+            .key_context(MESSAGE_HIT_CONTEXT)
+            .track_focus(focus)
+            .tab_stop(true)
+            .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
+                on_key(sidebar, cx);
+            }))
+            .on_click({
+                let focus = focus.clone();
+                cx.listener(move |sidebar, _: &ClickEvent, window, cx| {
+                    window.focus(&focus, cx);
+                    open(sidebar, cx);
+                })
+            })
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(ICON_GAP)
+            .flex_shrink_0()
+            .p(ROW_PADDING - theme::FOCUS_RING_WIDTH)
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().sidebar_accent))
+            .map(|element| theme::focus_ring(element, false, cx))
+            .focus_visible(|style| theme::focus_ring(style, true, cx))
+            .child(
+                div().h(BASE_LINE_HEIGHT).flex().items_center().child(
+                    Icon::new(ExtraIcon::MessageSquare)
+                        .with_size(ICON_SIZE)
+                        .text_color(cx.theme().muted_foreground),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(TITLE_SNIPPET_GAP)
+                    .child(
+                        h_flex()
+                            .gap(NAME_AGE_GAP)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .font_medium()
+                                    .line_height(BASE_LINE_HEIGHT)
+                                    .text_color(cx.theme().foreground)
+                                    .child(row.session),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_size(SECONDARY_SIZE)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(row.age),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(SECONDARY_SIZE)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(snippet),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(text: &str, matched: bool) -> HighlightSegment {
+        HighlightSegment {
+            text: text.to_owned(),
+            matched,
+        }
+    }
+
+    #[test]
+    fn a_snippet_folds_line_breaks_drops_controls_and_bolds_what_matched() {
+        let line = snippet_line(&[
+            segment("first\r\nsecond\t", false),
+            segment("li\u{1b}[1mght", true),
+            segment("\u{2028}end\u{7}", false),
+        ]);
+
+        assert_eq!(line.text, "first second li[1mght end");
+        assert_eq!(&line.text[line.bold[0].clone()], "li[1mght");
+        assert_eq!(line.bold.len(), 1);
+    }
+
+    #[test]
+    fn a_matched_segment_of_controls_only_bolds_nothing() {
+        let line = snippet_line(&[segment("a ", false), segment("\u{1}", true)]);
+
+        assert_eq!(line.text, "a ");
+        assert!(line.bold.is_empty());
+    }
+}

@@ -384,6 +384,7 @@ impl AppView {
         } = match read {
             Ok(read) => read,
             Err(error) => {
+                self.message_to_reveal = None;
                 match on_failure {
                     FailedListing::KeepsShown => self
                         .chat
@@ -423,6 +424,7 @@ impl AppView {
         if deleted_row_had_focus {
             window.focus(&sidebar_focus, cx);
         }
+        self.reveal_jumped_message(window, cx);
     }
 
     fn report_read_failure(

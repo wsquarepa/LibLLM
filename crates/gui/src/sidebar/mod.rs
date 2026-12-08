@@ -8,6 +8,7 @@
 
 mod footer;
 mod header;
+pub mod message_hits;
 mod row;
 
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
+use self::message_hits::MessageSearch;
 use crate::confirm;
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
@@ -36,15 +38,22 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 
 const SIDEBAR_PADDING: Pixels = px(16.);
 const SECTION_GAP: Pixels = px(8.);
+/// The space between two rows of the list, which a group's heading adds to up to [`SECTION_GAP`].
 const SESSION_ROW_GAP: Pixels = px(2.);
 const CONTROL_SIZE: Pixels = px(32.);
 
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
+/// The search field's tooltip: the query syntax the message search takes.
+pub const SEARCH_TOOLTIP: &str = "role: before: after: session: · \"phrase\" · m: raw";
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
 /// The New session button that a list with no sessions offers.
 pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
 pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
+pub const MESSAGES_HEADING_SELECTOR: &str = "messages-heading";
+/// The muted line in place of the Messages group: the hint or why the query cannot be searched.
+pub const MESSAGES_NOTE_SELECTOR: &str = "messages-note";
+pub const NO_MATCHES_SELECTOR: &str = "no-matches";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 /// The spinner beside the gear while a long data operation runs.
 pub const SETTINGS_SPINNER_SELECTOR: &str = "settings-spinner";
@@ -85,6 +94,11 @@ pub fn age_selector(id: &str) -> String {
     format!("session-age-{id}")
 }
 
+/// Names the row of the message search hit at `index` so headless tests can find it.
+pub fn hit_row_selector(index: usize) -> String {
+    format!("message-hit-{index}")
+}
+
 /// Names the last message's line in a session row so headless tests can find it.
 pub fn preview_selector(id: &str) -> String {
     format!("session-preview-{id}")
@@ -108,6 +122,13 @@ pub enum SidebarEvent {
     Delete(String),
     OpenSettings,
     DismissUpdate(String),
+    /// Search the stored messages for this trimmed query.
+    SearchMessages(String),
+    /// Open the session at the message of a search hit.
+    OpenMessage {
+        session_id: String,
+        message_id: i64,
+    },
 }
 
 struct Renaming {
@@ -128,6 +149,7 @@ pub struct Sidebar {
     search: Entity<InputState>,
     /// What the search field holds. A session shows when its name has it, ignoring case.
     query: String,
+    messages: MessageSearch,
     focus_handle: FocusHandle,
     /// Held so that closing the wizard can return the focus to the button that opens it, also
     /// when the empty list's button opened it and is gone by then.
@@ -173,6 +195,7 @@ impl Sidebar {
             error: None,
             search,
             query: String::new(),
+            messages: MessageSearch::new(),
             focus_handle: cx.focus_handle(),
             new_chat_focus: cx.focus_handle().tab_stop(true),
             settings_button_focus: cx.focus_handle().tab_stop(true),
@@ -200,6 +223,11 @@ impl Sidebar {
         &self.sessions
     }
 
+    /// What the search field holds.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     /// The sessions the search shows, in the order listed.
     pub fn shown_sessions(&self) -> impl Iterator<Item = &SessionSummary> {
         self.sessions
@@ -207,9 +235,11 @@ impl Sidebar {
             .filter(|session| matches_search(&session.name, &self.query))
     }
 
-    /// The heading over the search results, or `None` when the query is empty.
+    /// The heading of the Sessions group of the search results, or `None` when the query is
+    /// empty or the group is, which leaves it out.
     pub fn chats_heading(&self) -> Option<String> {
-        (!self.query.is_empty()).then(|| format!("Sessions ({})", self.shown_sessions().count()))
+        let count = self.shown_sessions().count();
+        (!self.query.is_empty() && count > 0).then(|| format!("Sessions ({count})"))
     }
 
     /// Shows the sessions whose name has `query`. A rename of a row that goes out of sight is
@@ -225,6 +255,7 @@ impl Sidebar {
             self.renaming = None;
             self.error = None;
         }
+        self.messages_follow_query(cx);
         self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -336,30 +367,85 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The focus of every result the cursor runs through, sessions then message hits, each with
+    /// its position among the list's children.
+    fn cursor_stops(&self) -> Vec<(FocusHandle, usize)> {
+        let sessions = self
+            .shown_sessions()
+            .map(|session| self.row_focus[&session.id].clone());
+        let hits = self.messages.hit_focus().iter().cloned();
+        let session_count = self.shown_sessions().count();
+        let first_session = self.first_session_child();
+        // The Messages group's heading stands between the sessions and the hits.
+        let first_hit = first_session + session_count + 1;
+        sessions
+            .enumerate()
+            .map(|(index, focus)| (focus, first_session + index))
+            .chain(
+                hits.enumerate()
+                    .map(|(index, focus)| (focus, first_hit + index)),
+            )
+            .collect()
+    }
+
+    /// Where the first session row is among the list's children, under the Sessions heading.
+    fn first_session_child(&self) -> usize {
+        usize::from(self.chats_heading().is_some())
+    }
+
     fn move_selection(
         &mut self,
         direction: CursorDirection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown: Vec<&str> = self
-            .shown_sessions()
-            .map(|session| session.id.as_str())
-            .collect();
         if self.renaming.is_some() {
             cx.propagate();
             return;
         }
-        let current = shown
+        let stops = self.cursor_stops();
+        let current = stops
             .iter()
-            .position(|id| self.row_focus[*id].contains_focused(window, cx));
-        let Some(index) = cursor_step(current, shown.len(), direction) else {
-            cx.propagate();
+            .position(|(focus, _)| focus.contains_focused(window, cx));
+        let Some(index) = cursor_step(current, stops.len(), direction) else {
+            if current == Some(0) && matches!(direction, CursorDirection::Previous) {
+                self.focus_search(window, cx);
+            } else {
+                cx.propagate();
+            }
             return;
         };
-        window.focus(&self.row_focus[shown[index]], cx);
-        self.scroll.scroll_to_item(index);
+        let (focus, child) = &stops[index];
+        window.focus(focus, cx);
+        self.scroll.scroll_to_item(*child);
         cx.notify();
+    }
+
+    /// Moves the keyboard from the search field to the first result, if there is one.
+    fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((focus, child)) = self.cursor_stops().into_iter().next() else {
+            return;
+        };
+        window.focus(&focus, cx);
+        self.scroll.scroll_to_item(child);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Esc ends a rename, and on a search result goes back to the search field.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_a_result = !self.query.is_empty()
+            && self
+                .cursor_stops()
+                .iter()
+                .any(|(focus, _)| focus.is_focused(window));
+        if self.renaming.is_some() {
+            self.cancel_rename(window, cx);
+        } else if on_a_result {
+            self.focus_search(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -426,8 +512,6 @@ impl Sidebar {
             self.error = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
-        } else {
-            cx.propagate();
         }
     }
 
@@ -470,12 +554,26 @@ impl Sidebar {
         );
     }
 
-    /// The session rows, with a count during search and a New session button for an empty store.
+    /// The search results, or the session rows with a New session button for an empty store:
+    /// under a query, the Sessions group with its heading, then the Messages group.
     fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let heading = self.chats_heading().map(|heading| {
+            div()
+                .debug_selector(|| CHATS_HEADING_SELECTOR.to_owned())
+                .flex_shrink_0()
+                .pb(SECTION_GAP - SESSION_ROW_GAP)
+                .text_size(SECONDARY_SIZE)
+                .font_semibold()
+                .text_color(muted)
+                .child(heading)
+                .into_any_element()
+        });
         let rows: Vec<_> = self
             .shown_sessions()
             .map(|summary| self.render_row(summary, cx))
             .collect();
+        let message_group = self.message_group(cx);
         let list = v_flex()
             .id("session-list")
             .role(gpui::Role::List)
@@ -485,21 +583,13 @@ impl Sidebar {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .gap(SESSION_ROW_GAP)
-            .children(rows);
+            .children(heading)
+            .children(rows)
+            .children(message_group);
         v_flex()
             .flex_1()
             .min_h_0()
             .gap(SECTION_GAP)
-            .when_some(self.chats_heading(), |column, heading| {
-                column.child(
-                    div()
-                        .debug_selector(|| CHATS_HEADING_SELECTOR.to_owned())
-                        .text_size(SECONDARY_SIZE)
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(heading),
-                )
-            })
             .when(self.sessions.is_empty(), |column| {
                 column.child(self.empty_new_chat(cx))
             })
@@ -546,7 +636,7 @@ impl Render for Sidebar {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
-                sidebar.cancel_rename(window, cx);
+                sidebar.escape(window, cx);
             }))
             .child(self.row_menu.clone())
             .child(self.header(cx))

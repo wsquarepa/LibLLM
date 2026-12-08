@@ -955,29 +955,42 @@ fn load_session_characters(
     Ok(characters)
 }
 
-/// The session `id` with only its character and cast read, every other field left at its
-/// default: what deciding its type and card needs, without its message tree. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
+/// The session `id` with only its character, cast, speaker mode and scenario read, every other
+/// field left at its default: what deciding its type and card, or editing its group, needs,
+/// without its message tree. Errors with [`DbError::SessionNotFound`] when no such session
+/// exists.
 pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
-    let character = conn
-        .query_row(
-            "SELECT character_id FROM sessions WHERE id = ?1",
+    let (character, chat_mode, scenario): (Option<CharacterId>, Option<String>, Option<String>) =
+        conn.query_row(
+            "SELECT character_id, chat_mode, scenario FROM sessions WHERE id = ?1",
             params![id],
-            |row| super::read_optional_uuid(row, 0),
+            |row| {
+                Ok((
+                    super::read_optional_uuid(row, 0)?.map(CharacterId::from_uuid),
+                    row.get(1)?,
+                    row.get(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(|source| DbError::Query {
-            context: format!("failed to load the character of session {id}"),
+            context: format!("failed to load the cast of session {id}"),
             source,
         })?
-        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?
-        .map(CharacterId::from_uuid);
+        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
     let characters = load_session_characters(conn, id, character.as_ref())?;
     Ok(Session {
         character,
         characters,
+        chat_mode: stored_chat_mode(chat_mode.as_deref()),
+        scenario,
         ..Session::default()
     })
+}
+
+/// The speaker mode a session's `chat_mode` column names, the default for none or an unknown one.
+fn stored_chat_mode(column: Option<&str>) -> ChatMode {
+    ChatMode::from_db_str(column.unwrap_or("")).unwrap_or_default()
 }
 
 pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
@@ -1018,10 +1031,7 @@ pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
                     source,
                 })?;
 
-            let chat_mode = adamantine_core::group_chat::ChatMode::from_db_str(
-                chat_mode_str.as_deref().unwrap_or(""),
-            )
-            .unwrap_or_default();
+            let chat_mode = stored_chat_mode(chat_mode_str.as_deref());
 
             let tree = load_message_tree(conn, id, head_id)?;
             let worldbooks = load_session_worldbooks(conn, id)?;
@@ -2149,6 +2159,27 @@ mod tests {
             ..make_session_with_messages()
         };
         insert_session(conn, "group", &session).unwrap();
+    }
+
+    #[test]
+    fn the_cast_read_holds_the_group_settings_and_no_messages() {
+        let mut conn = setup_db();
+        stored_group(&mut conn);
+        replace_session_cast(
+            &mut conn,
+            "group",
+            ChatMode::Directed,
+            Some("Rain."),
+            |cast| cast.to_vec(),
+        )
+        .unwrap();
+
+        let cast = load_session_cast(&conn, "group").unwrap();
+
+        assert_eq!(cast.chat_mode, ChatMode::Directed);
+        assert_eq!(cast.scenario.as_deref(), Some("Rain."));
+        assert_eq!(cast.characters.len(), 2);
+        assert_eq!(cast.tree.node_count(), 0);
     }
 
     fn action_values(conn: &Connection) -> Vec<f32> {

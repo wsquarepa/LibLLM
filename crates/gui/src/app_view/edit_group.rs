@@ -25,7 +25,7 @@ fn read_group(
     id: &str,
     live: &HashSet<String>,
 ) -> Result<(StoredGroup, Vec<StoredPicture<CharacterId>>), SessionStoreError> {
-    let session = sessions_store::open_session(db, id)?;
+    let session = db.load_session_cast(id)?;
     let members = session
         .characters
         .iter()

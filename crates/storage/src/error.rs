@@ -166,10 +166,10 @@ pub enum DbError {
     #[error("a World book needs a name")]
     BlankWorldbookName,
 
-    /// The operation needs the database, and this run has no handle to it (e.g. a session saved
+    /// `operation` needs the database, and this run has no handle to it (e.g. a session saved
     /// or a group turn read in a mode without one).
-    #[error("database not available")]
-    DatabaseNotAvailable,
+    #[error("{operation} needs the database, and this run has none")]
+    DatabaseNotAvailable { operation: &'static str },
 
     /// A serde_json serialization or deserialization error.
     #[error("{context}")]

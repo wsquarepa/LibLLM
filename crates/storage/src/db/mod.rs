@@ -1013,7 +1013,9 @@ pub fn save_session_for_mode(
     match mode {
         SaveMode::None | SaveMode::PendingPasskey { .. } => Ok(()),
         SaveMode::Database { id } => {
-            let db = db.ok_or(DbError::DatabaseNotAvailable)?;
+            let db = db.ok_or(DbError::DatabaseNotAvailable {
+                operation: "saving a session",
+            })?;
             db.save_session(id, session)
         }
     }

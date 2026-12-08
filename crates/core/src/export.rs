@@ -512,8 +512,7 @@ pub fn render_html(description: &ExportDescription) -> String {
       color: var(--ink-faint);
     }}
 
-    .turn.condensed .speaker,
-    .turn.condensed .body {{ color: var(--ink-faint); }}
+    .turn.condensed > * {{ opacity: 0.55; }}
 
     .attached {{
       margin-top: 0.5rem;
@@ -1473,8 +1472,7 @@ mod tests {
     fn condensed_messages_are_divided_marked_and_tagged_in_every_format() {
         let mut old = user_msg("old <b>");
         old.condensed = true;
-        let mut summary = exported(Role::Summary, "Summary", "gist", "2026-01-15T10:00:09Z");
-        summary.condensed = false;
+        let summary = exported(Role::Summary, "Summary", "gist", "2026-01-15T10:00:09Z");
         let messages = [old, summary];
         let description = described(meta_blank(), &messages, None);
 
@@ -1494,6 +1492,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("class=\"turn user condensed\""), "{html}");
+        assert!(
+            html.contains(".turn.condensed > * { opacity: 0.55; }"),
+            "{html}"
+        );
         assert!(html.contains("old &lt;b&gt;"), "{html}");
 
         let jsonl = render_jsonl(&description);

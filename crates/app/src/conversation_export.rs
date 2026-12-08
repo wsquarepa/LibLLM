@@ -95,9 +95,9 @@ pub enum ConversationExportError {
 /// name; a group chat names its whole cast in cast order instead of one Character. A deleted
 /// Character, a Persona that no longer exists and a World book that no longer exists are left
 /// out. Each message above the Session's last Summary is marked condensed, as the chat view
-/// draws it faint under its "Not sent to the model" divider. A reply with no recorded speaker in a group is the cast member at position 0. It names
-/// the instruct preset `config` chooses as the Template, and the reasoning preset it chooses
-/// splits the thinking. The Model is the Session's own, else `loaded_model`, which the caller
+/// draws it faint under its "Not sent to the model" divider. A reply with no recorded speaker
+/// in a group is the cast member at position 0. It names the instruct preset `config` chooses
+/// as the Template, and the reasoning preset it chooses splits the thinking. The Model is the Session's own, else `loaded_model`, which the caller
 /// passes only for the open Session, else none.
 ///
 /// Errors with [`ConversationExportError::EmptyBranchPath`] when the range holds no message,

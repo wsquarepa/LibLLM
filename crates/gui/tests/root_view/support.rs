@@ -2263,6 +2263,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                             || view.personas_busy()
                             || view.new_chat_is_storing()
                             || view.sessions_busy()
+                            || view.message_search_busy()
                             || view.themes_busy()
                             || view.config_writes_busy(),
                     )

@@ -29,6 +29,7 @@ pub mod import;
 pub mod macro_migration;
 pub mod macros;
 pub mod message_header;
+pub mod message_search;
 pub mod operation_progress;
 pub mod os_reauth;
 pub mod passkey_change;

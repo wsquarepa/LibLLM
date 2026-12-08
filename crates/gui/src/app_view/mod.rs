@@ -293,6 +293,9 @@ pub struct AppView {
     session_writes: usize,
     /// The message a jump to a search hit focuses once its session is shown.
     message_to_reveal: Option<MessageToReveal>,
+    /// The message search whose answer the sidebar will show, if one is under way. Replacing it
+    /// drops what it would still have shown.
+    message_search: Option<Task<()>>,
     /// Told when `session_writes` and `config_writes` next are both zero.
     writes_settled: Vec<oneshot::Sender<()>>,
     /// How many writes of `config.toml` are under way: settings changes and saves of the
@@ -551,6 +554,7 @@ impl AppView {
             deleted_row: None,
             session_writes: 0,
             message_to_reveal: None,
+            message_search: None,
             writes_settled: Vec::new(),
             config_writes: 0,
             setting_writes: 0,
@@ -728,7 +732,7 @@ impl AppView {
             SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
-            SidebarEvent::SearchMessages(query) => self.search_messages(query, window, cx),
+            SidebarEvent::SearchMessages(query) => self.search_messages(query, None, cx),
             SidebarEvent::OpenMessage {
                 session_id,
                 message_id,

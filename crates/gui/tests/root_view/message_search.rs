@@ -96,7 +96,7 @@ fn search(visual: &mut VisualTestContext, query: &str) {
     visual.simulate_input(query);
     visual.run_until_parked();
     visual.executor().advance_clock(SEARCH_DELAY);
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 fn messages_heading(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {

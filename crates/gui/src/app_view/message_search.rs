@@ -1,17 +1,16 @@
-//! Message search from the sidebar: running the query on the open database and jumping to a
-//! hit, which moves the stored Branch path to it and opens its session at the message.
+//! Message search from the sidebar: running the query on a read connection of its own and
+//! jumping to a hit, which moves the stored Branch path to it and opens its session at the
+//! message.
 
 use adamantine_app::branches;
 use adamantine_app::chat::ChatError;
-use adamantine_app::message_header::authored_hits;
+use adamantine_app::message_search::{self, Found};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::Database;
-use adamantine_storage::search::query::CompileError;
-use adamantine_storage::search::{self, DEFAULT_MAX_HITS, SearchError, query as search_query};
 use gpui::{App, AppContext as _, Context, Window};
 
 use super::sessions::Opening;
+use super::worker::read_database;
 use super::{AppView, feedback};
 use crate::sidebar::message_hits::{MessageResults, StaleHit};
 
@@ -26,66 +25,77 @@ pub(super) struct MessageToReveal {
     first_match: Option<usize>,
 }
 
-/// What searching `db` for `query` shows: the hits with their authors, or the query's own error
-/// when it cannot be searched. Errors with the [`SearchError`] of a storage failure, or the
-/// [`DbError`](adamantine_storage::DbError) of an author that cannot be read.
-fn search_results(db: &Database, query: &str) -> anyhow::Result<MessageResults> {
-    let compiled = match search_query::compile(query, db) {
-        Ok(compiled) => compiled,
-        Err(CompileError::Query(error)) => return Ok(MessageResults::Invalid(error.to_string())),
-        Err(error) => return Err(error.into()),
-    };
-    match search::search(db, &compiled, DEFAULT_MAX_HITS) {
-        Ok(hits) => Ok(MessageResults::Hits(authored_hits(db, hits)?)),
-        Err(error @ SearchError::InvalidMatch(_)) => Ok(MessageResults::Invalid(error.to_string())),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// The results a search found, or, when it failed, nothing shown and a failure toast with
-/// Details.
+/// What the Messages group shows for what a search found, or, when it failed, nothing shown and
+/// a failure toast with Details.
 fn shown_or_reported(
-    results: anyhow::Result<MessageResults>,
+    found: anyhow::Result<Found>,
     window: &mut Window,
     cx: &mut App,
 ) -> MessageResults {
-    results.unwrap_or_else(|error| {
-        tracing::error!(error = %error_chain(&*error), "app_view.message_search");
-        feedback::failure(SEARCH_FAILED, error_chain(&*error), window, cx);
-        MessageResults::NotShown
-    })
+    match found {
+        Ok(Found::Hits(hits)) => MessageResults::Hits(hits),
+        Ok(Found::Invalid(reason)) => MessageResults::Invalid(reason),
+        Err(error) => {
+            tracing::error!(error = %error_chain(&*error), "app_view.message_search");
+            feedback::failure(SEARCH_FAILED, error_chain(&*error), window, cx);
+            MessageResults::NotShown
+        }
+    }
 }
 
 impl AppView {
-    /// Searches the stored messages for `query` and shows what was found in the sidebar. It runs
-    /// on this view's connection on the UI thread. Ceiling: one indexed query capped at
-    /// [`DEFAULT_MAX_HITS`] rows, plus, to name the authors, one read of the Session row, cast,
-    /// persona and recorded speakers for each distinct Session among the hits; if that measures
-    /// slow on a large store, move it to a background read connection. A storage failure is a
-    /// toast with Details.
+    /// Searches the stored messages for `query` off the foreground, on a read connection of its
+    /// own, and shows what was found in the sidebar, with the line saying the hit chosen last was
+    /// gone when `stale` names what was. A search asked for later drops what this one would still
+    /// show, so the group never goes back to an older answer. Ceiling: the replaced search still
+    /// runs to its end on the blocking pool, one indexed query capped at [`DEFAULT_MAX_HITS`](adamantine_storage::search::DEFAULT_MAX_HITS)
+    /// rows plus one read of the Session row, cast, persona and recorded speakers for each
+    /// distinct Session among the hits; upgrade path: interrupt its connection. A storage failure
+    /// is a toast with Details.
     pub(super) fn search_messages(
         &mut self,
         query: String,
-        window: &mut Window,
+        stale: Option<StaleHit>,
         cx: &mut Context<Self>,
     ) {
-        let Some(db) = self.database() else {
+        let Some(location) = self.database_location() else {
             return;
         };
-        let results = shown_or_reported(search_results(db, &query), window, cx);
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.show_message_results(&query, results, window, cx);
+        let searched = query.clone();
+        let reading = read_database(cx, location, move |db| -> anyhow::Result<Found> {
+            Ok(message_search::search_messages(db, &searched)?)
         });
+        let window = self.window;
+        let sidebar = self.sidebar.clone();
+        self.message_search = Some(cx.spawn(async move |this, cx| {
+            let found = reading.await;
+            // A window that is gone has no group left to fill.
+            cx.update_window(window, |_, window, cx| {
+                this.update(cx, |view, _| view.message_search = None).ok();
+                let results = shown_or_reported(found, window, cx);
+                sidebar.update(cx, |sidebar, cx| match stale {
+                    Some(stale) => sidebar.show_stale_hit(stale, &query, results, window, cx),
+                    None => sidebar.show_message_results(&query, results, window, cx),
+                });
+            })
+            .ok();
+        }));
     }
 
     /// Searches the messages again for the query the Messages group shows hits for, if it shows
     /// any, so the group follows what was stored. A search asked for while the database was out
     /// on loan was dropped; the republish after the loan's return runs this.
-    pub(super) fn search_messages_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_messages_again(&mut self, cx: &mut Context<Self>) {
         let query = self.sidebar.read(cx).message_query().map(str::to_owned);
         if let Some(query) = query {
-            self.search_messages(query, window, cx);
+            self.search_messages(query, None, cx);
         }
+    }
+
+    /// Whether a message search is under way.
+    #[doc(hidden)]
+    pub fn message_search_busy(&self) -> bool {
+        self.message_search.is_some()
     }
 
     /// Makes message `message_id` of session `session_id` part of its stored Branch path, then
@@ -169,22 +179,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         tracing::warn!(session_id, message, stale = ?stale, "app_view.stale_search_hit");
-        let sidebar = self.sidebar.clone();
-        let Some(query) = sidebar.read(cx).message_query().map(str::to_owned) else {
-            return;
-        };
-        let Some(db) = self.database() else {
-            return;
-        };
-        let results = search_results(db, &query);
-        // A window that is gone has no group left to fill.
-        cx.update_window(self.window, |_, window, cx| {
-            let results = shown_or_reported(results, window, cx);
-            sidebar.update(cx, |sidebar, cx| {
-                sidebar.show_stale_hit(stale, &query, results, window, cx);
-            });
-        })
-        .ok();
+        let query = self.sidebar.read(cx).message_query().map(str::to_owned);
+        if let Some(query) = query {
+            self.search_messages(query, Some(stale), cx);
+        }
     }
 
     fn report_jump_failure(&mut self, report: String, cx: &mut Context<Self>) {

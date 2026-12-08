@@ -132,8 +132,7 @@ pub struct Chain {
 pub enum Regeneration {
     /// The reply's recorded speaker writes again, reported as a chain of that one reply.
     Chain(Chain),
-    /// The reply records no speaker, or, to be retried, no action values from before its turn,
-    /// so it is regenerated as a solo reply is.
+    /// The reply records no speaker, so it is regenerated as a solo reply is.
     Solo(Generation),
 }
 
@@ -206,7 +205,9 @@ pub fn start_chain(
 /// branch down to `reply`'s parent, wherever the session's head is. Runs on the caller's tokio
 /// runtime, which must exist.
 ///
-/// A reply that records no speaker or no snapshot is retried as a solo reply is
+/// A reply that records a speaker but no snapshot, as replies stored before snapshots were
+/// recorded do, is retried by that speaker without changing any action value, and the new reply
+/// records no snapshot either. A reply that records no speaker is retried as a solo reply is
 /// ([`branches::retry_reply`]). Errors with [`ChatError::NodeNotFound`] for an unknown message,
 /// [`ChatError::NotRetryable`] for one that is not an assistant reply,
 /// [`ChatError::SpeakerNotInCast`] when its speaker has left the cast,
@@ -229,16 +230,18 @@ pub fn retry_group_reply(
     if node.message.role != Role::Assistant {
         return Err(ChatError::NotRetryable { node_id: reply });
     }
-    let (Some(speaker), Some(stored)) = (
-        node.message.speaker.clone(),
-        node.message.pre_turn_action_points.as_deref(),
-    ) else {
+    let Some(speaker) = node.message.speaker.clone() else {
         return Ok(Regeneration::Solo(branches::retry_reply(
             ctx, session_id, reply, stop,
         )?));
     };
-    let snapshot =
-        ActionValueSnapshot::decode(stored).map_err(|source| ChatError::UnreadableSnapshot {
+    let snapshot = node
+        .message
+        .pre_turn_action_points
+        .as_deref()
+        .map(ActionValueSnapshot::decode)
+        .transpose()
+        .map_err(|source| ChatError::UnreadableSnapshot {
             node_id: reply,
             source,
         })?;
@@ -501,8 +504,9 @@ enum Placement {
     /// stored with this change.
     Next(Option<ActionValueChange>),
     /// Another version of a reply, under the session's head, recording this snapshot of the
-    /// action values from before the reply it replaces and restoring them as it is stored.
-    Retry(ActionValueSnapshot),
+    /// action values from before the reply it replaces and restoring them as it is stored; with
+    /// no snapshot, recording none and changing no action value.
+    Retry(Option<ActionValueSnapshot>),
     /// The head reply `original`, with what arrives added to it, stored as a new sibling of it
     /// under `parent`, changing no action value.
     Continue {
@@ -710,18 +714,18 @@ fn read_turn(
             session.tree.head(),
             None,
             Some(new_reply(
-                ActionValueSnapshot::of(&session.characters),
+                Some(ActionValueSnapshot::of(&session.characters)),
                 change,
             )),
             prompt,
             ctx.reasoning_preset.clone(),
         ),
         Placement::Retry(snapshot) => {
-            let restore = ActionValueChange::Restore(snapshot.clone());
+            let restore = snapshot.clone().map(ActionValueChange::Restore);
             (
                 session.tree.head(),
                 None,
-                Some(new_reply(snapshot, Some(restore))),
+                Some(new_reply(snapshot, restore)),
                 prompt,
                 ctx.reasoning_preset.clone(),
             )
@@ -1700,37 +1704,102 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_without_a_speaker_or_a_snapshot_is_retried_as_a_solo_reply() {
-        for speaker in [None, Some("Alice")] {
-            let group = group(
-                ChatMode::ActionValue,
-                &[(1.0, 5.0), (1.0, 7.0)],
-                &[(Role::User, None, "Hi"), (Role::Assistant, speaker, "A")],
-            );
-            let server = replying(&["Again."]).await;
+    async fn a_reply_without_a_speaker_is_retried_as_a_solo_reply() {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 5.0), (1.0, 7.0)],
+            &[(Role::User, None, "Hi"), (Role::Assistant, None, "A")],
+        );
+        let server = replying(&["Again."]).await;
 
-            let regeneration = retry_group_reply(
+        let regeneration = retry_group_reply(
+            &group.ctx(&api_url(&server)),
+            SESSION,
+            1,
+            StopHandle::default(),
+        )
+        .unwrap();
+        let Regeneration::Solo(mut generation) = regeneration else {
+            panic!("a reply without a speaker is retried as a solo reply");
+        };
+        while generation.events.recv().await.is_some() {}
+
+        assert_eq!(
+            group.branch(),
+            [
+                (Role::User, None, "Hi".to_owned()),
+                (Role::Assistant, None, "Again.".to_owned()),
+            ]
+        );
+        assert_eq!(group.action_values(), [5.0, 7.0]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_a_speaker_but_no_snapshot_is_retried_by_that_speaker_changing_nothing() {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 5.0), (1.0, 7.0)],
+            &[
+                (Role::User, None, "Hi"),
+                (Role::Assistant, Some("Bob"), "B"),
+            ],
+        );
+        let server = replying(&["Again."]).await;
+
+        let events = chain_of(
+            retry_group_reply(
                 &group.ctx(&api_url(&server)),
                 SESSION,
                 1,
                 StopHandle::default(),
             )
-            .unwrap();
-            let Regeneration::Solo(mut generation) = regeneration else {
-                panic!("{speaker:?}: the reply is retried by its speaker");
-            };
-            while generation.events.recv().await.is_some() {}
+            .unwrap(),
+        )
+        .await;
 
-            assert_eq!(
-                group.branch(),
-                [
-                    (Role::User, None, "Hi".to_owned()),
-                    (Role::Assistant, None, "Again.".to_owned()),
-                ],
-                "{speaker:?}"
-            );
-            assert_eq!(group.action_values(), [5.0, 7.0], "{speaker:?}");
-        }
+        assert_eq!(speakers(&events), ["Bob"]);
+        assert_eq!(end(&events), &ChainEnd::HandedBack);
+        assert_eq!(
+            group.branch(),
+            [
+                (Role::User, None, "Hi".to_owned()),
+                (Role::Assistant, Some("Bob".to_owned()), "Again.".to_owned()),
+            ]
+        );
+        assert_eq!(group.action_values(), [5.0, 7.0]);
+        let session = group.stored();
+        let retried = session.tree.branch_path()[1];
+        assert_eq!(retried.pre_turn_action_points, None);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_a_speaker_but_no_snapshot_by_a_deleted_member_is_not_retried() {
+        let group = group(
+            ChatMode::ActionValue,
+            &[(1.0, 5.0), (1.0, 7.0)],
+            &[
+                (Role::User, None, "Hi"),
+                (Role::Assistant, Some("Bob"), "B"),
+            ],
+        );
+        let server = replying(&["Again."]).await;
+        let mut db = Database::open(group.db.path(), None).unwrap();
+        db.delete_character(&group.id("Bob")).unwrap();
+        let before = group.branch();
+
+        let refused = retry_group_reply(
+            &group.ctx(&api_url(&server)),
+            SESSION,
+            1,
+            StopHandle::default(),
+        );
+
+        assert!(
+            matches!(&refused, Err(ChatError::SpeakerDeleted { name }) if name == "Bob"),
+            "the retry is not refused"
+        );
+        assert_eq!(group.branch(), before);
+        assert_eq!(completions(&server).await, 0);
     }
 
     #[tokio::test]

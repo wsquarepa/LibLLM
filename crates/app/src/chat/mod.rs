@@ -967,10 +967,11 @@ pub(crate) struct ReplyStorage {
 }
 
 /// A group reply as it is stored: by `speaker`, recording `snapshot`, the action values from
-/// before its turn, and stored together with `change`, which a forced turn does not make.
+/// before its turn (none for the retry of a reply that recorded none), and stored together with
+/// `change`, which a forced turn does not make.
 pub(crate) struct GroupReply {
     pub(crate) speaker: CharacterId,
-    pub(crate) snapshot: ActionValueSnapshot,
+    pub(crate) snapshot: Option<ActionValueSnapshot>,
     pub(crate) change: Option<ActionValueChange>,
 }
 
@@ -990,7 +991,7 @@ impl ReplyStorage {
             None => {
                 let body = prompt.received_reply(&arrived).into_owned();
                 let message = match &self.group {
-                    Some(group) => group_reply(&group.speaker, &group.snapshot, body),
+                    Some(group) => group_reply(&group.speaker, group.snapshot.as_ref(), body),
                     None => Message::new(Role::Assistant, body),
                 };
                 message.with_thought_seconds(reply.thought_seconds())

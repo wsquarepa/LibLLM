@@ -151,7 +151,7 @@ async fn only_the_open_sessions_export_falls_back_to_the_loaded_model(cx: &mut T
 }
 
 #[gpui::test]
-async fn an_empty_sessions_export_submenu_is_passed_over(cx: &mut TestAppContext) {
+async fn an_empty_sessions_export_entry_is_passed_over(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_startup(&[("Empty", 0)]);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
@@ -165,7 +165,8 @@ async fn an_empty_sessions_export_submenu_is_passed_over(cx: &mut TestAppContext
 }
 
 /// Right-clicks the row of session `id`, points at "Export as", the middle of the menu's three
-/// entries, and clicks where the submenu's first entry, HTML, opens beside it.
+/// entries, and clicks where the submenu's first entry, HTML, opens beside it. A click there
+/// with no submenu open lands outside the menu and closes it.
 fn click_html_by_pointer(visual: &mut VisualTestContext, id: &str) {
     right_click(visual, leak(row_selector(id)));
     let menu = rendered(visual, ROW_MENU_SELECTOR).expect("the menu opens");
@@ -180,7 +181,9 @@ fn click_html_by_pointer(visual: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
-async fn an_empty_sessions_export_submenu_takes_no_click_from_the_pointer(cx: &mut TestAppContext) {
+async fn an_empty_sessions_export_entry_opens_no_submenu_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
     let shown = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Empty", 0), ("Alpha", 1)]);
@@ -196,6 +199,7 @@ async fn an_empty_sessions_export_submenu_takes_no_click_from_the_pointer(cx: &m
     click_html_by_pointer(&mut visual, &ids[0]);
     settle_stored_work(&mut visual);
 
+    assert!(!menu_is_open(&mut visual), "nothing opened beside the menu");
     assert!(!visual.did_prompt_for_new_path());
     assert_eq!(toast_count(&mut visual), 0);
     assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
@@ -333,7 +337,7 @@ async fn the_menu_key_opens_a_messages_export_submenu_as_well(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_message_still_being_stored_has_a_disabled_export_submenu_that_is_passed_over(
+async fn a_message_still_being_stored_has_a_disabled_export_entry_that_is_passed_over(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");

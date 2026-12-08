@@ -915,14 +915,10 @@ fn export_writes_the_shown_json_to_the_path_for_every_kind() {
                 file.display()
             )
         );
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(
-            written,
-            shown(dir.path(), &kind, kind.kept),
-            "{}",
-            kind.name
-        );
+        let bytes = std::fs::read(&file).unwrap();
+        let printed = succeeds(preset(dir.path(), "show", &kind, &[kind.kept]));
+        assert_eq!(bytes, printed.as_bytes(), "{}", kind.name);
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(written["name"], kind.kept);
     }
 }

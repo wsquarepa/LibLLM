@@ -8,7 +8,7 @@
 use std::marker::PhantomData;
 use std::path::Path;
 
-use adamantine_app::export_file::{WriteMode, write_export};
+use adamantine_app::export_file::{ExportFile, write_export};
 use adamantine_app::import::{ImportKind, import_without_overwrite};
 use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
@@ -118,8 +118,12 @@ trait Library {
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>>;
     /// The name preset `id` has now.
     fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
-    /// Preset `id` as the JSON `show` prints, `edit` hands the editor and `export` writes.
-    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
+    /// Preset `id` as the file `export` writes, apart from its final newline.
+    fn export_file(&self, db: &Database, id: Uuid) -> anyhow::Result<ExportFile>;
+    /// The JSON of [`Self::export_file`] as the text `show` prints and `edit` hands the editor.
+    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
+        Ok(String::from_utf8(self.export_file(db, id)?.contents)?)
+    }
     /// The kind an import of a preset file of this kind is forced to.
     fn import_kind(&self) -> ImportKind;
     /// Replaces preset `id` with what `json` holds, through the app's save.
@@ -205,8 +209,9 @@ fn list(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
 
 fn export(library: &dyn Library, db: &Database, name: &str, path: &Path) -> anyhow::Result<()> {
     let id = resolve(library, db, name)?.id;
-    let json = library.json(db, id)?;
-    write_export(path, format!("{json}\n").as_bytes(), WriteMode::Shared)?;
+    let mut file = library.export_file(db, id)?;
+    file.contents.push(b'\n');
+    write_export(path, &file.contents, file.mode)?;
     println!(
         "Exported the {} preset \"{name}\" to {}.",
         library.kind(),
@@ -373,10 +378,8 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
         Ok(db.get_preset::<T>(id)?.preset.name().to_owned())
     }
 
-    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(String::from_utf8(
-            preset_store::export::<T>(db, id)?.contents,
-        )?)
+    fn export_file(&self, db: &Database, id: Uuid) -> anyhow::Result<ExportFile> {
+        Ok(preset_store::export::<T>(db, id)?)
     }
 
     fn import_kind(&self) -> ImportKind {
@@ -451,10 +454,8 @@ impl Library for Sampling {
         Ok(sampling_presets::get(db, id)?.name)
     }
 
-    fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(String::from_utf8(
-            sampling_presets::export(db, id)?.contents,
-        )?)
+    fn export_file(&self, db: &Database, id: Uuid) -> anyhow::Result<ExportFile> {
+        Ok(sampling_presets::export(db, id)?)
     }
 
     fn import_kind(&self) -> ImportKind {

@@ -1421,7 +1421,7 @@ async fn export_uses_the_save_dialog_for_stored_and_built_in_theme_bytes(cx: &mu
         }
         click(&mut visual, "library-theme-export");
         let file = out.path().join(format!("{name}.json"));
-        assert!(visual.did_prompt_for_new_path());
+        wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
         visual.simulate_new_path_selection(|_| Some(file.clone()));
         let toast = format!("Exported \"{name}\" to {}", file.display());
         wait_until(&mut visual, |_| toasts(&shown).contains(&toast));
@@ -1429,6 +1429,26 @@ async fn export_uses_the_save_dialog_for_stored_and_built_in_theme_bytes(cx: &mu
     }
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert!(rendered(&mut visual, "feedback-reveal").is_some());
+}
+
+#[gpui::test]
+async fn a_theme_export_that_cannot_be_written_is_reported(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(cx, Config::default(), &[]);
+    show_themes(&mut visual);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let unwritable = out.path().join("missing").join("light.json");
+
+    click(&mut visual, "library-theme-row-Light");
+    click(&mut visual, "library-theme-export");
+    wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
+    visual.simulate_new_path_selection(|_| Some(unwritable.clone()));
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    assert!(!unwritable.exists());
+    assert_eq!(toasts(&shown), ["Could not export the theme"]);
 }
 
 #[gpui::test]

@@ -4,7 +4,7 @@
 use adamantine_app::chat::Direction;
 use adamantine_core::session::Role;
 use gpui::{
-    AnyElement, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
     KeyContext, ParentElement as _, Pixels, Point, SharedString, Stateful, Styled as _, Window,
     div, point, prelude::FluentBuilder as _,
 };
@@ -25,7 +25,7 @@ use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
 };
-use crate::row_menu::{EXPORT_AS_LABEL, export_formats};
+use crate::row_menu::export_as;
 use crate::tooltip::tooltipped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +250,7 @@ impl ChatView {
 
     /// Whether row `index` shows its action pill: while the pointer is over it or the keyboard
     /// focus is in it.
-    pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &App) -> bool {
         self.hovered_row == Some(index) || self.row_has_focus(index, window, cx)
     }
 
@@ -416,26 +416,20 @@ impl ChatView {
             })
             .collect();
         // The streaming reply is no message yet. A message row with no node, such as a sent message
-        // still being stored, has no path to export, so its submenu is disabled.
+        // still being stored, has no path to export, so its entry is disabled.
         if index < self.messages().len() {
-            let node_id = self.message_node(index);
             let export_view = view.clone();
-            let formats = export_formats(
-                node_id.is_none(),
-                move |format, cx| {
-                    let Some(node_id) = node_id else { return };
+            let export = self.message_node(index).map(|node_id| {
+                move |format, cx: &mut App| {
                     // A chat view that is gone has no message left to export.
                     export_view
                         .update(cx, |_, cx| {
                             cx.emit(ChatViewEvent::Export { node_id, format })
                         })
                         .ok();
-                },
-                window,
-                cx,
-            );
-            items
-                .push(PopupMenuItem::submenu(EXPORT_AS_LABEL, formats).disabled(node_id.is_none()));
+                }
+            });
+            items.push(export_as(export, window, cx));
         }
         let files = self.attachment_entries(index);
         if !files.is_empty() {
@@ -481,14 +475,14 @@ impl ChatView {
     }
 
     /// Whether the keyboard focus is on row `index` or on something in it.
-    fn row_has_focus(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
+    fn row_has_focus(&self, index: usize, window: &Window, cx: &App) -> bool {
         self.message_focus
             .get(index)
             .is_some_and(|focus| focus.contains_focused(window, cx))
     }
 
     /// Whether the focus is in a text field of row `index`, where the message's keys are text.
-    fn row_text_field_focused(&self, index: usize, window: &Window, cx: &gpui::App) -> bool {
+    fn row_text_field_focused(&self, index: usize, window: &Window, cx: &App) -> bool {
         let editor = self
             .editing
             .as_ref()

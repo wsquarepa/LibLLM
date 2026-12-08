@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use adamantine_app::export_file::{ExportFile, WriteMode};
 use adamantine_app::theme_store::{
     DeleteThemeError, LeftoverThemeFile, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError,
     ThemeWatchError, ThemeWriteError, same_theme_name,
@@ -10,12 +11,11 @@ use adamantine_app::theme_store::{
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
 use adamantine_core::config::{AppearanceConfig, RESERVED_THEME_NAMES, ThemeChoice};
-use adamantine_core::crypto::write_atomic_shared;
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
-use gpui_component::notification::NotificationType;
 
+use super::export::report_export_failure;
 use super::library::LibraryStart;
 use super::worker::run_blocking;
 use super::{AppView, feedback};
@@ -26,6 +26,8 @@ use crate::library::{
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
 use crate::tokio_bridge::{self, TokioBridgeError};
+
+const THEME_EXPORT_FAILED: &str = "Could not export the theme";
 
 /// Why a file of the themes folder was not written or removed: the store refused, or the
 /// worker that did it did not return.
@@ -620,6 +622,8 @@ impl AppView {
         reported.fail(error_chain(error), window, cx);
     }
 
+    /// Reads the theme's bytes off the foreground, then saves them through
+    /// [`Self::save_export`].
     fn export_theme(
         &self,
         name: String,
@@ -628,51 +632,32 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let stem = slugify(&name);
-        let suggested = if stem.is_empty() {
+        let file_name = if stem.is_empty() {
             "theme.json".to_owned()
         } else {
             format!("{stem}.json")
         };
-        let chosen = cx.prompt_for_new_path(&self.export_folder(), Some(&suggested));
-        cx.spawn_in(window, async move |view, cx| {
-            let outcome = async {
-                let Some(path) = chosen.await?? else {
-                    return Ok(None);
-                };
-                let target = path.clone();
-                let writing = view.update(cx, |_, cx| {
-                    run_blocking(cx, move || -> anyhow::Result<()> {
-                        let bytes = match source {
-                            ThemeSource::BuiltIn(mode) => theme::bundled_bytes(mode).to_vec(),
-                            ThemeSource::File(path) => fs::read(&path)
-                                .with_context(|| format!("Could not read {}", path.display()))?,
-                        };
-                        write_atomic_shared(&target, &bytes)
-                            .with_context(|| format!("Could not write {}", target.display()))
-                    })
-                })?;
-                writing.await?;
-                Ok::<_, anyhow::Error>(Some(path))
-            }
-            .await;
-            view.update_in(cx, |view, window, cx| match outcome {
-                Ok(Some(path)) => {
-                    view.exported_to(&path);
-                    feedback::file_written(
-                        NotificationType::Success,
-                        format!("Exported \"{name}\" to {}", path.display()),
-                        path,
-                        window,
-                        cx,
-                    );
+        let reading = run_blocking(cx, move || -> anyhow::Result<Vec<u8>> {
+            match source {
+                ThemeSource::BuiltIn(mode) => Ok(theme::bundled_bytes(mode).to_vec()),
+                ThemeSource::File(path) => {
+                    fs::read(&path).with_context(|| format!("Could not read {}", path.display()))
                 }
-                Ok(None) => {}
-                Err(error) => feedback::failure(
-                    "Could not export the theme",
-                    format!("{error:#}"),
-                    window,
-                    cx,
-                ),
+            }
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let read = reading.await;
+            view.update_in(cx, |view, window, cx| match read {
+                Ok(contents) => {
+                    let export = ExportFile {
+                        name,
+                        file_name,
+                        contents,
+                        mode: WriteMode::Shared,
+                    };
+                    view.save_export(export, THEME_EXPORT_FAILED, None, window, cx);
+                }
+                Err(error) => report_export_failure(THEME_EXPORT_FAILED, &error, window, cx),
             })
             .ok();
         })

@@ -4,7 +4,7 @@
 use adamantine_app::sessions_store::{ListedCast, ListedMember, SessionSummary};
 use adamantine_core::character::CharacterId;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
     Window, div, point, prelude::FluentBuilder as _, px,
@@ -22,7 +22,7 @@ use crate::keyboard::{
     SESSION_ROW_CONTEXT,
 };
 use crate::portrait::{MonogramText, rounded_portrait};
-use crate::row_menu::{EXPORT_AS_LABEL, export_formats};
+use crate::row_menu::export_as;
 use crate::theme;
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
@@ -192,39 +192,29 @@ impl Sidebar {
             };
         let rename = item("Rename", Sidebar::begin_rename);
         let delete = item("Delete", Sidebar::request_delete);
-        // A session with no message at its head has an empty Branch path.
-        let has_messages = self
+        let has_branch_path = self
             .sessions
             .iter()
-            .any(|session| session.id == id && session.last_message_at.is_some());
+            .any(|session| session.id == id && session.has_branch_path);
         let export_target = id.to_owned();
         self.menu_row = Some(id.to_owned());
         self.row_menu.update(cx, |menu, cx| {
             menu.open_with(
                 position,
                 move |menu, window, cx| {
-                    let formats = export_formats(
-                        !has_messages,
-                        move |format, cx| {
-                            // A sidebar that is gone has no row left to export.
-                            sidebar
-                                .update(cx, |_, cx| {
-                                    cx.emit(SidebarEvent::Export {
-                                        id: export_target.clone(),
-                                        format,
-                                    });
-                                })
-                                .ok();
-                        },
-                        window,
-                        cx,
-                    );
-                    menu.item(rename)
-                        .item(
-                            PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
-                                .disabled(!has_messages),
-                        )
-                        .item(delete)
+                    let export = has_branch_path.then_some(move |format, cx: &mut App| {
+                        // A sidebar that is gone has no row left to export.
+                        sidebar
+                            .update(cx, |_, cx| {
+                                cx.emit(SidebarEvent::Export {
+                                    id: export_target.clone(),
+                                    format,
+                                });
+                            })
+                            .ok();
+                    });
+                    let export = export_as(export, window, cx);
+                    menu.item(rename).item(export).item(delete)
                 },
                 window,
                 cx,

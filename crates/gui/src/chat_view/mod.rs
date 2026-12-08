@@ -1739,6 +1739,34 @@ impl ChatView {
         }
     }
 
+    /// The member who wrote the group reply that `request` retries or continues, as its reply row
+    /// is headed until the chain announces the speaker. `None` for any other request, outside a
+    /// group, and for a reply that records no speaker.
+    fn regenerated_speaker(&self, request: &Request, answerer: Answerer) -> Option<DraftSpeaker> {
+        if answerer != Answerer::Cast {
+            return None;
+        }
+        let shown = self.shown.as_ref()?;
+        let regenerated = match request {
+            Request::RetryReply(node_id) => shown
+                .messages
+                .iter()
+                .find(|message| message.node_id == Some(*node_id)),
+            Request::Continue => shown
+                .messages
+                .last()
+                .filter(|message| message.role == Role::Assistant),
+            _ => None,
+        }?;
+        let id = regenerated.speaker.clone()?;
+        let name = shown
+            .authors
+            .author(Role::Assistant, Some(&id))
+            .name
+            .to_owned();
+        Some(DraftSpeaker { id, name })
+    }
+
     /// Whether every character of the open session is a deleted character, which leaves it
     /// unable to ask for a reply until another character is chosen.
     pub(super) fn character_deleted(&self, cx: &App) -> bool {
@@ -1868,6 +1896,7 @@ impl ChatView {
         // A chain's reply row appears once its speaker is known.
         self.draft =
             (request.generates() && request.chain_start(answerer).is_none()).then(String::new);
+        self.draft_speaker = self.regenerated_speaker(&request, answerer);
         if answerer == Answerer::Cast && request.generates() {
             self.show_chain_turn(ChainTurn::Running { speaking: None }, cx);
         }

@@ -233,11 +233,11 @@ fn push_children(node: &Node, plain: &mut String) {
     }
 }
 
-/// The preview of `message`, said by `character` when it is a reply. `character` is the
-/// session's character name, if it has one.
+/// The preview of `message`, said by `author` when it is a reply: the name of the session's
+/// character, or of a group reply's speaker, if there is one.
 fn preview_of(
     message: &LastMessage,
-    character: Option<&str>,
+    author: Option<&str>,
     names: Option<&RoleNames>,
     display: &DisplaySettings,
 ) -> Option<String> {
@@ -245,7 +245,7 @@ fn preview_of(
     let line = preview_line(&without_markdown(&shown))?;
     let speaker = match message.role {
         Role::User => USER_SPEAKER,
-        Role::Assistant => character.unwrap_or(ASSISTANT_SPEAKER),
+        Role::Assistant => author.unwrap_or(ASSISTANT_SPEAKER),
         Role::System => "System",
         Role::Summary => "Summary",
     };
@@ -340,21 +340,37 @@ pub fn list_sessions(
                 }),
                 _ => None,
             };
-            let card = entry.character.as_ref().and_then(|id| {
+            // A one-character chat's messages are all filled with its character's name; in a group
+            // a reply is its own speaker's, and `{{char}}` in any other message stays as typed.
+            let in_group = !entry.cast.is_empty();
+            let author_id = match &entry.last_message {
+                Some(message) if in_group && message.role == Role::Assistant => {
+                    message.speaker.as_ref()
+                }
+                Some(_) if in_group => None,
+                _ => entry.character.as_ref(),
+            };
+            for id in [entry.character.as_ref(), author_id].into_iter().flatten() {
                 cards
                     .entry(id.clone())
-                    .or_insert_with(|| listed_card(db, id))
-                    .as_ref()
-            });
+                    .or_insert_with(|| listed_card(db, id));
+            }
+            let listed = |id: Option<&CharacterId>| id.and_then(|id| cards.get(id)?.as_ref());
+            let card = listed(entry.character.as_ref());
+            let author = listed(author_id);
             let preview = entry.last_message.as_ref().and_then(|message| {
-                let names = card.filter(|card| card.fills_macros).and_then(|card| {
-                    let user = users
-                        .entry(entry.persona.clone())
-                        .or_insert_with_key(|id| user_name(db, id.as_ref()));
-                    Some(RoleNames::new(&card.name, user.as_deref()?))
-                });
-                let character = card.map(|card| card.name.as_str());
-                preview_of(message, character, names.as_ref(), display)
+                let user = users
+                    .entry(entry.persona.clone())
+                    .or_insert_with_key(|id| user_name(db, id.as_ref()))
+                    .as_deref();
+                let named = author.filter(|author| author.fills_macros);
+                let names = match (in_group, named, user) {
+                    (_, Some(author), Some(user)) => Some(RoleNames::new(&author.name, user)),
+                    (true, None, Some(user)) => Some(RoleNames::without_character(user)),
+                    _ => None,
+                };
+                let author = author.map(|author| author.name.as_str());
+                preview_of(message, author, names.as_ref(), display)
             });
             let last_message_at = entry.last_message.map(|message| message.timestamp);
             let timestamp = last_message_at.as_deref().unwrap_or(&entry.updated_at);
@@ -1355,6 +1371,45 @@ mod tests {
     }
 
     #[test]
+    fn a_group_reply_is_previewed_as_its_speakers_and_a_message_keeps_char_as_typed() {
+        let (_dir, mut db) = database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let persona = import_persona(&db, "Charles", "A friend.");
+        let group = |last: Message| {
+            let mut session = Session {
+                characters: vec![
+                    CharacterAttachment::new(ada.clone()),
+                    CharacterAttachment::new(bob.clone()),
+                ],
+                persona: Some(persona.clone()),
+                ..Session::default()
+            };
+            session.tree.push(None, last);
+            session
+        };
+        let reply = Message {
+            speaker: Some(bob.clone()),
+            ..Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned())
+        };
+        let asked = Message::new(Role::User, "Are you {{char}}, {{user}}?".to_owned());
+        db.insert_session("a-replied", &group(reply)).unwrap();
+        db.insert_session("b-asked", &group(asked)).unwrap();
+
+        let mut listed = list_sessions(&db, &plain()).expect("listing works");
+        listed.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let previews: Vec<_> = listed.iter().map(|row| row.preview.as_deref()).collect();
+        assert_eq!(
+            previews,
+            [
+                Some("Bob: I am Bob, Charles."),
+                Some("You: Are you {{char}}, Charles?"),
+            ]
+        );
+    }
+
+    #[test]
     fn an_unreadable_card_is_listed_by_its_stored_name_with_the_macros_as_stored() {
         let (_dir, mut db) = database();
         let damaged = import_card(&db, "Ada", "", "");
@@ -1477,6 +1532,7 @@ mod tests {
             role: Role::Assistant,
             content: "# Hello\n\nthere".to_owned(),
             timestamp: String::new(),
+            speaker: None,
         };
 
         assert_eq!(
@@ -1491,6 +1547,7 @@ mod tests {
             role: Role::User,
             content: "***\n\n**  **".to_owned(),
             timestamp: String::new(),
+            speaker: None,
         };
 
         assert_eq!(preview_of(&message, None, None, &plain()), None);

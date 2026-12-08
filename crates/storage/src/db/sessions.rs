@@ -52,6 +52,8 @@ pub struct LastMessage {
     pub role: Role,
     pub content: String,
     pub timestamp: String,
+    /// The group member who wrote a group reply, `None` for any other message.
+    pub speaker: Option<CharacterId>,
 }
 
 const BLANK_SESSION_NAME: &str = "Assistant";
@@ -1053,7 +1055,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
             .prepare(
                 "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
                         COUNT(m.id) AS message_count, s.character_id, s.persona_id,
-                        last.role, last.content, last.timestamp
+                        last.role, last.content, last.timestamp, last.speaker_id
                  FROM sessions s
                  LEFT JOIN messages m ON m.session_id = s.id
                  LEFT JOIN messages last ON last.session_id = s.id AND last.id = s.head_id
@@ -1073,7 +1075,9 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
                 let message_count: i64 = row.get(3)?;
                 let character = super::read_optional_uuid(row, 4)?.map(CharacterId::from_uuid);
                 let persona = super::read_optional_uuid(row, 5)?.map(PersonaId::from_uuid);
-                let last_message = read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?);
+                let speaker = super::read_optional_uuid(row, 9)?.map(CharacterId::from_uuid);
+                let last_message =
+                    read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?, speaker);
                 Ok(SessionListEntry {
                     id,
                     name,
@@ -1143,6 +1147,7 @@ fn read_last_message(
     role: Option<String>,
     content: Option<String>,
     timestamp: Option<String>,
+    speaker: Option<CharacterId>,
 ) -> Option<LastMessage> {
     let (role, content, timestamp) = (role?, content?, timestamp?);
     match role.parse() {
@@ -1150,6 +1155,7 @@ fn read_last_message(
             role,
             content,
             timestamp,
+            speaker,
         }),
         Err(error) => {
             tracing::warn!(session_id, role, error = %error_chain(&error), "db.session.list.invalid_role");
@@ -2446,6 +2452,7 @@ mod tests {
                 role: Role::User,
                 content: "Hello".to_owned(),
                 timestamp: "2026-01-01T00:00:00Z".to_owned(),
+                speaker: None,
             })
         );
         assert_eq!(entry("talked").persona.as_ref(), Some(&persona("charles")));

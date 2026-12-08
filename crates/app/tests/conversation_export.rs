@@ -1008,3 +1008,201 @@ fn a_deleted_member_keeps_its_replies_label_and_leaves_the_cast_and_position_0_t
         "a deleted speaker leaves {{char}} raw; an unsigned reply is the new position 0's"
     );
 }
+
+const SUMMARISED_AT: &str = "2026-03-01T10:02:00Z";
+const REPLIED_AT: &str = "2026-03-01T10:03:00Z";
+
+/// A condensed conversation: "old question" with a file attached and its answer, a Summary of
+/// them, then "new question" and its answer.
+fn condensed(db: &mut Database) -> String {
+    let notes = build_snapshot_body("notes.txt", "abc");
+    store(
+        db,
+        "Condensed",
+        None,
+        &[
+            message(Role::System, &notes, "2026-03-01T09:59:00Z"),
+            message(Role::User, "old question", SENT_AT),
+            message(Role::Assistant, "old answer", ANSWERED_AT),
+            message(Role::Summary, "They talked.", SUMMARISED_AT),
+            message(Role::User, "new question", SUMMARISED_AT),
+            message(Role::Assistant, "new answer", REPLIED_AT),
+        ],
+    )
+}
+
+#[test]
+fn markdown_opens_the_condensed_run_with_a_divider_and_marks_each_heading() {
+    let (_dir, mut db) = database();
+    let id = condensed(&mut db);
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    let (head, body) = markdown.split_once("\n---\n\n").unwrap();
+    assert!(head.contains("- **Messages:** 5"), "{markdown}");
+    assert!(
+        head.contains(&format!("- **Period:** {SENT_AT} – {REPLIED_AT}")),
+        "{markdown}"
+    );
+    let headings: Vec<&str> = body.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        headings,
+        [
+            format!("## User · {SENT_AT} · condensed"),
+            format!("## Assistant · {ANSWERED_AT} · condensed"),
+            format!("## Summary · {SUMMARISED_AT}"),
+            format!("## User · {SUMMARISED_AT}"),
+            format!("## Assistant · {REPLIED_AT}"),
+        ]
+    );
+    assert!(
+        body.starts_with("*Not sent to the model*\n\n---\n\n## User"),
+        "{markdown}"
+    );
+    assert_eq!(markdown.matches("Not sent to the model").count(), 1);
+}
+
+#[test]
+fn a_file_row_above_the_last_summary_is_condensed_too() {
+    let (_dir, mut db) = database();
+    let notes = build_snapshot_body("notes.txt", "abc");
+    let id = store(
+        &mut db,
+        "Orphan",
+        None,
+        &[
+            message(Role::User, "hello", SENT_AT),
+            message(Role::System, &notes, ANSWERED_AT),
+            message(Role::Summary, "Gist.", SUMMARISED_AT),
+        ],
+    );
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(
+        markdown.contains(&format!("## File · {ANSWERED_AT} · condensed\n")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("## Summary · {SUMMARISED_AT}\n")),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_conversation_with_no_summary_has_no_divider_and_no_condensed_mark() {
+    let (_dir, mut db) = database();
+    let id = greeting(&mut db);
+
+    for format in ExportFormat::ALL {
+        let rendered = text(&export(&db, &Config::default(), &id, format, None));
+        assert!(!rendered.contains("Not sent to the model"), "{rendered}");
+        for mark in ["· condensed", " condensed\"", "\"condensed\""] {
+            assert!(!rendered.contains(mark), "{mark}: {rendered}");
+        }
+    }
+}
+
+#[test]
+fn a_summary_at_the_start_condenses_nothing() {
+    let (_dir, mut db) = database();
+    let id = store(
+        &mut db,
+        "First",
+        None,
+        &[
+            message(Role::Summary, "Gist.", SENT_AT),
+            message(Role::User, "hi", ANSWERED_AT),
+        ],
+    );
+
+    let markdown = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Markdown,
+        None,
+    ));
+
+    assert!(!markdown.contains("Not sent to the model"), "{markdown}");
+    assert!(markdown.contains("- **Messages:** 2"), "{markdown}");
+}
+
+#[test]
+fn html_divides_and_mutes_the_condensed_turns_and_labels_the_summary() {
+    let (_dir, mut db) = database();
+    let id = condensed(&mut db);
+
+    let html = text(&export(
+        &db,
+        &Config::default(),
+        &id,
+        ExportFormat::Html,
+        None,
+    ));
+
+    assert!(html.contains("<dt>Messages</dt><dd>5</dd>"), "{html}");
+    assert_eq!(html.matches("Not sent to the model</li>").count(), 1);
+    assert_eq!(html.matches("class=\"turn user condensed\"").count(), 1);
+    assert_eq!(
+        html.matches("class=\"turn assistant condensed\"").count(),
+        1
+    );
+    assert!(
+        html.contains("<div class=\"speaker\">Summary</div>"),
+        "{html}"
+    );
+    assert!(!html.contains("system condensed"), "{html}");
+    let divider = html.find("Not sent to the model</li>").unwrap();
+    let first_turn = html.find("class=\"turn user condensed\"").unwrap();
+    let summary = html.find("<div class=\"speaker\">Summary</div>").unwrap();
+    assert!(divider < first_turn && first_turn < summary, "{html}");
+}
+
+#[test]
+fn jsonl_gives_every_line_its_role_and_marks_each_condensed_line() {
+    let (_dir, mut db) = database();
+    let id = condensed(&mut db);
+
+    let file = export(&db, &Config::default(), &id, ExportFormat::Jsonl, None);
+
+    let entries: Vec<serde_json::Value> = text(&file)
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let shown: Vec<(&str, &str, Option<bool>)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap(),
+                entry["role"].as_str().unwrap(),
+                entry.get("condensed").map(|c| c.as_bool().unwrap()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("System", "system", Some(true)),
+            ("User", "user", Some(true)),
+            ("Assistant", "assistant", Some(true)),
+            ("Summary", "summary", None),
+            ("User", "user", None),
+            ("Assistant", "assistant", None),
+        ]
+    );
+    assert_eq!(entries[3]["is_system"], false);
+}

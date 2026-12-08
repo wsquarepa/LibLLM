@@ -7,6 +7,8 @@ use crate::thought;
 
 /// The JSONL `name` of a file snapshot line, which is a System message.
 const FILE_SNAPSHOT_SPEAKER: &str = "System";
+/// The divider that opens a run of condensed messages.
+const NOT_SENT_DIVIDER: &str = "Not sent to the model";
 /// The speaker of a "File" row.
 pub const FILE_ROW_SPEAKER: &str = "File";
 
@@ -36,6 +38,8 @@ pub struct ExportMessage {
     /// "File" row: a run of file snapshots with no user message after it, whose `timestamp` is
     /// its last snapshot's and whose `content` is empty.
     pub attachments: Vec<ExportAttachment>,
+    /// Whether the message lies above the last Summary, so is no longer sent to the model.
+    pub condensed: bool,
 }
 
 impl ExportMessage {
@@ -204,6 +208,9 @@ pub fn render_markdown(description: &ExportDescription) -> String {
     out.push_str(&markdown_metadata_block(meta, messages));
     out.push_str("\n\n---\n\n");
 
+    if messages.first().is_some_and(|msg| msg.condensed) {
+        out.push_str(&format!("*{NOT_SENT_DIVIDER}*\n\n---\n\n"));
+    }
     for msg in *messages {
         let body = if msg.role == Role::Assistant {
             markdown_format_assistant_body(&msg.content, msg, *reasoning)
@@ -223,9 +230,10 @@ pub fn render_markdown(description: &ExportDescription) -> String {
         .flatten()
         .collect();
         out.push_str(&format!(
-            "## {} · {}\n\n{}\n\n---\n\n",
+            "## {} · {}{}\n\n{}\n\n---\n\n",
             msg.speaker,
             msg.timestamp,
+            if msg.condensed { " · condensed" } else { "" },
             sections.join("\n\n")
         ));
     }
@@ -245,6 +253,11 @@ pub fn render_html(description: &ExportDescription) -> String {
     let _span = tracing::info_span!("export.html", message_count = messages.len()).entered();
 
     let mut turns = String::new();
+    if messages.first().is_some_and(|msg| msg.condensed) {
+        turns.push_str(&format!(
+            "      <li class=\"divider\">{NOT_SENT_DIVIDER}</li>\n"
+        ));
+    }
     for (idx, msg) in messages.iter().enumerate() {
         let formatted = if msg.role == Role::Assistant {
             html_format_assistant_body(&msg.content, msg, *reasoning)
@@ -256,8 +269,9 @@ pub fn render_html(description: &ExportDescription) -> String {
             Role::Assistant => "assistant",
             Role::System | Role::Summary => "system",
         };
+        let condensed = if msg.condensed { " condensed" } else { "" };
         turns.push_str(&format!(
-            "      <li class=\"turn {class}\" style=\"--i: {idx};\">\n\
+            "      <li class=\"turn {class}{condensed}\" style=\"--i: {idx};\">\n\
              \x20       <div class=\"speaker\">{}</div>\n\
              \x20       <div class=\"utterance\">\n\
              {body}{attached}\
@@ -484,6 +498,22 @@ pub fn render_html(description: &ExportDescription) -> String {
       color: var(--accent);
       font-style: italic;
     }}
+
+    .divider {{
+      list-style: none;
+      margin: 0 0 2.5rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--rule);
+      font-family: ui-monospace, monospace;
+      font-size: 0.72rem;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      text-align: center;
+      color: var(--ink-faint);
+    }}
+
+    .turn.condensed .speaker,
+    .turn.condensed .body {{ color: var(--ink-faint); }}
 
     .attached {{
       margin-top: 0.5rem;
@@ -746,14 +776,18 @@ fn html_format_assistant_body(
     }
 }
 
-fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str) -> String {
-    let entry = serde_json::json!({
+fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str, condensed: bool) -> String {
+    let mut entry = serde_json::json!({
         "name": name,
         "is_user": role == Role::User,
         "is_system": role == Role::System,
+        "role": role.to_string(),
         "mes": mes,
         "send_date": send_date,
     });
+    if condensed {
+        entry["condensed"] = true.into();
+    }
     serde_json::to_string(&entry).unwrap_or_default()
 }
 
@@ -778,6 +812,7 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
                 Role::System,
                 &file.stored,
                 &file.timestamp,
+                msg.condensed,
             ));
         }
         if !msg.is_file_row() {
@@ -786,6 +821,7 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
                 msg.role,
                 &msg.content,
                 &msg.timestamp,
+                msg.condensed,
             ));
         }
     }
@@ -808,6 +844,7 @@ mod tests {
             timestamp: timestamp.to_owned(),
             thought_seconds: None,
             attachments: Vec::new(),
+            condensed: false,
         }
     }
 
@@ -1430,5 +1467,44 @@ mod tests {
         assert!(!result.contains("fonts.gstatic.com"));
         assert!(!result.contains("preconnect"));
         assert!(!result.contains("<link"));
+    }
+
+    #[test]
+    fn condensed_messages_are_divided_marked_and_tagged_in_every_format() {
+        let mut old = user_msg("old <b>");
+        old.condensed = true;
+        let mut summary = exported(Role::Summary, "Summary", "gist", "2026-01-15T10:00:09Z");
+        summary.condensed = false;
+        let messages = [old, summary];
+        let description = described(meta_blank(), &messages, None);
+
+        let markdown = render_markdown(&description);
+        assert!(
+            markdown.contains("---\n\n*Not sent to the model*\n\n---\n\n## User · 2026-01-15T10:00:00Z · condensed\n"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("## Summary · 2026-01-15T10:00:09Z\n"),
+            "{markdown}"
+        );
+
+        let html = render_html(&description);
+        assert!(
+            html.contains("<li class=\"divider\">Not sent to the model</li>"),
+            "{html}"
+        );
+        assert!(html.contains("class=\"turn user condensed\""), "{html}");
+        assert!(html.contains("old &lt;b&gt;"), "{html}");
+
+        let jsonl = render_jsonl(&description);
+        let lines: Vec<serde_json::Value> = jsonl
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["role"], "user");
+        assert_eq!(lines[0]["condensed"], true);
+        assert_eq!(lines[1]["role"], "summary");
+        assert!(lines[1].get("condensed").is_none());
     }
 }

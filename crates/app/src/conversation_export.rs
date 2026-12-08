@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use adamantine_core::config::Config;
+use adamantine_core::context::condensed_count;
 use adamantine_core::export::{
     ExportAttachment, ExportDescription, ExportMessage, ExportMeta, FILE_ROW_SPEAKER, render_html,
     render_jsonl, render_markdown,
@@ -93,7 +94,8 @@ pub enum ConversationExportError {
 /// apply to the Session (the configuration's global ones, then its own), each by its current
 /// name; a group chat names its whole cast in cast order instead of one Character. A deleted
 /// Character, a Persona that no longer exists and a World book that no longer exists are left
-/// out. A reply with no recorded speaker in a group is the cast member at position 0. It names
+/// out. Each message above the Session's last Summary is marked condensed, as the chat view
+/// draws it faint under its "Not sent to the model" divider. A reply with no recorded speaker in a group is the cast member at position 0. It names
 /// the instruct preset `config` chooses as the Template, and the reasoning preset it chooses
 /// splits the thinking. The Model is the Session's own, else `loaded_model`, which the caller
 /// passes only for the open Session, else none.
@@ -117,11 +119,15 @@ pub fn export_conversation(
     let path = range(&session, session_id, end)?;
     let compiled = regex_rules::compile(&regex_rules::rules(db)?);
     let authors = MessageAuthors::of(&session, db)?;
-    let messages: Vec<ExportMessage> =
+    let mut messages: Vec<ExportMessage> =
         fold_file_snapshots(path, attached_file, |message| message.role == Role::User)
             .into_iter()
             .map(|row| exported(row, &compiled, &authors))
             .collect();
+    let condensed = condensed_count(messages.iter().map(|message| message.role));
+    for message in &mut messages[..condensed] {
+        message.condensed = true;
+    }
     let persona = load_active_persona(&session, Some(db))?;
     let worldbooks = worldbook_names(db, config, &session)?;
     let presets = PresetLibrary::load(db)?;
@@ -191,6 +197,7 @@ fn exported(
             timestamp: message.timestamp.clone(),
             thought_seconds: None,
             attachments,
+            condensed: false,
         };
     }
     let ruled = rules::apply(compiled, Scope::Export, message.role, &message.content);
@@ -208,6 +215,7 @@ fn exported(
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,
         attachments,
+        condensed: false,
     }
 }
 

@@ -523,11 +523,7 @@ pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Resul
     )
 }
 
-/// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast` makes
-/// it from the cast as stored, in one transaction, so that `cast` sees action values a running
-/// turn chain stored a moment before. The session is listed under the name derived from its new
-/// cast. The messages, the solo character and the persona are not touched. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists, and nothing is stored.
+/// The transaction behind [`super::Database::replace_session_cast`].
 pub fn replace_session_cast(
     conn: &mut Connection,
     id: &str,

@@ -1,6 +1,7 @@
 //! The Summary row, which stands in for the condensed messages above it, and the divider over
 //! those messages, which are no longer sent to the model.
 
+use adamantine_core::context::condensed_count;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -45,10 +46,7 @@ impl ChatView {
     /// How many of the first messages lie above the last Summary. They stay on screen but are no
     /// longer sent to the model.
     pub fn unsent_count(&self) -> usize {
-        self.messages()
-            .iter()
-            .rposition(|message| message.role == Role::Summary)
-            .unwrap_or(0)
+        condensed_count(self.messages().iter().map(|message| message.role))
     }
 
     /// Whether the "not sent" divider is drawn, as the first child of the message list.

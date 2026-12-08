@@ -8,7 +8,7 @@
 use std::marker::PhantomData;
 use std::path::Path;
 
-use adamantine_app::export_file::write_export;
+use adamantine_app::export_file::{WriteMode, write_export};
 use adamantine_app::import::{ImportKind, import_without_overwrite};
 use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
@@ -206,7 +206,7 @@ fn list(library: &dyn Library, db: &Database) -> anyhow::Result<()> {
 fn export(library: &dyn Library, db: &Database, name: &str, path: &Path) -> anyhow::Result<()> {
     let id = resolve(library, db, name)?.id;
     let json = library.json(db, id)?;
-    write_export(path, &format!("{json}\n"))?;
+    write_export(path, format!("{json}\n").as_bytes(), WriteMode::Shared)?;
     println!(
         "Exported the {} preset \"{name}\" to {}.",
         library.kind(),
@@ -374,7 +374,9 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     }
 
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(preset_store::export::<T>(db, id)?.json)
+        Ok(String::from_utf8(
+            preset_store::export::<T>(db, id)?.contents,
+        )?)
     }
 
     fn import_kind(&self) -> ImportKind {
@@ -450,7 +452,9 @@ impl Library for Sampling {
     }
 
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(sampling_presets::export(db, id)?.json)
+        Ok(String::from_utf8(
+            sampling_presets::export(db, id)?.contents,
+        )?)
     }
 
     fn import_kind(&self) -> ImportKind {

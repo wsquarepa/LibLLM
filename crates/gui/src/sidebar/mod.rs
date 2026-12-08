@@ -1,5 +1,5 @@
 //! The sidebar: the stored sessions with their portrait, last message and its age, filtered by
-//! name, and the controls to create, open, rename and delete them.
+//! name, and the controls to create, open, rename, export and delete them.
 //!
 //! The view owns what it displays and reports what the user asked for as a [`SidebarEvent`].
 //! [`AppView`](crate::app_view::AppView) owns the database, does the work and then calls
@@ -13,6 +13,7 @@ mod row;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::sessions_store::SessionSummary;
 use adamantine_core::character::CharacterId;
 use gpui::{
@@ -106,6 +107,11 @@ pub enum SidebarEvent {
         name: String,
     },
     Delete(String),
+    /// Export the session's Branch path in `format`.
+    Export {
+        id: String,
+        format: ExportFormat,
+    },
     OpenSettings,
     DismissUpdate(String),
 }

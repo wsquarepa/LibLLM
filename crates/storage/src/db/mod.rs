@@ -19,6 +19,7 @@ use adamantine_core::text::error_chain;
 mod characters;
 mod context_presets;
 mod dismissed_templates;
+pub mod export;
 pub mod file_summaries;
 mod instruct_presets;
 mod library;
@@ -828,6 +829,12 @@ impl Database {
                 source: Box::new(source),
             })
         })
+    }
+
+    /// The name the session shows. Errors with [`DbError::SessionNotFound`] for an unknown
+    /// session.
+    pub fn session_name(&self, id: &str) -> Result<String> {
+        sessions::session_name(&self.conn, id)
     }
 
     pub fn session_exists(&self, id: &str) -> Result<bool> {

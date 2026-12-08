@@ -14,14 +14,15 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    RENAME_INPUT_SELECTOR, Sidebar, age_selector, member_portrait_selector, more_members_selector,
-    portrait_selector, preview_selector, row_selector, title_selector,
+    RENAME_INPUT_SELECTOR, Sidebar, SidebarEvent, age_selector, member_portrait_selector,
+    more_members_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use crate::keyboard::{
     ActivateItem, DeleteSession, OpenContextMenu, ROW_MENU_CONTEXT, RenameSession,
     SESSION_ROW_CONTEXT,
 };
 use crate::portrait::{MonogramText, rounded_portrait};
+use crate::row_menu::{EXPORT_AS_LABEL, export_formats};
 use crate::theme;
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
@@ -189,13 +190,46 @@ impl Sidebar {
                         .ok();
                 })
             };
-        let items = vec![
-            item("Rename", Sidebar::begin_rename),
-            item("Delete", Sidebar::request_delete),
-        ];
+        let rename = item("Rename", Sidebar::begin_rename);
+        let delete = item("Delete", Sidebar::request_delete);
+        // A session with no message at its head has an empty Branch path.
+        let has_messages = self
+            .sessions
+            .iter()
+            .any(|session| session.id == id && session.last_message_at.is_some());
+        let export_target = id.to_owned();
         self.menu_row = Some(id.to_owned());
-        self.row_menu
-            .update(cx, |menu, cx| menu.open(position, items, window, cx));
+        self.row_menu.update(cx, |menu, cx| {
+            menu.open_with(
+                position,
+                move |menu, window, cx| {
+                    let formats = export_formats(
+                        !has_messages,
+                        move |format, cx| {
+                            // A sidebar that is gone has no row left to export.
+                            sidebar
+                                .update(cx, |_, cx| {
+                                    cx.emit(SidebarEvent::Export {
+                                        id: export_target.clone(),
+                                        format,
+                                    });
+                                })
+                                .ok();
+                        },
+                        window,
+                        cx,
+                    );
+                    menu.item(rename)
+                        .item(
+                            PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
+                                .disabled(!has_messages),
+                        )
+                        .item(delete)
+                },
+                window,
+                cx,
+            );
+        });
         cx.notify();
     }
 

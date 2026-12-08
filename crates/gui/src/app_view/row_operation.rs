@@ -1,7 +1,7 @@
-//! Long data operations started from a row of Settings › Data & security: Verify, and the index
-//! rebuild after it. Each runs on the tokio runtime's blocking pool, shows its progress and
-//! Cancel in the row that started it (see [`RowOperation`]), keeps running when Settings closes
-//! with a spinner beside the gear, and hands its outcome back to the foreground.
+//! Long data operations started from a row of Settings › Data & security: Verify, the index
+//! rebuild after it, and Export database. Each runs on the tokio runtime's blocking pool, shows
+//! its progress and Cancel in the row that started it (see [`RowOperation`]), keeps running when
+//! Settings closes with a spinner beside the gear, and hands its outcome back to the foreground.
 
 use adamantine_app::data_operation::DataOperationGuard;
 use adamantine_app::operation_progress::OperationProgress;

@@ -17,6 +17,8 @@ mod command_drawer;
 mod composer;
 mod composer_chips;
 mod condensing;
+mod conversation_export;
+mod database_export;
 mod edit_group;
 mod group_branches;
 mod group_chat;

@@ -19,6 +19,7 @@ use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
     StopHandle, TokenizerState, TurnOverrides, UnsavedReply,
 };
+use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
@@ -431,6 +432,11 @@ pub enum ChatViewEvent {
     },
     /// The user asked for a new session that holds the conversation up to this message.
     Fork { node_id: NodeId },
+    /// The user asked to export the conversation from the root up to this message.
+    Export {
+        node_id: NodeId,
+        format: ExportFormat,
+    },
     /// A count starts while the server cannot count, so it estimates. The owner probes the
     /// server again, which reconnects the chat with a new counter once the server answers.
     TokenizerFailed,

@@ -886,8 +886,8 @@ async fn the_message_menu_lists_its_files_under_attachments_and_each_opens_the_v
 
     focus_message(&mut visual, 0);
     press(&mut visual, "shift-f10");
-    // A user message's entries are Copy, Edit, Fork and Raw, then its files.
-    choose_from_menu(&mut visual, 5);
+    // A user message's entries are Copy, Edit, Fork, Raw and Export as, then its files.
+    choose_from_menu(&mut visual, 6);
 
     assert_eq!(
         viewed(&view, &visual).map(|viewed| viewed.name).as_deref(),

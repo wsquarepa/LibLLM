@@ -1651,14 +1651,15 @@ fn a_colliding_preset_fails_without_overwriting_and_the_rest_of_a_master_export_
 /// The JSON file of the stored preset `stored`, as an export writes it.
 fn exported_json(db: &Database, kind: ImportKind, stored: &StoredItem) -> String {
     let id: Uuid = stored.key().parse().unwrap();
-    match kind {
+    let exported = match kind {
         ImportKind::Instruct => preset_store::export::<InstructPreset>(db, id),
         ImportKind::Context => preset_store::export::<ContextPreset>(db, id),
         ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(db, id),
         _ => sampling_presets::export(db, id),
     }
     .unwrap()
-    .json
+    .contents;
+    String::from_utf8(exported).unwrap()
 }
 
 #[test]
@@ -1688,10 +1689,10 @@ fn a_sampling_export_is_one_flat_object_of_its_name_and_seven_parameters() {
 
     let exported = sampling_presets::export(&db, stored.key().parse().unwrap())
         .unwrap()
-        .json;
+        .contents;
 
     let object: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&exported).unwrap();
+        serde_json::from_slice(&exported).unwrap();
     let keys: Vec<&str> = object.keys().map(String::as_str).collect();
     assert_eq!(
         keys,

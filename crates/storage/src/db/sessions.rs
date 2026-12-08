@@ -648,20 +648,7 @@ pub fn fork_session(
         node_id = leaf
         ; {
             let tx = begin_write(conn)?;
-            let name: String = tx
-                .query_row(
-                    "SELECT COALESCE(custom_name, display_name, '') FROM sessions WHERE id = ?1",
-                    params![source_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|source| DbError::Query {
-                    context: format!("failed to read the name of session {source_id}"),
-                    source,
-                })?
-                .ok_or_else(|| DbError::SessionNotFound {
-                    id: source_id.to_owned(),
-                })?;
+            let name = session_name(&tx, source_id)?;
             let path = path_to(&tx, source_id, leaf)?;
             let Some(head) = path.len().checked_sub(1) else {
                 return Err(DbError::MessageNotFound {
@@ -704,6 +691,22 @@ pub fn fork_session(
             Ok(())
         }
     )
+}
+
+/// The name the session shows: the one the user chose, else the one derived from its
+/// characters. Errors with [`DbError::SessionNotFound`] when no such session exists.
+pub fn session_name(conn: &Connection, id: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT COALESCE(custom_name, display_name, '') FROM sessions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|source| DbError::Query {
+        context: format!("failed to read the name of session {id}"),
+        source,
+    })?
+    .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })
 }
 
 pub fn session_exists(conn: &Connection, id: &str) -> Result<bool> {

@@ -110,6 +110,7 @@ pub enum Row {
     Verify,
     RebuildIndex,
     ReplaceDatabase,
+    ExportDatabase,
     BackupPoints,
     BackupsEnabled,
     Retention(RetentionNumber),
@@ -154,6 +155,7 @@ impl Row {
             Row::Verify => "Verify",
             Row::RebuildIndex => "Rebuild index",
             Row::ReplaceDatabase => "Replace database from file…",
+            Row::ExportDatabase => "Export database…",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
@@ -194,6 +196,7 @@ impl Row {
             | Row::Verify
             | Row::RebuildIndex
             | Row::ReplaceDatabase
+            | Row::ExportDatabase
             | Row::BackupPoints => "Backups",
             Row::BackupsEnabled | Row::Retention(_) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
@@ -261,6 +264,7 @@ impl Row {
             Row::ReplaceDatabase => {
                 "Loads a copy made by Export database or admc db dump, after taking a backup"
             }
+            Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
             Row::BackupPoints => "Newest first",
             Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
             Row::Retention(RetentionNumber::KeepAllDays) => {
@@ -331,6 +335,7 @@ impl Row {
             Row::Verify => "verify",
             Row::RebuildIndex => "rebuild-index",
             Row::ReplaceDatabase => "replace-database",
+            Row::ExportDatabase => "export-database",
             Row::BackupPoints => "backup-points",
             Row::BackupsEnabled => "backups-enabled",
             Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
@@ -410,6 +415,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 Row::Verify,
                 Row::RebuildIndex,
                 Row::ReplaceDatabase,
+                Row::ExportDatabase,
                 Row::BackupPoints,
                 Row::BackupsEnabled,
             ])
@@ -506,6 +512,18 @@ mod tests {
             .expect("the row is listed");
         assert_eq!(rows[at - 1], Row::RebuildIndex);
         assert_eq!(Row::ReplaceDatabase.heading(), "Backups");
+    }
+
+    #[test]
+    fn export_database_follows_replace_database_from_file_in_the_backups_group() {
+        let rows = section_rows(Section::DataSecurity, NOTHING);
+
+        let at = rows
+            .iter()
+            .position(|&row| row == Row::ExportDatabase)
+            .expect("the row is listed");
+        assert_eq!(rows[at - 1], Row::ReplaceDatabase);
+        assert_eq!(Row::ExportDatabase.heading(), "Backups");
     }
 
     #[test]

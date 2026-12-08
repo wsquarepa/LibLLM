@@ -2,6 +2,15 @@
 
 use crate::session::{Message, Role};
 
+/// How many of the first rows of a branch, whose roles are `roles`, lie above its last Summary:
+/// the rows that stay on screen and in an export but are no longer sent to the model. Zero when
+/// there is no Summary.
+pub fn condensed_count(
+    mut roles: impl ExactSizeIterator<Item = Role> + DoubleEndedIterator,
+) -> usize {
+    roles.rposition(|role| role == Role::Summary).unwrap_or(0)
+}
+
 /// Holds the token-budget limit for truncation decisions. Token counting itself
 /// lives in the `tokenizer` module; this type owns the limit and the summary
 /// boundary, not the math.
@@ -105,6 +114,8 @@ pub fn drop_split_index(messages: &[&Message], k: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use Role::{Assistant, Summary, User};
+
     use super::*;
 
     fn user_msg(content: &str) -> Message {
@@ -113,6 +124,16 @@ mod tests {
 
     fn assistant_msg(content: &str) -> Message {
         Message::new(Role::Assistant, content.to_owned())
+    }
+
+    #[test]
+    fn condensed_count_is_the_rows_above_the_last_summary() {
+        assert_eq!(condensed_count([User, Assistant].into_iter()), 0);
+        assert_eq!(condensed_count([Summary, User].into_iter()), 0);
+        assert_eq!(
+            condensed_count([User, Summary, User, Summary, User].into_iter()),
+            3
+        );
     }
 
     #[test]

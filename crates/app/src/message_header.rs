@@ -152,6 +152,16 @@ impl MessageAuthors {
             .collect()
     }
 
+    /// The names of a group's live members in cast order, leaving out any deleted one. Empty for
+    /// a session that is not a group.
+    pub fn live_cast_names(&self) -> Vec<String> {
+        self.cast
+            .iter()
+            .filter(|member| !self.deleted_cast.contains(&member.id))
+            .map(|member| member.name.clone())
+            .collect()
+    }
+
     /// Whether the cast member `id` is a deleted character.
     pub fn is_deleted_member(&self, id: &CharacterId) -> bool {
         self.deleted_cast.contains(id)
@@ -164,6 +174,12 @@ impl MessageAuthors {
             .map(|character| character.name.as_str())
     }
 
+    /// The name of the solo character while it is live. `None` for a session without one or with
+    /// a deleted character.
+    pub fn live_character_name(&self) -> Option<&str> {
+        self.character_name().filter(|_| !self.character_deleted)
+    }
+
     /// The name of the session's persona. `None` for a session without one.
     pub fn persona_name(&self) -> Option<&str> {
         self.persona.as_ref().map(|persona| persona.name.as_str())
@@ -173,19 +189,33 @@ impl MessageAuthors {
     /// from the names read here. Outside a group they are the session's, as [`RoleNames::of`]
     /// reads them: `None` for a session with no character or with a deleted character. In a
     /// group `{{user}}` is the persona everywhere, and `{{char}}` is the reply's own live
-    /// speaker, left as typed in every other message.
+    /// speaker (the cast member at position 0 for a reply recording none), left as typed in
+    /// every other message.
     pub fn role_names(&self, role: Role, speaker: Option<&CharacterId>) -> Option<RoleNames> {
         if self.cast.is_empty() {
             return self.session_names();
         }
-        let speaker = speaker
-            .filter(|_| role == Role::Assistant)
-            .and_then(|id| self.speakers.get(id))
-            .filter(|speaker| !speaker.deleted);
-        Some(match speaker {
-            Some(speaker) => RoleNames::new(&speaker.name, self.user_name()),
+        let live_name = match speaker.filter(|_| role == Role::Assistant) {
+            Some(id) => self
+                .speakers
+                .get(id)
+                .filter(|speaker| !speaker.deleted)
+                .map(|speaker| speaker.name.as_str()),
+            None => self
+                .unrecorded_speaker(role)
+                .filter(|member| !self.deleted_cast.contains(&member.id))
+                .map(|member| member.name.as_str()),
+        };
+        Some(match live_name {
+            Some(name) => RoleNames::new(name, self.user_name()),
             None => RoleNames::without_character(self.user_name()),
         })
+    }
+
+    /// The group member a reply with no recorded speaker is taken to be from: the one at cast
+    /// position 0. `None` for any other role and outside a group.
+    fn unrecorded_speaker(&self, role: Role) -> Option<&Member<CharacterId>> {
+        self.cast.first().filter(|_| role == Role::Assistant)
     }
 
     fn session_names(&self) -> Option<RoleNames> {
@@ -203,8 +233,9 @@ impl MessageAuthors {
     }
 
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
-    /// written it, which a group chat's replies do; without one a reply is the solo
-    /// character's. A speaker none of the session's messages records goes by the role's name.
+    /// written it, which a group chat's replies do; without one a reply is the cast member at
+    /// position 0 in a group, else the solo character's. A speaker none of the session's
+    /// messages records goes by the role's name.
     pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a CharacterId>) -> Author<'a> {
         let unknown = |name| Author {
             name,
@@ -226,13 +257,19 @@ impl MessageAuthors {
                         .map_or(role_name(role), |speaker| speaker.name.as_str()),
                     portrait: Some(PortraitOf::Character(id)),
                 },
-                None => self.character.as_ref().map_or_else(
-                    || unknown(role_name(role)),
-                    |character| Author {
-                        name: &character.name,
-                        portrait: Some(PortraitOf::Character(&character.id)),
+                None => match self.unrecorded_speaker(role) {
+                    Some(member) => Author {
+                        name: &member.name,
+                        portrait: Some(PortraitOf::Character(&member.id)),
                     },
-                ),
+                    None => self.character.as_ref().map_or_else(
+                        || unknown(role_name(role)),
+                        |character| Author {
+                            name: &character.name,
+                            portrait: Some(PortraitOf::Character(&character.id)),
+                        },
+                    ),
+                },
             },
             Role::System | Role::Summary => unknown(role_name(role)),
         }
@@ -388,5 +425,61 @@ mod tests {
                 portrait: Some(PortraitOf::Character(&ada))
             }
         );
+    }
+
+    fn group_of(cast: &[&CharacterId]) -> Session {
+        Session {
+            characters: cast
+                .iter()
+                .map(|id| CharacterAttachment::new((*id).clone()))
+                .collect(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn a_group_reply_with_no_recorded_speaker_is_the_cast_member_at_position_0() {
+        let (_dir, db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let authors = MessageAuthors::of(&group_of(&[&bob, &ada]), &db).unwrap();
+
+        assert_eq!(
+            authors.author(Role::Assistant, None),
+            Author {
+                name: "Bob",
+                portrait: Some(PortraitOf::Character(&bob))
+            }
+        );
+        let names = authors.role_names(Role::Assistant, None).unwrap();
+        assert_eq!(names.fill("I am {{char}}"), "I am Bob");
+    }
+
+    #[test]
+    fn a_deleted_member_at_position_0_labels_a_speakerless_reply_and_leaves_char_raw() {
+        let (_dir, mut db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let session = group_of(&[&bob, &ada]);
+        db.delete_character(&bob).unwrap();
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        assert_eq!(authors.author(Role::Assistant, None).name, "Bob");
+        let names = authors.role_names(Role::Assistant, None).unwrap();
+        assert_eq!(names.fill("I am {{char}}"), "I am {{char}}");
+    }
+
+    #[test]
+    fn the_live_cast_names_leave_out_a_deleted_member_still_held_in_memory() {
+        let (_dir, mut db) = crate::characters::tests::database();
+        let ada = import_card(&db, "Ada", "", "");
+        let bob = import_card(&db, "Bob", "", "");
+        let eve = import_card(&db, "Eve", "", "");
+        let session = group_of(&[&ada, &bob, &eve]);
+        db.delete_character(&bob).unwrap();
+
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        assert_eq!(authors.live_cast_names(), ["Ada", "Eve"]);
     }
 }

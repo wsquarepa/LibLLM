@@ -6,6 +6,7 @@ mod backup_index;
 mod backups;
 mod characters;
 mod closing;
+mod database_export;
 mod database_loan;
 mod database_replace;
 mod edit_group;
@@ -45,10 +46,11 @@ mod worker;
 mod world_book_chip;
 mod world_books;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
+use adamantine_app::conversation_export::RangeEnd;
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
@@ -354,6 +356,8 @@ pub struct AppView {
     /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
     /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
     saved_config: Config,
+    /// The folder of the last export saved in this run, where every export's dialog opens.
+    last_export_folder: Option<PathBuf>,
     display: Arc<DisplaySettings>,
     sidebar: Entity<Sidebar>,
     portraits: PortraitCache,
@@ -478,6 +482,17 @@ impl AppView {
                     view.switch_branch(node_id, direction, cx);
                 }
                 ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
+                ChatViewEvent::Export { node_id, format } => {
+                    if let Some(id) = view.open_session_id().map(str::to_owned) {
+                        view.export_conversation(
+                            id,
+                            RangeEnd::Message(node_id),
+                            format,
+                            window,
+                            cx,
+                        );
+                    }
+                }
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
@@ -499,6 +514,7 @@ impl AppView {
             retry: None,
             backend: BackendState::default(),
             saved_config: config.clone(),
+            last_export_folder: None,
             display,
             settings: Settings::new(config, adamantine_config::config_path()),
             theme_store,
@@ -723,6 +739,9 @@ impl AppView {
             SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
+            SidebarEvent::Export { id, format } => {
+                self.export_conversation(id, RangeEnd::Head, format, window, cx);
+            }
         }
     }
 }

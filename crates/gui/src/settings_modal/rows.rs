@@ -506,6 +506,10 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
+            Row::ExportDatabase => (
+                locked_note.or_else(|| self.database_export_note(cx)),
+                self.database_export_control(cx),
+            ),
             Row::BackupPoints => {
                 return self
                     .backup_point_list(cx)

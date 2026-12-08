@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use adamantine_app::attachments::Attachment;
-use adamantine_core::files::{is_snapshot, snapshot_basename, snapshot_inner_text};
+use adamantine_core::files::{
+    fold_file_snapshots as fold_runs, is_snapshot, snapshot_basename, snapshot_inner_text,
+};
 use adamantine_core::session::Role;
 use adamantine_core::text::format_size;
 use gpui::{
@@ -100,32 +102,23 @@ impl AttachedFile {
 /// a run is the attachments of the user message right after it, or else a "File" row that stands
 /// where its last snapshot was.
 pub(super) fn fold_file_snapshots(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let mut rows = Vec::with_capacity(messages.len());
-    let mut run: Vec<AttachedFile> = Vec::new();
-    let mut last_snapshot: Option<ChatMessage> = None;
-    for message in messages {
-        if let Some(file) = AttachedFile::of_snapshot(message.role, &message.stored_text) {
-            run.push(file);
-            last_snapshot = Some(message);
-            continue;
-        }
-        if let Some(snapshot) = last_snapshot.take() {
-            let files = std::mem::take(&mut run);
-            if message.role == Role::User {
-                rows.push(ChatMessage {
-                    attachments: files,
-                    ..message
-                });
-                continue;
+    fold_runs(
+        messages,
+        |message| AttachedFile::of_snapshot(message.role, &message.stored_text),
+        |message| message.role == Role::User,
+    )
+    .into_iter()
+    .map(|row| {
+        if row.file_row {
+            file_row(row.item, row.files)
+        } else {
+            ChatMessage {
+                attachments: row.files,
+                ..row.item
             }
-            rows.push(file_row(snapshot, files));
         }
-        rows.push(message);
-    }
-    if let Some(snapshot) = last_snapshot {
-        rows.push(file_row(snapshot, run));
-    }
-    rows
+    })
+    .collect()
 }
 
 /// The "File" row of `files`, a run whose last snapshot is `last`.

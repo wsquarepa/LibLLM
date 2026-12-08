@@ -13,6 +13,7 @@
 mod backups;
 mod catalog;
 pub(crate) mod choices;
+mod database_export;
 mod field;
 mod navigation;
 mod os_sign_in;
@@ -54,6 +55,9 @@ use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
 pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
+use self::database_export::DatabaseExportRow;
+pub use self::database_export::EXPORT_DATABASE_SELECTOR;
+pub(crate) use self::database_export::ExportStopped;
 use self::field::Inputs;
 pub use self::field::{Field, FieldView};
 use self::prompt::PromptField;
@@ -396,6 +400,8 @@ pub enum SettingsEvent {
     RebuildIndex,
     /// Replace database from file…, before its file is chosen.
     ReplaceDatabase,
+    /// Export database…, before its destination is chosen.
+    ExportDatabase,
     /// Restore… on this backup point.
     Restore(BackupPoint),
     /// "Check with its passkey…" on the backup point with this id.
@@ -684,6 +690,7 @@ pub struct SettingsModal {
     backups: Backups,
     verify: VerifyRow,
     rebuild: RebuildRow,
+    database_export: DatabaseExportRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     retention: RetentionInputs,
@@ -843,6 +850,7 @@ impl SettingsModal {
             backups: Backups::new(operations, cx),
             verify: VerifyRow::default(),
             rebuild: RebuildRow::default(),
+            database_export: DatabaseExportRow::default(),
             operation: None,
             retention,
             saved: Config::default(),

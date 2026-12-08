@@ -26,7 +26,8 @@ enum CancelState {
 
 /// Cancels an [`export_database`] run from any thread. Clones share one run.
 ///
-/// Create it before the run and pass it in. A cancel at any moment before the copy is renamed
+/// A handle serves one run: create it before the run and pass it in, and give the next run a
+/// new one, since a handle once cancelled refuses every run it is passed to. A cancel at any moment before the copy is renamed
 /// into place makes the run fail with [`DbError::ExportCancelled`] and leave no file behind; a
 /// cancel after that has no effect.
 #[derive(Clone, Default)]

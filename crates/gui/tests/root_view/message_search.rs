@@ -7,15 +7,17 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, message_selector};
+use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
     SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, hit_row_selector, row_selector,
 };
+use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
 use gpui_component::ActiveTheme as _;
+use tokio::runtime::Runtime;
 
 use crate::support::*;
 
@@ -597,5 +599,123 @@ async fn after_esc_empties_the_query_down_stops_at_the_last_session(cx: &mut Tes
         open_id(&view, &visual).as_deref(),
         Some(last.as_str()),
         "the cursor stayed on the last session row instead of a hit no longer drawn"
+    );
+}
+
+/// The texts of the stored Branch path of session `id`, from its stored head.
+fn stored_branch(id: &str) -> Vec<String> {
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    let session = sessions_store::open_session(&db, id).expect("session opens");
+    session
+        .tree
+        .current_branch_ids()
+        .iter()
+        .filter_map(|&node| session.tree.node(node))
+        .map(|node| node.message.content.clone())
+        .collect()
+}
+
+#[gpui::test]
+async fn a_jump_into_the_open_session_while_it_generates_leaves_the_stored_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_sessions(vec![
+        ("Elsewhere", Session::default()),
+        ("Crossroads", branched_session()),
+    ]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+    type_message(&mut visual, "And then?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+
+    search(&mut visual, "west");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        focused_message(&view, &mut visual),
+        Some(1),
+        "a hit on the Branch shown is still focused"
+    );
+
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert!(is_generating(&view, &visual));
+    let before_reply = ["Which way?", "Go west.", "And then?"];
+    assert_eq!(stored_branch(&ids[1]), before_reply);
+    assert!(
+        !texts(&shown_messages(&view, &visual)).contains(&"Follow the lighthouse."),
+        "the chat keeps the Branch it generates on"
+    );
+
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+    search(&mut visual, "");
+    click_row(&mut visual, &ids[0]);
+    settle_stored_work(&mut visual);
+    click_row(&mut visual, &ids[1]);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        texts(&shown_messages(&view, &visual))[..3],
+        before_reply,
+        "reopening the session shows the Branch it had"
+    );
+}
+
+/// [`branched_session`] after an opening exchange that stays on every Branch.
+fn branched_after_an_intro() -> Session {
+    let mut session = Session::default();
+    let hello = session
+        .tree
+        .push(None, Message::new(Role::User, "Hello".to_owned()));
+    let intro = session.tree.push(
+        Some(hello),
+        Message::new(Role::Assistant, "Welcome, traveller.".to_owned()),
+    );
+    let question = session.tree.push(
+        Some(intro),
+        Message::new(Role::User, "Which way?".to_owned()),
+    );
+    let first = session.tree.push(
+        Some(question),
+        Message::new(Role::Assistant, "Go west.".to_owned()),
+    );
+    session.tree.push(
+        Some(question),
+        Message::new(Role::Assistant, "Follow the lighthouse.".to_owned()),
+    );
+    session.tree.switch_to(first);
+    session
+}
+
+#[gpui::test]
+async fn a_jump_that_moves_the_open_sessions_branch_drops_an_open_edit(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_sessions(vec![("Crossroads", branched_after_an_intro())]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "e");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        texts(&shown_messages(&view, &visual))[3],
+        "Follow the lighthouse."
+    );
+    assert!(
+        !chat_value(&view, &visual, |chat, _| chat.is_editing()),
+        "the edit of a message still on the new Branch is dropped, as a Branch switch drops it"
     );
 }

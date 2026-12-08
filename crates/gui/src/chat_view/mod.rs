@@ -2244,12 +2244,36 @@ impl ChatView {
             return;
         }
         if let Some(node_id) = self.message_node(index) {
-            self.editing = None;
-            self.held_edit = None;
-            // A reply that could not be stored answers the branch on screen, not the next one.
-            self.forget_draft();
+            self.leave_branch();
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
+    }
+
+    /// Drops what belongs to the Branch on screen before the stored path moves away from it.
+    fn leave_branch(&mut self) {
+        self.editing = None;
+        self.held_edit = None;
+        // A reply that could not be stored answers the branch on screen, not the next one.
+        self.forget_draft();
+    }
+
+    /// Readies the shown session for a jump to its message `node`, as a Branch switch readies
+    /// it. Returns whether the jump may move the stored path. While a reply generates it may
+    /// not, as the Branch controls may not, and a message on the Branch shown is focused at the
+    /// top of the transcript instead.
+    pub(crate) fn make_way_for_jump(
+        &mut self,
+        node: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.generation.is_some() {
+            self.reveal_message(node, window, cx);
+            return false;
+        }
+        self.leave_branch();
+        cx.notify();
+        true
     }
 
     fn fork_message(&self, index: usize, cx: &mut Context<Self>) {

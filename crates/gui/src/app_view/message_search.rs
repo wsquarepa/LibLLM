@@ -61,7 +61,9 @@ impl AppView {
     }
 
     /// Makes message `message_id` of session `session_id` part of its stored Branch path, then
-    /// opens the session with that message focused at the top of the transcript.
+    /// opens the session with that message focused at the top of the transcript. Into the open
+    /// session the chat view decides first, as it does for a Branch switch: while a reply
+    /// generates nothing is stored.
     pub(super) fn open_message(
         &mut self,
         session_id: String,
@@ -79,6 +81,14 @@ impl AppView {
             );
             return;
         };
+        if self.open_session_id() == Some(session_id.as_str()) {
+            let may_move = self
+                .chat
+                .update(cx, |chat, cx| chat.make_way_for_jump(message, window, cx));
+            if !may_move {
+                return;
+            }
+        }
         let id = session_id.clone();
         self.write_sessions(
             "jump_to_message",

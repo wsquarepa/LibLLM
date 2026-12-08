@@ -382,6 +382,30 @@ fn search_punctuation_only_query_exits_two_as_empty() {
 }
 
 #[test]
+fn search_drops_a_term_of_combining_marks_alone() {
+    let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
+
+    let output = std::process::Command::new(common::client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .arg("--no-encrypt")
+        .args(["search", "hello \u{345}"])
+        .output()
+        .expect("client search did not run");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("**hello**") && stdout.contains("1 hits."),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn search_no_hits_exits_zero() {
     let dir = common::seed_search_db(&[("alpha", "user", "hello world")]);
 

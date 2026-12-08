@@ -11,6 +11,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true
+unicode-properties.workspace = true
 uuid.workspace = true
 
 [features]

@@ -2,6 +2,7 @@ use adamantine_core::text::error_chain;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 use crate::db::Database;
 use adamantine_core::session::Role;
@@ -133,7 +134,7 @@ fn compile_match_expr(input: &str) -> Result<String, QueryError> {
         match token {
             Token::Phrase(phrase) => parts.push(format!("\"{}\"", phrase)),
             Token::Term(term) => {
-                if term.chars().any(char::is_alphanumeric) {
+                if term.chars().any(starts_a_token) {
                     let escaped = term.replace('"', "\"\"");
                     parts.push(format!("\"{escaped}\"*"));
                 }
@@ -144,6 +145,19 @@ fn compile_match_expr(input: &str) -> Result<String, QueryError> {
         return Err(QueryError::Empty);
     }
     Ok(parts.join(" AND "))
+}
+
+/// Whether the index's tokenizer, `unicode61` with its default categories `L* N* Co`, can start a
+/// token at `c`. A term with no such character yields no token, and FTS5 then matches nothing for
+/// the whole query. A combining mark alone (U+0345) is no token character even though Rust counts
+/// it alphabetic. Ceiling: the categories come from this crate's Unicode tables, which are newer
+/// than SQLite's, so a letter assigned after SQLite's tables still keeps a term that matches
+/// nothing; upgrade path: ask the index's tokenizer itself.
+fn starts_a_token(c: char) -> bool {
+    matches!(
+        c.general_category_group(),
+        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+    ) || c.general_category() == GeneralCategory::PrivateUse
 }
 
 fn split_filter(token: &str) -> Option<(&str, &str)> {

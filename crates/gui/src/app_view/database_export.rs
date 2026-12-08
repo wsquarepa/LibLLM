@@ -108,7 +108,12 @@ impl AppView {
         let operation = match self.data_operations.begin(DataOperation::DatabaseExport) {
             Ok(operation) => operation,
             Err(busy) => {
-                self.stop_database_export(ExportStopped::Failed(busy.to_string()), window, cx);
+                tracing::info!(
+                    running = %busy.running,
+                    result = "refused",
+                    "app_view.export_database"
+                );
+                self.show_database_export_stop(ExportStopped::Failed(busy.to_string()), window, cx);
                 return;
             }
         };
@@ -165,8 +170,7 @@ impl AppView {
         }
     }
 
-    /// Shows an export that wrote no copy in its row while Settings is open, and as a toast
-    /// once it has closed: a failure sticks, with the reason under Details.
+    /// Logs an export that wrote no copy, then shows it ([`Self::show_database_export_stop`]).
     fn stop_database_export(
         &mut self,
         stopped: ExportStopped,
@@ -181,6 +185,17 @@ impl AppView {
                 tracing::error!(error = %error, "app_view.export_database");
             }
         }
+        self.show_database_export_stop(stopped, window, cx);
+    }
+
+    /// Shows an export that wrote no copy in its row while Settings is open, and as a toast
+    /// once it has closed: a failure sticks, with the reason under Details.
+    fn show_database_export_stop(
+        &mut self,
+        stopped: ExportStopped,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.stop_database_export(stopped, cx));
             return;

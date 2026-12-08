@@ -217,7 +217,15 @@ fn copy_to(
     let copied =
         attach_source(&conn, source, key).and_then(|()| export_in_one_read(&mut conn, source));
     match copied {
-        Err(_) if cancel.is_cancelled() => Err(DbError::ExportCancelled),
+        Err(error) if cancel.is_cancelled() => {
+            tracing::debug!(
+                phase = "copy",
+                result = "cancelled",
+                error = %error_chain(&error),
+                "db.export",
+            );
+            Err(DbError::ExportCancelled)
+        }
         other => other,
     }
 }

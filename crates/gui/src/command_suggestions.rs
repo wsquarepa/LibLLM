@@ -174,9 +174,7 @@ impl Suggestions {
 
     /// Moves the selection by `delta`, wrapping around the ends.
     pub fn move_selection(&mut self, delta: isize) {
-        let count = isize::try_from(self.len()).unwrap_or(isize::MAX);
-        let moved = (isize::try_from(self.selected).unwrap_or(0) + delta).rem_euclid(count);
-        self.selected = usize::try_from(moved).unwrap_or(0);
+        self.selected = wrapped_index(self.selected, delta, self.len());
     }
 
     pub fn select(&mut self, index: usize) {
@@ -215,9 +213,28 @@ impl Suggestions {
     }
 }
 
+/// The index `delta` rows from `selected` in a drawer listing `len` rows, wrapping around the
+/// ends. 0 when the drawer lists nothing.
+pub(crate) fn wrapped_index(selected: usize, delta: isize, len: usize) -> usize {
+    let count = isize::try_from(len).unwrap_or(isize::MAX);
+    if count == 0 {
+        return 0;
+    }
+    let moved = (isize::try_from(selected).unwrap_or(0) + delta).rem_euclid(count);
+    usize::try_from(moved).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_selection_wraps_around_both_ends_and_an_empty_list_stays_at_zero() {
+        assert_eq!(wrapped_index(0, -1, 3), 2);
+        assert_eq!(wrapped_index(2, 1, 3), 0);
+        assert_eq!(wrapped_index(1, 1, 3), 2);
+        assert_eq!(wrapped_index(0, 1, 0), 0);
+    }
 
     fn names(suggestions: &Suggestions) -> Vec<&'static str> {
         suggestions.commands().iter().map(|c| c.name).collect()

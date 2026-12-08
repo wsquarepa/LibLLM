@@ -6,6 +6,8 @@ use std::ops::Range;
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::folded_name;
 
+use crate::command_suggestions::wrapped_index;
+
 /// What typing `@`, in the composer, can mention.
 const MENTION_SIGN: char = '@';
 
@@ -76,9 +78,7 @@ impl MentionSuggestions {
 
     /// Moves the selection by `delta`, wrapping around the ends.
     pub fn move_selection(&mut self, delta: isize) {
-        let count = isize::try_from(self.mentions.len()).unwrap_or(isize::MAX);
-        let moved = (isize::try_from(self.selected).unwrap_or(0) + delta).rem_euclid(count);
-        self.selected = usize::try_from(moved).unwrap_or(0);
+        self.selected = wrapped_index(self.selected, delta, self.mentions.len());
     }
 }
 

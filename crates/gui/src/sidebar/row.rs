@@ -281,7 +281,6 @@ impl Sidebar {
                 row.key_context(keys)
             })
             .track_focus(focus)
-            .tab_stop(true)
             .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
                 sidebar.select(&activate_target, cx);
             }))

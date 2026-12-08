@@ -7,6 +7,7 @@ use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
     DataDirContents, validate_before_lock, validate_data_dir,
 };
+use adamantine_app::group_cast::CastError;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::Environment;
@@ -346,7 +347,7 @@ pub async fn run() -> anyhow::Result<()> {
     let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout, &mut io::stderr()).await
     {
         Ok(mode) => mode,
-        Err(OneShotError::Cast(error)) => {
+        Err(OneShotError::Cast(error)) if !matches!(error, CastError::Storage(_)) => {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
         }

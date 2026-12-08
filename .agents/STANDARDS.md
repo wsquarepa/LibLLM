@@ -33,7 +33,7 @@ A new crate needs a distinct dependency set or a stable domain concept, never ju
 ## State and concurrency
 
 - Configuration is typed and passed explicitly; raw environment and CLI strings stay in `adamantine-config` and the binaries.
-- Process globals are allowed only in config (data-directory override, write lock) and diagnostics (subscriber state); the GUI's `main` replaces the panic hook once (`panic_hook::install`) so a markdown panic cannot print a private message.
+- A process global (a `static` holding state that changes while the process runs) is allowed only where the thing it guards is process-wide: config (data-directory override, write lock), diagnostics (subscriber state), the rustls crypto provider install, the SQLCipher log suppression, and state compiled only for tests (the export holds, the highlighter construction count). `SANCTIONED_GLOBALS` in `xtask/src/lint.rs` lists each file with its reason. A `static` of constant data, such as a lazily built syntax table or a `WorkSlot` descriptor whose running work lives in `AppView`, is not a global. The GUI's `main` replaces the panic hook once (`panic_hook::install`) so a markdown panic cannot print a private message.
 - Each binary owns its tokio runtime. In the GUI, application futures run through `tokio_bridge::spawn` or `spawn_blocking`; never block the GPUI foreground. Work that must not delay quitting (the close backup) runs on `cx.background_executor()` and holds the guard on what it writes.
 - Never block inside async code. Pass cancellation and shutdown explicitly.
 

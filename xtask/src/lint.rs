@@ -72,6 +72,42 @@ const CORE_FORBIDDEN_TOKENS: &[&str] = &[
     "env::var",
 ];
 
+/// Type names whose presence in a `static` declaration means the static holds state that can
+/// change while the process runs, rather than constant data computed at most once.
+const STATE_TYPES: &[&str] = &[
+    "Mutex", "RwLock", "OnceLock", "OnceCell", "Atomic", "Cell<", "Condvar",
+];
+
+/// The files outside core allowed to declare a stateful `static`, each with why the state it
+/// guards is process-wide. Anything else keeps its state in an owner passed explicitly.
+const SANCTIONED_GLOBALS: &[(&str, &str)] = &[
+    (
+        "crates/config/src/lib.rs",
+        "the data-directory override and the config write lock serve the whole process",
+    ),
+    (
+        "crates/diagnostics/src/lib.rs",
+        "the tracing subscriber is installed once per process",
+    ),
+    (
+        "crates/protocol/src/crypto_provider.rs",
+        "rustls takes one default crypto provider per process",
+    ),
+    (
+        "crates/storage/src/db/mod.rs",
+        "SQLCipher's log callback is set once per process",
+    ),
+    (
+        "crates/storage/src/db/export.rs",
+        "the export holds, compiled only for tests, reach a worker thread the test cannot hand \
+         anything to",
+    ),
+    (
+        "crates/gui/src/code_highlighter.rs",
+        "a test-only count of highlighters built on the test's thread",
+    ),
+];
+
 /// The only directory whose module declarations may `#[expect(unsafe_code)]`: the OS
 /// re-authentication shells, whose platform bindings expose only `unsafe fn`s.
 const UNSAFE_ALLOWED_DIR: &str = "crates/app/src/os_reauth/";
@@ -228,6 +264,18 @@ fn dependencies(manifest: &Table) -> Vec<(String, &str, &Value)> {
     out
 }
 
+/// Whether `line` declares a `static` (`thread_local!` contents included) whose type holds
+/// state, by [`STATE_TYPES`].
+fn declares_stateful_static(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let declares = match words.next() {
+        Some("static") => true,
+        Some(visibility) if visibility.starts_with("pub") => words.next() == Some("static"),
+        _ => false,
+    };
+    declares && STATE_TYPES.iter().any(|state| line.contains(state))
+}
+
 /// Findings for one source file under a crate's `src/`, given its workspace-relative path.
 fn source_findings(rel_path: &str, text: &str) -> Vec<String> {
     let mut findings = Vec::new();
@@ -247,6 +295,17 @@ fn source_findings(rel_path: &str, text: &str) -> Vec<String> {
                 ));
             }
         }
+    }
+    if !rel_path.starts_with("crates/core/src/")
+        && !SANCTIONED_GLOBALS.iter().any(|(path, _)| *path == rel_path)
+        && text.lines().any(declares_stateful_static)
+    {
+        findings.push(
+            "a `static` holding state is a process global, sanctioned only where the state is \
+             process-wide; keep it in an owner passed explicitly, or add the file to \
+             SANCTIONED_GLOBALS with that reason"
+                .to_owned(),
+        );
     }
     let module_name = Path::new(rel_path)
         .file_stem()
@@ -433,6 +492,37 @@ mod tests {
             "static CACHE: OnceLock<u8> = OnceLock::new();\nfn f() { std::env::var(\"X\"); }";
         assert_eq!(source_findings("crates/core/src/session.rs", text).len(), 2);
         assert!(source_findings("crates/config/src/lib.rs", text).is_empty());
+    }
+
+    #[test]
+    fn a_stateful_static_is_refused_outside_the_sanctioned_globals() {
+        for stateful in [
+            "static SLOT: Mutex<Vec<u8>> = Mutex::new(Vec::new());",
+            "pub(crate) static DONE: OnceLock<()> = OnceLock::new();",
+            "thread_local! {\n    static COUNT: Cell<usize> = const { Cell::new(0) };\n}",
+            "static mut COUNT: AtomicUsize = AtomicUsize::new(0);",
+        ] {
+            assert_eq!(
+                source_findings("crates/gui/src/window.rs", stateful).len(),
+                1,
+                "{stateful}"
+            );
+            assert!(source_findings("crates/config/src/lib.rs", stateful).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_static_of_constant_data_is_not_a_process_global() {
+        for constant in [
+            "static TABLE: LazyLock<SyntaxSet> = LazyLock::new(load);",
+            "static WORK: WorkSlot<Request> = WorkSlot { busy: \"busy\" };",
+            "/// A `static` behind a Mutex would be refused.",
+        ] {
+            assert!(
+                source_findings("crates/gui/src/window.rs", constant).is_empty(),
+                "{constant}"
+            );
+        }
     }
 
     #[test]

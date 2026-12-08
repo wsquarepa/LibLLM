@@ -2130,8 +2130,11 @@ impl ChatView {
         }
         if self.composer.read(cx).value().is_empty() {
             let content = mention_drawer::with_chip(text, chip).unwrap_or_else(|error| {
-                tracing::error!(error = %error, "chat_view.mention_chip_restore");
-                self.show_note(format!("The mention could not be restored: {error}"), cx);
+                tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
+                self.show_note(
+                    format!("The mention could not be restored: {}", error_chain(&error)),
+                    cx,
+                );
                 InputContent::new(text.to_owned())
             });
             self.composer

@@ -5,13 +5,14 @@
 //! theme file, and says why it cannot be read once the user leaves it.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, Pixels, Role,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, Pixels,
+    SharedString, Subscription, Window, div, prelude::*, px, relative,
 };
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Colorize as _, Theme, ThemeColor, h_flex, v_flex};
 
+use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::check_colour;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -209,6 +210,11 @@ impl ColourField {
     }
 }
 
+/// How far inside the input's box its error is drawn, clear of the border.
+const ERROR_INSET: Pixels = px(2.);
+/// Where along the input its error starts.
+const ERROR_START: f32 = 0.3;
+
 /// The colour `value` names when the plain colour grammar reads it. A gradient, which a
 /// background key also takes, has no one colour for the picker.
 fn plain_colour(value: &str) -> Option<Hsla> {
@@ -230,47 +236,48 @@ impl Render for ColourField {
         let input = colour_field_selector(key);
         let marker = colour_derived_selector(key);
         let error = colour_error_selector(key);
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
-                    .child(
-                        div().debug_selector(move || swatch).child(
-                            ColorPicker::new(&self.picker)
-                                .accessibility_label(format!("{label} colour: {shown}")),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || input)
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.input).aria_label(label)),
-                    )
-                    .when(derived, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(move || marker)
-                                .flex_shrink_0()
-                                .text_size(SUPPORTING_SIZE)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(DERIVED),
-                        )
-                    }),
-            )
-            .when_some(self.error.clone(), |field, message| {
-                field.child(
-                    div()
-                        .id(SharedString::from(error.clone()))
-                        .debug_selector(move || error)
-                        .role(Role::Alert)
-                        .pl(LABEL_WIDTH)
-                        .text_size(SUPPORTING_SIZE)
-                        .text_color(cx.theme().danger)
-                        .child(message),
+        v_flex().gap_1().child(
+            h_flex()
+                .gap_3()
+                .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+                .child(
+                    div().debug_selector(move || swatch).child(
+                        ColorPicker::new(&self.picker)
+                            .accessibility_label(format!("{label} colour: {shown}")),
+                    ),
                 )
-            })
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .debug_selector(move || input)
+                                .child(Input::new(&self.input).aria_label(label)),
+                        )
+                        // Over the end of the input, which a colour is too short to reach.
+                        .children(self.error.clone().map(|message| {
+                            h_flex()
+                                .absolute()
+                                .top(ERROR_INSET)
+                                .bottom(ERROR_INSET)
+                                .left(relative(ERROR_START))
+                                .right(ERROR_INSET)
+                                .bg(cx.theme().background)
+                                .child(feedback_line(error, label, message, Tone::Failed, cx))
+                        })),
+                )
+                .when(derived, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(move || marker)
+                            .flex_shrink_0()
+                            .text_size(SUPPORTING_SIZE)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(DERIVED),
+                    )
+                }),
+        )
     }
 }

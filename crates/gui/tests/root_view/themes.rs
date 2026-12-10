@@ -1946,7 +1946,10 @@ async fn an_unreadable_colour_is_refused_when_its_field_loses_focus_and_save_is_
         rendered(&mut visual, error).is_none(),
         "the field says nothing while it is typed in"
     );
+    let next = leak(colour_field_selector("foreground"));
+    let below = bounds_of(&mut visual, next);
     keys(&mut visual, "tab");
+    assert_eq!(bounds_of(&mut visual, next), below);
     assert!(rendered(&mut visual, error).is_some());
     assert_eq!(
         active_look(&mut visual).colors.background,

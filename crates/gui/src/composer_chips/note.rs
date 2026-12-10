@@ -7,8 +7,7 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
@@ -16,6 +15,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::menu::{SECTION_PADDING, muted_line};
 use super::{ChipEvent, ComposerChips, PendingNote};
+use crate::feedback_line::{Tone, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -246,7 +246,6 @@ impl NoteSection {
 
     /// The note's field, the depth and the pin, then the card's note or what stands in its place.
     pub(super) fn drawn(&self, chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
-        let theme = cx.theme();
         let pin = {
             let chips = chips.clone();
             h_flex()
@@ -266,35 +265,37 @@ impl NoteSection {
                 )
                 .child(div().text_size(SECONDARY_SIZE).child("Pin above history"))
         };
-        let depth = v_flex()
-            .gap(SECTION_PADDING / 2.)
+        let depth = h_flex()
+            .gap(SECTION_PADDING)
+            .items_center()
+            .child(div().text_size(SECONDARY_SIZE).child("Insert at depth"))
             .child(
-                h_flex()
-                    .gap(SECTION_PADDING)
-                    .items_center()
-                    .child(div().text_size(SECONDARY_SIZE).child("Insert at depth"))
+                div()
+                    .debug_selector(|| PROMPT_DEPTH_SELECTOR.to_owned())
+                    .w(DEPTH_FIELD_WIDTH)
                     .child(
-                        div()
-                            .debug_selector(|| PROMPT_DEPTH_SELECTOR.to_owned())
-                            .w(DEPTH_FIELD_WIDTH)
-                            .child(
-                                Input::new(&self.depth)
-                                    .small()
-                                    .aria_label("Insert at depth")
-                                    .disabled(self.at_top),
-                            ),
-                    )
-                    .child(muted_line(DEPTH_HINT.into(), cx)),
+                        Input::new(&self.depth)
+                            .small()
+                            .aria_label("Insert at depth")
+                            .disabled(self.at_top),
+                    ),
             )
-            .when_some(self.depth_error.as_ref(), |depth, error| {
-                depth.child(
-                    div()
-                        .debug_selector(|| PROMPT_DEPTH_ERROR_SELECTOR.to_owned())
-                        .text_size(SECONDARY_SIZE)
-                        .text_color(theme.danger)
-                        .child(error.to_string()),
-                )
-            });
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(match self.depth_error.as_ref() {
+                        Some(error) => feedback_line(
+                            PROMPT_DEPTH_ERROR_SELECTOR,
+                            "Insert at depth",
+                            error.to_string(),
+                            Tone::Failed,
+                            cx,
+                        )
+                        .into_any_element(),
+                        None => muted_line(DEPTH_HINT.into(), cx).into_any_element(),
+                    }),
+            );
         let card = match &self.card_note {
             CardNote::None => None,
             CardNote::EachSpeaker => {

@@ -1613,6 +1613,7 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_none());
+    let below = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
 
     for invalid in ["1000", "-1", "2.5", "many", ""] {
         click(&mut visual, PROMPT_DEPTH_SELECTOR);
@@ -1624,6 +1625,11 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
         }
         assert!(
             rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_some(),
+            "{invalid:?}"
+        );
+        assert_eq!(
+            bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR),
+            below,
             "{invalid:?}"
         );
         assert_eq!(stored_note(&id).depth, 4, "{invalid:?}");

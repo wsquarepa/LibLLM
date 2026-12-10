@@ -2,8 +2,9 @@
 //! nothing.
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement as _, ParentElement as _, Pixels, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
@@ -93,4 +94,14 @@ pub(crate) fn summed_up_line(
                     ),
             )
         })
+}
+
+/// A line kept for `message` whether or not there is one.
+pub(crate) fn kept_line(message: Option<impl IntoElement>) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .h(SUPPORTING_LINE_HEIGHT)
+        .flex_shrink_0()
+        .children(message)
 }

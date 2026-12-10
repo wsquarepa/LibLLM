@@ -469,11 +469,12 @@ mod tests {
 
     #[gpui::test]
     fn every_theme_change_reinstalls_the_highlighter(cx: &mut TestAppContext) {
-        let installed = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_component::init(cx);
             install_for_theme(cx);
-            constructed()
         });
+        // Read once the update has flushed: the toolkit's `init` defers a theme edit of its own.
+        let installed = constructed();
 
         cx.update(|cx| Theme::update(cx, |theme| theme.font_size += gpui::px(1.)));
 

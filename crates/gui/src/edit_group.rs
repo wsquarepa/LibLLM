@@ -27,9 +27,10 @@ use uuid::Uuid;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, footer_error, labelled_button, search_field,
+    DIALOG_BORDER, FooterError, close_button, dialog_size, labelled_button, search_field,
 };
 use crate::group_settings::GroupSettings;
+use crate::keyboard::EDIT_GROUP_CONTEXT;
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
 use crate::portrait::portrait;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
@@ -44,6 +45,7 @@ pub const EDIT_GROUP_SAVE_SELECTOR: &str = "edit-group-save";
 pub const EDIT_GROUP_CANCEL_SELECTOR: &str = "edit-group-cancel";
 pub const EDIT_GROUP_CLOSE_SELECTOR: &str = "edit-group-close";
 pub const EDIT_GROUP_ERROR_SELECTOR: &str = "edit-group-error";
+pub const EDIT_GROUP_ERROR_DETAILS_SELECTOR: &str = "edit-group-error-details";
 
 const TITLE: &str = "Edit group";
 const CAST_TAB: &str = "Cast";
@@ -493,7 +495,12 @@ impl EditGroupDialog {
             .border_t_1()
             .border_color(cx.theme().border)
             .map(|footer| match self.error() {
-                Some(reason) => footer.child(footer_error(EDIT_GROUP_ERROR_SELECTOR, reason, cx)),
+                Some(reason) => footer.child(FooterError {
+                    selector: EDIT_GROUP_ERROR_SELECTOR,
+                    details_selector: EDIT_GROUP_ERROR_DETAILS_SELECTOR,
+                    title: TITLE,
+                    reason: reason.to_owned().into(),
+                }),
                 None => footer.child(div().flex_1()),
             })
             .child(
@@ -527,6 +534,7 @@ impl Render for EditGroupDialog {
             .debug_selector(|| EDIT_GROUP_SELECTOR.to_owned())
             .role(Role::Group)
             .aria_label(TITLE)
+            .key_context(EDIT_GROUP_CONTEXT)
             .track_focus(&self.focus)
             .w_full()
             .h(height - DIALOG_BORDER * 2.)

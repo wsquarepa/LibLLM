@@ -35,7 +35,7 @@ pub(crate) use self::persona_step::missing_default_persona;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, footer_error, labelled_button, search_field,
+    DIALOG_BORDER, FooterError, close_button, dialog_size, labelled_button, search_field,
 };
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, written};
@@ -51,12 +51,15 @@ pub const WIZARD_FILTER_SELECTOR: &str = "new-chat-filter";
 pub const WIZARD_DETAIL_SELECTOR: &str = "new-chat-detail";
 pub const WIZARD_NOTE_SELECTOR: &str = "new-chat-note";
 pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
+const WIZARD_ERROR_DETAILS_SELECTOR: &str = "new-chat-error-details";
 pub const WIZARD_SUMMARY_SELECTOR: &str = "new-chat-summary";
 pub const WIZARD_FIRST_MESSAGE_SELECTOR: &str = "new-chat-first-message";
 pub const WIZARD_PRESET_SELECTOR: &str = "new-chat-preset";
 /// The preset select's last option, which opens the editor for a new preset.
 pub const WIZARD_NEW_PRESET_SELECTOR: &str = "new-chat-preset-option-new";
 
+/// The wizard's name for assistive technology and over the report of a failure.
+const TITLE: &str = "New session";
 /// The panel beside a step's grid.
 const DETAIL_WIDTH: Pixels = px(280.);
 const DETAIL_IDENTITY: IdentityShape = IdentityShape {
@@ -523,7 +526,12 @@ impl NewChatWizard {
             .children(back)
             // An error takes the summary's place.
             .map(|footer| match (self.error(), self.step) {
-                (Some(reason), _) => footer.child(footer_error(WIZARD_ERROR_SELECTOR, reason, cx)),
+                (Some(reason), _) => footer.child(FooterError {
+                    selector: WIZARD_ERROR_SELECTOR,
+                    details_selector: WIZARD_ERROR_DETAILS_SELECTOR,
+                    title: TITLE,
+                    reason: reason.to_owned().into(),
+                }),
                 // The persona's name sits beside the button that moves on with it.
                 (None, Step::Persona) => footer.child(spacer).children(summary),
                 (None, Step::Character | Step::Finalize) => footer.children(summary).child(spacer),
@@ -598,7 +606,7 @@ impl Render for NewChatWizard {
             .id("new-chat-wizard")
             .debug_selector(|| NEW_CHAT_WIZARD_SELECTOR.to_owned())
             .role(Role::Group)
-            .aria_label("New session")
+            .aria_label(TITLE)
             .key_context(NEW_CHAT_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|wizard, _: &NextStep, window, cx| {

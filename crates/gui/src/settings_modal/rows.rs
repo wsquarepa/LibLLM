@@ -7,13 +7,12 @@ use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Role,
     SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, StyledExt as _, h_flex, v_flex,
 };
 
 use super::catalog::SendKey;
@@ -31,7 +30,7 @@ use super::{
     retention_selector, settings_row_selector, settings_status_details_selector,
     settings_status_selector, unresolved_warning,
 };
-use crate::app_view::feedback;
+use crate::dialog_controls::details_button;
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -92,21 +91,11 @@ fn status_line(row: Row, status: RowStatus, cx: &App) -> AnyElement {
         })
         .child(div().min_w_0().truncate().child(summary))
         .when(has_details, |line| {
-            line.child(
-                div()
-                    .debug_selector(move || settings_status_details_selector(row))
-                    .flex_shrink_0()
-                    .child(
-                        Button::new(SharedString::from(settings_status_details_selector(row)))
-                            .link()
-                            .xsmall()
-                            .label("Details")
-                            .accessibility_label(format!("Details of {}", row.title()))
-                            .on_click(move |_, window, cx| {
-                                feedback::show_report(row.title(), report.clone(), window, cx);
-                            }),
-                    ),
-            )
+            line.child(details_button(
+                settings_status_details_selector(row),
+                row.title(),
+                report,
+            ))
         })
         .into_any_element()
 }

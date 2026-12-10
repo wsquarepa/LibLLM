@@ -9,16 +9,17 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::config::Config;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::{Role, Session, generate_session_id};
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::NEXT_ROUND_SELECTOR;
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, ChipKind, cast_member_selector,
     cast_next_likely_selector, cast_speaking_selector, character_edit_selector,
 };
 use adamantine_gui::edit_group::{
-    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_ERROR_SELECTOR, EDIT_GROUP_FOOTER_SELECTOR,
-    EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
-    EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_ERROR_DETAILS_SELECTOR, EDIT_GROUP_ERROR_SELECTOR,
+    EDIT_GROUP_FOOTER_SELECTOR, EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR,
+    EDIT_GROUP_SETTINGS_TAB_SELECTOR, EditGroupDialog, edit_group_add_selector,
+    edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -26,7 +27,7 @@ use adamantine_gui::group_settings::{
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::CHARACTER_EDITOR_CANCEL_SELECTOR;
 use gpui::{
-    Bounds, Entity, Hsla, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
+    Bounds, Entity, Hsla, Keystroke, Modifiers, MouseButton, Pixels, ScaledPixels, TestAppContext,
     VisualTestContext, point, px,
 };
 use gpui_component::Theme;
@@ -39,6 +40,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const RING_SETTLING_FRAMES: usize = 60;
 /// Past a slider's own bounds, where its thumb and the thumb's ring can reach.
 const SLIDER_RING_REACH: Pixels = px(12.);
+/// Past a button's bounds, where its focus ring is drawn.
+const CONTROL_RING_REACH: Pixels = px(6.);
 
 /// Opens the app on the group of [`open_group_with`], set up as `setup`, with the card Cyd Marsh
 /// stored besides. Returns the session's id and the ids of Ada, Bob and Cyd.
@@ -611,28 +614,42 @@ async fn a_cast_members_row_is_its_one_edit_control_and_enter_and_f2_open_it_too
     }
 }
 
-#[gpui::test]
-async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
+/// Opens Edit group… with Cyd added, on a database that refuses to save the group with `refusal`.
+fn open_edit_group_that_refuses_saving(
+    cx: &mut TestAppContext,
+    refusal: &str,
+) -> (Entity<AppView>, VisualTestContext) {
     let (view, mut visual, _, [_, _, cyd]) =
         open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
     open_edit_group(&view, &mut visual);
     click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
-    let panel = bounds_of(&mut visual, EDIT_GROUP_PANEL_SELECTOR);
-    let footer = bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
-        .execute_batch(
+        .execute_batch(&format!(
             "CREATE TRIGGER refuse_edits BEFORE UPDATE ON sessions
-             BEGIN SELECT RAISE(ABORT, 'the session refuses edits'); END",
-        )
+             BEGIN SELECT RAISE(ABORT, '{refusal}'); END"
+        ))
         .expect("the trigger is created");
+    (view, visual)
+}
 
-    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        dialog_value(&view, visual, |dialog, _| dialog.error().is_some())
+fn save_and_wait_for_the_refusal(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    click(visual, EDIT_GROUP_SAVE_SELECTOR);
+    wait_until(visual, |visual| {
+        dialog_value(view, visual, |dialog, _| dialog.error().is_some())
     });
-    draw_again(&mut visual);
+    // The frame after the one that cut the reason short is the first to offer Details.
+    draw_next_frame(visual);
+}
+
+#[gpui::test]
+async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_edit_group_that_refuses_saving(cx, "the session refuses edits");
+    let panel = bounds_of(&mut visual, EDIT_GROUP_PANEL_SELECTOR);
+    let footer = bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR);
+
+    save_and_wait_for_the_refusal(&view, &mut visual);
 
     assert_eq!(bounds_of(&mut visual, EDIT_GROUP_PANEL_SELECTOR), panel);
     assert_eq!(bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR), footer);
@@ -641,18 +658,51 @@ async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut
     assert!(footer.contains(&error.origin), "{error:?} {footer:?}");
     assert!(error.bottom() <= footer.bottom(), "{error:?} {footer:?}");
     assert!(error.right() <= cancel.left(), "{error:?} {cancel:?}");
+    assert_eq!(
+        rendered(&mut visual, EDIT_GROUP_ERROR_DETAILS_SELECTOR),
+        None,
+        "a reason shown whole needs no Details"
+    );
 }
 
-/// How many ring-coloured borders, at any strength, the settled frame paints on or around `area`.
-fn slider_rings(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> usize {
-    // The thumb's ring springs in and out over several frames.
-    for _ in 0..RING_SETTLING_FRAMES {
-        visual.executor().advance_clock(FRAME);
-        draw_next_frame(visual);
-    }
+#[gpui::test]
+async fn a_cut_off_failure_reason_opens_in_full_from_the_keyboard(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let refusal = "the session refuses edits and says so at length. ".repeat(20);
+    let (view, mut visual) = open_edit_group_that_refuses_saving(cx, &refusal);
+    let footer = bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR);
+
+    save_and_wait_for_the_refusal(&view, &mut visual);
+
+    assert_eq!(bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR), footer);
+    let details = bounds_of(&mut visual, EDIT_GROUP_ERROR_DETAILS_SELECTOR);
+    let cancel = bounds_of(&mut visual, EDIT_GROUP_CANCEL_SELECTOR);
+    assert!(footer.contains(&details.origin), "{details:?} {footer:?}");
+    assert!(
+        details.bottom() <= footer.bottom(),
+        "{details:?} {footer:?}"
+    );
+    assert!(details.right() <= cancel.left(), "{details:?} {cancel:?}");
+
+    let reached = (0..tab_stop_count(&mut visual)).any(|_| {
+        press(&mut visual, "tab");
+        rings_only(&mut visual, details)
+    });
+    assert!(reached, "Tab reaches Details, which rings for it");
+    activate_focused(&mut visual);
+
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&shown, "Edit group", &[&refusal]);
+    press(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR), None);
+    assert!(dialog(&view, &visual).is_some(), "Edit group… stays open");
+}
+
+/// The ring-coloured borders, at any strength, that the last frame painted.
+fn ring_borders(visual: &mut VisualTestContext) -> Vec<Bounds<ScaledPixels>> {
     let ring = visual.update(|_, cx| Theme::global(cx).ring);
     visual.update(|window, _| {
-        let area = area.dilate(SLIDER_RING_REACH).scale(window.scale_factor());
         window
             .painted_quads()
             .into_iter()
@@ -660,9 +710,40 @@ fn slider_rings(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> usize {
                 let color = quad.border_color;
                 color.a > 0. && (color.h, color.s, color.l) == (ring.h, ring.s, ring.l)
             })
-            .filter(|quad| area.intersects(&quad.bounds))
-            .count()
+            .map(|quad| quad.bounds)
+            .collect()
     })
+}
+
+/// How many ring borders the settled frame paints on or around `area`, as far out as a slider's
+/// thumb can ring.
+fn slider_rings(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> usize {
+    // The thumb's ring springs in and out over several frames.
+    for _ in 0..RING_SETTLING_FRAMES {
+        visual.executor().advance_clock(FRAME);
+        draw_next_frame(visual);
+    }
+    let borders = ring_borders(visual);
+    let area =
+        visual.update(|window, _| area.dilate(SLIDER_RING_REACH).scale(window.scale_factor()));
+    borders
+        .iter()
+        .filter(|border| area.intersects(border))
+        .count()
+}
+
+/// Whether a ring is drawn around `control` alone, not around a neighbour that reaches near it.
+fn rings_only(visual: &mut VisualTestContext, control: Bounds<Pixels>) -> bool {
+    draw_again(visual);
+    let borders = ring_borders(visual);
+    let area = visual.update(|window, _| {
+        control
+            .dilate(CONTROL_RING_REACH)
+            .scale(window.scale_factor())
+    });
+    borders
+        .iter()
+        .any(|border| area.contains(&border.origin) && area.contains(&border.bottom_right()))
 }
 
 #[gpui::test]

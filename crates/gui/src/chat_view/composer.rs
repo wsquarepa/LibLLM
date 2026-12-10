@@ -130,6 +130,10 @@ fn writing_label(name: &str, seconds: u64) -> String {
     format!("{name} is writing\u{2026} {seconds}s")
 }
 
+fn choosing_label(seconds: u64) -> String {
+    format!("Choosing who speaks\u{2026} {seconds}s")
+}
+
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens, with those of each file attached to the draft added, against
@@ -155,22 +159,31 @@ impl ChatView {
         send_hint_for(self.send_with_enter)
     }
 
-    /// The text of the line over the composer while a reply generates.
+    /// The text of the line over the composer for as long as a request that asks for a reply
+    /// runs. Between a group's replies, while its turn chain has no reply streaming, it says the
+    /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
-        let generation = self.generation.as_ref().filter(|_| self.draft.is_some())?;
+        let generation = self
+            .generation
+            .as_ref()
+            .filter(|generation| generation.request.generates())?;
         if self.waits_for_summary() {
             return Some(CONDENSING_STATUS.to_owned());
         }
-        let writer = match (&self.draft_speaker, &self.shown) {
-            (Some(speaker), _) => speaker.name.clone(),
-            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name.to_owned(),
-            (None, None) => String::new(),
-        };
-        let elapsed = cx
+        let seconds = cx
             .background_executor()
             .now()
-            .saturating_duration_since(generation.started_at);
-        Some(writing_label(&writer, elapsed.as_secs()))
+            .saturating_duration_since(generation.started_at)
+            .as_secs();
+        let writer = match (&self.draft_speaker, &self.draft, &self.shown) {
+            (Some(speaker), _, _) => speaker.name.clone(),
+            (None, None, _) => return Some(choosing_label(seconds)),
+            (None, Some(_), Some(shown)) => {
+                shown.authors.author(Role::Assistant, None).name.to_owned()
+            }
+            (None, Some(_), None) => String::new(),
+        };
+        Some(writing_label(&writer, seconds))
     }
 
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is

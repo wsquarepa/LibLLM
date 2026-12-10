@@ -341,8 +341,11 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
     regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    let before = bounds_of(&mut visual, rule_row(ids[0]));
 
     press(&mut visual, "space");
+
+    assert_eq!(bounds_of(&mut visual, rule_row(ids[0])), before);
 
     assert_eq!(
         rule_labels(&view, &visual)[0],

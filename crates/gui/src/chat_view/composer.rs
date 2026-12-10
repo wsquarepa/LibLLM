@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::CHARACTER_DELETED;
+use super::dock::{CHARACTER_DELETED, floating_layer, note_element};
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     REPLYING_STATUS_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
@@ -130,6 +130,10 @@ fn writing_label(name: &str, seconds: u64) -> String {
     format!("{name} is writing\u{2026} {seconds}s")
 }
 
+fn choosing_label(seconds: u64) -> String {
+    format!("Choosing who speaks\u{2026} {seconds}s")
+}
+
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens, with those of each file attached to the draft added, against
@@ -155,22 +159,31 @@ impl ChatView {
         send_hint_for(self.send_with_enter)
     }
 
-    /// The text of the line over the composer while a reply generates.
+    /// The text of the line over the composer for as long as a request that asks for a reply
+    /// runs. Between a group's replies, while its turn chain has no reply streaming, it says the
+    /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
-        let generation = self.generation.as_ref().filter(|_| self.draft.is_some())?;
+        let generation = self
+            .generation
+            .as_ref()
+            .filter(|generation| generation.request.generates())?;
         if self.waits_for_summary() {
             return Some(CONDENSING_STATUS.to_owned());
         }
-        let writer = match (&self.draft_speaker, &self.shown) {
-            (Some(speaker), _) => speaker.name.clone(),
-            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name.to_owned(),
-            (None, None) => String::new(),
-        };
-        let elapsed = cx
+        let seconds = cx
             .background_executor()
             .now()
-            .saturating_duration_since(generation.started_at);
-        Some(writing_label(&writer, elapsed.as_secs()))
+            .saturating_duration_since(generation.started_at)
+            .as_secs();
+        let writer = match (&self.draft_speaker, &self.draft, &self.shown) {
+            (Some(speaker), _, _) => speaker.name.clone(),
+            (None, None, _) => return Some(choosing_label(seconds)),
+            (None, Some(_), Some(shown)) => {
+                shown.authors.author(Role::Assistant, None).name.to_owned()
+            }
+            (None, Some(_), None) => String::new(),
+        };
+        Some(writing_label(&writer, seconds))
     }
 
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is
@@ -266,8 +279,10 @@ impl ChatView {
         }
     }
 
-    /// The card with its status line and the banner docked on it, the command drawer floating
-    /// over them when it is open, and the context strip.
+    /// The card with its status line and the banner docked on it, and the context strip. An
+    /// open command or mention drawer floats on the card's top edge, over the status line and
+    /// the banner; otherwise the "Who speaks next?" banner floats over the messages above them.
+    /// The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
@@ -279,24 +294,47 @@ impl ChatView {
             .clone()
             .map(|status| self.status_line(status, cx));
         let edit_line = self.composer_edit_line(cx);
+        let note = self.note.clone().map(|note| note_element(note, cx));
+        let drawers: Vec<_> = self
+            .drawer_element(cx)
+            .into_iter()
+            .chain(self.mention_drawer_element(cx))
+            .collect();
+        let (over_messages, over_card) = if drawers.is_empty() {
+            let banner = self.who_speaks_next_banner(cx);
+            let shown = note.is_some() || banner.is_some();
+            let layer = floating_layer().children(note).children(banner);
+            (shown.then_some(layer), None)
+        } else {
+            // A drawer answers what the banner asks, so it takes the banner's place while open.
+            // It reaches as far as the chat pane's top, as the card was last painted.
+            let room = self.chat_top.get().zip(self.card_top.get());
+            let layer = floating_layer()
+                .when_some(room, |layer, (chat_top, card_top)| {
+                    layer.max_h(card_top - chat_top)
+                })
+                .children(note)
+                .children(drawers);
+            (None, Some(layer))
+        };
         let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)
             .child(
                 v_flex()
+                    .relative()
+                    .children(over_messages)
                     .children(status)
                     .children(docked)
                     .children(edit_line)
                     .child(
-                        // The drawer is out of the flow, so it takes no room from the messages.
                         v_flex()
                             .relative()
                             .on_children_prepainted(move |bounds, _, _| {
                                 card_top.set(bounds.first().map(|bounds| bounds.top()));
                             })
                             .child(self.composer_card(cx))
-                            .children(self.drawer_element(cx))
-                            .children(self.mention_drawer_element(cx)),
+                            .children(over_card),
                     ),
             )
             .child(self.context_strip_row(cx))

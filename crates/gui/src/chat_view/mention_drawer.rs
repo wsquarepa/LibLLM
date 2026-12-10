@@ -193,7 +193,7 @@ impl ChatView {
 
     /// Puts the mention of row `index` in place of what was typed for it, followed by a space:
     /// a mention chip in a group, the plain name otherwise. A chip the composer refuses is said
-    /// under the messages and leaves the text as typed.
+    /// in a note and leaves the text as typed.
     fn choose_mention(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mentions) = self.mentions.take() else {
             return;

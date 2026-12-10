@@ -1,5 +1,8 @@
 //! Group turns: sending in a group runs the turn chain, each reply under its speaker's header.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::chat_view::{
@@ -277,4 +280,49 @@ async fn a_shown_reply_fills_char_with_its_own_speaker_and_the_users_message_kee
     );
     assert_eq!(header(&view, &visual, 1).0, ADA);
     assert_eq!(header(&view, &visual, 2).0, BOB);
+}
+
+#[gpui::test]
+async fn the_status_line_stays_from_the_chains_start_to_its_end(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group(cx, Config::default(), &replies.api_url, &[], None);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let record = seen.clone();
+    let _recorded = visual.update(|_, cx| {
+        cx.observe(&chat, move |chat, cx| {
+            let chat = chat.read(cx);
+            if chat.is_generating() {
+                record.borrow_mut().push(chat.writing_status(cx));
+            }
+        })
+    });
+
+    send(&mut visual, "Hello both");
+    wait_until(&mut visual, |visual| {
+        replies.release();
+        !is_generating(&view, visual)
+    });
+
+    let seen = seen.borrow();
+    assert_eq!(
+        seen.first(),
+        Some(&Some("Choosing who speaks\u{2026} 0s".to_owned())),
+        "before the chain names its first speaker"
+    );
+    assert!(
+        seen.iter().all(Option::is_some),
+        "the line never leaves while the chain runs: {seen:?}"
+    );
+    for name in [ADA, BOB] {
+        let writing = format!("{name} is writing");
+        assert!(
+            seen.iter()
+                .flatten()
+                .any(|status| status.starts_with(&writing)),
+            "{seen:?}"
+        );
+    }
 }

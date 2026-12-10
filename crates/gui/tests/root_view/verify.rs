@@ -7,14 +7,17 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::settings::RetentionNumber;
 use adamantine_core::config::BackupConfig;
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
+};
 use adamantine_gui::chain_passkey_dialog::{CHAIN_PASSKEY_CHECK_SELECTOR, ChainPasskeyEvent};
 use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
-    FULL_CHECK_SELECTOR, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
+    FULL_CHECK_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
     backup_point_selector, check_with_passkey_selector, retention_selector,
+    settings_status_details_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -511,4 +514,41 @@ async fn check_with_its_passkey_saves_a_retention_number_still_being_typed(
 
     assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_some()));
     assert_eq!(saved_config().backup.keep_all_days, 3);
+}
+
+#[gpui::test]
+async fn a_report_of_several_lines_keeps_the_row_height_and_is_read_under_details(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    for _ in 0..2 {
+        back_up_now(
+            &adamantine_config::data_dir(),
+            None,
+            &BackupConfig::default(),
+        )
+        .expect("a point is taken");
+    }
+    std::fs::write(point_file(1), b"damaged").expect("the file is damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running())
+            .is_none()
+    });
+    let idle = operation_row_bounds(&mut visual);
+
+    click(&mut visual, VERIFY_SELECTOR);
+    let result = wait_for_verify_result(&view, &mut visual);
+
+    assert_eq!(result.lines().count(), 2, "{result}");
+    assert_eq!(operation_row_bounds(&mut visual), idle);
+    click(
+        &mut visual,
+        leak(settings_status_details_selector(Row::Verify)),
+    );
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&shown, "Verify", &[&result]);
 }

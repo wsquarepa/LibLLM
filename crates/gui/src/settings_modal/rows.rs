@@ -4,15 +4,16 @@
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{EffectiveSettings, PromptKind, RetentionNumber, SettingChange};
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, div, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
 };
 
 use super::catalog::SendKey;
@@ -27,8 +28,10 @@ use super::{
     THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     dismissed_templates_title, limit_selector, preset_edit_selector, preset_select_selector,
     preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, unresolved_warning,
+    retention_selector, settings_row_selector, settings_status_details_selector,
+    settings_status_selector, unresolved_warning,
 };
+use crate::app_view::feedback;
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -47,12 +50,74 @@ const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
 const ROW_DIVIDER: Pixels = px(1.);
 const ROW_TEXT_GAP: Pixels = px(2.);
+const STATUS_DETAILS_GAP: Pixels = px(8.);
 
-/// A title over its description and any notes, with the control at the right and a divider
-/// below.
+/// What a row says of a data operation: that it runs or waits, or how the last one ended.
+pub(super) struct RowStatus {
+    /// One line, or a report whose first line sums it up.
+    pub(super) text: String,
+    pub(super) failed: bool,
+}
+
+impl RowStatus {
+    /// A status that reports no failure.
+    pub(super) fn quiet(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            failed: false,
+        }
+    }
+}
+
+/// One line of `status`, cut off when too long, with Details showing all of a failure or a
+/// report of several lines.
+fn status_line(row: Row, status: RowStatus, cx: &App) -> AnyElement {
+    let RowStatus { text, failed } = status;
+    let mut lines = text.lines();
+    let summary = lines.next().unwrap_or_default().to_owned();
+    let has_details = failed || lines.next().is_some();
+    let report = SharedString::from(text);
+    h_flex()
+        .id(SharedString::from(settings_status_selector(row)))
+        .debug_selector(move || settings_status_selector(row))
+        .role(Role::Status)
+        .aria_label(report.clone())
+        .size_full()
+        .gap(STATUS_DETAILS_GAP)
+        .text_size(SECONDARY_SIZE)
+        .text_color(if failed {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        })
+        .child(div().min_w_0().truncate().child(summary))
+        .when(has_details, |line| {
+            line.child(
+                div()
+                    .debug_selector(move || settings_status_details_selector(row))
+                    .flex_shrink_0()
+                    .child(
+                        Button::new(SharedString::from(settings_status_details_selector(row)))
+                            .link()
+                            .xsmall()
+                            .label("Details")
+                            .accessibility_label(format!("Details of {}", row.title()))
+                            .on_click(move |_, window, cx| {
+                                feedback::show_report(row.title(), report.clone(), window, cx);
+                            }),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+/// A title over its description and any note, with the control at the right and a divider
+/// below. A `status` is drawn over the description, which keeps its space, so that the row is
+/// the same height with it and without.
 fn line(
     title: impl Into<SharedString>,
     description: &'static str,
+    status: Option<AnyElement>,
     note: Option<AnyElement>,
     control: impl IntoElement,
     cx: &App,
@@ -80,11 +145,19 @@ fn line(
                 )
                 .child(
                     div()
-                        .debug_selector(move || format!("settings-description-{description}"))
-                        .text_size(SUPPORTING_SIZE)
-                        .line_height(SUPPORTING_LINE_HEIGHT)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(description),
+                        .relative()
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("settings-description-{description}")
+                                })
+                                .when(status.is_some(), |text| text.invisible())
+                                .text_size(SUPPORTING_SIZE)
+                                .line_height(SUPPORTING_LINE_HEIGHT)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(description),
+                        )
+                        .children(status.map(|status| div().absolute().inset_0().child(status))),
                 )
                 .children(note),
         )
@@ -363,7 +436,7 @@ impl SettingsModal {
                             cx.emit(SettingsEvent::ForgetDismissedTemplates);
                         })),
                 );
-                return line(shown_title, description, None, forget, cx)
+                return line(shown_title, description, None, None, forget, cx)
                     .debug_selector(move || settings_row_selector(row))
                     .into_any_element();
             }
@@ -471,7 +544,7 @@ impl SettingsModal {
                 .into_any_element(),
             ),
             Row::BackUpNow => (
-                locked_note.or_else(|| self.backup_note_element(cx)),
+                locked_note,
                 button(
                     BACK_UP_NOW_SELECTOR,
                     Button::new("settings-back-up-now")
@@ -484,14 +557,8 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::Verify => (
-                locked_note.or_else(|| self.verify_note(cx)),
-                self.verify_control(cx),
-            ),
-            Row::RebuildIndex => (
-                locked_note.or_else(|| self.rebuild_note(cx)),
-                self.rebuild_control(cx),
-            ),
+            Row::Verify => (locked_note, self.verify_control(cx)),
+            Row::RebuildIndex => (locked_note, self.rebuild_control(cx)),
             Row::ReplaceDatabase => (
                 locked_note,
                 button(
@@ -506,10 +573,7 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::ExportDatabase => (
-                locked_note.or_else(|| self.database_export_note(cx)),
-                self.database_export_control(cx),
-            ),
+            Row::ExportDatabase => (locked_note, self.database_export_control(cx)),
             Row::BackupPoints => {
                 return self
                     .backup_point_list(cx)
@@ -540,7 +604,17 @@ impl SettingsModal {
             Row::Version => (None, value(&self.about.version).into_any_element()),
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
         };
-        line(title, description, extra, control, cx)
+        // A locked row says why instead, below its description for as long as it is locked.
+        let status = match row {
+            _ if disabled => None,
+            Row::BackUpNow => self.backup_status(),
+            Row::Verify => self.verify_status(),
+            Row::RebuildIndex => self.rebuild_status(),
+            Row::ExportDatabase => self.database_export_status(),
+            _ => None,
+        }
+        .map(|status| status_line(row, status, cx));
+        line(title, description, status, extra, control, cx)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()
     }

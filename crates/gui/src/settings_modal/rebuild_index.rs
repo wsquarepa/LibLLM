@@ -5,18 +5,14 @@
 
 use adamantine_app::backup_rebuild::RebuildReport;
 use adamantine_app::data_operation::DataOperation;
-use gpui::{AnyElement, App, Context, Role, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*};
+use gpui_component::Disableable as _;
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, v_flex};
 
+use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
-use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
-const REBUILD_RESULT_ID: &str = "settings-rebuild-result";
-/// The result scrolls past this height, so a long list of warnings keeps the rows below in
-/// reach.
-const RESULT_MAX_HEIGHT: gpui::Pixels = px(160.);
 
 /// The Rebuild index row's own state: the outcome of the last rebuild, its report or why it
 /// could not run.
@@ -52,10 +48,10 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// The line under the Rebuild index row's title: the progress of the rebuild that runs,
-    /// what it waits for, or the result of the last one.
-    pub(super) fn rebuild_note(&self, cx: &App) -> Option<AnyElement> {
-        if let Some(progress) = self.operation_progress_element(Row::RebuildIndex, cx) {
+    /// What the Rebuild index row says in place of its description: the progress of the rebuild
+    /// that runs, what it waits for, or the result of the last one.
+    pub(super) fn rebuild_status(&self) -> Option<RowStatus> {
+        if let Some(progress) = self.operation_status(Row::RebuildIndex) {
             return Some(progress);
         }
         if let Some(running) = self.backups.running()
@@ -64,31 +60,11 @@ impl SettingsModal {
                 DataOperation::BackupIndexRead | DataOperation::RebuildIndex
             )
         {
-            return Some(
-                div()
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Wait for {running} to finish."))
-                    .into_any_element(),
-            );
+            return Some(RowStatus::quiet(format!("Wait for {running} to finish.")));
         }
         let failed = self.rebuild.result.as_ref()?.is_err();
         let text = self.rebuild_result()?;
-        Some(
-            v_flex()
-                .id(REBUILD_RESULT_ID)
-                .role(Role::Status)
-                .max_h(RESULT_MAX_HEIGHT)
-                .overflow_y_scroll()
-                .text_size(SECONDARY_SIZE)
-                .text_color(if failed {
-                    cx.theme().danger
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .children(text.lines().map(|line| div().child(line.to_owned())))
-                .into_any_element(),
-        )
+        Some(RowStatus { text, failed })
     }
 
     /// Rebuild index, or Cancel while the rebuild runs.

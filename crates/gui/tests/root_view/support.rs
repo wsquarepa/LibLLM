@@ -3807,3 +3807,14 @@ pub(crate) fn solo_commands() -> Vec<&'static adamantine_core::commands::Command
         .filter(|command| !adamantine_gui::slash_commands::group_only(command))
         .collect()
 }
+
+/// Where the rows of Data & security that report a data operation are laid out.
+pub(crate) fn operation_row_bounds(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 4] {
+    [
+        Row::BackUpNow,
+        Row::Verify,
+        Row::RebuildIndex,
+        Row::ExportDatabase,
+    ]
+    .map(|row| bounds_of(visual, leak(settings_row_selector(row))))
+}

@@ -117,6 +117,42 @@ async fn in_directed_mode_the_banner_asks_who_speaks_and_a_member_button_forces_
 }
 
 #[gpui::test]
+async fn while_disconnected_the_banner_stays_but_its_member_buttons_are_disabled(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    visual.update(|_, cx| {
+        chat.update(cx, |chat, cx| chat.disconnect("Offline".to_owned(), cx));
+    });
+    visual.run_until_parked();
+    click(&mut visual, leak(speaker_choice_selector(0)));
+
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
+    assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
+    assert_eq!(
+        chat_note(&view, &visual),
+        None,
+        "a disabled button does nothing"
+    );
+    assert!(!is_generating(&view, &visual));
+    assert_eq!(replies.requests(), 0);
+}
+
+#[gpui::test]
 async fn a_round_in_which_everyone_spoke_shows_no_banner_and_next_runs_a_new_round(
     cx: &mut TestAppContext,
 ) {

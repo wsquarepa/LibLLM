@@ -8,12 +8,13 @@ use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::turn_chain::ChainEnd;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Div, InteractiveElement as _, ParentElement as _, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::button::ButtonVariants as _;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::dock::{BANNER_GAP, banner_button, banner_with_icon, floating_banner};
@@ -127,8 +128,8 @@ impl ChatView {
     }
 
     /// Starts a new round and runs the group's turn chain again from the head (the /next
-    /// command). Outside a group, and in Directed mode, which never picks a speaker, it is
-    /// refused under the messages.
+    /// command). Outside a group, in Directed mode, which never picks a speaker, and without a
+    /// connection, it is refused in a note.
     pub fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = self.shown.as_ref().and_then(|shown| shown.speaker_mode);
         match mode {
@@ -141,10 +142,6 @@ impl ChatView {
 
     /// Has `speaker` reply once, posting nothing.
     fn force_turn(&mut self, speaker: CharacterId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connection.is_none() {
-            self.show_note(NOT_CONNECTED, cx);
-            return;
-        }
         window.focus(&self.composer_focus(cx), cx);
         self.begin(
             Request::Forced {
@@ -156,11 +153,19 @@ impl ChatView {
         );
     }
 
-    /// The banner in a live region, so that its appearing is announced.
+    /// The banner in a live region, so that its appearing is announced. Without a connection it
+    /// stays, so the choice is still seen to be pending, but its buttons are disabled and say
+    /// why.
     pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let announcement = self.who_speaks_next_announcement()?;
         let choices = self.who_speaks_next()?;
         let shown = self.shown.as_ref()?;
+        let disconnected = self.connection.is_none();
+        let available = |button: Button| {
+            button
+                .disabled(disconnected)
+                .when(disconnected, |button| button.tooltip(NOT_CONNECTED))
+        };
         let members = shown
             .authors
             .cast_members()
@@ -168,15 +173,18 @@ impl ChatView {
             .enumerate()
             .map(|(index, (speaker, name))| {
                 let speaker = speaker.clone();
-                banner_button(speaker_choice_selector(index), name.to_owned())
-                    .outline()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.force_turn(speaker.clone(), window, cx);
-                    }))
+                available(banner_button(
+                    speaker_choice_selector(index),
+                    name.to_owned(),
+                ))
+                .outline()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.force_turn(speaker.clone(), window, cx);
+                }))
             })
             .collect::<Vec<_>>();
         let next = choices.next.then(|| {
-            banner_button(NEXT_ROUND_SELECTOR, NEXT_LABEL)
+            available(banner_button(NEXT_ROUND_SELECTOR, NEXT_LABEL))
                 .primary()
                 .on_click(cx.listener(|view, _, window, cx| view.next_round(window, cx)))
         });

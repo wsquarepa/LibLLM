@@ -24,7 +24,7 @@ use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::restore_dialog::{
-    RESTORE_CONFIRM_SELECTOR, RESTORE_PASSKEY_SELECTOR, RestoreDialog,
+    RESTORE_CONFIRM_SELECTOR, RESTORE_ERROR_SELECTOR, RESTORE_PASSKEY_SELECTOR, RestoreDialog,
 };
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
@@ -423,7 +423,9 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         && form.is_masked(cx)));
     assert!(last_question(&shown).1.contains("Archived (key "));
 
+    let slot = bounds_of(&mut visual, RESTORE_ERROR_SELECTOR);
     submit_restore_form(&view, &mut visual);
+    assert_eq!(bounds_of(&mut visual, RESTORE_ERROR_SELECTOR), slot);
     assert_eq!(
         form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
         Some("Enter the passkey this chain was made with.".to_owned())

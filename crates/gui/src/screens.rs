@@ -15,6 +15,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
+use crate::feedback_line::{Tone, feedback_line, kept_line};
+
 pub const UNLOCK_SELECTOR: &str = "unlock-screen";
 pub const UNLOCK_ERROR_SELECTOR: &str = "unlock-error";
 pub const FIRST_RUN_SELECTOR: &str = "first-run-screen";
@@ -140,12 +142,23 @@ fn remember_option(
         )
 }
 
-fn error_line(message: Option<&SharedString>, selector: &'static str, cx: &gpui::App) -> gpui::Div {
-    let line = div().debug_selector(|| selector.to_owned()).min_h(px(20.));
-    match message {
-        Some(message) => line.text_color(cx.theme().danger).child(message.clone()),
-        None => line,
-    }
+/// The line kept for why the last attempt was refused, named `selector`.
+fn error_line(
+    message: Option<&SharedString>,
+    title: &'static str,
+    selector: &'static str,
+    cx: &gpui::App,
+) -> gpui::Div {
+    kept_line(message.map(|message| {
+        feedback_line(
+            format!("{selector}-line"),
+            title,
+            message.clone(),
+            Tone::Failed,
+            cx,
+        )
+    }))
+    .debug_selector(|| selector.to_owned())
 }
 
 fn centred_form(selector: &'static str, cx: &gpui::App) -> gpui::Div {
@@ -291,7 +304,12 @@ impl Render for UnlockScreen {
                         cx,
                     )
                 }))
-                .child(error_line(self.error.as_ref(), UNLOCK_ERROR_SELECTOR, cx))
+                .child(error_line(
+                    self.error.as_ref(),
+                    "Unlock",
+                    UNLOCK_ERROR_SELECTOR,
+                    cx,
+                ))
                 .child(
                     Button::new("unlock")
                         .accessibility_label("Unlock")
@@ -462,7 +480,7 @@ impl Render for FirstRunScreen {
                 }))
                 .child(error_line(
                     self.error.as_ref(),
-                    FIRST_RUN_ERROR_SELECTOR,
+                    "Set a passkey", FIRST_RUN_ERROR_SELECTOR,
                     cx,
                 ))
                 .child(

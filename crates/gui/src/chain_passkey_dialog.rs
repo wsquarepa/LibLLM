@@ -8,13 +8,14 @@
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::screens::{passkey_input, take_text};
 
 pub const CHAIN_PASSKEY_DIALOG_SELECTOR: &str = "chain-passkey-dialog";
@@ -118,13 +119,16 @@ impl ChainPasskeyDialog {
 
 impl Render for ChainPasskeyDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = div()
-            .debug_selector(|| CHAIN_PASSKEY_ERROR_SELECTOR.to_owned())
-            .min_h(px(20.));
-        let error = match &self.error {
-            Some(message) => error.text_color(cx.theme().danger).child(message.clone()),
-            None => error,
-        };
+        let error = kept_line(self.error.clone().map(|message| {
+            feedback_line(
+                format!("{CHAIN_PASSKEY_ERROR_SELECTOR}-line"),
+                "Check with its passkey",
+                message,
+                Tone::Failed,
+                cx,
+            )
+        }))
+        .debug_selector(|| CHAIN_PASSKEY_ERROR_SELECTOR.to_owned());
         v_flex()
             .debug_selector(|| CHAIN_PASSKEY_DIALOG_SELECTOR.to_owned())
             .gap_3()

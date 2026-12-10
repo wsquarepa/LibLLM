@@ -10,7 +10,9 @@ use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
-use adamantine_gui::chain_passkey_dialog::{CHAIN_PASSKEY_CHECK_SELECTOR, ChainPasskeyEvent};
+use adamantine_gui::chain_passkey_dialog::{
+    CHAIN_PASSKEY_CHECK_SELECTOR, CHAIN_PASSKEY_ERROR_SELECTOR, ChainPasskeyEvent,
+};
 use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
@@ -215,10 +217,12 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     });
     assert!(form.read_with(&visual, |form, cx| form.is_masked(cx)));
     type_into_focus(&mut visual, "not the passkey");
+    let slot = bounds_of(&mut visual, CHAIN_PASSKEY_ERROR_SELECTOR);
     click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
     wait_until(&mut visual, |visual| {
         !form.read_with(visual, |form, _| form.is_busy())
     });
+    assert_eq!(bounds_of(&mut visual, CHAIN_PASSKEY_ERROR_SELECTOR), slot);
     assert_eq!(
         form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
         Some("That passkey does not open this chain.".to_owned())

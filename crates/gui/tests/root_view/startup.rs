@@ -55,6 +55,7 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, CHAT_SELECTOR), None);
     let screen = unlock_screen(&view, &visual);
+    let slot = bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR);
 
     visual.simulate_input("not the passkey");
     visual.simulate_keystrokes("enter");
@@ -64,7 +65,7 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
         screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
         Some(WRONG_PASSKEY_MESSAGE.to_owned())
     );
-    assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
+    assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
     assert!(!showing_layout(&view, &visual));
     let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
     assert!(
@@ -200,6 +201,7 @@ async fn first_run_refuses_mismatched_passkeys(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
     let screen = first_run_screen(&view, &visual);
+    let slot = bounds_of(&mut visual, FIRST_RUN_ERROR_SELECTOR);
 
     visual.simulate_input(PASSKEY);
     let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
@@ -208,7 +210,7 @@ async fn first_run_refuses_mismatched_passkeys(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
 
-    assert!(rendered(&mut visual, FIRST_RUN_ERROR_SELECTOR).is_some());
+    assert_eq!(bounds_of(&mut visual, FIRST_RUN_ERROR_SELECTOR), slot);
     assert_eq!(
         screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
         Some("The passkeys do not match".to_owned())

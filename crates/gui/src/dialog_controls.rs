@@ -2,12 +2,13 @@
 //! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size, Styled, Window,
-    div, prelude::*, px, size,
+    App, Div, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size, Styled,
+    Window, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
+use gpui_component::slider::Slider;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, window_paddings,
@@ -197,6 +198,17 @@ pub(crate) fn footer_error(
             .build(window, cx)
         })
         .child(reason)
+}
+
+/// `slider`, which a press of the pointer moves without focusing it. The toolkit rings a focused
+/// slider's thumb however the focus got there, so a drag would otherwise leave behind the ring
+/// that is only for keyboard focus. Tab still reaches the slider.
+pub(crate) fn pointer_slider(slider: Slider) -> Div {
+    div()
+        .w_full()
+        // GPUI focuses a pressed element unless the press's default is prevented.
+        .capture_any_mouse_down(|_, window, _| window.prevent_default())
+        .child(slider)
 }
 
 #[cfg(test)]

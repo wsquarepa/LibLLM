@@ -1,6 +1,7 @@
 //! The Cast chip of a group and its Edit group… dialog.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store::{self, GroupEdit};
@@ -19,15 +20,25 @@ use adamantine_gui::edit_group::{
     EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
     EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
-use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
+use adamantine_gui::group_settings::{
+    SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
+};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::CHARACTER_EDITOR_CANCEL_SELECTOR;
-use gpui::{Entity, Hsla, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, Entity, Hsla, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
+    VisualTestContext, point, px,
+};
+use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
 
 const CYD: &str = "Cyd Marsh";
+const FRAME: Duration = Duration::from_millis(16);
+const RING_SETTLING_FRAMES: usize = 60;
+/// Past a slider's own bounds, where its thumb and the thumb's ring can reach.
+const SLIDER_RING_REACH: Pixels = px(12.);
 
 /// Opens the app on the group of [`open_group_with`], set up as `setup`, with the card Cyd Marsh
 /// stored besides. Returns the session's id and the ids of Ada, Bob and Cyd.
@@ -630,4 +641,60 @@ async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut
     assert!(footer.contains(&error.origin), "{error:?} {footer:?}");
     assert!(error.bottom() <= footer.bottom(), "{error:?} {footer:?}");
     assert!(error.right() <= cancel.left(), "{error:?} {cancel:?}");
+}
+
+/// How many ring-coloured borders, at any strength, the settled frame paints on or around `area`.
+fn slider_rings(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> usize {
+    // The thumb's ring springs in and out over several frames.
+    for _ in 0..RING_SETTLING_FRAMES {
+        visual.executor().advance_clock(FRAME);
+        draw_next_frame(visual);
+    }
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+    visual.update(|window, _| {
+        let area = area.dilate(SLIDER_RING_REACH).scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                let color = quad.border_color;
+                color.a > 0. && (color.h, color.s, color.l) == (ring.h, ring.s, ring.l)
+            })
+            .filter(|quad| area.intersects(&quad.bounds))
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn a_talkativeness_slider_rings_for_the_keyboard_and_not_after_a_pointer_drag(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    open_edit_group(&view, &mut visual);
+    click(&mut visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    let slider = bounds_of(&mut visual, leak(talkativeness_slider_selector(0)));
+    let start = point(slider.left() + slider.size.width * 0.25, slider.center().y);
+    let end = point(slider.left() + slider.size.width * 0.75, slider.center().y);
+    let talkativeness = |visual: &VisualTestContext| dialog_choices(&view, visual).3;
+    let before = talkativeness(&visual);
+
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    // The pointer leaves, which ends the ring the toolkit draws under a resting pointer.
+    visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+
+    assert_ne!(talkativeness(&visual), before, "the drag moved the slider");
+    assert_eq!(slider_rings(&mut visual, slider), 0);
+
+    let dragged = talkativeness(&visual);
+    let ringed = (0..tab_stop_count(&mut visual)).any(|_| {
+        press(&mut visual, "tab");
+        slider_rings(&mut visual, slider) > 0
+    });
+    assert!(ringed, "Tab reaches the slider, which rings for it");
+    press(&mut visual, "left");
+    assert_ne!(talkativeness(&visual), dragged, "the arrows move it");
 }

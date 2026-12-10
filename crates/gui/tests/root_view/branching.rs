@@ -454,6 +454,8 @@ async fn a_failed_retry_of_a_reply_offers_retry_that_asks_for_a_sibling_again(
 
     click(&mut visual, leak(retry_row_selector(1)));
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    // The old reply is shown again once the session is read back after the failure.
+    settle_stored_work(&mut visual);
 
     assert_eq!(
         shown_texts(&view, &visual),

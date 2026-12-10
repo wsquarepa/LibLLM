@@ -1,5 +1,9 @@
 //! The slash commands of the chat, in one list that slash completion, the command drawer and
 //! dispatch all read, so every frontend offers and runs the same set.
+//!
+//! A command exists to keep the user at the keyboard: it may repeat a control (`/retry`), but only
+//! when it completes the whole action from the composer. A command that would only open a picker
+//! or editor the user must then finish with the mouse does not belong here.
 
 /// Static metadata for a slash command: canonical name, aliases, and help text.
 #[derive(Debug, PartialEq, Eq)]

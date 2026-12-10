@@ -1,5 +1,6 @@
-//! Steering a group's turns: forced turns, `/next`, and the "Who speaks next?" docked banner,
-//! shown when a turn chain ends with the choice of the next speaker left to the user.
+//! Steering a group's turns: forced turns, `/next`, and the "Who speaks next?" banner, which
+//! floats over the messages when a turn chain ends with the choice of the next speaker left to
+//! the user.
 
 use std::ops::Range;
 
@@ -15,7 +16,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use super::dock::{BANNER_GAP, banner_button, banner_with_icon};
+use super::dock::{BANNER_GAP, banner_button, banner_with_icon, floating_banner};
 use super::{ChatView, Request};
 
 /// Names the live region that holds the "Who speaks next?" banner, which announces it.
@@ -114,7 +115,7 @@ impl ChatView {
     }
 
     /// Hides the banner once the user types a message. A command or a mention being typed opens
-    /// a drawer over the banner instead, since a mention answers it.
+    /// a drawer in the banner's place instead, since a mention answers it.
     pub(super) fn hide_who_speaks_next_for_typing(&mut self, cx: &mut Context<Self>) {
         let typing_a_message = self.suggestions.is_none()
             && self.mentions.is_none()
@@ -180,7 +181,8 @@ impl ChatView {
                 .on_click(cx.listener(|view, _, window, cx| view.next_round(window, cx)))
         });
         let icon_colour = cx.theme().muted_foreground;
-        let banner = banner_with_icon(IconName::Users, icon_colour, TITLE, None, cx).child(
+        let banner = banner_with_icon(IconName::Users, icon_colour, TITLE, None, cx);
+        let banner = floating_banner(banner, cx).child(
             h_flex()
                 .flex_wrap()
                 .gap(BANNER_GAP)

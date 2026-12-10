@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::CHARACTER_DELETED;
+use super::dock::{CHARACTER_DELETED, floating_layer};
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     REPLYING_STATUS_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
@@ -279,8 +279,9 @@ impl ChatView {
         }
     }
 
-    /// The card with its status line and the banner docked on it, the command drawer floating
-    /// over them when it is open, and the context strip.
+    /// The card with its status line and the banner docked on it, and the context strip. An
+    /// open command or mention drawer floats on the card's top edge, over the status line and
+    /// the banner; otherwise the "Who speaks next?" banner floats over the messages above them.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
@@ -292,24 +293,45 @@ impl ChatView {
             .clone()
             .map(|status| self.status_line(status, cx));
         let edit_line = self.composer_edit_line(cx);
+        let drawers: Vec<_> = self
+            .drawer_element(cx)
+            .into_iter()
+            .chain(self.mention_drawer_element(cx))
+            .collect();
+        // A drawer answers what the banner asks, so it takes the banner's place while open.
+        let over_messages = if drawers.is_empty() {
+            self.who_speaks_next_banner(cx)
+                .map(|banner| floating_layer().child(banner))
+        } else {
+            None
+        };
+        // As far as the chat pane's top, as the card was last painted.
+        let room = self.chat_top.get().zip(self.card_top.get());
+        let over_card = (!drawers.is_empty()).then(|| {
+            floating_layer()
+                .when_some(room, |layer, (chat_top, card_top)| {
+                    layer.max_h(card_top - chat_top)
+                })
+                .children(drawers)
+        });
         let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)
             .child(
                 v_flex()
+                    .relative()
+                    .children(over_messages)
                     .children(status)
                     .children(docked)
                     .children(edit_line)
                     .child(
-                        // The drawer is out of the flow, so it takes no room from the messages.
                         v_flex()
                             .relative()
                             .on_children_prepainted(move |bounds, _, _| {
                                 card_top.set(bounds.first().map(|bounds| bounds.top()));
                             })
                             .child(self.composer_card(cx))
-                            .children(self.drawer_element(cx))
-                            .children(self.mention_drawer_element(cx)),
+                            .children(over_card),
                     ),
             )
             .child(self.context_strip_row(cx))

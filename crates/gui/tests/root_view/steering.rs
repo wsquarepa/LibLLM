@@ -5,8 +5,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR, NEXT_ROUND_SELECTOR,
-    SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, mention_row_selector, speaker_choice_selector,
+    COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR, MESSAGE_LIST_SELECTOR,
+    NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, mention_row_selector,
+    speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -176,7 +177,38 @@ async fn with_everyone_muted_in_action_value_mode_the_banner_offers_no_next(
 }
 
 #[gpui::test]
-async fn the_drawers_float_over_the_banner_and_typing_a_message_hides_it(cx: &mut TestAppContext) {
+async fn the_banner_floats_over_the_messages_without_moving_them(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+    assert!(banner.bottom() <= card.top(), "{banner:?} {card:?}");
+    assert!(banner.top() < list.bottom(), "it lies over the messages");
+
+    type_into_focus(&mut visual, "Never mind");
+    assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+}
+
+#[gpui::test]
+async fn an_open_drawer_takes_the_banners_place_and_typing_a_message_hides_it(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &[]);
@@ -195,24 +227,22 @@ async fn the_drawers_float_over_the_banner_and_typing_a_message_hides_it(cx: &mu
 
     assert_eq!(mentions_listed(&view, &visual), [ADA, BOB]);
     let drawer = bounds_of(&mut visual, MENTION_DRAWER_SELECTOR);
-    let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
-    assert!(banner.bottom() <= card.top(), "{banner:?} {card:?}");
     assert!(drawer.bottom() <= card.top(), "{drawer:?} {card:?}");
-    assert!(
-        drawer.top() < banner.top(),
-        "the drawer covers the banner: {drawer:?} {banner:?}"
-    );
+    assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
+    assert!(who_speaks_next(&view, &visual).is_some(), "only set aside");
 
     press(&mut visual, "backspace");
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
     type_into_focus(&mut visual, "/");
     assert!(drawer_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
     assert!(who_speaks_next(&view, &visual).is_some());
 
     press(&mut visual, "backspace");
     type_into_focus(&mut visual, "Never mind");
     assert_eq!(who_speaks_next(&view, &visual), None);
-    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
 }
 
 #[gpui::test]

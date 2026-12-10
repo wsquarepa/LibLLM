@@ -544,9 +544,8 @@ impl ChatView {
     }
 
     /// A drawer's frame, named `selector` and called `title` to assistive technology, with
-    /// `label` as its heading over `body`. It is out of the flow, rises from the card's top edge
-    /// as far as the chat pane's top (as the card was last painted), and keeps the pointer from
-    /// reaching the messages behind it.
+    /// `label` as its heading over `body`. The composer floats it on the card's top edge, and it
+    /// shrinks to the room that leaves it.
     pub(super) fn floating_drawer(
         &self,
         selector: &'static str,
@@ -555,17 +554,9 @@ impl ChatView {
         body: impl IntoElement,
         cx: &App,
     ) -> Stateful<Div> {
-        let room = self.chat_top.get().zip(self.card_top.get());
         docked_surface()
             .id(selector)
-            .absolute()
-            .bottom_full()
-            .left_0()
-            .right_0()
-            .occlude()
-            .when_some(room, |surface, (chat_top, card_top)| {
-                surface.max_h(card_top - chat_top)
-            })
+            .min_h_0()
             .debug_selector(move || selector.to_owned())
             .role(gpui::Role::Group)
             .aria_label(title)

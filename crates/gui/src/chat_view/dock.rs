@@ -1,5 +1,6 @@
 //! What rests on the composer card's top edge: the docked banner about the open session, which
-//! the command and mention drawers cover while they are open.
+//! the command and mention drawers cover while they are open, and the layer that floats what is
+//! only shown for a moment over the messages instead of in the flow.
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
@@ -48,6 +49,18 @@ const DISMISS_LABEL: &str = "Dismiss banner";
 const RETRY_LABEL: &str = "Retry";
 const DETAILS_LABEL: &str = "Details";
 
+/// A column out of the flow, as wide as the `relative` element it is put in and stacked up from
+/// that element's top edge, so what it holds takes no room from the messages under it. It keeps
+/// the pointer from reaching them.
+pub(super) fn floating_layer() -> Div {
+    v_flex()
+        .absolute()
+        .bottom_full()
+        .left_0()
+        .right_0()
+        .occlude()
+}
+
 /// The shape of what is docked on the card, which the caller colours. It has no bottom border,
 /// because the card's top border closes it.
 pub(super) fn docked_surface() -> Div {
@@ -60,19 +73,15 @@ pub(super) fn docked_surface() -> Div {
 }
 
 impl ChatView {
-    /// The banner that rests on the card, the one about a deleted character first, then the one
-    /// about a failed condensing, the one about the roles, "Who speaks next?", and the one about
-    /// the Server template last. It stays in the flow while the command and mention drawers float
-    /// over it.
+    /// The banner that rests on the card about state that lasts for the session: the one about a
+    /// deleted character first, then the one about a failed condensing, the one about the roles,
+    /// and the one about the Server template last. It stays in the flow while the command and
+    /// mention drawers float over it.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.deleted_character_banner(cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
-            .or_else(|| {
-                self.who_speaks_next_banner(cx)
-                    .map(IntoElement::into_any_element)
-            })
             .or_else(|| {
                 self.template_banner_element(cx)
                     .map(IntoElement::into_any_element)
@@ -211,6 +220,16 @@ pub(super) fn banner_with_icon(
         .px(BANNER_PADDING_X)
         .gap(BANNER_GAP)
         .child(title)
+}
+
+/// `banner` tinted as it looks over the pane, but opaque, so that the messages it floats over do
+/// not show through.
+pub(super) fn floating_banner(banner: Div, cx: &App) -> Div {
+    let theme = cx.theme();
+    let tint = |alpha| theme.background.blend(theme.foreground.alpha(alpha));
+    banner
+        .bg(tint(BANNER_FILL_ALPHA))
+        .border_color(tint(BANNER_BORDER_ALPHA))
 }
 
 /// An action button of a banner, labelled `label` and found by `selector`.

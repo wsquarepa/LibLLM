@@ -2484,3 +2484,22 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
     let message = report.message().expect("a result is shown");
     assert_report_text(&shown, "Test connection", &[&message]);
 }
+
+#[gpui::test]
+async fn a_refused_change_moves_no_row_of_the_page(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let row = leak(settings_row_selector(Row::ApiUrl));
+    let before = bounds_of(&mut visual, row);
+
+    type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
+
+    assert_eq!(bounds_of(&mut visual, row), before);
+    let error = settings_modal(&view, &visual)
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    click(&mut visual, "settings-error-details");
+    assert_report_text(&shown, "Settings", &[&error]);
+}

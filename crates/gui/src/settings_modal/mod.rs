@@ -43,7 +43,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariant;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{WindowExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use self::backups::Backups;
@@ -1567,18 +1567,11 @@ impl Render for SettingsModal {
 
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
         let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
-        let error = self.error.clone().map(|message| {
-            div()
-                .px(PAGE_PADDING_X)
-                .text_color(cx.theme().danger)
-                .child(message)
-        });
         let page = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(self.header(cx))
-            .children(error)
             .child(
                 div().flex_1().min_h_0().child(match &shown_form {
                     Some(form) => div()

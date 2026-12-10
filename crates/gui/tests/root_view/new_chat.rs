@@ -28,6 +28,7 @@ use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
 use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_SELECTOR, Section, default_persona_option_selector,
 };
+use adamantine_gui::sidebar::NEW_CHAT_SELECTOR;
 use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use uuid::Uuid;
 
@@ -1124,4 +1125,43 @@ async fn the_default_persona_chosen_in_settings_is_preselected_and_no_other_choi
         Some(dana),
         "the chip leaves the setting alone"
     );
+}
+
+#[gpui::test]
+async fn the_wizard_opens_with_its_characters_already_listed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+
+    click_without_running_tasks(&mut visual, NEW_CHAT_SELECTOR);
+    step_until_dialog(&mut visual);
+
+    assert!(wizard_is_open(&view, &visual));
+    for name in [ADA_NAME, BOB_NAME] {
+        let card = leak(new_chat_card(name));
+        assert!(rendered(&mut visual, card).is_some(), "{card}");
+    }
+}
+
+#[gpui::test]
+async fn an_offer_that_cannot_be_read_says_so_in_a_toast_and_opens_no_wizard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    let shown = capture_feedback(cx);
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch("ALTER TABLE personas RENAME TO personas_gone")
+        .expect("the personas are hidden");
+
+    press_new_chat_button(&mut visual);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+
+    assert_toast_text(&shown, "Could not start a new session");
+    assert!(!dialog_open(&mut visual));
+    assert!(!wizard_is_open(&view, &visual));
 }

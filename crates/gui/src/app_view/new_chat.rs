@@ -1,22 +1,23 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use adamantine_app::characters;
 use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_core::character::CharacterId;
-use adamantine_core::config::Config;
+use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Window, prelude::*};
+use gpui::{Context, Entity, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
-use super::AppView;
 use super::roles::read_pictures;
 use super::sessions::Opening;
 use super::worker::{read_database, run_blocking};
+use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{EditorStart, PresetDraft};
 use crate::new_chat::{
@@ -71,50 +72,69 @@ impl AppView {
         self.new_chat.as_ref()
     }
 
-    /// Reads the saved config off the foreground, then opens the wizard with its default persona.
-    /// A config that cannot be read refuses the chat and says why. A request made while the
-    /// config is read, or while the wizard is open, is dropped.
+    /// Reads the saved config and what the wizard offers off the foreground, then opens the
+    /// wizard with both, so that its first frame is complete. A config that cannot be read
+    /// refuses the chat in the sidebar, and an offer that cannot be read says why in a toast. A
+    /// request made while they are read, or while the wizard is open, is dropped.
     pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_chat.is_some() || self.new_chat_config_reading {
+        if self.new_chat.is_some() || self.new_chat_reading.is_some() {
             return;
         }
-        if self.database_location().is_none() {
-            return;
-        }
-        self.new_chat_config_reading = true;
-        let config_path = adamantine_config::config_path();
-        let reading = run_blocking(cx, move || adamantine_config::load_at(&config_path));
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = reading.await;
-            this.update_in(cx, |view, window, cx| {
-                view.new_chat_config_reading = false;
-                match saved {
-                    Ok(saved) => view.show_new_chat(saved, window, cx),
-                    Err(error) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_config");
-                        view.fail_in_sidebar(format!("{error:#}"), cx);
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Opens the wizard in a dialog and reads what it offers off the foreground.
-    fn show_new_chat(&mut self, saved: Config, window: &mut Window, cx: &mut Context<Self>) {
         let Some(location) = self.database_location() else {
             return;
         };
+        let config_path = adamantine_config::config_path();
+        let configuring = run_blocking(cx, move || adamantine_config::load_at(&config_path));
         let live = self.portraits.live_keys();
-        let reading = read_database(cx, location, move |db| {
+        let offering = read_database(cx, location, move |db| {
             let offer = read_offer(db)?;
             let pictures =
                 read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
             Ok::<_, SessionStoreError>((offer, pictures))
         });
+        self.new_chat_reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let saved = configuring.await;
+            let offered = offering.await;
+            this.update_in(cx, |view, window, cx| {
+                view.new_chat_reading = None;
+                match (saved, offered) {
+                    (Err(error), _) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_config");
+                        view.fail_in_sidebar(format!("{error:#}"), cx);
+                    }
+                    (Ok(_), Err(error)) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
+                        feedback::failure(
+                            "Could not start a new session",
+                            format!("{error:#}"),
+                            window,
+                            cx,
+                        );
+                    }
+                    (Ok(saved), Ok((offer, pictures))) => {
+                        let pictures = view.cache_pictures(pictures);
+                        view.show_new_chat(saved.default_persona, offer, pictures, window, cx);
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
 
-        let wizard = cx.new(|cx| NewChatWizard::new(saved.default_persona, window, cx));
+    /// Opens the wizard in a dialog, unless another dialog took over while it was read.
+    fn show_new_chat(
+        &mut self,
+        default_persona: Option<PersonaId>,
+        offer: NewChatOffer,
+        persona_pictures: HashMap<PersonaId, Arc<Image>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let wizard =
+            cx.new(|cx| NewChatWizard::new(offer, persona_pictures, default_persona, window, cx));
         self._new_chat_subscription = Some(cx.subscribe_in(
             &wizard,
             window,
@@ -147,25 +167,7 @@ impl AppView {
             )
         });
         window.focus(&wizard.read(cx).step_focus(cx), cx);
-        let loading = wizard.downgrade();
         self.new_chat = Some(wizard);
-        cx.spawn_in(window, async move |this, cx| {
-            let read = reading.await;
-            if let Err(error) = &read {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
-            }
-            this.update_in(cx, |view, window, cx| {
-                let (offer, pictures) = match read {
-                    Ok((offer, pictures)) => (Ok(offer), view.cache_pictures(pictures)),
-                    Err(error) => (Err(error), HashMap::new()),
-                };
-                loading
-                    .update(cx, |wizard, cx| wizard.load(offer, pictures, window, cx))
-                    .ok();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Reads the cards of `members` off the foreground and tells the wizard whether they can

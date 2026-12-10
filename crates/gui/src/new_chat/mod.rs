@@ -2,8 +2,8 @@
 //! persona, and a sampling preset with, for a group of two or more characters, its settings.
 //!
 //! The view owns what it displays and the choices made so far, and reports what it needs as a
-//! `WizardEvent`. [`AppView`](crate::app_view::AppView) opens it in a dialog, reads what it
-//! offers and stores the chat.
+//! `WizardEvent`. [`AppView`](crate::app_view::AppView) reads what it offers, opens it in a dialog
+//! and stores the chat.
 
 mod character_step;
 mod finalize_step;
@@ -186,8 +186,7 @@ impl Step {
 
 pub struct NewChatWizard {
     step: Step,
-    /// `None` while the offer is being read.
-    offer: Option<Result<NewChatOffer, String>>,
+    offer: NewChatOffer,
     character: CharacterStep,
     persona: PersonaStep,
     finalize: FinalizeStep,
@@ -211,38 +210,30 @@ impl Focusable for NewChatWizard {
 impl NewChatWizard {
     /// `default_persona` is the persona the saved config names, if it names one.
     pub(crate) fn new(
+        offer: NewChatOffer,
+        persona_pictures: HashMap<PersonaId, Arc<Image>>,
         default_persona: Option<PersonaId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let mut persona = PersonaStep::new(default_persona, window, cx);
+        persona.load(&offer.personas, persona_pictures);
+        let mut finalize = FinalizeStep::new(window, cx);
+        finalize.load(&offer.presets, window, cx);
+        let mut wizard = Self {
             step: Step::Character,
-            offer: None,
+            offer,
             character: CharacterStep::new(window, cx),
-            persona: PersonaStep::new(default_persona, window, cx),
-            finalize: FinalizeStep::new(window, cx),
+            persona,
+            finalize,
             note: None,
             failure: None,
             code_copied: None,
             focus: cx.focus_handle(),
-        }
-    }
-
-    /// Shows what was read, or why it could not be.
-    pub(crate) fn load(
-        &mut self,
-        offer: anyhow::Result<NewChatOffer>,
-        persona_pictures: HashMap<PersonaId, Arc<Image>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(offer) = &offer {
-            self.persona.load(&offer.personas, persona_pictures);
-            self.finalize.load(&offer.presets, window, cx);
-        }
-        self.offer = Some(offer.map_err(|error| format!("{error:#}")));
-        self.refilter(cx);
-        self.describe_persona(cx);
+        };
+        wizard.refilter(cx);
+        wizard.describe_persona(cx);
+        wizard
     }
 
     /// Lists `presets`, which the preset just saved under `id` is among, and chooses it.
@@ -300,11 +291,6 @@ impl NewChatWizard {
             .collect()
     }
 
-    /// Whether what the wizard offers, or the reason it cannot be read, has arrived.
-    pub fn is_loaded(&self) -> bool {
-        self.offer.is_some()
-    }
-
     /// The words that announce the current step.
     pub fn announcement(&self) -> String {
         self.step.announcement()
@@ -358,14 +344,8 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    fn loaded(&self) -> Option<&NewChatOffer> {
-        self.offer.as_ref()?.as_ref().ok()
-    }
-
     fn personas(&self) -> &[PersonaEntry] {
-        self.loaded()
-            .map(|offer| offer.personas.as_slice())
-            .unwrap_or_default()
+        &self.offer.personas
     }
 
     /// The control the current step starts on.
@@ -392,7 +372,7 @@ impl NewChatWizard {
         match self.step {
             Step::Character => self.character.cast_passed(),
             Step::Persona => *self.persona() != PersonaPick::Undecided,
-            Step::Finalize => self.loaded().is_some(),
+            Step::Finalize => true,
         }
     }
 

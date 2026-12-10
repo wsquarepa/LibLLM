@@ -63,17 +63,13 @@ fn dialog_value<T>(
         .read_with(visual, read)
 }
 
-/// Opens the Cast menu and takes its Edit group… row, then waits for the dialog to read the
-/// group.
+/// Opens the Cast menu and takes its Edit group… row, then waits for the dialog.
 fn open_edit_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     activate_window(visual);
     allow_library_reads(visual);
     click(visual, CHARACTER_CHIP_SELECTOR);
     click(visual, CAST_EDIT_GROUP_SELECTOR);
-    wait_until(visual, |visual| {
-        dialog(view, visual)
-            .is_some_and(|dialog| dialog.read_with(visual, |dialog, _| dialog.is_loaded()))
-    });
+    wait_until(visual, |visual| dialog(view, visual).is_some());
 }
 
 /// The dialog's cast, its speaker mode, its scenario and each member's talkativeness by name.
@@ -521,4 +517,49 @@ async fn a_deleted_member_of_an_older_group_is_left_out_of_the_cast_menu_and_edi
 
     open_edit_group(&view, &mut visual);
     assert_eq!(dialog_choices(&view, &visual).0, [ada, bob]);
+}
+
+#[gpui::test]
+async fn edit_group_opens_with_the_group_already_in_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [ada, _, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+
+    click_without_running_tasks(&mut visual, CAST_EDIT_GROUP_SELECTOR);
+    step_until_dialog(&mut visual);
+
+    assert!(dialog(&view, &visual).is_some());
+    for selector in [
+        edit_group_remove_selector(ada.uuid()),
+        edit_group_add_selector(cyd.uuid()),
+    ] {
+        let selector = leak(selector);
+        assert!(rendered(&mut visual, selector).is_some(), "{selector}");
+    }
+}
+
+#[gpui::test]
+async fn a_group_that_cannot_be_read_says_so_in_a_toast_and_opens_no_dialog(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id, _) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    let shown = capture_feedback(cx);
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    stored_database()
+        .delete_session(&id)
+        .expect("the group is deleted behind the app's back");
+
+    click(&mut visual, CAST_EDIT_GROUP_SELECTOR);
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
+
+    assert_toast_text(&shown, "Could not open the group");
+    assert!(!dialog_open(&mut visual));
+    assert!(dialog(&view, &visual).is_none());
 }

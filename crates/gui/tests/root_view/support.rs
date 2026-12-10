@@ -82,9 +82,9 @@ use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
     AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
-    FileDropEvent, Focusable as _, Global, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, WindowHandle, point, px, size,
+    FileDropEvent, Focusable as _, Global, InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
 use serde_json::{Value, json};
@@ -621,6 +621,45 @@ pub(crate) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is not rendered"));
     visual.simulate_click(bounds.center(), Modifiers::none());
     settle_stored_work(visual);
+}
+
+/// Clicks `selector` and runs none of the tasks the click starts, so that
+/// [`step_until_dialog`] sees each state a frame could be drawn from.
+pub(crate) fn click_without_running_tasks(visual: &mut VisualTestContext, selector: &'static str) {
+    let position = bounds_of(visual, selector).center();
+    visual.update(|window, cx| {
+        let down = MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    visual.update(|window, cx| {
+        let up = MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+}
+
+/// Runs one task at a time until a dialog is open, then draws the frame it opened in, without
+/// running anything more.
+pub(crate) fn step_until_dialog(visual: &mut VisualTestContext) {
+    for _ in 0..WAIT_STEPS {
+        if dialog_open(visual) {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            return;
+        }
+        if !visual.executor().tick() {
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+    panic!("no dialog opened within {WAIT_STEPS} steps");
 }
 
 /// Presses the sidebar's Library button with the composer focused.
@@ -3093,17 +3132,13 @@ pub(crate) fn wizard_value<T>(
     wizard(view, visual).read_with(visual, |wizard, _| read(wizard))
 }
 
-/// Presses the sidebar's New session button and waits for the wizard to load its choices.
+/// Presses the sidebar's New session button and waits for the wizard.
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
     allow_library_reads(visual);
     press_new_chat_button(visual);
     wait_until(visual, |visual| wizard_is_open(view, visual));
-    let wizard = wizard(view, visual);
-    wait_until(visual, |visual| {
-        wizard.read_with(visual, |wizard, _| wizard.is_loaded())
-    });
 }
 
 /// Starts a chat with the character named `name` through the wizard, keeping what it

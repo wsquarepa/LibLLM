@@ -42,7 +42,7 @@ impl AppView {
                 if self.sidebar_collapsed() {
                     self.toggle_sidebar(window, cx);
                 }
-                self.sidebar.read(cx).focus_handle(cx)
+                self.sidebar.read(cx).search_focus(cx)
             }
             Pane::Messages => self.chat.read(cx).focus_handle(cx),
             Pane::Composer => self.chat.read(cx).composer_focus(cx),

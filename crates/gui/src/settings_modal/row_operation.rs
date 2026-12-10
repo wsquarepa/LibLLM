@@ -1,20 +1,34 @@
 //! A long data operation shown in the row of Data & security that started it: its progress
-//! under the row's title and a Cancel button in place of the row's own (ADR-0012, progress).
+//! in place of the row's description and a Cancel button in place of the row's own (ADR-0012,
+//! progress).
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
 //! Verify, Rebuild index and Export database use it.
 
 use adamantine_app::operation_progress::OperationProgress;
-use gpui::{AnyElement, App, Context, Role, div, prelude::*};
+use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
+use gpui_component::Disableable as _;
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _};
 
+use super::rows::RowStatus;
 use super::{Row, SettingsModal};
-use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
-const OPERATION_PROGRESS_ID: &str = "settings-operation-progress";
+
+/// The width of a button that gives way to Cancel, wide enough for the widest label either
+/// shows, "Cancelling…".
+const ACTION_WIDTH: Pixels = px(112.);
+
+/// `button` marked with `selector` at [`ACTION_WIDTH`], so that swapping it for another in the
+/// same place moves no edge.
+pub(super) fn action_button(selector: &'static str, button: Button) -> AnyElement {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .w(ACTION_WIDTH)
+        .child(button.w_full())
+        .into_any_element()
+}
 
 /// A long data operation that runs from `row`, as "{label}… 3 of 10" over its steps, or as
 /// "{label}…" until it reports a step, which an operation of one step never does.
@@ -58,21 +72,12 @@ impl SettingsModal {
             .is_some_and(|operation| operation.row == row)
     }
 
-    /// The progress line under `row`'s title while its operation runs.
-    pub(super) fn operation_progress_element(&self, row: Row, cx: &App) -> Option<AnyElement> {
-        let operation = self
-            .operation
+    /// The progress of the operation that runs from `row`, if one does.
+    pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
+        self.operation
             .as_ref()
-            .filter(|operation| operation.row == row)?;
-        Some(
-            div()
-                .id(OPERATION_PROGRESS_ID)
-                .role(Role::Status)
-                .text_size(SECONDARY_SIZE)
-                .text_color(cx.theme().muted_foreground)
-                .child(operation.progress_line())
-                .into_any_element(),
-        )
+            .filter(|operation| operation.row == row)
+            .map(|operation| RowStatus::quiet(operation.progress_line()))
     }
 
     /// The Cancel button that takes the place of the button of the row whose operation runs.
@@ -82,19 +87,17 @@ impl SettingsModal {
             .operation
             .as_ref()
             .is_some_and(|operation| operation.progress.is_cancelled());
-        div()
-            .debug_selector(|| CANCEL_OPERATION_SELECTOR.to_owned())
-            .child(
-                Button::new(CANCEL_OPERATION_SELECTOR)
-                    .label(if cancelled { "Cancelling…" } else { "Cancel" })
-                    .disabled(cancelled)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(operation) = &view.operation {
-                            operation.progress.cancel();
-                        }
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        action_button(
+            CANCEL_OPERATION_SELECTOR,
+            Button::new(CANCEL_OPERATION_SELECTOR)
+                .label(if cancelled { "Cancelling…" } else { "Cancel" })
+                .disabled(cancelled)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(operation) = &view.operation {
+                        operation.progress.cancel();
+                    }
+                    cx.notify();
+                })),
+        )
     }
 }

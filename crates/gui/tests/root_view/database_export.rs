@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
+};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, Section,
+    CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, Row, Section,
+    settings_status_details_selector, settings_status_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use adamantine_storage::db::Database;
@@ -328,4 +331,85 @@ async fn a_failure_after_settings_closed_is_a_sticky_toast_with_details(cx: &mut
         &[&temp_file_of(&destination).display().to_string()],
     );
     assert_eq!(entries(out.path()), Vec::<PathBuf>::new());
+}
+
+#[gpui::test]
+async fn an_export_and_its_cancellation_leave_every_row_the_height_it_had(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.path().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    let idle = operation_row_bounds(&mut visual);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+
+    assert!(
+        rendered(
+            &mut visual,
+            leak(settings_status_selector(Row::ExportDatabase))
+        )
+        .is_some()
+    );
+    assert_eq!(
+        operation_row_bounds(&mut visual),
+        idle,
+        "progress here, waiting above"
+    );
+
+    click(&mut visual, CANCEL_OPERATION_SELECTOR);
+    hold.release();
+    assert_eq!(wait_for_export_result(&view, &mut visual), CANCELLED);
+
+    assert_eq!(operation_row_bounds(&mut visual), idle);
+}
+
+#[gpui::test]
+async fn a_failed_export_keeps_the_row_height_and_gives_the_whole_reason_under_details(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let live = adamantine_config::data_dir().join("data.db");
+    open_data_security(&view, &mut visual);
+    let idle = operation_row_bounds(&mut visual);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &live);
+    let result = wait_for_export_result(&view, &mut visual);
+
+    assert_eq!(operation_row_bounds(&mut visual), idle);
+    click(
+        &mut visual,
+        leak(settings_status_details_selector(Row::ExportDatabase)),
+    );
+    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
+    assert_report_text(&shown, "Export database…", &[&result]);
+}
+
+#[gpui::test]
+async fn cancel_and_cancelling_stand_exactly_where_export_stood(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.path().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    let export = bounds_of(&mut visual, EXPORT_DATABASE_SELECTOR);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+    assert_eq!(bounds_of(&mut visual, CANCEL_OPERATION_SELECTOR), export);
+
+    click(&mut visual, CANCEL_OPERATION_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, CANCEL_OPERATION_SELECTOR), export);
+    hold.release();
+    wait_for_export_result(&view, &mut visual);
+
+    assert_eq!(bounds_of(&mut visual, EXPORT_DATABASE_SELECTOR), export);
 }

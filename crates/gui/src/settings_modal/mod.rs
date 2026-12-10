@@ -304,6 +304,16 @@ pub fn settings_row_selector(row: Row) -> String {
     format!("settings-row-{}", row.key())
 }
 
+/// Names what `row` says of its data operation, shown in place of its description.
+pub fn settings_status_selector(row: Row) -> String {
+    format!("settings-status-{}", row.key())
+}
+
+/// Names the Details button of [`settings_status_selector`]'s line.
+pub fn settings_status_details_selector(row: Row) -> String {
+    format!("settings-status-details-{}", row.key())
+}
+
 fn auth_label(kind: AuthKind) -> &'static str {
     match kind {
         AuthKind::None => "None",

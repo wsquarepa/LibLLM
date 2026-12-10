@@ -15,8 +15,8 @@ use adamantine_app::backup_points::{
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels,
-    Point, Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
+    App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels, Point,
+    Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
@@ -26,6 +26,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::rows::RowStatus;
 use super::{SettingsEvent, SettingsModal};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
@@ -36,7 +37,6 @@ use crate::theme::{self, type_scale::SECONDARY_SIZE};
 
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
-const BACKUP_NOTE_ID: &str = "settings-back-up-now-note";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
 
 /// Why a backup action is disabled while the backup index cannot open.
@@ -178,7 +178,7 @@ impl Backups {
         &self.row_menu
     }
 
-    /// The line under Back up now: its progress, what it waits for, or why it failed.
+    /// The line of Back up now: its progress, what it waits for, or why it failed.
     pub(super) fn note(&self) -> Option<String> {
         match self.operations.running() {
             Some(DataOperation::Backup) => Some("Taking a backup…".to_owned()),
@@ -236,7 +236,7 @@ impl SettingsModal {
         &self.backups.focus
     }
 
-    /// What the Back up now row says under its title, if anything.
+    /// What the Back up now row says in place of its description, if anything.
     pub fn backup_note(&self) -> Option<String> {
         self.backups.note()
     }
@@ -279,21 +279,10 @@ impl SettingsModal {
         cx.notify();
     }
 
-    pub(super) fn backup_note_element(&self, cx: &App) -> Option<AnyElement> {
+    /// What the Back up now row says in place of its description.
+    pub(super) fn backup_status(&self) -> Option<RowStatus> {
         let failed = self.backups.failure.is_some() && self.backups.running().is_none();
-        self.backups.note().map(|note| {
-            div()
-                .id(BACKUP_NOTE_ID)
-                .role(Role::Status)
-                .text_size(SECONDARY_SIZE)
-                .text_color(if failed {
-                    cx.theme().danger
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .child(note)
-                .into_any_element()
-        })
+        self.backups.note().map(|text| RowStatus { text, failed })
     }
 
     fn move_backup_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {

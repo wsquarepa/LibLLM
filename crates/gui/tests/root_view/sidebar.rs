@@ -30,8 +30,7 @@ use adamantine_gui::sidebar::{
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Focusable as _, Modifiers, ScaledPixels, TestAppContext, VisualTestContext,
-    point, px, size,
+    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -520,10 +519,10 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
     allow_library_reads(&visual);
-    // From the sidebar, Tab passes the search field and its two buttons.
+    // The sidebar's shortcut lands in the search field, and Tab passes its two buttons.
     keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "tab tab tab tab");
-    // The fourth stop is the list's New session.
+    keys(&mut visual, "tab tab tab");
+    // The third stop is the list's New session.
     activate_focused(&mut visual);
     wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     wait_until(&mut visual, |visual| {
@@ -561,9 +560,16 @@ fn search_chats(visual: &mut VisualTestContext, query: &str) {
     visual.run_until_parked();
 }
 
-fn sidebar_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
-    visual.update(|window, cx| sidebar.read(cx).focus_handle(cx).is_focused(window))
+/// Whether typing goes into the search field, shown by typing there.
+fn typing_goes_to_the_search_field(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    let query = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, cx| {
+            view.sidebar().read(cx).query().to_owned()
+        })
+    };
+    let before = query(visual);
+    type_text(visual, "q");
+    query(visual) == format!("{before}q")
 }
 
 #[gpui::test]
@@ -691,7 +697,7 @@ async fn a_row_the_filter_hides_after_a_rename_leaves_the_keyboard_in_the_sideba
     assert_eq!(listed_names(&view, &visual), ["Gone"]);
     assert_eq!(shown_names(&view, &visual), Vec::<String>::new());
     assert!(!is_renaming(&view, &visual));
-    assert!(sidebar_has_focus(&view, &mut visual));
+    assert!(typing_goes_to_the_search_field(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -996,7 +1002,7 @@ async fn a_row_menu_closes_when_its_row_goes_away(cx: &mut TestAppContext) {
     visual.run_until_parked();
 
     assert!(!menu_is_open(&mut visual));
-    assert!(sidebar_has_focus(&view, &mut visual));
+    assert!(typing_goes_to_the_search_field(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -1075,15 +1081,18 @@ async fn a_delete_asked_by_key_starts_on_cancel_and_enter_does_not_confirm_it(
     assert!(!dialog_open(&mut visual));
     assert_eq!(listed_names(&view, &visual), ["Third", "First"]);
     assert!(stored_sessions().iter().all(|summary| summary.id != ids[1]));
-    assert!(
-        sidebar_has_focus(&view, &mut visual),
-        "the focus cannot return to a row that is gone"
+    keys(&mut visual, "delete");
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&delete_question("First")),
+        "the focus moves to the row below the one that is gone"
     );
 }
 
 #[gpui::test]
 async fn delete_session_confirmed_from_the_menu_removes_that_session(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual, _) = open_with_a_focused_row(cx);
 
     keys(&mut visual, "shift-f10");
@@ -1092,7 +1101,8 @@ async fn delete_session_confirmed_from_the_menu_removes_that_session(cx: &mut Te
 
     assert_eq!(listed_names(&view, &visual), ["Third", "First"]);
     assert_eq!(stored_sessions().len(), 2);
-    assert!(sidebar_has_focus(&view, &mut visual));
+    keys(&mut visual, "delete");
+    assert_eq!(shown.borrow().last(), Some(&delete_question("First")));
 }
 
 #[gpui::test]
@@ -1327,4 +1337,75 @@ async fn the_rename_field_takes_the_place_and_size_of_the_title_without_changing
         bounds_of(&mut visual, leak(row_selector(&ids[1]))).origin,
         next_row.origin
     );
+}
+
+/// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.
+fn outlined(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw_again(visual);
+    let element = bounds_of(visual, selector);
+    visual.update(|window, cx| {
+        let ring = Theme::global(cx).ring;
+        let element = element.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == ring
+                && quad.border_widths.top > ScaledPixels(0.)
+                && quad.bounds == element
+        })
+    })
+}
+
+/// Deletes the focused row from the keyboard and confirms it.
+fn delete_focused_row(visual: &mut VisualTestContext) {
+    keys(visual, "delete");
+    keys(visual, "tab");
+    activate_focused(visual);
+}
+
+#[gpui::test]
+async fn escape_from_a_rename_leaves_the_keyboard_on_the_renamed_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down down f2");
+    assert!(is_renaming(&view, &visual));
+
+    keys(&mut visual, "escape");
+
+    assert!(!is_renaming(&view, &visual));
+    assert!(outlined(&mut visual, leak(row_selector(&ids[0]))));
+    assert!(!outlined(&mut visual, SIDEBAR_SELECTOR));
+}
+
+#[gpui::test]
+async fn deleting_from_the_keyboard_moves_it_to_the_neighbouring_row_then_the_search_field(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("First", 0), ("Second", 0), ("Third", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down down");
+
+    delete_focused_row(&mut visual);
+
+    assert_eq!(listed_names(&view, &visual), ["Third", "First"]);
+    assert!(
+        outlined(&mut visual, leak(row_selector(&ids[0]))),
+        "the row below"
+    );
+    assert!(!outlined(&mut visual, SIDEBAR_SELECTOR));
+
+    delete_focused_row(&mut visual);
+
+    assert_eq!(listed_names(&view, &visual), ["Third"]);
+    assert!(
+        outlined(&mut visual, leak(row_selector(&ids[2]))),
+        "the row above, as there is none below"
+    );
+
+    delete_focused_row(&mut visual);
+
+    assert!(listed_names(&view, &visual).is_empty());
+    assert!(typing_goes_to_the_search_field(&view, &mut visual));
 }

@@ -34,7 +34,6 @@ use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, 
 use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
 use crate::row_menu::RowMenu;
-use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 const SIDEBAR_PADDING: Pixels = px(16.);
@@ -225,6 +224,35 @@ impl Sidebar {
         &self.settings_button_focus
     }
 
+    /// The focus of the search field, where the keyboard goes when it comes to the sidebar and
+    /// no row of its own is to have it.
+    pub(crate) fn search_focus(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+
+    /// Where the keyboard goes once session `id` is deleted, if its row has it now: the row
+    /// below, the row above for the last one, or the search field when no other row shows.
+    /// `None` when the keyboard is elsewhere and stays there.
+    pub(crate) fn focus_after_removing(
+        &self,
+        id: &str,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        if !self.row_focus.get(id)?.is_focused(window) {
+            return None;
+        }
+        let shown: Vec<&str> = self.shown_sessions().map(|s| s.id.as_str()).collect();
+        let at = shown.iter().position(|shown| *shown == id)?;
+        let beside = shown
+            .get(at + 1)
+            .or_else(|| at.checked_sub(1).and_then(|above| shown.get(above)));
+        Some(beside.map_or_else(
+            || self.search_focus(cx),
+            |beside| self.row_focus[*beside].clone(),
+        ))
+    }
+
     /// Puts the keyboard in the search field.
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
@@ -274,8 +302,8 @@ impl Sidebar {
 
     /// A rename can leave the focused row out of what the search shows, and a new listing can
     /// drop the row a menu is for. Either would leave the keyboard on something no longer
-    /// drawn, so the menu closes and the sidebar takes the focus. Runs on every change of the
-    /// sidebar, before the rows are drawn.
+    /// drawn, so the menu closes and the search field takes the focus. Runs on every change of
+    /// the sidebar, before the rows are drawn.
     fn keep_focus_in_sight(&self, window: &mut Window, cx: &mut Context<Self>) {
         let menu_row_is_gone = self
             .menu_session(cx)
@@ -288,7 +316,7 @@ impl Sidebar {
                 && self.row_focus[&session.id].is_focused(window)
         });
         if menu_row_is_gone || focus_is_hidden {
-            window.focus(&self.focus_handle, cx);
+            self.focus_search(window, cx);
         }
     }
 
@@ -512,9 +540,9 @@ impl Sidebar {
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.take().is_some() {
+        if let Some(renaming) = self.renaming.take() {
             self.error = None;
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.row_focus[&renaming.id], cx);
             cx.notify();
         }
     }
@@ -539,20 +567,10 @@ impl Sidebar {
             "Delete session",
             window,
             cx,
-            move |window, cx| {
+            move |_, cx| {
                 // A sidebar that is gone has nothing left to delete from.
                 sidebar
-                    .update(cx, |_, cx| {
-                        cx.emit(SidebarEvent::Delete(id.clone()));
-                        let id = id.clone();
-                        // Runs once the delete has been handled. The dialog gave the focus
-                        // back to the row, which is gone if it went through.
-                        cx.defer_in(window, move |sidebar, window, cx| {
-                            if !sidebar.sessions.iter().any(|session| session.id == id) {
-                                window.focus(&sidebar.focus_handle, cx);
-                            }
-                        });
-                    })
+                    .update(cx, |_, cx| cx.emit(SidebarEvent::Delete(id.clone())))
                     .ok();
             },
         );
@@ -625,7 +643,7 @@ impl Render for Sidebar {
             .aria_label(SIDEBAR_HEADING)
             .key_context(SIDEBAR_CONTEXT)
             .size_full()
-            .p(SIDEBAR_PADDING - theme::FOCUS_RING_WIDTH)
+            .p(SIDEBAR_PADDING)
             .gap(SECTION_GAP)
             .on_action(cx.listener(|sidebar, _: &PreviousItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Previous, window, cx);
@@ -637,8 +655,6 @@ impl Render for Sidebar {
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)
-            .map(|element| theme::focus_ring(element, false, cx))
-            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
                 sidebar.escape(window, cx);
             }))

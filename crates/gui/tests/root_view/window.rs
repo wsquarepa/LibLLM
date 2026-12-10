@@ -463,16 +463,18 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
         assert_ne!(before, after, "{key} must move focus to its pane");
         visual.update(|window, cx| {
             let view = view.read(cx);
-            let focus = match index {
-                0 => view.sidebar().read(cx).focus_handle(cx),
-                1 => view.chat().read(cx).focus_handle(cx),
-                2 => view.chat().read(cx).composer_focus(cx),
+            let focused = match index {
+                // The sidebar hands the keyboard on to its search field, inside it.
+                0 => view
+                    .sidebar()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx),
+                1 => view.chat().read(cx).focus_handle(cx).is_focused(window),
+                2 => view.chat().read(cx).composer_focus(cx).is_focused(window),
                 _ => unreachable!(),
             };
-            assert!(
-                focus.is_focused(window),
-                "{key} must focus the requested pane"
-            );
+            assert!(focused, "{key} must focus the requested pane");
         });
     }
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));

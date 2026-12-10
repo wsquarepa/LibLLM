@@ -17,6 +17,7 @@ pub mod copy_feedback;
 mod detail_panel;
 mod dialog_controls;
 pub mod edit_group;
+mod feedback_line;
 pub mod form;
 pub mod group_settings;
 pub mod import_view;

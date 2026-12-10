@@ -4,34 +4,32 @@
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{EffectiveSettings, PromptKind, RetentionNumber, SettingChange};
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, StyledExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, StyledExt as _, h_flex, v_flex,
 };
 
 use super::catalog::SendKey;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
-    CONDENSING_ENABLED_SELECTOR, CONNECTION_RESULT_SELECTOR, ConnectionTest,
-    DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR,
-    FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
+    CONDENSING_ENABLED_SELECTOR, ConnectionReport, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
+    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, FILES_ENABLED_SELECTOR,
+    FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
     OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
     SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
     SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
     THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     dismissed_templates_title, limit_selector, preset_edit_selector, preset_select_selector,
     preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, settings_status_details_selector,
-    settings_status_selector, unresolved_warning,
+    retention_selector, settings_row_selector, settings_status_selector, unresolved_warning,
 };
-use crate::app_view::feedback;
+use crate::feedback_line::{Tone, feedback_line};
 use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
@@ -50,13 +48,13 @@ const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
 const ROW_DIVIDER: Pixels = px(1.);
 const ROW_TEXT_GAP: Pixels = px(2.);
-const STATUS_DETAILS_GAP: Pixels = px(8.);
 
-/// What a row says of a data operation: that it runs or waits, or how the last one ended.
+/// What a row says in place of its description: how an operation runs, how the last one ended,
+/// or why the row cannot act.
 pub(super) struct RowStatus {
     /// One line, or a report whose first line sums it up.
     pub(super) text: String,
-    pub(super) failed: bool,
+    pub(super) tone: Tone,
 }
 
 impl RowStatus {
@@ -64,51 +62,22 @@ impl RowStatus {
     pub(super) fn quiet(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            failed: false,
+            tone: Tone::Quiet,
+        }
+    }
+
+    /// How an operation ended.
+    pub(super) fn outcome(text: String, failed: bool) -> Self {
+        Self {
+            text,
+            tone: if failed { Tone::Failed } else { Tone::Quiet },
         }
     }
 }
 
-/// One line of `status`, cut off when too long, with Details showing all of a failure or a
-/// report of several lines.
-fn status_line(row: Row, status: RowStatus, cx: &App) -> AnyElement {
-    let RowStatus { text, failed } = status;
-    let mut lines = text.lines();
-    let summary = lines.next().unwrap_or_default().to_owned();
-    let has_details = failed || lines.next().is_some();
-    let report = SharedString::from(text);
-    h_flex()
-        .id(SharedString::from(settings_status_selector(row)))
-        .debug_selector(move || settings_status_selector(row))
-        .role(Role::Status)
-        .aria_label(report.clone())
-        .size_full()
-        .gap(STATUS_DETAILS_GAP)
-        .text_size(SECONDARY_SIZE)
-        .text_color(if failed {
-            cx.theme().danger
-        } else {
-            cx.theme().muted_foreground
-        })
-        .child(div().min_w_0().truncate().child(summary))
-        .when(has_details, |line| {
-            line.child(
-                div()
-                    .debug_selector(move || settings_status_details_selector(row))
-                    .flex_shrink_0()
-                    .child(
-                        Button::new(SharedString::from(settings_status_details_selector(row)))
-                            .link()
-                            .xsmall()
-                            .label("Details")
-                            .accessibility_label(format!("Details of {}", row.title()))
-                            .on_click(move |_, window, cx| {
-                                feedback::show_report(row.title(), report.clone(), window, cx);
-                            }),
-                    ),
-            )
-        })
-        .into_any_element()
+fn status_line(row: Row, status: RowStatus, cx: &App) -> Stateful<Div> {
+    let RowStatus { text, tone } = status;
+    feedback_line(settings_status_selector(row), row.title(), text, tone, cx).h_full()
 }
 
 /// A title over its description and any note, with the control at the right and a divider
@@ -362,7 +331,7 @@ impl SettingsModal {
                 .into_any_element(),
             ),
             Row::TestConnection => (
-                self.test_report(cx),
+                None,
                 button(
                     TEST_CONNECTION_SELECTOR,
                     Button::new("settings-test")
@@ -604,16 +573,17 @@ impl SettingsModal {
             Row::Version => (None, value(&self.about.version).into_any_element()),
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
         };
-        // A locked row says why instead, below its description for as long as it is locked.
         let status = match row {
+            // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
             Row::BackUpNow => self.backup_status(),
             Row::Verify => self.verify_status(),
             Row::RebuildIndex => self.rebuild_status(),
             Row::ExportDatabase => self.database_export_status(),
+            Row::TestConnection => self.connection_status(),
             _ => None,
-        }
-        .map(|status| status_line(row, status, cx));
+        };
+        let status = status.map(|status| status_line(row, status, cx).into_any_element());
         line(title, description, status, extra, control, cx)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()
@@ -718,14 +688,14 @@ impl SettingsModal {
             ))
     }
 
-    fn test_report(&self, cx: &App) -> Option<AnyElement> {
-        self.test.message().map(|message| {
-            div()
-                .debug_selector(|| CONNECTION_RESULT_SELECTOR.to_owned())
-                .text_size(SECONDARY_SIZE)
-                .text_color(cx.theme().foreground)
-                .child(message)
-                .into_any_element()
-        })
+    fn connection_status(&self) -> Option<RowStatus> {
+        let tone = match &self.test {
+            ConnectionTest::Idle => return None,
+            ConnectionTest::Running => Tone::Quiet,
+            // A model name is often a file path.
+            ConnectionTest::Done(ConnectionReport::Reachable { .. }) => Tone::Long,
+            ConnectionTest::Done(ConnectionReport::Failed { .. }) => Tone::Failed,
+        };
+        self.test.message().map(|text| RowStatus { text, tone })
     }
 }

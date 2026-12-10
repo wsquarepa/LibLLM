@@ -68,6 +68,7 @@ pub(crate) use self::row_operation::RowOperation;
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
+use crate::feedback_line;
 use crate::form::CommitInput;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -85,7 +86,6 @@ pub const THEME_SELECTOR: &str = "settings-theme";
 pub const AUTH_SELECTOR: &str = "settings-auth";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
 pub const TEST_CONNECTION_SELECTOR: &str = "settings-test-connection";
-pub const CONNECTION_RESULT_SELECTOR: &str = "settings-connection-result";
 pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
@@ -304,14 +304,14 @@ pub fn settings_row_selector(row: Row) -> String {
     format!("settings-row-{}", row.key())
 }
 
-/// Names what `row` says of its data operation, shown in place of its description.
+/// Names what `row` says in place of its description.
 pub fn settings_status_selector(row: Row) -> String {
     format!("settings-status-{}", row.key())
 }
 
 /// Names the Details button of [`settings_status_selector`]'s line.
 pub fn settings_status_details_selector(row: Row) -> String {
-    format!("settings-status-details-{}", row.key())
+    feedback_line::details_selector(&settings_status_selector(row))
 }
 
 fn auth_label(kind: AuthKind) -> &'static str {
@@ -360,7 +360,7 @@ pub enum ConnectionTest {
 }
 
 impl ConnectionTest {
-    /// The line shown beside the button, or `None` before a test has run.
+    /// What the Test connection row says, or `None` before a test has run.
     pub fn message(&self) -> Option<String> {
         match self {
             ConnectionTest::Idle => None,

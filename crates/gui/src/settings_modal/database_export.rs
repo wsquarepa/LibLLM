@@ -68,7 +68,7 @@ impl SettingsModal {
         }
         let failed = matches!(self.database_export.stopped, Some(ExportStopped::Failed(_)));
         let text = self.database_export_result()?;
-        Some(RowStatus { text, failed })
+        Some(RowStatus::outcome(text, failed))
     }
 
     /// Export…, or Cancel while the export runs. The export needs no backup index, so only a

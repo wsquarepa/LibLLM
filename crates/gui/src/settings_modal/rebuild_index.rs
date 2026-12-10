@@ -65,7 +65,7 @@ impl SettingsModal {
         }
         let failed = self.rebuild.result.as_ref()?.is_err();
         let text = self.rebuild_result()?;
-        Some(RowStatus { text, failed })
+        Some(RowStatus::outcome(text, failed))
     }
 
     /// Rebuild index, or Cancel while the rebuild runs.

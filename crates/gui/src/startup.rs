@@ -17,7 +17,7 @@ use adamantine_core::config::{Config, WindowConfig};
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Menu, MenuItem, Pixels, Point,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Menu, MenuItem, Pixels, Point, Task,
     TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point,
     px, size,
 };
@@ -134,17 +134,20 @@ pub struct ProcessInputs {
 
 /// Opens the main window for `config`, showing the screen `startup` calls for. `update_check`
 /// says which build to look for a newer release of, and where. `inputs` supplies settings
-/// overrides and automatic unlock inputs. Returns an error if the toolkit cannot open the
-/// window. The toolkit's `Root` hosts the app view.
+/// overrides and automatic unlock inputs. The toolkit's `Root` hosts the app view.
+///
+/// The window opens on the foreground executor's next turn; the task resolves to its handle, or
+/// to an error if the toolkit cannot open it or the app is quitting by then. Dropping the task
+/// before then cancels the window.
 pub fn open_main_window(
     cx: &mut App,
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
     inputs: ProcessInputs,
-) -> gpui::Result<WindowHandle<Root>> {
+) -> Task<gpui::Result<WindowHandle<Root>>> {
     let options = window_options(&config.window, cx);
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         // Before the view exists, so its automatic unlock never asks for a prompt with no owner.
         #[cfg(windows)]
         record_prompt_owner(window, &inputs.prompt_owner);

@@ -280,8 +280,10 @@ pub(crate) fn open_app_authenticating(
         policy_installer,
         clock,
     };
+    let opening = cx.update(|cx| open_main_window(cx, config, startup, update_check, inputs));
     let window = cx
-        .update(|cx| open_main_window(cx, config, startup, update_check, inputs))
+        .foreground_executor()
+        .block_test(opening)
         .expect("main window opens");
     let view = window
         .read_with(cx, |root: &Root, _| {

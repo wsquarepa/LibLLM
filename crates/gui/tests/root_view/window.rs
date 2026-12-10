@@ -87,7 +87,7 @@ fn window_declares_title_and_app_id(cx: &mut TestAppContext) {
 #[cfg(target_os = "linux")]
 #[test]
 fn text_at_weights_400_500_600_and_700_is_shaped_by_four_different_bundled_faces() {
-    let platform_text = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+    let platform_text = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
     let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
     cx.update(|cx| init(cx).expect("GUI initialises"));
     let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));

@@ -4,13 +4,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Render, Role, SharedString, Window, div,
+    App, AppContext as _, Context, Entity, FocusHandle, Render, SharedString, Window, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::app_view::feedback;
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::CONFIRMATION_CONTEXT;
 
 pub const CONFIRM_BODY_SELECTOR: &str = "confirm-body";
@@ -373,22 +374,21 @@ fn layout(
 ) -> gpui::Div {
     v_flex()
         .key_context(CONFIRMATION_CONTEXT)
-        .gap_4()
         .child(
             div()
                 .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
                 .child(body),
         )
-        .when_some(failure, |question, failure| {
-            question.child(
-                div()
-                    .id(CONFIRM_ERROR_SELECTOR)
-                    .debug_selector(|| CONFIRM_ERROR_SELECTOR.to_owned())
-                    .role(Role::Alert)
-                    .text_color(cx.theme().danger)
-                    .child(failure),
+        // Stands as the space above the buttons while nothing failed.
+        .child(div().py_1().child(kept_line(failure.map(|failure| {
+            feedback_line(
+                CONFIRM_ERROR_SELECTOR,
+                "Request failed",
+                failure,
+                Tone::Failed,
+                cx,
             )
-        })
+        }))))
         .child(
             h_flex()
                 .gap_2()

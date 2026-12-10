@@ -19,8 +19,8 @@ use adamantine_gui::composer_chips::{
     world_book_edit_selector, world_book_option_selector,
 };
 use adamantine_gui::confirm::{
-    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_DISCARD_SELECTOR,
-    UNSAVED_SAVE_SELECTOR,
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, CONFIRM_ERROR_SELECTOR,
+    UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, RowState, collision_option_selector, collision_select_selector,
@@ -459,9 +459,14 @@ async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_c
     press(&mut visual, "delete");
     std::fs::write(adamantine_config::config_path(), "worldbooks = [")
         .expect("the config is overwritten");
+    let cancel = bounds_of(&mut visual, CONFIRM_CANCEL_SELECTOR);
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
+    assert_eq!(
+        bounds_of(&mut visual, CONFIRM_CANCEL_SELECTOR).top(),
+        cancel.top()
+    );
     assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     let reported = shown.borrow().last().map(|text| match text {

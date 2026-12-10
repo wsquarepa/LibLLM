@@ -764,9 +764,9 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     cx.executor().allow_parking();
-    let (window, view) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         init(cx).expect("GUI initialises");
-        let window = open_main_window(
+        open_main_window(
             cx,
             Config::default(),
             startup,
@@ -781,7 +781,9 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
                 clock: system_clock(),
             },
         )
-        .expect("main window opens");
+    });
+    let window = opening.await.expect("main window opens");
+    let view = cx.update(|cx| {
         let view = window
             .read(cx)
             .expect("window is open")
@@ -791,7 +793,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
             .expect("root hosts the app view");
         assert!(view.read(cx).is_busy(cx));
         assert!(view.read(cx).database().is_none());
-        (window, view)
+        view
     });
 
     let mut visual = VisualTestContext::from_window(window.into(), cx);

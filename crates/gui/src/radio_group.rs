@@ -1,8 +1,8 @@
 //! A radio group that is one tab stop, the chosen option, inside which the arrow keys move the
 //! choice and the focus together (ADR-0011).
 
-use gpui::{App, Axis, Context, FocusHandle, Pixels, Window, div, prelude::*, px};
-use gpui_base::{Radio, RadioGroup};
+use gpui::{App, Context, FocusHandle, Orientation, Pixels, Role, Window, div, prelude::*, px};
+use gpui_base::Radio;
 use gpui_component::ActiveTheme as _;
 
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, RADIO_CONTEXT, cursor_step};
@@ -78,8 +78,15 @@ pub(crate) fn radio_group<V: 'static>(
                 .child(option.label)
         })
         .collect::<Vec<_>>();
-    RadioGroup::new(id)
-        .axis(Axis::Horizontal)
+    // Not the toolkit's `RadioGroup`, which takes over its radios' tab stop and arrow keys: it
+    // picks the stop while laying out and asks for a redraw that gpui ignores during a draw, so
+    // until something else redraws, Tab passes over a group that has just appeared. Switch to
+    // it, dropping the focus handles and arrow actions here, once it applies the stop in the
+    // frame that picks it.
+    div()
+        .id(id)
+        .role(Role::RadioGroup)
+        .aria_orientation(Orientation::Horizontal)
         .aria_label(label)
         .flex()
         .flex_wrap()

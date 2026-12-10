@@ -17,7 +17,8 @@ use adamantine_gui::launch::{self, Args, Startup};
 use adamantine_gui::panic_hook;
 use adamantine_gui::startup::{self, ProcessInputs};
 use clap::Parser as _;
-use gpui::QuitMode;
+use gpui::{App, QuitMode, WindowHandle};
+use gpui_component::Root;
 
 fn main() -> ExitCode {
     let log_filter = std::env::var_os(adamantine_diagnostics::LOG_FILTER_ENV);
@@ -61,40 +62,41 @@ fn main() -> ExitCode {
                 cx.quit();
                 return;
             }
-            let window = match startup::open_main_window(
-                cx,
-                launch.config,
-                launch.startup,
-                update_check,
-                inputs,
-            ) {
-                Ok(window) => window,
+            let opening =
+                startup::open_main_window(cx, launch.config, launch.startup, update_check, inputs);
+            cx.spawn(async move |cx| match opening.await {
+                Ok(window) => cx.update(|cx| finish_launch(cx, window, &launch_failed)),
                 Err(error) => {
                     eprintln!("adamantine: failed to open the main window: {error:#}");
                     launch_failed.set(true);
-                    cx.quit();
-                    return;
+                    cx.update(|cx| cx.quit());
                 }
-            };
-            startup::set_app_menu(cx, window);
-            #[cfg(unix)]
-            if let Err(error) = startup::watch_quit_signals(cx, window) {
-                eprintln!(
-                    "adamantine: failed to listen for SIGTERM and SIGINT: {}",
-                    error_chain(&error)
-                );
-                launch_failed.set(true);
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
-            tracing::debug!(?window, "launch.main_window_open");
+            })
+            .detach();
         });
     if failed.get() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Sets up what needs the open main `window`: the app menu, the quit-signal listener and
+/// activation. A listener that cannot be registered marks the launch `failed` and quits.
+fn finish_launch(cx: &mut App, window: WindowHandle<Root>, failed: &Cell<bool>) {
+    startup::set_app_menu(cx, window);
+    #[cfg(unix)]
+    if let Err(error) = startup::watch_quit_signals(cx, window) {
+        eprintln!(
+            "adamantine: failed to listen for SIGTERM and SIGINT: {}",
+            error_chain(&error)
+        );
+        failed.set(true);
+        cx.quit();
+        return;
+    }
+    cx.activate(true);
+    tracing::debug!(?window, "launch.main_window_open");
 }
 
 #[cfg(test)]

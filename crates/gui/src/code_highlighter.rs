@@ -3,11 +3,11 @@
 //! its last complete line rather than from its first on every append.
 //!
 //! [`language_name`], [`find_syntax`], [`semantic_name`] and [`resolve_styles`] are faithful
-//! copies of gpui-component 0.11.0's `highlighter/language_name.rs` and
-//! `highlighter/syntect_backend.rs`, which are private to the toolkit; only paths were adjusted.
+//! copies of gpui-component's `highlighter/language_name.rs` and `highlighter/syntect_backend.rs`
+//! at the pinned gpui-kit revision, which are private to the toolkit; only paths were adjusted.
 //! [`parse`] is that file's `parse` with a parse state to resume from. The copies must be synced
-//! again whenever the gpui-component pin changes; `gpui_component_resolves_to_0_11_0` fails when
-//! it does, as a reminder.
+//! again whenever the gpui-component pin changes;
+//! `gpui_component_resolves_to_the_copied_gpui_kit_revision` fails when it does, as a reminder.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -221,7 +221,7 @@ fn highlights_before(highlights: &Highlights, end: usize) -> Highlights {
     before
 }
 
-// Copied from gpui-component 0.11.0 `highlighter/language_name.rs`.
+// Copied from gpui-component's `highlighter/language_name.rs`.
 
 /// Built-in aliases for editing defaults when no exact grammar name is registered.
 /// Availability of a parser does not change what a language name means.
@@ -259,7 +259,7 @@ fn language_name(name: &str) -> SharedString {
     }
 }
 
-// Copied from gpui-component 0.11.0 `highlighter/syntect_backend.rs`.
+// Copied from gpui-component's `highlighter/syntect_backend.rs`.
 
 /// Deserializing the syntax set takes tens of milliseconds, so it happens once,
 /// on the first highlight, and is shared by every highlighter after that.
@@ -469,11 +469,12 @@ mod tests {
 
     #[gpui::test]
     fn every_theme_change_reinstalls_the_highlighter(cx: &mut TestAppContext) {
-        let installed = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_component::init(cx);
             install_for_theme(cx);
-            constructed()
         });
+        // Read once the update has flushed: the toolkit's `init` defers a theme edit of its own.
+        let installed = constructed();
 
         cx.update(|cx| Theme::update(cx, |theme| theme.font_size += gpui::px(1.)));
 
@@ -561,18 +562,21 @@ mod tests {
     }
 
     #[test]
-    fn gpui_component_resolves_to_0_11_0() {
+    fn gpui_component_resolves_to_the_copied_gpui_kit_revision() {
         let lock = include_str!("../../../Cargo.lock");
         // `lines` also ends a line at "\r\n", which a CRLF checkout has.
         let mut lines = lock.lines();
-        let version = lines
+        let source = lines
             .find(|line| *line == "name = \"gpui-component\"")
-            .and_then(|_| lines.next());
+            .and_then(|_| lines.nth(1));
         assert_eq!(
-            version,
-            Some("version = \"0.11.0\""),
-            "gpui-component is no longer 0.11.0: copy the language lookup and scope mapping from \
-             the new release into this module, then update this version"
+            source,
+            Some(
+                "source = \"git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f\""
+            ),
+            "gpui-component no longer resolves to the gpui-kit revision this module copies: copy \
+             the language lookup and scope mapping from the new source into this module, then \
+             update this source"
         );
     }
 
@@ -672,7 +676,7 @@ mod tests {
         assert!(highlighter.blocks.lock().expect("cache lock").len() <= CACHED_BLOCKS);
     }
 
-    // The tests below are copied from gpui-component 0.11.0's `highlighter/syntect_backend.rs`, so
+    // The tests below are copied from gpui-component's `highlighter/syntect_backend.rs`, so
     // this copy is held to the toolkit's own expectations.
 
     #[test]

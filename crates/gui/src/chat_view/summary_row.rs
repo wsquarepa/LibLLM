@@ -164,9 +164,6 @@ impl ChatView {
             .debug_selector(|| body_selector(index))
             .text_size(MESSAGE_BODY_SIZE)
             .line_height(MESSAGE_LINE_HEIGHT)
-            // The ellipsis also keeps the expanded text right: gpui-pre's wrapped-line layout
-            // cache leaves the line clamp out of its key, so the same text clamped without an
-            // ellipsis would come back clamped once expanded. Truncating shapes other text.
             .when(!expanded, |body| {
                 body.line_clamp(COLLAPSED_LINES).text_ellipsis()
             })

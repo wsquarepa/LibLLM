@@ -1321,7 +1321,7 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
         before.stop_sequence.as_vec()
     );
 
-    click(
+    click_in_instruct_editor(
         &mut visual,
         instruct_field_selector(InstructField::SeparatorSequence),
     );

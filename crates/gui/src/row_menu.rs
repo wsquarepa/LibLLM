@@ -25,7 +25,7 @@ const EXPORT_AS_LABEL: &str = "Export as";
 
 /// The "Export as" entry: a submenu of one entry per format, each calling `export` with its
 /// format. Without `export` there is nothing to export, and the entry is disabled and has no
-/// submenu, since gpui-component 0.11 opens a disabled submenu on hover all the same.
+/// submenu.
 pub(crate) fn export_as(
     export: Option<impl Fn(ExportFormat, &mut App) + Clone + 'static>,
     window: &mut Window,

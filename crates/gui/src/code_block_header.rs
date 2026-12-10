@@ -17,7 +17,7 @@ use crate::copy_feedback::{
 };
 use crate::theme::type_scale::SECONDARY_SIZE;
 
-/// Where gpui-base 0.11 draws a code block's actions: this far in from its top right corner,
+/// Where gpui-base draws a code block's actions: this far in from its top right corner,
 /// its `top_2`.
 const TOOLKIT_ACTIONS_INSET: Rems = rems(0.5);
 /// The height of a code block's header, that of its extra-small Copy button, the toolkit's
@@ -127,7 +127,7 @@ impl Pointer {
 
 /// Keeps `pointer` up to date with whether the pointer is over the code block this is drawn in,
 /// which [`below_the_header`] clips to its bounds. It takes no room in the header.
-// gpui-base 0.11 tells the header nothing of its block's bounds; they are known here only
+// gpui-base tells the header nothing of its block's bounds; they are known here only
 // because it draws the header inside the block. Ceiling: a toolkit that drew the header
 // elsewhere would make this the hover of that other area. A block-hover hook or the block's
 // bounds in `CodeBlock` would replace this.

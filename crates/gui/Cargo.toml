@@ -22,13 +22,13 @@ anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true
 dirs.workspace = true
+gpui.workspace = true
 gpui-base.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
 interprocess = { workspace = true, features = ["tokio"] }
 markdown.workspace = true
-gpui-pre.workspace = true
-gpui-pre-platform.workspace = true
 serde_json.workspace = true
 syntect.workspace = true
 thiserror.workspace = true
@@ -47,7 +47,7 @@ raw-window-handle.workspace = true
 widestring.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui-pre-platform = { workspace = true, features = ["wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
@@ -56,13 +56,13 @@ adamantine-config = { workspace = true, features = ["test-support"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 adamantine-storage = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
-gpui-pre = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 wiremock.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-gpui-pre-wgpu.workspace = true
+gpui_renderer_wgpu.workspace = true
 rustix.workspace = true
 
 [lints]

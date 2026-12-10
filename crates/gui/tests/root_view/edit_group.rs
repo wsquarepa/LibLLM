@@ -15,7 +15,8 @@ use adamantine_gui::composer_chips::{
     cast_next_likely_selector, cast_speaking_selector, character_edit_selector,
 };
 use adamantine_gui::edit_group::{
-    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_ERROR_SELECTOR, EDIT_GROUP_FOOTER_SELECTOR,
+    EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
     EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
@@ -597,4 +598,36 @@ async fn a_cast_members_row_is_its_one_edit_control_and_enter_and_f2_open_it_too
         );
         click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
     }
+}
+
+#[gpui::test]
+async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [_, _, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    open_edit_group(&view, &mut visual);
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+    let panel = bounds_of(&mut visual, EDIT_GROUP_PANEL_SELECTOR);
+    let footer = bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR);
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch(
+            "CREATE TRIGGER refuse_edits BEFORE UPDATE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'the session refuses edits'); END",
+        )
+        .expect("the trigger is created");
+
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        dialog_value(&view, visual, |dialog, _| dialog.error().is_some())
+    });
+    draw_again(&mut visual);
+
+    assert_eq!(bounds_of(&mut visual, EDIT_GROUP_PANEL_SELECTOR), panel);
+    assert_eq!(bounds_of(&mut visual, EDIT_GROUP_FOOTER_SELECTOR), footer);
+    let error = bounds_of(&mut visual, EDIT_GROUP_ERROR_SELECTOR);
+    let cancel = bounds_of(&mut visual, EDIT_GROUP_CANCEL_SELECTOR);
+    assert!(footer.contains(&error.origin), "{error:?} {footer:?}");
+    assert!(error.bottom() <= footer.bottom(), "{error:?} {footer:?}");
+    assert!(error.right() <= cancel.left(), "{error:?} {cancel:?}");
 }

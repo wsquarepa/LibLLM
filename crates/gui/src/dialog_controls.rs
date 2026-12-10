@@ -2,16 +2,19 @@
 //! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, Hsla, Pixels, SharedString, Size, Styled, Window, div,
-    prelude::*, px, size,
+    App, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size, Styled, Window,
+    div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
+
+use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
@@ -19,6 +22,9 @@ const ICON_BUTTON_ICON_SIZE: Pixels = px(16.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
+/// Two of these lines fit in the height of a control.
+const FOOTER_ERROR_LINE_HEIGHT: Pixels = px(15.);
+const FOOTER_ERROR_TOOLTIP_WIDTH: Pixels = px(360.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
 
@@ -160,6 +166,37 @@ pub(crate) fn search_field(
                 .text_color(cx.theme().muted_foreground),
         );
     div().w_full().child(Styled::h(search, CONTROL_SIZE))
+}
+
+/// Why a dialog's last action failed, for the room its footer has beside the buttons: at most two
+/// lines, no taller than a button, so that showing it takes no height from the dialog's contents.
+/// A longer reason is cut short, and the tooltip has all of it.
+pub(crate) fn footer_error(
+    selector: &'static str,
+    reason: &str,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let reason = SharedString::from(reason.to_owned());
+    let whole = reason.clone();
+    div()
+        .id(selector)
+        .debug_selector(|| selector.to_owned())
+        .role(Role::Alert)
+        .flex_1()
+        .min_w_0()
+        .line_clamp(2)
+        .text_ellipsis()
+        .text_size(SUPPORTING_SIZE)
+        .line_height(FOOTER_ERROR_LINE_HEIGHT)
+        .text_color(cx.theme().danger)
+        .tooltip(move |window, cx| {
+            let whole = whole.clone();
+            Tooltip::element(move |_, _| {
+                div().max_w(FOOTER_ERROR_TOOLTIP_WIDTH).child(whole.clone())
+            })
+            .build(window, cx)
+        })
+        .child(reason)
 }
 
 #[cfg(test)]

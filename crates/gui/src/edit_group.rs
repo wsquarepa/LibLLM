@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
+    DIALOG_BORDER, close_button, dialog_size, footer_error, labelled_button, search_field,
 };
 use crate::group_settings::GroupSettings;
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
@@ -35,6 +35,9 @@ use crate::portrait::portrait;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
 pub const EDIT_GROUP_SELECTOR: &str = "edit-group";
+/// The shown tab's contents.
+pub const EDIT_GROUP_PANEL_SELECTOR: &str = "edit-group-panel";
+pub const EDIT_GROUP_FOOTER_SELECTOR: &str = "edit-group-footer";
 pub const EDIT_GROUP_CAST_TAB_SELECTOR: &str = "edit-group-cast-tab";
 pub const EDIT_GROUP_SETTINGS_TAB_SELECTOR: &str = "edit-group-settings-tab";
 pub const EDIT_GROUP_SAVE_SELECTOR: &str = "edit-group-save";
@@ -461,7 +464,8 @@ impl EditGroupDialog {
             EditTab::Settings => self.settings.clone().into_any_element(),
         };
         div()
-            .id("edit-group-panel")
+            .id(EDIT_GROUP_PANEL_SELECTOR)
+            .debug_selector(|| EDIT_GROUP_PANEL_SELECTOR.to_owned())
             .role(Role::TabPanel)
             .aria_label(self.tab.label())
             .flex()
@@ -481,13 +485,17 @@ impl EditGroupDialog {
             .primary()
             .on_click(cx.listener(|dialog, _, _, cx| dialog.save(cx)));
         h_flex()
+            .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
             .flex_shrink_0()
             .gap(BAR_GAP)
             .px(BAR_PADDING_X)
             .py(BAR_PADDING_Y)
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(div().flex_1())
+            .map(|footer| match self.error() {
+                Some(reason) => footer.child(footer_error(EDIT_GROUP_ERROR_SELECTOR, reason, cx)),
+                None => footer.child(div().flex_1()),
+            })
             .child(
                 div()
                     .debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned())
@@ -526,18 +534,6 @@ impl Render for EditGroupDialog {
             // An expanded Scenario field fills the body alone.
             .when(!expanded, |dialog| dialog.child(self.tabs(cx)))
             .child(self.body(cx))
-            .children(self.error().map(|error| {
-                div()
-                    .id(EDIT_GROUP_ERROR_SELECTOR)
-                    .debug_selector(|| EDIT_GROUP_ERROR_SELECTOR.to_owned())
-                    .role(Role::Alert)
-                    .flex_shrink_0()
-                    .px(BAR_PADDING_X)
-                    .pb(BAR_GAP)
-                    .text_size(SUPPORTING_SIZE)
-                    .text_color(cx.theme().danger)
-                    .child(error.to_owned())
-            }))
             .child(self.footer(cx))
     }
 }

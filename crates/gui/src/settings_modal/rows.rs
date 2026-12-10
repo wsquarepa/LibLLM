@@ -495,7 +495,7 @@ impl SettingsModal {
                 .into_any_element(),
             ),
             Row::OsSignIn => (
-                self.os_sign_in_notes(locked_note, cx),
+                None,
                 switch(
                     OS_SIGN_IN_SELECTOR,
                     Switch::new("settings-os-sign-in")
@@ -574,6 +574,8 @@ impl SettingsModal {
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
         };
         let status = match row {
+            // Why OS sign-in is locked is read after Settings opens, so it is said here too.
+            Row::OsSignIn => self.os_sign_in_status(),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
             Row::BackUpNow => self.backup_status(),
@@ -583,7 +585,15 @@ impl SettingsModal {
             Row::TestConnection => self.connection_status(),
             _ => None,
         };
-        let status = status.map(|status| status_line(row, status, cx).into_any_element());
+        let action = match row {
+            Row::OsSignIn => self.polkit_install_control(cx),
+            _ => None,
+        };
+        let status = status.map(|status| {
+            status_line(row, status, cx)
+                .children(action)
+                .into_any_element()
+        });
         line(title, description, status, extra, control, cx)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()

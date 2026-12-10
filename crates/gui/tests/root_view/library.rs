@@ -1165,10 +1165,12 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     });
     click(&mut visual, "library-rail-system-prompt");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
+    let body = bounds_of(&mut visual, "system-prompt-editor-body");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor-error").is_some()
     });
+    assert_eq!(bounds_of(&mut visual, "system-prompt-editor-body"), body);
 
     click(&mut visual, "system-prompt-editor-name");
     type_text(&mut visual, "aSSIsTANT");
@@ -1635,8 +1637,10 @@ async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the
     assert!(rendered(&mut visual, "macro-editor-name").is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "tRANSLATE");
+    let below = bounds_of(&mut visual, "macro-editor-arguments");
     keys(&mut visual, SAVE_DRAFT_KEYS);
 
+    assert_eq!(bounds_of(&mut visual, "macro-editor-arguments"), below);
     assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
     assert!(rendered(&mut visual, "macro-editor").is_some());
     let stored = |name| {
@@ -2024,4 +2028,20 @@ async fn macro_export_in_the_row_menu_saves_the_macro_and_a_cancelled_dialog_wri
 
     assert_exported_greet(&file);
     assert_toast_mentions(&shown, &["Greet", &file.display().to_string()]);
+}
+
+#[gpui::test]
+async fn a_template_that_cannot_be_expanded_moves_nothing_below_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, "library-rail-macro");
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    let arguments = bounds_of(&mut visual, "macro-editor-arguments");
+
+    click(&mut visual, "macro-editor-template");
+    type_text(&mut visual, "Hi {{0}}.");
+
+    assert!(rendered(&mut visual, "macro-editor-template-error").is_some());
+    assert_eq!(bounds_of(&mut visual, "macro-editor-arguments"), arguments);
 }

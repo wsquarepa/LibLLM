@@ -19,10 +19,10 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_COLOUR_FILTER_SELECTOR,
     THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR, THEME_EDITOR_CANCEL_SELECTOR,
-    THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR,
-    THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_FILE_KEEP_EDITING_SELECTOR,
-    THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR, colour_derived_selector,
-    colour_error_selector, colour_field_selector, theme_mode_selector,
+    THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR,
+    THEME_EDITOR_NAME_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
+    THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
+    colour_derived_selector, colour_error_selector, colour_field_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
@@ -2002,8 +2002,10 @@ async fn a_name_another_theme_has_in_any_case_is_refused_inline(cx: &mut TestApp
         view, mut visual, ..
     } = open_showing_paper(cx);
     edit_theme(&mut visual, "Paper");
+    let below = bounds_of(&mut visual, THEME_EDITOR_MODE_SELECTOR);
 
     set_theme_name(&mut visual, "dark");
+    assert_eq!(bounds_of(&mut visual, THEME_EDITOR_MODE_SELECTOR), below);
     assert!(rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_some());
     save_draft(&mut visual);
 

@@ -1282,7 +1282,7 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
     assert!(is_generating(&view, &visual));
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("Wait for the reply to finish to open that Branch")
+        Some("Wait for the reply to finish")
     );
     assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(toast_count(&mut visual), 0, "the refusal is never a toast");
@@ -1349,7 +1349,7 @@ async fn revealing_a_hit_on_the_branch_drops_the_line_a_refused_hit_left(cx: &mu
     enter_hit_holding(&view, &mut visual, "lighthouse");
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("Wait for the reply to finish to open that Branch")
+        Some("Wait for the reply to finish")
     );
 
     enter_hit_holding(&view, &mut visual, "west");
@@ -1387,4 +1387,54 @@ async fn a_reasoning_hit_in_the_session_generating_opens_its_reasoning(cx: &mut 
     assert!(reasoning_open(&view, &visual, 1));
     click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn saying_why_a_hit_did_not_open_moves_no_hit_row(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_sessions(vec![("Crossroads", harbour_crossroads())]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    type_message(&mut visual, "And then?");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+    search(&mut visual, "harbour");
+    let rows_before = [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index))));
+
+    enter_hit_holding(&view, &mut visual, "lighthouse");
+
+    let line = bounds_of(&mut visual, UNOPENED_HIT_SELECTOR);
+    assert_eq!(
+        [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index)))),
+        rows_before
+    );
+    assert!(line.bottom() <= rows_before[0].top(), "{line:?}");
+    let heading = bounds_of(&mut visual, MESSAGES_HEADING_SELECTOR);
+    assert!(heading.bottom() <= line.top(), "{line:?}");
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_hits_left_after_a_gone_one_start_where_the_hits_started(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        ("Coast", &[(Role::User, "A lighthouse on the coast")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    let first_before = bounds_of(&mut visual, leak(hit_row_selector(0)));
+    sessions_store::delete_session(&other_connection(), &ids[0]).expect("session is deleted");
+
+    let harbour = hit_of(&view, &visual, "Harbour");
+    click(&mut visual, leak(hit_row_selector(harbour)));
+
+    assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
+    assert_eq!(
+        bounds_of(&mut visual, leak(hit_row_selector(0))).top(),
+        first_before.top()
+    );
 }

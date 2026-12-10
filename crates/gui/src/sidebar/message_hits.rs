@@ -1,6 +1,6 @@
 //! The Messages group of the sidebar's search: the hint below three characters, the full-text
 //! hits under the Sessions group with their rows, the inline query error, "No matches" and the
-//! line saying a chosen hit was gone.
+//! line saying why a chosen hit did not open.
 //!
 //! The sidebar asks for a search with [`SidebarEvent::SearchMessages`] once the query has rested
 //! for 150 ms; [`AppView`](crate::app_view::AppView) runs it and hands the outcome back to the
@@ -13,8 +13,8 @@ use adamantine_app::message_header::AuthoredHit;
 use adamantine_app::sessions_store::age_label_since;
 use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -28,7 +28,7 @@ use super::{
 use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
 use crate::theme;
 use crate::theme::app_colours::search_hit_colour;
-use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
+use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT};
 
 /// How long the query rests after the last keystroke before the messages are searched.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -64,11 +64,12 @@ pub(crate) enum UnopenedHit {
 }
 
 impl UnopenedHit {
+    /// Each fits one line of the sidebar at its default width, which is all the slot has.
     fn line(self) -> &'static str {
         match self {
             Self::SessionGone => "That session no longer exists",
             Self::MessageGone => "That message no longer exists",
-            Self::ReplyGenerating => "Wait for the reply to finish to open that Branch",
+            Self::ReplyGenerating => "Wait for the reply to finish",
         }
     }
 }
@@ -380,14 +381,8 @@ impl Sidebar {
         self.messages.hits().get(index).map(hit_row)
     }
 
-    /// The lines the Messages group's head shows, in order, which take one list child together
-    /// when there are any.
+    /// The muted lines the Messages group's head shows above [`Self::unopened_slot`], in order.
     fn head_lines(&self) -> Vec<HeadLine> {
-        let unopened = self.unopened_hit_line().map(|text| HeadLine {
-            selector: UNOPENED_HIT_SELECTOR,
-            text: text.to_owned(),
-            is_heading: false,
-        });
         let no_matches = self.shows_no_matches().then(|| HeadLine {
             selector: NO_MATCHES_SELECTOR,
             text: NO_MATCHES.to_owned(),
@@ -403,10 +398,29 @@ impl Sidebar {
             text,
             is_heading: true,
         });
-        [unopened, no_matches, note, heading]
-            .into_iter()
-            .flatten()
-            .collect()
+        [no_matches, note, heading].into_iter().flatten().collect()
+    }
+
+    /// The line under the heading saying why the hit chosen last did not open. It stands there
+    /// blank while hits show, so that saying so moves no row. Text wider than the sidebar is cut
+    /// off, never wrapped.
+    fn unopened_slot(&self, cx: &App) -> Option<Stateful<Div>> {
+        let line = self.unopened_hit_line();
+        (line.is_some() || !self.messages.hits().is_empty()).then(|| {
+            div()
+                .id("unopened-hit-slot")
+                .h(SUPPORTING_LINE_HEIGHT)
+                .line_height(SUPPORTING_LINE_HEIGHT)
+                .truncate()
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground)
+                .when_some(line, |slot, line| {
+                    slot.debug_selector(|| UNOPENED_HIT_SELECTOR.to_owned())
+                        .role(gpui::Role::Status)
+                        .aria_label(line)
+                        .child(line)
+                })
+        })
     }
 
     /// The focus of each drawn hit row with its position among the list's children, the
@@ -416,7 +430,8 @@ impl Sidebar {
         if self.messages.results_query != self.messages.query {
             return Vec::new();
         }
-        let first_hit = first_child + usize::from(!self.head_lines().is_empty());
+        // Hits always have their heading above them, so the head is one list child.
+        let first_hit = first_child + 1;
         self.messages
             .shown_hits()
             .enumerate()
@@ -424,8 +439,8 @@ impl Sidebar {
             .collect()
     }
 
-    /// The list children of the Messages group: its heading, or the lines standing in for it,
-    /// then the hit rows.
+    /// The list children of the Messages group: its head, which is the heading or the lines
+    /// standing in for it, then the hit rows.
     pub(super) fn message_group(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
         let lines: Vec<_> = self
@@ -441,8 +456,9 @@ impl Sidebar {
                     .child(line.text)
             })
             .collect();
+        let slot = self.unopened_slot(cx);
         let follows_sessions = self.shown_sessions().next().is_some();
-        let head = (!lines.is_empty()).then(|| {
+        let head = (!lines.is_empty() || slot.is_some()).then(|| {
             v_flex()
                 .flex_shrink_0()
                 .when(follows_sessions, |head| {
@@ -450,6 +466,7 @@ impl Sidebar {
                 })
                 .pb(SECTION_GAP - SESSION_ROW_GAP)
                 .children(lines)
+                .children(slot)
                 .into_any_element()
         });
         let rows: Vec<_> = self

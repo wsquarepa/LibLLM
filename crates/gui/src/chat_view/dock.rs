@@ -12,9 +12,9 @@ use gpui_kit_assets::IconName;
 
 use super::condensing::CONDENSE_FAILED_TITLE;
 use super::{
-    BANNER_DISMISS_SELECTOR, CHOOSE_CHARACTER_SELECTOR, CONDENSE_DETAILS_SELECTOR,
-    CONDENSE_RETRY_SELECTOR, ChatView, ChatViewEvent, DOCKED_BANNER_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR,
+    BANNER_DISMISS_SELECTOR, CHOOSE_CHARACTER_SELECTOR, COMMAND_NOTE_SELECTOR,
+    CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, ChatView, ChatViewEvent,
+    DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
 };
 use crate::composer_chips::ChipKind;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
@@ -27,6 +27,7 @@ const SURFACE_RADIUS: Pixels = px(12.);
 const BANNER_PADDING_TOP: Pixels = px(10.);
 const BANNER_PADDING_BOTTOM: Pixels = px(12.);
 const BANNER_PADDING_X: Pixels = px(12.);
+const NOTE_PADDING_Y: Pixels = px(8.);
 pub(super) const BANNER_GAP: Pixels = px(8.);
 const BANNER_FILL_ALPHA: f32 = 0.08;
 const BANNER_BORDER_ALPHA: f32 = 0.35;
@@ -58,7 +59,27 @@ pub(super) fn floating_layer() -> Div {
         .bottom_full()
         .left_0()
         .right_0()
+        .gap(BANNER_GAP)
         .occlude()
+}
+
+/// What the last command or action told the user, `note`, on a card of its own, since it floats
+/// over the messages.
+pub(super) fn note_element(note: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .debug_selector(|| COMMAND_NOTE_SELECTOR.to_owned())
+        .mx(SURFACE_INSET)
+        .px(BANNER_PADDING_X)
+        .py(NOTE_PADDING_Y)
+        .rounded(SURFACE_RADIUS)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_size(SECONDARY_SIZE)
+        .line_height(TEXT_LINE_HEIGHT)
+        .text_color(theme.warning)
+        .child(note)
 }
 
 /// The shape of what is docked on the card, which the caller colours. It has no bottom border,

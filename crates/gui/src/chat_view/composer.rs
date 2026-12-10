@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::{CHARACTER_DELETED, floating_layer};
+use super::dock::{CHARACTER_DELETED, floating_layer, note_element};
 use super::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
     REPLYING_STATUS_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
@@ -282,6 +282,7 @@ impl ChatView {
     /// The card with its status line and the banner docked on it, and the context strip. An
     /// open command or mention drawer floats on the card's top edge, over the status line and
     /// the banner; otherwise the "Who speaks next?" banner floats over the messages above them.
+    /// The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
@@ -293,27 +294,29 @@ impl ChatView {
             .clone()
             .map(|status| self.status_line(status, cx));
         let edit_line = self.composer_edit_line(cx);
+        let note = self.note.clone().map(|note| note_element(note, cx));
         let drawers: Vec<_> = self
             .drawer_element(cx)
             .into_iter()
             .chain(self.mention_drawer_element(cx))
             .collect();
-        // A drawer answers what the banner asks, so it takes the banner's place while open.
-        let over_messages = if drawers.is_empty() {
-            self.who_speaks_next_banner(cx)
-                .map(|banner| floating_layer().child(banner))
+        let (over_messages, over_card) = if drawers.is_empty() {
+            let banner = self.who_speaks_next_banner(cx);
+            let shown = note.is_some() || banner.is_some();
+            let layer = floating_layer().children(note).children(banner);
+            (shown.then_some(layer), None)
         } else {
-            None
-        };
-        // As far as the chat pane's top, as the card was last painted.
-        let room = self.chat_top.get().zip(self.card_top.get());
-        let over_card = (!drawers.is_empty()).then(|| {
-            floating_layer()
+            // A drawer answers what the banner asks, so it takes the banner's place while open.
+            // It reaches as far as the chat pane's top, as the card was last painted.
+            let room = self.chat_top.get().zip(self.card_top.get());
+            let layer = floating_layer()
                 .when_some(room, |layer, (chat_top, card_top)| {
                     layer.max_h(card_top - chat_top)
                 })
-                .children(drawers)
-        });
+                .children(note)
+                .children(drawers);
+            (None, Some(layer))
+        };
         let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)

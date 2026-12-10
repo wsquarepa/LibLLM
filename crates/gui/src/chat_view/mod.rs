@@ -173,7 +173,7 @@ pub const EDIT_CANCEL_SELECTOR: &str = "chat-edit-cancel";
 pub const COMPOSER_EDIT_SELECTOR: &str = "chat-composer-edit";
 /// Names that line's Cancel, which ends the edit and brings back the draft it set aside.
 pub const COMPOSER_EDIT_CANCEL_SELECTOR: &str = "chat-composer-edit-cancel";
-/// The inline note a slash command leaves under the messages.
+/// The note a slash command leaves, floating over the composer.
 pub const COMMAND_NOTE_SELECTOR: &str = "chat-command-note";
 
 /// Names a message row's root element so headless tests can find where it was laid out.
@@ -898,7 +898,7 @@ pub struct ChatView {
     /// focus keeps it, and nothing new is started from what is on screen.
     awaiting_reload: bool,
     /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
-    /// under the messages until they type, send or switch session.
+    /// floating over the composer until they type, send or switch session.
     note: Option<SharedString>,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
@@ -1289,7 +1289,7 @@ impl ChatView {
         self.prompt_tokens
     }
 
-    /// What the last slash command told the user, as shown under the messages.
+    /// What the last slash command told the user, as shown floating over the composer.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
@@ -1599,7 +1599,7 @@ impl ChatView {
         self.draft_reasoning = DraftReasoning::Thinking;
     }
 
-    /// Shows `message` under the messages as the answer to a slash command.
+    /// Shows `message` floating over the composer as the answer to a slash command.
     pub fn show_note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.note = Some(message.into());
         cx.notify();
@@ -2975,14 +2975,6 @@ impl Render for ChatView {
             .px(DOCK_PADDING_X)
             .pb(DOCK_PADDING_BOTTOM)
             .gap_2()
-            .when_some(self.note.clone(), |dock, note| {
-                dock.child(
-                    div()
-                        .debug_selector(|| COMMAND_NOTE_SELECTOR.to_owned())
-                        .text_color(cx.theme().warning)
-                        .child(note),
-                )
-            })
             .when_some(unavailable, |dock, reason| {
                 dock.child(
                     div()

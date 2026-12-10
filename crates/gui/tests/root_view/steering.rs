@@ -5,9 +5,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR, MESSAGE_LIST_SELECTOR,
-    NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, mention_row_selector,
-    speaker_choice_selector,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR,
+    MESSAGE_LIST_SELECTOR, NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
+    mention_row_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -433,6 +433,51 @@ async fn next_with_a_name_is_refused_as_outside_a_group_in_a_one_character_chat(
     );
     assert_eq!(composer_text(&view, &visual), "", "as a bare /next is");
     assert_eq!(stored_messages(&id).len(), 1);
+}
+
+#[gpui::test]
+async fn a_note_floats_over_the_messages_without_moving_them(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+
+    submit(&mut visual, "/next");
+
+    let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+    assert!(note.bottom() <= card.top(), "{note:?} {card:?}");
+    assert!(note.top() < list.bottom(), "it lies over the messages");
+
+    type_message(&mut visual, "x");
+    assert_eq!(rendered(&mut visual, COMMAND_NOTE_SELECTOR), None);
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+}
+
+#[gpui::test]
+async fn a_note_stacks_over_the_banner_without_moving_the_messages(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        directed(),
+        &[],
+        None,
+    );
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    send(&mut visual, "Hello both");
+    wait_for_idle_chat(&view, &mut visual);
+
+    submit(&mut visual, "/next");
+
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(DIRECTED_NEXT));
+    let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
+    let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    assert!(note.bottom() <= banner.top(), "{note:?} {banner:?}");
+    assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
 }
 
 #[gpui::test]

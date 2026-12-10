@@ -30,6 +30,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 use self::footer::UpdateOffer;
 use self::message_hits::MessageSearch;
 use crate::confirm;
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
@@ -42,6 +43,7 @@ const SECTION_GAP: Pixels = px(8.);
 const SESSION_ROW_GAP: Pixels = px(2.);
 const CONTROL_SIZE: Pixels = px(32.);
 
+const ERROR_SELECTOR: &str = "sidebar-error";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 /// The search field's tooltip: the query syntax the message search takes.
 pub const SEARCH_TOOLTIP: &str = "role: before: after: session: · \"phrase\" · m: raw";
@@ -660,10 +662,17 @@ impl Render for Sidebar {
             }))
             .child(self.row_menu.clone())
             .child(self.header(cx))
-            .when_some(self.error.clone(), |pane, message| {
-                pane.child(div().text_color(cx.theme().danger).child(message))
-            })
-            .child(self.chat_list(cx))
+            .child(
+                // The line kept for why a request failed is below the list, which gives it the
+                // room, so the rows stay where they are.
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.chat_list(cx))
+                    .child(kept_line(self.error.clone().map(|message| {
+                        feedback_line(ERROR_SELECTOR, "Sessions", message, Tone::Failed, cx)
+                    }))),
+            )
             .child(self.footer(cx))
     }
 }

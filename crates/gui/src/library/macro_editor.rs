@@ -12,6 +12,7 @@ use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const NAME_ERROR: &str = "macro-editor-name-error";
@@ -204,30 +205,42 @@ impl Render for MacroEditor {
             .preview_error
             .as_ref()
             .map(|error| error.to_string().into());
-        let template = v_flex()
-            .gap_1()
-            .child(self.template.clone())
-            .children(editor_error(TEMPLATE_ERROR, template_error.clone(), cx));
+        let template = v_flex().gap_1().child(self.template.clone());
         let form = v_flex()
             .debug_selector(|| "macro-editor".to_owned())
             .size_full()
             .gap_3();
+        let line = |selector: &'static str, title, error: SharedString| {
+            feedback_line(selector, title, error, Tone::Failed, cx)
+        };
+        let beside_arguments = template_error
+            .clone()
+            .map(|error| line(TEMPLATE_ERROR, "Template", error));
         if self.template.read(cx).is_expanded() {
-            return form.child(template.flex_1().min_h_0());
+            return form
+                .child(template.flex_1().min_h_0())
+                .children(beside_arguments);
         }
 
-        let preview = match template_error.clone() {
-            None => marked(
-                PREVIEW,
-                Textarea::new(&self.preview_text)
-                    .aria_label("Preview")
-                    .readonly(true),
+        // The field keeps its space under the error that stands for the expansion.
+        let preview = div()
+            .relative()
+            .child(
+                marked(
+                    PREVIEW,
+                    Textarea::new(&self.preview_text)
+                        .aria_label("Preview")
+                        .readonly(true),
+                )
+                .when(template_error.is_some(), |preview| preview.invisible()),
             )
-            .into_any_element(),
-            Some(error) => div()
-                .children(editor_error("macro-editor-preview-error", Some(error), cx))
-                .into_any_element(),
-        };
+            .children(template_error.map(|error| {
+                div().absolute().inset_0().child(line(
+                    "macro-editor-preview-error",
+                    "Preview",
+                    error,
+                ))
+            }));
         form.child(
             div()
                 .id("macro-editor-scroll")
@@ -240,20 +253,24 @@ impl Render for MacroEditor {
                         .child(
                             v_flex()
                                 .gap_1()
-                                .child(div().child("Name"))
+                                .child(beside(
+                                    div().child("Name"),
+                                    self.name_error.clone().map(|error| {
+                                        feedback_line(NAME_ERROR, "Name", error, Tone::Failed, cx)
+                                    }),
+                                ))
                                 .child(marked(
                                     "macro-editor-name",
                                     Input::new(&self.name)
                                         .aria_label("Name")
                                         .readonly(self.saving),
-                                ))
-                                .children(editor_error(NAME_ERROR, self.name_error.clone(), cx)),
+                                )),
                         )
                         .child(template)
                         .child(
                             v_flex()
                                 .gap_1()
-                                .child(div().child("Try with arguments"))
+                                .child(beside(div().child("Try with arguments"), beside_arguments))
                                 .child(marked(
                                     "macro-editor-arguments",
                                     Input::new(&self.arguments).aria_label("Try with arguments"),

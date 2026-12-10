@@ -16,6 +16,7 @@ use super::{
     DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RegexRequest, RenameItem,
     ShowItemMenu, ToggleItem,
 };
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 use crate::theme;
@@ -481,18 +482,9 @@ impl Library {
             .w_full()
             .flex_1()
             .min_h_0()
-            .when_some(self.regex.error.clone(), |column, error| {
-                column.child(
-                    div()
-                        .id(REGEX_ERROR_SELECTOR)
-                        .debug_selector(|| REGEX_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
+            .child(kept_line(self.regex.error.clone().map(|error| {
+                feedback_line(REGEX_ERROR_SELECTOR, "Regex rules", error, Tone::Failed, cx)
+            })))
             .child(list)
     }
 

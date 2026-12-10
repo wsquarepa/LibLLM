@@ -6,9 +6,9 @@ use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
     EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
-    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
-    rail_selector,
+    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
+    PERSONA_EDITOR_NAME_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -334,10 +334,15 @@ async fn a_picture_changed_in_the_editor_is_stored_only_by_a_save(cx: &mut TestA
     edit_charles(&mut visual);
     let rejected = data_dir.path().join("notes.png");
     std::fs::write(&rejected, b"not a picture").expect("the file is written");
+    let below = bounds_of(&mut visual, PERSONA_EDITOR_DESCRIPTION_SELECTOR);
     choose(&mut visual, &rejected);
     wait_until(&mut visual, |visual| {
         in_editor(&view, visual, |editor, _| editor.picture_error().is_some())
     });
+    assert_eq!(
+        bounds_of(&mut visual, PERSONA_EDITOR_DESCRIPTION_SELECTOR),
+        below
+    );
     assert!(rendered(&mut visual, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR).is_some());
 
     choose(&mut visual, &picture);

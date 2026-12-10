@@ -813,9 +813,13 @@ async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppCont
 
     begin_rename_by_double_click(&view, &mut visual, &ids[0]);
     replace_edited_text(&mut visual, "   ");
+    let row = leak(row_selector(&ids[0]));
+    let before = bounds_of(&mut visual, row);
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
 
+    assert_eq!(bounds_of(&mut visual, row), before);
+    assert!(rendered(&mut visual, "sidebar-error-details").is_some());
     assert!(is_renaming(&view, &visual));
     let error = view.read_with(&visual, |view, cx| {
         view.sidebar().read(cx).error().map(str::to_owned)

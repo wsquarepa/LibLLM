@@ -10,8 +10,9 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, FormState, editor_footer};
 use super::usage_label;
+use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
@@ -173,6 +174,15 @@ impl From<SystemPrompt> for Draft {
 impl Render for SystemPromptEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.body.read(cx).is_expanded();
+        let error = self
+            .error
+            .clone()
+            .map(|error| feedback_line(ERROR, "System prompt", error, Tone::Failed, cx));
+        let (beside_name, below_body) = if expanded {
+            (None, error)
+        } else {
+            (error, None)
+        };
         v_flex()
             .debug_selector(|| EDITOR.to_owned())
             .size_full()
@@ -181,7 +191,7 @@ impl Render for SystemPromptEditor {
                 form.child(
                     v_flex()
                         .gap_1()
-                        .child(div().child("Name"))
+                        .child(beside(div().child("Name"), beside_name))
                         .child(marked(
                             NAME,
                             Input::new(&self.name)
@@ -202,8 +212,8 @@ impl Render for SystemPromptEditor {
                         }),
                 )
             })
-            .children(editor_error(ERROR, self.error.clone(), cx))
             .child(self.body.clone())
+            .children(below_body)
             .when(!expanded, |form| {
                 let state = if self.saving {
                     FormState::Saving

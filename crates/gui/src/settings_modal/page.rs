@@ -12,8 +12,10 @@ use super::{
     Row, SETTINGS_BACK_SELECTOR, SettingsModal,
 };
 use crate::dialog_controls::close_button;
+use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
+const ERROR_SELECTOR: &str = "settings-error";
 const HEADER_HEIGHT: Pixels = px(56.);
 const HEADER_GAP: Pixels = px(8.);
 /// Between a heading and its rows, and between rows.
@@ -58,14 +60,27 @@ impl SettingsModal {
             .flex_shrink_0()
             .h(HEADER_HEIGHT)
             .px(PAGE_PADDING_X)
-            .justify_between()
+            .gap(HEADER_GAP)
             .child(
-                h_flex().gap(HEADER_GAP).children(back).child(
-                    div()
-                        .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                        .text_size(HEADING_SIZE)
-                        .child(StyledText::new(trail).with_highlights(highlights)),
-                ),
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(HEADER_GAP)
+                    .children(back)
+                    .child(
+                        div()
+                            .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                            .text_size(HEADING_SIZE)
+                            .child(StyledText::new(trail).with_highlights(highlights)),
+                    ),
+            )
+            // Why the last change was refused, in room the header has, so that the page stays.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.error.clone().map(|message| {
+                        feedback_line(ERROR_SELECTOR, "Settings", message, Tone::Failed, cx)
+                    })),
             )
             .child(div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
                 close_button("settings-close", cx.theme().foreground).on_click(cx.listener(

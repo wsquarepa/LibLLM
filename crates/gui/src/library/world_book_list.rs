@@ -5,6 +5,7 @@ use adamantine_app::worldbooks::WorldBookSummary;
 use gpui::{App, ClickEvent, Context, Div, Pixels, Point, Stateful, Window, prelude::*};
 use uuid::Uuid;
 
+use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
 use super::{Kind, Layout, Library, LibraryEvent, WorldBookRequest};
 use crate::keyboard::CursorDirection;
@@ -226,7 +227,7 @@ impl Library {
             rows_id: "library-world-book-rows",
             list: &self.world_books.rows,
             kind: WORLD_BOOKS,
-            row_height: |library, position| library.world_books.row_height(position),
+            row_height: |_, _| RENAMABLE_ROW_HEIGHT,
             row: Self::world_book_row,
             move_cursor: Self::move_world_book_cursor,
             open: Self::open_world_book_row,

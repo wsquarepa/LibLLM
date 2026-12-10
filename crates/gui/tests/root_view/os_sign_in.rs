@@ -21,10 +21,10 @@ use adamantine_gui::launch::{self, Target};
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
-    OS_SIGN_IN_MANUAL_STEPS_SELECTOR, OS_SIGN_IN_PROBLEM_SELECTOR, OS_SIGN_IN_PROGRESS_SELECTOR,
-    OS_SIGN_IN_SELECTOR, OsSignIn, Row, Section, settings_row_selector,
+    OS_SIGN_IN_MANUAL_STEPS_SELECTOR, OS_SIGN_IN_SELECTOR, OsSignIn, Row, Section,
+    settings_row_selector, settings_status_selector,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Entity, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 use gpui_component::Root;
 use zeroize::Zeroizing;
 
@@ -76,6 +76,18 @@ fn locked_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<S
 }
 
 /// Opens Settings at Data & security and waits for the row to have read the entry.
+/// How tall the OS sign-in row is laid out.
+fn row_height(visual: &mut VisualTestContext) -> Pixels {
+    bounds_of(visual, leak(settings_row_selector(Row::OsSignIn)))
+        .size
+        .height
+}
+
+/// Whether the OS sign-in row says anything in place of its description.
+fn says_something(visual: &mut VisualTestContext) -> bool {
+    rendered(visual, leak(settings_status_selector(Row::OsSignIn))).is_some()
+}
+
 fn open_data_and_security(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     open_settings_at(visual, Section::DataSecurity);
     wait_until(visual, |visual| !row(view, visual).busy());
@@ -284,8 +296,13 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
     assert!(row_shown(&mut visual, Row::OsSignIn));
     assert_eq!(locked_reason(&view, &visual).as_deref(), Some(NO_AGENT));
     assert!(
-        rendered(&mut visual, leak(format!("settings-note-{NO_AGENT}"))).is_some(),
-        "the reason is drawn in the row"
+        rendered(&mut visual, leak(settings_status_selector(Row::OsSignIn))).is_some(),
+        "the reason is drawn in the row, in place of its description"
+    );
+    assert_eq!(
+        rendered(&mut visual, leak(format!("settings-note-{NO_AGENT}"))),
+        None,
+        "no line is added to the row"
     );
     assert_eq!(unavailable.checks(), 0, "a locked switch runs no check");
     assert_eq!(row(&view, &visual).gate, Gate::Ungated);
@@ -304,9 +321,11 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&cancelled), None);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     open_data_and_security(&view, &mut visual);
+    let height = row_height(&mut visual);
 
     toggle(&view, &mut visual);
 
+    assert_eq!(row_height(&mut visual), height);
     assert_eq!(cancelled.checks(), 1);
     let shown = row(&view, &visual);
     assert_eq!(shown.gate, Gate::Ungated, "the switch stays off");
@@ -314,7 +333,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
         shown.problem.as_deref(),
         Some("OS re-authentication was cancelled")
     );
-    assert!(rendered(&mut visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::OsSignIn))).is_some());
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(
         toast_count(&mut visual),
@@ -773,10 +792,13 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
     let _data_dir = isolated_data_dir();
     let mut setup = install_setup(cx, unregistered, true);
 
+    let height = row_height(&mut setup.visual);
+
     start_install(&mut setup);
 
     assert!(row(&setup.view, &setup.visual).busy());
-    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
+    assert_eq!(row_height(&mut setup.visual), height);
+    assert!(says_something(&mut setup.visual));
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();
     assert_eq!(
@@ -793,10 +815,7 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
         rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR),
         None
     );
-    assert_eq!(
-        rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR),
-        None
-    );
+    assert!(!says_something(&mut setup.visual));
     toggle(&setup.view, &mut setup.visual);
     assert_eq!(row(&setup.view, &setup.visual).gate, Gate::Gated);
     assert_eq!(stored_gate(&setup.store), Some(Gate::Gated));
@@ -815,7 +834,7 @@ async fn an_install_polkit_has_not_loaded_yet_says_to_reopen_settings(cx: &mut T
         row(&setup.view, &setup.visual).problem.as_deref(),
         Some(POLKIT_NOT_RELOADED)
     );
-    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
         Some(ACTION_MISSING)
@@ -839,6 +858,7 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
 ) {
     let _data_dir = isolated_data_dir();
     let mut setup = install_setup(cx, unregistered, true);
+    let height = row_height(&mut setup.visual);
     start_install(&mut setup);
 
     finish_install(
@@ -855,14 +875,11 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
             "pkexec exited with status 126: Error executing command as another user: Not authorized"
         )
     );
-    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROBLEM_SELECTOR).is_some());
+    assert_eq!(row_height(&mut setup.visual), height);
+    assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
         Some(ACTION_MISSING)
-    );
-    assert_eq!(
-        rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR),
-        None
     );
 
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
@@ -932,7 +949,7 @@ async fn settings_reopened_during_the_install_still_show_it_running(cx: &mut Tes
     open_settings_at(&mut setup.visual, Section::DataSecurity);
 
     assert!(row(&setup.view, &setup.visual).busy());
-    assert!(rendered(&mut setup.visual, OS_SIGN_IN_PROGRESS_SELECTOR).is_some());
+    assert!(says_something(&mut setup.visual));
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     setup.visual.run_until_parked();
     assert_eq!(

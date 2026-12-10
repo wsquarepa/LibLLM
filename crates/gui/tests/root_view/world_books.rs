@@ -19,8 +19,8 @@ use adamantine_gui::composer_chips::{
     world_book_edit_selector, world_book_option_selector,
 };
 use adamantine_gui::confirm::{
-    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_DISCARD_SELECTOR,
-    UNSAVED_SAVE_SELECTOR,
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, CONFIRM_ERROR_SELECTOR,
+    UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, RowState, collision_option_selector, collision_select_selector,
@@ -32,10 +32,10 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
-    ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR,
-    ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR, ENTRY_SELECTIVE_SELECTOR,
-    ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind, NEW_ENTRY_SELECTOR,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
+    ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
+    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
+    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
     WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
     WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
     WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR,
@@ -459,9 +459,14 @@ async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_c
     press(&mut visual, "delete");
     std::fs::write(adamantine_config::config_path(), "worldbooks = [")
         .expect("the config is overwritten");
+    let cancel = bounds_of(&mut visual, CONFIRM_CANCEL_SELECTOR);
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
+    assert_eq!(
+        bounds_of(&mut visual, CONFIRM_CANCEL_SELECTOR).top(),
+        cancel.top()
+    );
     assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     let reported = shown.borrow().last().map(|text| match text {
@@ -786,8 +791,10 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     edit_book(&mut visual, atlas);
 
     replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "");
+    let below = bounds_of(&mut visual, ENTRY_FILTER_SELECTOR);
     press(&mut visual, SAVE_DRAFT_KEYS);
 
+    assert_eq!(bounds_of(&mut visual, ENTRY_FILTER_SELECTOR), below);
     assert!(editor_open(&view, &visual));
     assert_eq!(
         name_error(&view, &visual).as_deref(),
@@ -2524,4 +2531,21 @@ async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mu
     open_world_books_menu(&mut visual);
     assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_some());
     assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);
+}
+
+#[gpui::test]
+async fn a_number_that_cannot_be_read_does_not_move_the_hint(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    click(&mut visual, NEW_ENTRY_SELECTOR);
+    let hint = bounds_of(&mut visual, ENTRY_HINT_SELECTOR);
+
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "-1");
+
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
+    assert_eq!(bounds_of(&mut visual, ENTRY_HINT_SELECTOR), hint);
 }

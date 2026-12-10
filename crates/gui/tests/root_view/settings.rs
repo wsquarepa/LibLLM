@@ -31,7 +31,7 @@ use adamantine_gui::settings_modal::{
     limit_selector, option_title_selector, preset_edit_selector, preset_option_selector,
     preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
     prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
-    theme_option_selector,
+    settings_status_details_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -2458,4 +2458,48 @@ async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_
             .name,
         "My Tekken"
     );
+}
+
+#[gpui::test]
+async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_under_details(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, ResponseTemplate::new(401));
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    let row = leak(settings_row_selector(Row::TestConnection));
+    let idle = bounds_of(&mut visual, row);
+
+    let report = test_the_connection(&view, &mut visual);
+
+    assert_eq!(bounds_of(&mut visual, row), idle);
+    click(
+        &mut visual,
+        leak(settings_status_details_selector(Row::TestConnection)),
+    );
+    let message = report.message().expect("a result is shown");
+    assert_report_text(&shown, "Test connection", &[&message]);
+}
+
+#[gpui::test]
+async fn a_refused_change_moves_no_row_of_the_page(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let row = leak(settings_row_selector(Row::ApiUrl));
+    let before = bounds_of(&mut visual, row);
+
+    type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
+
+    assert_eq!(bounds_of(&mut visual, row), before);
+    let error = settings_modal(&view, &visual)
+        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+        .expect("the refusal is shown");
+    click(&mut visual, "settings-error-details");
+    assert_report_text(&shown, "Settings", &[&error]);
 }

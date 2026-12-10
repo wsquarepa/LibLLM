@@ -225,6 +225,15 @@ impl WorldBookEditor {
                             .child(Input::new(&self.form.order).aria_label("Order")),
                     )),
             )
+            .children(hint.map(|hint| {
+                div()
+                    .id("world-book-entry-hint")
+                    .debug_selector(|| ENTRY_HINT_SELECTOR.to_owned())
+                    .role(Role::Status)
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(SharedString::from(hint))
+            }))
             .children(Self::field_error(
                 unparsed.depth.is_some().then_some(DraftError::Depth),
                 ENTRY_DEPTH_ERROR_SELECTOR,
@@ -235,14 +244,5 @@ impl WorldBookEditor {
                 ENTRY_ORDER_ERROR_SELECTOR,
                 cx,
             ))
-            .children(hint.map(|hint| {
-                div()
-                    .id("world-book-entry-hint")
-                    .debug_selector(|| ENTRY_HINT_SELECTOR.to_owned())
-                    .role(Role::Status)
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(SharedString::from(hint))
-            }))
     }
 }

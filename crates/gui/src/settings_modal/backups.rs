@@ -282,7 +282,9 @@ impl SettingsModal {
     /// What the Back up now row says in place of its description.
     pub(super) fn backup_status(&self) -> Option<RowStatus> {
         let failed = self.backups.failure.is_some() && self.backups.running().is_none();
-        self.backups.note().map(|text| RowStatus { text, failed })
+        self.backups
+            .note()
+            .map(|text| RowStatus::outcome(text, failed))
     }
 
     fn move_backup_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {

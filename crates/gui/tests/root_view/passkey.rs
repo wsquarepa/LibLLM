@@ -608,7 +608,9 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
         NEW_PASSKEY,
         NEW_PASSKEY,
     );
+    let slot = bounds_of(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR);
     submit_passkey_dialog(&view, &mut visual);
+    assert_eq!(bounds_of(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR), slot);
     assert_eq!(
         passkey_dialog_error(&view, &visual).as_deref(),
         Some("The current passkey is wrong")

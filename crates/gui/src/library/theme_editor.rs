@@ -20,6 +20,7 @@ use super::colour_field::ColourKey;
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::theme_colours::{ColourChanged, ThemeColours};
 use crate::confirm;
+use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -541,23 +542,23 @@ impl ThemeEditor {
     fn name_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         v_flex()
             .gap_1()
-            .child(div().text_sm().child("Name"))
+            .child(beside(
+                div().text_sm().child("Name"),
+                self.name_error.clone().map(|error| {
+                    feedback_line(
+                        THEME_EDITOR_NAME_ERROR_SELECTOR,
+                        "Name",
+                        error,
+                        Tone::Failed,
+                        cx,
+                    )
+                }),
+            ))
             .child(
                 div()
                     .debug_selector(|| THEME_EDITOR_NAME_SELECTOR.to_owned())
                     .child(Input::new(&self.name).aria_label("Name")),
             )
-            .when_some(self.name_error.clone(), |field, error| {
-                field.child(
-                    div()
-                        .id(THEME_EDITOR_NAME_ERROR_SELECTOR)
-                        .debug_selector(|| THEME_EDITOR_NAME_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_size(SUPPORTING_SIZE)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
     }
 
     fn mode_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

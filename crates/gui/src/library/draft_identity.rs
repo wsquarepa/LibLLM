@@ -10,6 +10,7 @@ use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use crate::dialog_controls::labelled_button;
+use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::{MonogramText, rounded_portrait, shown_picture};
 
 const PICTURE_WIDTH: Pixels = px(80.);
@@ -149,8 +150,8 @@ pub(super) fn alert(selector: &'static str, message: SharedString, cx: &App) -> 
         .child(message)
 }
 
-/// The draft's portrait, with Change picture… under it, beside the Name field, and under both
-/// why a picture or the name was refused. `monogram_name` is what the portrait shows without a
+/// The draft's portrait, with Change picture… under it, beside the Name field and, under that
+/// field, why a picture or the name was refused. `monogram_name` is what the portrait shows without a
 /// picture, and `choose` runs when Change picture… is pressed.
 pub(super) fn identity_header<T: 'static>(
     monogram_name: &str,
@@ -189,25 +190,27 @@ pub(super) fn identity_header<T: 'static>(
             errors
                 .name()
                 .map(|error| alert(selectors.name_error, error.clone(), cx).into_any_element()),
-        );
-    v_flex()
-        .gap_3()
-        .child(
-            h_flex()
-                .gap_4()
-                .items_start()
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(portrait)
-                        .child(change_picture),
-                )
-                .child(name),
         )
-        .children(
-            picture
-                .error()
-                .map(|error| alert(selectors.picture_error, error.clone(), cx).into_any_element()),
-        )
+        .children(picture.error().map(|error| {
+            feedback_line(
+                selectors.picture_error,
+                "Change picture",
+                error.clone(),
+                Tone::Failed,
+                cx,
+            )
+        }));
+    v_flex().gap_3().child(
+        h_flex()
+            .gap_4()
+            .items_start()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(portrait)
+                    .child(change_picture),
+            )
+            .child(name),
+    )
 }

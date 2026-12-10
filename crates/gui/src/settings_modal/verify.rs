@@ -69,7 +69,7 @@ impl SettingsModal {
             Err(_) => true,
         };
         let text = self.verify_result()?;
-        Some(RowStatus { text, failed })
+        Some(RowStatus::outcome(text, failed))
     }
 
     /// The Full check option and Verify, or Cancel while the check runs.

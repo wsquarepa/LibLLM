@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use super::regex_list::{scope_label, target_label};
+use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const REGEX_EDITOR_SELECTOR: &str = "regex-editor";
@@ -339,27 +340,33 @@ impl RegexEditor {
 
     fn pattern_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mono = cx.theme().mono_font_family.clone();
+        // A compile error ends with what is wrong; the lines above it point into the pattern.
+        let error = self.pattern_error().map(|report| {
+            summed_up_line(
+                REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
+                "Pattern",
+                report.lines().last().unwrap_or_default().to_owned().into(),
+                report.to_owned().into(),
+                Tone::Failed,
+                cx,
+            )
+        });
         v_flex()
             .gap_1()
-            .child(Self::field(
-                "Pattern",
-                REGEX_EDITOR_PATTERN_SELECTOR,
-                Input::new(&self.pattern)
-                    .aria_label("Pattern")
-                    .font_family(mono.clone()),
-            ))
-            .when_some(self.pattern_error().map(str::to_owned), |column, error| {
-                column.child(
-                    div()
-                        .id(REGEX_EDITOR_PATTERN_ERROR_SELECTOR)
-                        .debug_selector(|| REGEX_EDITOR_PATTERN_ERROR_SELECTOR.to_owned())
-                        .role(Role::Alert)
-                        .text_size(SUPPORTING_SIZE)
-                        .font_family(mono)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(beside(div().text_sm().child("Pattern"), error))
+                    .child(
+                        div()
+                            .debug_selector(|| REGEX_EDITOR_PATTERN_SELECTOR.to_owned())
+                            .child(
+                                Input::new(&self.pattern)
+                                    .aria_label("Pattern")
+                                    .font_family(mono),
+                            ),
+                    ),
+            )
             .child(Self::hint(PATTERN_HELP, cx))
     }
 

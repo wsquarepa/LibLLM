@@ -9,7 +9,6 @@ chrono.workspace = true
 dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 uuid.workspace = true
 argon2.workspace = true
 blake3.workspace = true
@@ -31,6 +30,7 @@ zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+toml.workspace = true
 
 [features]
 test-support = []

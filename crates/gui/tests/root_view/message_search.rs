@@ -16,13 +16,15 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::Section;
-use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine};
+use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine, snippet_colours};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
     SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, UNOPENED_HIT_SELECTOR, hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
-use gpui::{Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px,
+};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
 
@@ -1437,4 +1439,88 @@ async fn the_hits_left_after_a_gone_one_start_where_the_hits_started(cx: &mut Te
         bounds_of(&mut visual, leak(hit_row_selector(0))).top(),
         first_before.top()
     );
+}
+
+/// Whether the matched pieces of hit row `index` are drawn on the theme's search colour at its
+/// full strength, which a dimmed row is not.
+fn match_drawn_at_full_strength(visual: &mut VisualTestContext, index: usize) -> bool {
+    draw_again(visual);
+    let row = bounds_of(visual, leak(hit_row_selector(index)));
+    visual.update(|window, cx| {
+        let matched = Background::from(snippet_colours(cx).matched_background);
+        let row = row.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|quad| quad.background == matched && row.union(&quad.bounds) == row)
+    })
+}
+
+/// Whether hit row `index` is filled as a hovered one while the pointer is on it.
+fn fills_under_the_pointer(visual: &mut VisualTestContext, index: usize) -> bool {
+    hover(visual, leak(hit_row_selector(index)));
+    draw_again(visual);
+    let row = bounds_of(visual, leak(hit_row_selector(index)));
+    let hovered = visual.update(|_, cx| Background::from(cx.theme().sidebar_accent));
+    fill_of(visual, row) == Some(hovered)
+}
+
+#[gpui::test]
+async fn hits_of_a_query_the_field_has_left_are_dimmed_and_inert_until_the_answer(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        ("Elsewhere", &[(Role::User, "Hello")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    assert!(match_drawn_at_full_strength(&mut visual, 0));
+    assert!(fills_under_the_pointer(&mut visual, 0));
+
+    click(&mut visual, SEARCH_FIELD_SELECTOR);
+    keys(&mut visual, "end");
+    type_text(&mut visual, " keeper");
+
+    assert!(!match_drawn_at_full_strength(&mut visual, 0));
+    assert!(!fills_under_the_pointer(&mut visual, 0));
+    click(&mut visual, leak(hit_row_selector(0)));
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
+    type_text(&mut visual, "s");
+    assert_eq!(
+        query(&view, &visual),
+        "lighthouse keepers",
+        "the click left the keyboard in the field"
+    );
+
+    keys(&mut visual, "backspace");
+    visual.executor().advance_clock(SEARCH_DELAY);
+    settle_stored_work(&mut visual);
+
+    assert!(match_drawn_at_full_strength(&mut visual, 0));
+    click(&mut visual, leak(hit_row_selector(0)));
+    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+}
+
+#[gpui::test]
+async fn the_hint_and_no_matches_stay_until_the_first_search_answers(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded(&[("Harbour", &HARBOUR)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "zz");
+    let hint_line = bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR);
+    let no_matches_line = bounds_of(&mut visual, NO_MATCHES_SELECTOR);
+
+    type_text(&mut visual, "z");
+
+    assert_eq!(messages_note(&view, &visual), Some(hint()));
+    assert_eq!(bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR), hint_line);
+    assert_eq!(bounds_of(&mut visual, NO_MATCHES_SELECTOR), no_matches_line);
+
+    visual.executor().advance_clock(SEARCH_DELAY);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(messages_note(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_MATCHES_SELECTOR).is_some());
 }

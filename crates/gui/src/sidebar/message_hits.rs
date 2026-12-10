@@ -14,8 +14,8 @@ use adamantine_app::sessions_store::age_label_since;
 use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -41,12 +41,15 @@ const ICON_GAP: Pixels = px(10.);
 const ICON_SIZE: Pixels = px(16.);
 const TITLE_SNIPPET_GAP: Pixels = px(1.);
 const NAME_AGE_GAP: Pixels = px(6.);
+/// How faint the hits of a query the field has left are drawn until the new answer.
+const STALE_OPACITY: f32 = 0.5;
 
 /// What the Messages group shows for the query.
 pub(crate) enum MessageResults {
-    /// The trimmed query is shorter than [`MIN_QUERY_CHARS`], so only the hint shows.
+    /// The trimmed query is shorter than [`MIN_QUERY_CHARS`], so only the hint shows. It stays
+    /// so until the first search past that length answers.
     BelowMinimum,
-    /// Nothing yet: the search has not answered, or it failed and a toast said why.
+    /// The search failed and a toast said why.
     NotShown,
     /// The hits, best first, at most [`DEFAULT_MAX_HITS`], each with its author.
     Hits(Vec<AuthoredHit>),
@@ -256,9 +259,6 @@ impl Sidebar {
             search._waiting = None;
             return;
         }
-        if matches!(search.results, MessageResults::BelowMinimum) {
-            search.results = MessageResults::NotShown;
-        }
         search.query.clone_from(&query);
         search._waiting = Some(cx.spawn(async move |sidebar, cx| {
             cx.background_executor().timer(SEARCH_DELAY).await;
@@ -423,11 +423,16 @@ impl Sidebar {
         })
     }
 
+    /// Whether the results shown are of a query the field has left, its search not yet answered.
+    fn results_are_stale(&self) -> bool {
+        self.messages.results_query != self.messages.query
+    }
+
     /// The focus of each drawn hit row with its position among the list's children, the
-    /// Messages group starting at child `first_child`. Rows still drawn for a query the field has
-    /// left are no stops, so the keyboard cannot open a hit of a query no longer typed.
+    /// Messages group starting at child `first_child`. Stale rows are no stops, so the keyboard
+    /// cannot open a hit of a query no longer typed.
     pub(super) fn hit_stops(&self, first_child: usize) -> Vec<(FocusHandle, usize)> {
-        if self.messages.results_query != self.messages.query {
+        if self.results_are_stale() {
             return Vec::new();
         }
         // Hits always have their heading above them, so the head is one list child.
@@ -512,23 +517,35 @@ impl Sidebar {
                 .map(|range| (range.clone(), matched)),
         );
         let element_id: ElementId = SharedString::from(format!("message-hit-{index}")).into();
-        div()
+        let element = div()
             .id(element_id)
             .debug_selector(|| hit_row_selector(index))
             .role(gpui::Role::ListItem)
-            .aria_label(row.label)
-            .key_context(MESSAGE_HIT_CONTEXT)
-            .track_focus(focus)
-            .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
-                on_key(sidebar, cx);
-            }))
-            .on_click({
-                let focus = focus.clone();
-                cx.listener(move |sidebar, _: &ClickEvent, window, cx| {
-                    window.focus(&focus, cx);
-                    open(sidebar, cx);
+            .aria_label(row.label);
+        let element = if self.results_are_stale() {
+            element
+                .opacity(STALE_OPACITY)
+                // Without this the click would take the keyboard out of the search field.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        } else {
+            let hovered = cx.theme().sidebar_accent;
+            element
+                .key_context(MESSAGE_HIT_CONTEXT)
+                .track_focus(focus)
+                .on_action(cx.listener(move |sidebar, _: &ActivateItem, _, cx| {
+                    on_key(sidebar, cx);
+                }))
+                .on_click({
+                    let focus = focus.clone();
+                    cx.listener(move |sidebar, _: &ClickEvent, window, cx| {
+                        window.focus(&focus, cx);
+                        open(sidebar, cx);
+                    })
                 })
-            })
+                .cursor_pointer()
+                .hover(move |row| row.bg(hovered))
+        };
+        element
             .w_full()
             .flex()
             .items_start()
@@ -536,8 +553,6 @@ impl Sidebar {
             .flex_shrink_0()
             .p(ROW_PADDING - theme::FOCUS_RING_WIDTH)
             .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .hover(|row| row.bg(cx.theme().sidebar_accent))
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .child(

@@ -5,10 +5,11 @@
 
 use adamantine_app::backup_rebuild::RebuildReport;
 use adamantine_app::data_operation::DataOperation;
-use gpui::{AnyElement, Context, div, prelude::*};
+use gpui::{AnyElement, Context};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
+use super::row_operation::action_button;
 use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
 
@@ -72,15 +73,13 @@ impl SettingsModal {
         if self.runs_from(Row::RebuildIndex) {
             return self.cancel_operation_button(cx);
         }
-        div()
-            .debug_selector(|| REBUILD_INDEX_SELECTOR.to_owned())
-            .child(
-                Button::new(REBUILD_INDEX_SELECTOR)
-                    .label("Rebuild")
-                    .accessibility_label(Row::RebuildIndex.title())
-                    .disabled(self.backups.actions_blocked())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RebuildIndex))),
-            )
-            .into_any_element()
+        action_button(
+            REBUILD_INDEX_SELECTOR,
+            Button::new(REBUILD_INDEX_SELECTOR)
+                .label("Rebuild")
+                .accessibility_label(Row::RebuildIndex.title())
+                .disabled(self.backups.actions_blocked())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RebuildIndex))),
+        )
     }
 }

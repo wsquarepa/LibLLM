@@ -5,10 +5,11 @@
 //! "Exporting…" and Cancel (see [`super::row_operation`]).
 
 use adamantine_app::data_operation::DataOperation;
-use gpui::{AnyElement, Context, div, prelude::*};
+use gpui::{AnyElement, Context};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
+use super::row_operation::action_button;
 use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
 
@@ -76,15 +77,13 @@ impl SettingsModal {
         if self.runs_from(Row::ExportDatabase) {
             return self.cancel_operation_button(cx);
         }
-        div()
-            .debug_selector(|| EXPORT_DATABASE_SELECTOR.to_owned())
-            .child(
-                Button::new(EXPORT_DATABASE_SELECTOR)
-                    .label("Export…")
-                    .accessibility_label(Row::ExportDatabase.title())
-                    .disabled(self.backups.running().is_some())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportDatabase))),
-            )
-            .into_any_element()
+        action_button(
+            EXPORT_DATABASE_SELECTOR,
+            Button::new(EXPORT_DATABASE_SELECTOR)
+                .label("Export…")
+                .accessibility_label(Row::ExportDatabase.title())
+                .disabled(self.backups.running().is_some())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportDatabase))),
+        )
     }
 }

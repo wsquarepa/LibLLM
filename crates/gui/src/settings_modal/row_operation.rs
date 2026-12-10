@@ -7,7 +7,7 @@
 //! Verify, Rebuild index and Export database use it.
 
 use adamantine_app::operation_progress::OperationProgress;
-use gpui::{AnyElement, Context, div, prelude::*};
+use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
@@ -15,6 +15,20 @@ use super::rows::RowStatus;
 use super::{Row, SettingsModal};
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
+
+/// The width of a button that gives way to Cancel, wide enough for the widest label either
+/// shows, "Cancelling…".
+const ACTION_WIDTH: Pixels = px(112.);
+
+/// `button` marked with `selector` at [`ACTION_WIDTH`], so that swapping it for another in the
+/// same place moves no edge.
+pub(super) fn action_button(selector: &'static str, button: Button) -> AnyElement {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .w(ACTION_WIDTH)
+        .child(button.w_full())
+        .into_any_element()
+}
 
 /// A long data operation that runs from `row`, as "{label}… 3 of 10" over its steps, or as
 /// "{label}…" until it reports a step, which an operation of one step never does.
@@ -73,19 +87,17 @@ impl SettingsModal {
             .operation
             .as_ref()
             .is_some_and(|operation| operation.progress.is_cancelled());
-        div()
-            .debug_selector(|| CANCEL_OPERATION_SELECTOR.to_owned())
-            .child(
-                Button::new(CANCEL_OPERATION_SELECTOR)
-                    .label(if cancelled { "Cancelling…" } else { "Cancel" })
-                    .disabled(cancelled)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(operation) = &view.operation {
-                            operation.progress.cancel();
-                        }
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        action_button(
+            CANCEL_OPERATION_SELECTOR,
+            Button::new(CANCEL_OPERATION_SELECTOR)
+                .label(if cancelled { "Cancelling…" } else { "Cancel" })
+                .disabled(cancelled)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(operation) = &view.operation {
+                        operation.progress.cancel();
+                    }
+                    cx.notify();
+                })),
+        )
     }
 }

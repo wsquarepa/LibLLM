@@ -552,3 +552,35 @@ async fn a_report_of_several_lines_keeps_the_row_height_and_is_read_under_detail
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(&shown, "Verify", &[&result]);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn cancel_stands_exactly_where_verify_stood(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    back_up_now(
+        &adamantine_config::data_dir(),
+        None,
+        &BackupConfig::default(),
+    )
+    .expect("a point is taken");
+    let mut held = HeldFile::new(point_file(0));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running())
+            .is_none()
+    });
+    let verify = bounds_of(&mut visual, VERIFY_SELECTOR);
+    let full_check = bounds_of(&mut visual, FULL_CHECK_SELECTOR);
+
+    click(&mut visual, VERIFY_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).is_some()
+    });
+
+    assert_eq!(bounds_of(&mut visual, CANCEL_OPERATION_SELECTOR), verify);
+    assert_eq!(bounds_of(&mut visual, FULL_CHECK_SELECTOR), full_check);
+    held.release();
+    wait_for_verify_result(&view, &mut visual);
+}

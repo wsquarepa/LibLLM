@@ -390,3 +390,26 @@ async fn a_failed_export_keeps_the_row_height_and_gives_the_whole_reason_under_d
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(&shown, "Export database…", &[&result]);
 }
+
+#[gpui::test]
+async fn cancel_and_cancelling_stand_exactly_where_export_stood(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.path().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    let export = bounds_of(&mut visual, EXPORT_DATABASE_SELECTOR);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+    assert_eq!(bounds_of(&mut visual, CANCEL_OPERATION_SELECTOR), export);
+
+    click(&mut visual, CANCEL_OPERATION_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, CANCEL_OPERATION_SELECTOR), export);
+    hold.release();
+    wait_for_export_result(&view, &mut visual);
+
+    assert_eq!(bounds_of(&mut visual, EXPORT_DATABASE_SELECTOR), export);
+}

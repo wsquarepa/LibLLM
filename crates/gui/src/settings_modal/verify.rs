@@ -11,6 +11,7 @@ use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable as _, h_flex};
 
+use super::row_operation::action_button;
 use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
 
@@ -78,22 +79,20 @@ impl SettingsModal {
             self.cancel_operation_button(cx)
         } else {
             let full = self.verify.full;
-            div()
-                .debug_selector(|| VERIFY_SELECTOR.to_owned())
-                .child(
-                    Button::new(VERIFY_SELECTOR)
-                        .label("Verify")
-                        .accessibility_label(Row::Verify.title())
-                        .disabled(self.backups.actions_blocked())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::Verify(if full {
-                                VerifyScope::Full
-                            } else {
-                                VerifyScope::Files
-                            }));
-                        })),
-                )
-                .into_any_element()
+            action_button(
+                VERIFY_SELECTOR,
+                Button::new(VERIFY_SELECTOR)
+                    .label("Verify")
+                    .accessibility_label(Row::Verify.title())
+                    .disabled(self.backups.actions_blocked())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SettingsEvent::Verify(if full {
+                            VerifyScope::Full
+                        } else {
+                            VerifyScope::Files
+                        }));
+                    })),
+            )
         };
         h_flex()
             .gap_3()

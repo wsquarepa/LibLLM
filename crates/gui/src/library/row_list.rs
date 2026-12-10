@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::{
     DeleteItem, EMPTY_SELECTOR, Layout, Library, OpenCard, RenameItem, ShowItemMenu, name_matches,
 };
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -298,9 +299,7 @@ impl<T: Row<I>, I: Clone + PartialEq, S: RowScroll> RowList<T, I, S> {
 }
 
 /// The height of a renamable list's row.
-const RENAMABLE_ROW_HEIGHT: Pixels = px(52.);
-/// A row being renamed makes room for why the new name was refused.
-const REFUSED_ROW_HEIGHT: Pixels = px(88.);
+pub(super) const RENAMABLE_ROW_HEIGHT: Pixels = px(52.);
 
 /// A row whose name is replaced by an input while it is renamed.
 struct Renaming {
@@ -367,21 +366,6 @@ impl<T: Row> RenamableList<T> {
         self.renaming
             .as_ref()
             .is_some_and(|renaming| renaming.id == id)
-    }
-
-    pub(super) fn row_height(&self, position: usize) -> Pixels {
-        let refused = self.renaming.as_ref().is_some_and(|renaming| {
-            renaming.error.is_some()
-                && self
-                    .rows
-                    .at(position)
-                    .is_some_and(|row| row.id() == renaming.id)
-        });
-        if refused {
-            REFUSED_ROW_HEIGHT
-        } else {
-            RENAMABLE_ROW_HEIGHT
-        }
     }
 
     /// Replaces the name of the row `id` with an input holding it and focuses it. `committed`
@@ -504,32 +488,27 @@ pub(super) fn renamable_row<T: Row>(
         row_frame(
             row.selector,
             row.label,
-            list.row_height(position),
+            RENAMABLE_ROW_HEIGHT,
             selected,
             id,
             row.show_menu,
             cx,
         )
         .child(name)
-        .when(renaming.is_none(), |frame| {
-            frame.child(
+        .map(|frame| match renaming {
+            None => frame.child(
                 div()
                     .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(row.summary),
-            )
-        })
-        .when_some(error, |frame, error| {
-            frame.child(
-                div()
-                    .id(error_selector)
-                    .debug_selector(move || error_selector.to_owned())
-                    .role(Role::Alert)
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error),
-            )
+            ),
+            // Kept while renaming, so a refusal does not move the input.
+            Some(_) => {
+                frame.child(kept_line(error.map(|error| {
+                    feedback_line(error_selector, "Rename", error, Tone::Failed, cx)
+                })))
+            }
         }),
     )
 }

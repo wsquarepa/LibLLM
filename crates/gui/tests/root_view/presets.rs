@@ -256,7 +256,10 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
     press(&mut visual, "f2");
     press(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, "Default");
+    let before = bounds_of(&mut visual, preset_row(creative));
     activate_focused(&mut visual);
+
+    assert_eq!(bounds_of(&mut visual, preset_row(creative)), before);
 
     assert!(rendered(&mut visual, PRESET_RENAME_ERROR_SELECTOR).is_some());
     let refusal = library(&view, &visual).read_with(&visual, |library, _| {

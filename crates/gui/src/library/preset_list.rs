@@ -6,6 +6,7 @@ use gpui::{App, ClickEvent, Context, Div, Pixels, Point, Role, Stateful, Window,
 use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
+use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
 use super::{DuplicateItem, Layout, Library, LibraryEvent, NewItem, PresetRequest};
 use crate::composer_chips::sampling_summary;
@@ -224,7 +225,7 @@ impl Library {
             rows_id: "library-preset-rows",
             list: &self.presets.rows,
             kind: PRESETS,
-            row_height: |library, position| library.presets.row_height(position),
+            row_height: |_, _| RENAMABLE_ROW_HEIGHT,
             row: Self::preset_row,
             move_cursor: Self::move_preset_cursor,
             open: Self::open_preset_row,

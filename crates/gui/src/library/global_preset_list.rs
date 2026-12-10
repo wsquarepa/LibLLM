@@ -15,6 +15,7 @@ use super::context_editor::ContextEditor;
 use super::editing::EditorForm;
 use super::instruct_editor::InstructEditor;
 use super::reasoning_editor::ReasoningEditor;
+use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
 use super::{Kind, Layout, Library, LibraryEvent};
 use crate::keyboard::CursorDirection;
@@ -639,7 +640,7 @@ impl Library {
             rows_id: "library-global-preset-rows",
             list: &shelf.rows,
             kind: T::PLURAL,
-            row_height: |library, position| T::shelf(library).row_height(position),
+            row_height: |_, _| RENAMABLE_ROW_HEIGHT,
             row: Self::global_preset_row::<T>,
             move_cursor: Self::move_global_cursor::<T>,
             open: Self::open_global_row::<T>,

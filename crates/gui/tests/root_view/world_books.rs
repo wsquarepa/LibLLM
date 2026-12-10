@@ -2532,3 +2532,20 @@ async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mu
     assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_some());
     assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);
 }
+
+#[gpui::test]
+async fn a_number_that_cannot_be_read_does_not_move_the_hint(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    click(&mut visual, NEW_ENTRY_SELECTOR);
+    let hint = bounds_of(&mut visual, ENTRY_HINT_SELECTOR);
+
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "-1");
+
+    assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
+    assert_eq!(bounds_of(&mut visual, ENTRY_HINT_SELECTOR), hint);
+}

@@ -3,8 +3,7 @@
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, Role, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, AppContext as _, Context, Div, Entity, SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::text::TextViewState;
@@ -19,9 +18,10 @@ use super::{
 };
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
+use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::markdown::prepare;
 use crate::portrait::PortraitId;
-use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
+use crate::theme::type_scale::SECONDARY_SIZE;
 
 const IDENTITY: IdentityShape = IdentityShape {
     picture_width: px(80.),
@@ -125,21 +125,17 @@ impl Library {
             contents.push(self.detail_back(cx).into_any_element());
         }
         contents.push(self.card_identity(entry, cx).into_any_element());
-        if let Some(error) = self.picture_error() {
-            contents.push(
-                div()
-                    .id("library-picture-error")
-                    .debug_selector(|| PICTURE_ERROR_SELECTOR.to_owned())
-                    .role(Role::Alert)
-                    .w_full()
-                    .text_size(SUPPORTING_SIZE)
-                    .text_color(cx.theme().danger)
-                    .child(error.to_owned())
-                    .into_any_element(),
-            );
-        }
         let code_copy = self.code_copy(cx);
-        contents.push(section_label("ABOUT", cx).into_any_element());
+        let picture_error = self.picture_error().map(|error| {
+            feedback_line(
+                PICTURE_ERROR_SELECTOR,
+                "Change picture",
+                error.to_owned(),
+                Tone::Failed,
+                cx,
+            )
+        });
+        contents.push(beside(section_label("ABOUT", cx), picture_error).into_any_element());
         contents.push(
             detail_panel::body_text(
                 self.detail_text.about.as_ref(),

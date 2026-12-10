@@ -105,3 +105,27 @@ pub(crate) fn kept_line(message: Option<impl IntoElement>) -> Div {
         .flex_shrink_0()
         .children(message)
 }
+
+/// `label` with `message` in the room to its right, which adds no height.
+pub(crate) fn beside(label: impl IntoElement, message: Option<impl IntoElement>) -> Div {
+    h_flex()
+        .w_full()
+        .gap(DETAILS_GAP)
+        .child(div().flex_shrink_0().child(label))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .self_stretch()
+                .children(message.map(|message| {
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(message)
+                })),
+        )
+}

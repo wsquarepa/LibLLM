@@ -942,10 +942,15 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     for (name, bytes, expected) in rejected {
         let path = data_dir.path().join(name);
         std::fs::write(&path, bytes).expect("the file is written");
+        let below = bounds_of(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR);
         choose_picture(&mut visual, Some(&path));
         wait_until(&mut visual, |visual| {
             picture_error(&view, visual).is_some_and(|error| error.contains(name))
         });
+        assert_eq!(
+            bounds_of(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR),
+            below
+        );
         assert_eq!(picture_error(&view, &visual).as_deref(), Some(expected));
         assert!(rendered(&mut visual, LIBRARY_PICTURE_ERROR_SELECTOR).is_some());
         assert_eq!(stored(&view, &visual), previous);

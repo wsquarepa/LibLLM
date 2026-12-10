@@ -18,7 +18,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Focusable as _, Task, Window};
+use gpui::{AppContext as _, Context, Task, Window};
 
 use super::AppView;
 use super::roles::StoredPicture;
@@ -415,12 +415,15 @@ impl AppView {
                 return;
             }
         };
-        let sidebar_focus = self.sidebar.read(cx).focus_handle(cx);
-        let deleted_row_had_focus = self
+        // Asked before the new listing drops the row and with it where it stood.
+        let focus_after_delete = self
             .deleted_row
             .take_if(|deleted| !sessions.iter().any(|summary| summary.id == *deleted))
-            .is_some()
-            && sidebar_focus.contains_focused(window, cx);
+            .and_then(|deleted| {
+                self.sidebar
+                    .read(cx)
+                    .focus_after_removing(&deleted, window, cx)
+            });
         self.open = match open {
             Some(Ok(open)) => {
                 self.settings.set_last_session(Some(&open.id));
@@ -437,8 +440,8 @@ impl AppView {
         };
         self.save_settings(cx);
         self.publish_sessions(sessions, pictures, window, cx);
-        if deleted_row_had_focus {
-            window.focus(&sidebar_focus, cx);
+        if let Some(focus) = focus_after_delete {
+            window.focus(&focus, cx);
         }
         self.reveal_jumped_message(window, cx);
     }

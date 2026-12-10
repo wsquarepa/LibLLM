@@ -16,7 +16,8 @@ use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
+    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ChipKind,
@@ -1790,8 +1791,12 @@ async fn a_note_that_cannot_be_stored_says_so_on_the_chips(cx: &mut TestAppConte
     stored_database()
         .delete_session(&id)
         .expect("the session is deleted");
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
 
     press(&mut visual, "escape");
+
+    assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card);
+    assert!(rendered(&mut visual, "composer-chips-error").is_some());
 
     let error = chips_value(&view, &visual, |chips| chips.error().map(str::to_owned));
     let error = error.expect("the failure is shown");

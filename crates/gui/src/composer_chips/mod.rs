@@ -29,8 +29,8 @@ use adamantine_core::persona::PersonaId;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -68,12 +68,14 @@ pub use self::world_books::{
     ACTIVE_ENTRIES_SELECTOR, WORLD_BOOK_NEW_SELECTOR, active_entry_open_selector,
     world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
 };
+use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::{PortraitId, portrait};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
+const ERROR_SELECTOR: &str = "composer-chips-error";
 pub const PROMPT_CHIP_SELECTOR: &str = "prompt-chip";
 pub const WORLD_BOOKS_CHIP_SELECTOR: &str = "world-books-chip";
 /// Names the open menu's surface.
@@ -1467,9 +1469,33 @@ impl Render for ComposerChips {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.leave_locked_chips(window, cx);
         let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
-        v_flex()
-            .items_end()
-            .gap_1()
+        // The error floats under the chips, so that saying it moves neither the composer nor the
+        // messages.
+        let error = self.error.clone().map(|error| {
+            let theme = cx.theme();
+            deferred(
+                div()
+                    .absolute()
+                    .top_full()
+                    .right_0()
+                    .max_w_full()
+                    .occlude()
+                    .px(CHIPS_GAP)
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .child(feedback_line(
+                        ERROR_SELECTOR,
+                        "Session not changed",
+                        error.message,
+                        Tone::Failed,
+                        cx,
+                    )),
+            )
+        });
+        div()
+            .relative()
             .child(
                 h_flex()
                     .w_full()
@@ -1478,14 +1504,7 @@ impl Render for ComposerChips {
                     .gap(CHIPS_GAP)
                     .children(chips),
             )
-            .when_some(self.error.clone(), |footer, error| {
-                footer.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error.message),
-                )
-            })
+            .children(error)
     }
 }
 

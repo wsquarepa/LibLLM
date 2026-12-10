@@ -12,7 +12,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::NEXT_ROUND_SELECTOR;
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, ChipKind, cast_member_selector,
-    cast_next_likely_selector, cast_speaking_selector,
+    cast_next_likely_selector, cast_speaking_selector, character_edit_selector,
 };
 use adamantine_gui::edit_group::{
     EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
@@ -20,6 +20,7 @@ use adamantine_gui::edit_group::{
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::launch::{self, Target};
+use adamantine_gui::library::CHARACTER_EDITOR_CANCEL_SELECTOR;
 use gpui::{Entity, Hsla, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
@@ -562,4 +563,38 @@ async fn a_group_that_cannot_be_read_says_so_in_a_toast_and_opens_no_dialog(
     assert_toast_text(&shown, "Could not open the group");
     assert!(!dialog_open(&mut visual));
     assert!(dialog(&view, &visual).is_none());
+}
+
+#[gpui::test]
+async fn a_cast_members_row_is_its_one_edit_control_and_enter_and_f2_open_it_too(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [ada, bob, _]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    for member in [&ada, &bob] {
+        let action = leak(character_edit_selector(member.uuid()));
+        assert!(rendered(&mut visual, action).is_none(), "{action}");
+    }
+    press(&mut visual, "escape");
+
+    for keys in [Some("down enter"), Some("down f2"), None] {
+        click(&mut visual, CHARACTER_CHIP_SELECTOR);
+        match keys {
+            Some(keys) => press(&mut visual, keys),
+            None => click(&mut visual, leak(cast_member_selector(ada.uuid()))),
+        }
+        wait_until(&mut visual, |visual| {
+            rendered(visual, CHARACTER_EDITOR_CANCEL_SELECTOR).is_some()
+        });
+        assert_eq!(
+            editor_breadcrumb(&view, &visual).as_deref(),
+            Some("Library / Characters / Ada Lovelace"),
+            "{keys:?}"
+        );
+        click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    }
 }

@@ -3,18 +3,19 @@
 
 use gpui::{
     App, Div, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size, Styled,
-    Window, div, prelude::*, px, size,
+    StyledText, Window, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
 use gpui_component::slider::Slider;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
 
+use crate::app_view::feedback::show_report;
+use crate::cut_text::watch_cut;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
@@ -25,7 +26,7 @@ const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
 /// Two of these lines fit in the height of a control.
 const FOOTER_ERROR_LINE_HEIGHT: Pixels = px(15.);
-const FOOTER_ERROR_TOOLTIP_WIDTH: Pixels = px(360.);
+const FOOTER_ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
 
@@ -169,35 +170,86 @@ pub(crate) fn search_field(
     div().w_full().child(Styled::h(search, CONTROL_SIZE))
 }
 
+/// The Details button beside text that does not show all of `report`. It opens the whole of it
+/// under the heading `title`.
+pub(crate) fn details_button(
+    selector: impl Into<SharedString>,
+    title: &'static str,
+    report: SharedString,
+) -> impl IntoElement {
+    let selector = selector.into();
+    let id = selector.clone();
+    div()
+        .debug_selector(move || selector.to_string())
+        .flex_shrink_0()
+        .child(
+            Button::new(id)
+                .link()
+                .xsmall()
+                .label("Details")
+                .accessibility_label(format!("Details of {title}"))
+                .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx)),
+        )
+}
+
 /// Why a dialog's last action failed, for the room its footer has beside the buttons: at most two
 /// lines, no taller than a button, so that showing it takes no height from the dialog's contents.
-/// A longer reason is cut short, and the tooltip has all of it.
-pub(crate) fn footer_error(
-    selector: &'static str,
-    reason: &str,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let reason = SharedString::from(reason.to_owned());
-    let whole = reason.clone();
-    div()
-        .id(selector)
-        .debug_selector(|| selector.to_owned())
-        .role(Role::Alert)
-        .flex_1()
-        .min_w_0()
-        .line_clamp(2)
-        .text_ellipsis()
-        .text_size(SUPPORTING_SIZE)
-        .line_height(FOOTER_ERROR_LINE_HEIGHT)
-        .text_color(cx.theme().danger)
-        .tooltip(move |window, cx| {
-            let whole = whole.clone();
-            Tooltip::element(move |_, _| {
-                div().max_w(FOOTER_ERROR_TOOLTIP_WIDTH).child(whole.clone())
+/// A longer reason is cut short and gets a Details button, which shows all of it under the heading
+/// `title`.
+#[derive(IntoElement)]
+pub(crate) struct FooterError {
+    pub(crate) selector: &'static str,
+    pub(crate) details_selector: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) reason: SharedString,
+}
+
+impl RenderOnce for FooterError {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            selector,
+            details_selector,
+            title,
+            reason,
+        } = self;
+        let cut = window.use_keyed_state(selector, cx, |_, _| false);
+        let is_cut = *cut.read(cx);
+        let shown = StyledText::new(reason.clone());
+        let watch = watch_cut(
+            shown.layout().clone(),
+            reason.clone(),
+            is_cut,
+            move |now_cut, cx| {
+                cut.update(cx, |cut, cx| {
+                    *cut = now_cut;
+                    cx.notify();
+                });
+            },
+        );
+        h_flex()
+            .id(selector)
+            .debug_selector(|| selector.to_owned())
+            .role(Role::Alert)
+            .aria_label(reason.clone())
+            .flex_1()
+            .min_w_0()
+            .gap(FOOTER_ERROR_DETAILS_GAP)
+            .text_size(SUPPORTING_SIZE)
+            .text_color(cx.theme().danger)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .line_height(FOOTER_ERROR_LINE_HEIGHT)
+                    .child(shown),
+            )
+            .child(watch)
+            .when(is_cut, |line| {
+                line.child(details_button(details_selector, title, reason))
             })
-            .build(window, cx)
-        })
-        .child(reason)
+    }
 }
 
 /// `slider`, which a press of the pointer moves without focusing it. The toolkit rings a focused

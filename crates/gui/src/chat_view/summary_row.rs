@@ -5,13 +5,14 @@ use adamantine_core::context::condensed_count;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _, StyledText, TextLayout, canvas, div,
-    prelude::FluentBuilder as _, px,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextLayout,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
 
 use super::{ChatMessage, ChatView, body_selector};
+use crate::cut_text::watch_cut;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
@@ -172,7 +173,7 @@ impl ChatView {
         if let Some(node_id) = self.message_node(index)
             && !expanded
         {
-            parts.push(self.cut_watch(node_id, text.to_owned(), layout, cx));
+            parts.push(self.cut_watch(node_id, text.to_owned().into(), layout, cx));
         }
         if !expanded && !self.is_summary_cut(index) {
             return parts;
@@ -200,41 +201,29 @@ impl ChatView {
         parts
     }
 
-    /// An empty element that, once the collapsed Summary `node_id` is laid out, records whether
-    /// `layout` cut `text` short, and draws the view again when that changed. Layout is only
-    /// known while the frame is drawn, which no longer takes changes, so the record waits for the
-    /// next frame.
+    /// Records whether `layout` cut the collapsed Summary `node_id` short, and draws the view
+    /// again when that changed.
     fn cut_watch(
         &self,
         node_id: NodeId,
-        text: String,
+        text: SharedString,
         layout: TextLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let was_cut = self.cut_summaries.contains(&node_id);
         let view = cx.entity().downgrade();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let cut = layout.text() != text;
-                if cut == was_cut {
-                    return;
+        let was_cut = self.cut_summaries.contains(&node_id);
+        watch_cut(layout, text, was_cut, move |cut, cx| {
+            // Nothing to record once the view has gone.
+            view.update(cx, |view, cx| {
+                if cut {
+                    view.cut_summaries.insert(node_id);
+                } else {
+                    view.cut_summaries.remove(&node_id);
                 }
-                window.on_next_frame(move |_, cx| {
-                    // Nothing to record once the view has gone.
-                    view.update(cx, |view, cx| {
-                        if cut {
-                            view.cut_summaries.insert(node_id);
-                        } else {
-                            view.cut_summaries.remove(&node_id);
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                });
-            },
-        )
-        .absolute()
+                cx.notify();
+            })
+            .ok();
+        })
         .into_any_element()
     }
 }

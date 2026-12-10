@@ -15,8 +15,9 @@ use adamantine_gui::group_settings::{
 use adamantine_gui::keyboard::EXPAND_FIELD_KEYS;
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::new_chat::{
-    NewChatWizard, WIZARD_BACK_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FOOTER_SELECTOR,
-    WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, new_chat_card_selector,
+    NewChatWizard, WIZARD_BACK_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
+    WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
+    new_chat_card_selector,
 };
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use uuid::Uuid;
@@ -138,9 +139,23 @@ async fn two_characters_sharing_a_name_are_refused_on_step_one(cx: &mut TestAppC
     };
 
     click(&mut visual, first);
+    let panel = bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR);
+    let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
     click(&mut visual, second);
 
     wait_until(&mut visual, |visual| error(&view, visual).is_some());
+    draw_again(&mut visual);
+    assert_eq!(
+        bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR).size,
+        panel.size,
+        "the refusal takes no height from the step"
+    );
+    assert_eq!(bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR), footer);
+    let shown = bounds_of(&mut visual, WIZARD_ERROR_SELECTOR);
+    let next = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert!(footer.contains(&shown.origin), "{shown:?} {footer:?}");
+    assert!(shown.bottom() <= footer.bottom(), "{shown:?} {footer:?}");
+    assert!(shown.right() <= next.left(), "{shown:?} {next:?}");
     let refusal = error(&view, &visual).expect("the refusal is shown");
     assert!(
         refusal.contains("two members of the group are named"),

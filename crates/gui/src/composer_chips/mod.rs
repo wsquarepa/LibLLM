@@ -1323,7 +1323,7 @@ impl MenuRows {
                 .iter()
                 .map(|choice| role_row(choice, choice.id == *selected, chips, cx))
                 .collect(),
-            Self::Cast { cast: members, .. } => cast::rows(members, chips, cx),
+            Self::Cast { cast: members, .. } => cast::rows(members, cx),
             Self::Sampling(choices) => sampling::rows(choices, chips, cx),
             Self::WorldBooks { books, .. } => world_books::rows(books, chips, cx),
             Self::Prompt(choices, _) => prompt::rows(choices, cx),

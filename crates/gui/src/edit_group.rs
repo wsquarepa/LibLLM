@@ -4,8 +4,8 @@
 //! created.
 //!
 //! The view owns the choices and reports Save and Cancel as an `EditGroupEvent`.
-//! [`AppView`](crate::app_view::AppView) reads the stored group into it, stores what Save asks for
-//! and closes it. Nothing is stored before Save, so Cancel leaves the stored values, which the
+//! [`AppView`](crate::app_view::AppView) reads the stored group, opens the view on it, stores what
+//! Save asks for and closes it. Nothing is stored before Save, so Cancel leaves the stored values, which the
 //! dialog opens with the next time.
 
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
+    DIALOG_BORDER, close_button, dialog_size, footer_error, labelled_button, search_field,
 };
 use crate::group_settings::GroupSettings;
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
@@ -35,6 +35,9 @@ use crate::portrait::portrait;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
 pub const EDIT_GROUP_SELECTOR: &str = "edit-group";
+/// The shown tab's contents.
+pub const EDIT_GROUP_PANEL_SELECTOR: &str = "edit-group-panel";
+pub const EDIT_GROUP_FOOTER_SELECTOR: &str = "edit-group-footer";
 pub const EDIT_GROUP_CAST_TAB_SELECTOR: &str = "edit-group-cast-tab";
 pub const EDIT_GROUP_SETTINGS_TAB_SELECTOR: &str = "edit-group-settings-tab";
 pub const EDIT_GROUP_SAVE_SELECTOR: &str = "edit-group-save";
@@ -132,21 +135,15 @@ struct Listed {
     name: SharedString,
 }
 
-/// The stored group, once read.
-struct Loaded {
+pub struct EditGroupDialog {
+    tab: EditTab,
+    /// In cast order.
+    members: Vec<Listed>,
     /// Every character that can join: the readable stored cards, in the Library's order.
     joinable: Vec<Listed>,
     pictures: HashMap<CharacterId, Arc<Image>>,
     /// What the dialog opened with, which Escape compares against before closing.
     opening: GroupChoices,
-}
-
-pub struct EditGroupDialog {
-    tab: EditTab,
-    /// `None` while the group is read, and the reason when it cannot be.
-    loaded: Option<Result<Loaded, SharedString>>,
-    /// In cast order.
-    members: Vec<Listed>,
     settings: Entity<GroupSettings>,
     filter: Entity<InputState>,
     /// Why the last Save failed.
@@ -164,7 +161,8 @@ impl Focusable for EditGroupDialog {
 }
 
 impl EditGroupDialog {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Shows `stored` on the Cast tab.
+    pub(crate) fn new(stored: StoredGroup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|cx| GroupSettings::new(window, cx));
         // The tab lays itself out around the settings, whose Scenario field can expand.
         let settings_changed = cx.observe(&settings, |_, _, cx| cx.notify());
@@ -174,34 +172,7 @@ impl EditGroupDialog {
                 cx.notify();
             }
         });
-        Self {
-            tab: EditTab::Cast,
-            loaded: None,
-            members: Vec::new(),
-            settings,
-            filter,
-            failure: None,
-            focus: cx.focus_handle(),
-            _subscriptions: [settings_changed, filtering],
-        }
-    }
-
-    /// Shows the stored group, or why it could not be read.
-    pub(crate) fn load(
-        &mut self,
-        stored: anyhow::Result<StoredGroup>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let stored = match stored {
-            Ok(stored) => stored,
-            Err(error) => {
-                self.loaded = Some(Err(format!("{error:#}").into()));
-                cx.notify();
-                return;
-            }
-        };
-        self.members = stored
+        let members: Vec<Listed> = stored
             .members
             .iter()
             .map(|(id, name, _)| Listed {
@@ -214,7 +185,7 @@ impl EditGroupDialog {
             .into_iter()
             .map(|(id, name, talkativeness)| (id, name.into(), talkativeness))
             .collect();
-        self.settings.update(cx, |settings, cx| {
+        settings.update(cx, |settings, cx| {
             settings.seed(seeded, stored.chat_mode, &stored.scenario, window, cx);
         });
         let joinable = stored
@@ -226,17 +197,19 @@ impl EditGroupDialog {
                 name: entry.name.into(),
             })
             .collect();
-        self.loaded = Some(Ok(Loaded {
+        let opening = choices(&members, settings.read(cx), cx);
+        Self {
+            tab: EditTab::Cast,
+            members,
             joinable,
             pictures: stored.pictures,
-            opening: self.choices(cx),
-        }));
-        cx.notify();
-    }
-
-    /// Whether the stored group, or the reason it cannot be read, has arrived.
-    pub fn is_loaded(&self) -> bool {
-        self.loaded.is_some()
+            opening,
+            settings,
+            filter,
+            failure: None,
+            focus: cx.focus_handle(),
+            _subscriptions: [settings_changed, filtering],
+        }
     }
 
     /// The members, in cast order.
@@ -257,12 +230,9 @@ impl EditGroupDialog {
         &self.settings
     }
 
-    /// Why the group could not be read or the last Save failed.
+    /// Why the last Save failed.
     pub fn error(&self) -> Option<&str> {
-        match &self.loaded {
-            Some(Err(reason)) => Some(reason),
-            _ => self.failure.as_deref(),
-        }
+        self.failure.as_deref()
     }
 
     pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
@@ -276,21 +246,12 @@ impl EditGroupDialog {
     }
 
     fn choices(&self, cx: &App) -> GroupChoices {
-        let settings = self.settings.read(cx);
-        GroupChoices {
-            members: self.members(),
-            talkativeness: settings.talkativeness(),
-            chat_mode: settings.chat_mode(),
-            scenario: settings.scenario(cx),
-        }
+        choices(&self.members, self.settings.read(cx), cx)
     }
 
     /// Whether anything differs from what the dialog opened with.
     fn is_dirty(&self, cx: &App) -> bool {
-        match &self.loaded {
-            Some(Ok(loaded)) => self.choices(cx) != loaded.opening,
-            _ => false,
-        }
+        self.choices(cx) != self.opening
     }
 
     /// Escape or the close button: closes a dialog with nothing changed, and otherwise asks
@@ -313,9 +274,6 @@ impl EditGroupDialog {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.loaded, Some(Ok(_))) {
-            return;
-        }
         self.failure = None;
         cx.emit(EditGroupEvent::Save(self.choices(cx)));
     }
@@ -347,13 +305,6 @@ impl EditGroupDialog {
         self.settings
             .update(cx, |settings, cx| settings.set_members(members, cx));
         cx.notify();
-    }
-
-    fn picture(&self, id: &CharacterId) -> Option<Arc<Image>> {
-        match &self.loaded {
-            Some(Ok(loaded)) => loaded.pictures.get(id).cloned(),
-            _ => None,
-        }
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -430,7 +381,7 @@ impl EditGroupDialog {
             .gap(ROW_GAP)
             .child(portrait(
                 &listed.name,
-                self.picture(&listed.id),
+                self.pictures.get(&listed.id).cloned(),
                 PORTRAIT_WIDTH,
             ))
             .child(
@@ -442,9 +393,9 @@ impl EditGroupDialog {
             )
     }
 
-    fn cast_tab(&self, loaded: &Loaded, cx: &Context<Self>) -> AnyElement {
+    fn cast_tab(&self, cx: &Context<Self>) -> AnyElement {
         let query = self.filter.read(cx).value().trim().to_lowercase();
-        let joinable: Vec<Div> = loaded
+        let joinable: Vec<Div> = self
             .joinable
             .iter()
             .filter(|listed| !self.members.iter().any(|member| member.id == listed.id))
@@ -508,15 +459,13 @@ impl EditGroupDialog {
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(Ok(loaded)) = &self.loaded else {
-            return div().into_any_element();
-        };
         let panel = match self.tab {
-            EditTab::Cast => self.cast_tab(loaded, cx),
+            EditTab::Cast => self.cast_tab(cx),
             EditTab::Settings => self.settings.clone().into_any_element(),
         };
         div()
-            .id("edit-group-panel")
+            .id(EDIT_GROUP_PANEL_SELECTOR)
+            .debug_selector(|| EDIT_GROUP_PANEL_SELECTOR.to_owned())
             .role(Role::TabPanel)
             .aria_label(self.tab.label())
             .flex()
@@ -534,16 +483,19 @@ impl EditGroupDialog {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Cancel)));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
-            .disabled(!matches!(self.loaded, Some(Ok(_))))
             .on_click(cx.listener(|dialog, _, _, cx| dialog.save(cx)));
         h_flex()
+            .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
             .flex_shrink_0()
             .gap(BAR_GAP)
             .px(BAR_PADDING_X)
             .py(BAR_PADDING_Y)
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(div().flex_1())
+            .map(|footer| match self.error() {
+                Some(reason) => footer.child(footer_error(EDIT_GROUP_ERROR_SELECTOR, reason, cx)),
+                None => footer.child(div().flex_1()),
+            })
             .child(
                 div()
                     .debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned())
@@ -554,6 +506,15 @@ impl EditGroupDialog {
                     .debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned())
                     .child(save),
             )
+    }
+}
+
+fn choices(members: &[Listed], settings: &GroupSettings, cx: &App) -> GroupChoices {
+    GroupChoices {
+        members: members.iter().map(|member| member.id.clone()).collect(),
+        talkativeness: settings.talkativeness(),
+        chat_mode: settings.chat_mode(),
+        scenario: settings.scenario(cx),
     }
 }
 
@@ -573,18 +534,6 @@ impl Render for EditGroupDialog {
             // An expanded Scenario field fills the body alone.
             .when(!expanded, |dialog| dialog.child(self.tabs(cx)))
             .child(self.body(cx))
-            .children(self.error().map(|error| {
-                div()
-                    .id(EDIT_GROUP_ERROR_SELECTOR)
-                    .debug_selector(|| EDIT_GROUP_ERROR_SELECTOR.to_owned())
-                    .role(Role::Alert)
-                    .flex_shrink_0()
-                    .px(BAR_PADDING_X)
-                    .pb(BAR_GAP)
-                    .text_size(SUPPORTING_SIZE)
-                    .text_color(cx.theme().danger)
-                    .child(error.to_owned())
-            }))
             .child(self.footer(cx))
     }
 }

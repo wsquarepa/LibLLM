@@ -16,6 +16,7 @@ use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use crate::dialog_controls::pointer_slider;
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_NAME_SELECTOR: &str = "sampling-editor-name";
@@ -265,7 +266,9 @@ impl SamplingEditor {
                     .debug_selector(move || slider)
                     .flex_1()
                     .min_w_0()
-                    .child(Slider::new(&row.slider).accessibility_label(label)),
+                    .child(pointer_slider(
+                        Slider::new(&row.slider).accessibility_label(label),
+                    )),
             )
             .child(
                 div()

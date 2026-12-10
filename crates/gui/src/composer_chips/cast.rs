@@ -1,7 +1,8 @@
 //! The Cast chip's menu, which the Character chip opens in a group: a row for each member with
 //! its portrait, its talkativeness bar and the "Next likely" and "Speaking" marks, the speaker
-//! mode, and Edit group…. Picking a member's row, its Edit action or F2 on it opens the member in
-//! the Library's editor; the menu changes nothing itself.
+//! mode, and Edit group…. Picking a member's row, or F2 on it, opens the member in the Library's
+//! editor; the menu changes nothing itself. The rows carry no Edit action, which would only repeat
+//! the pick.
 
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use super::menu::{
     Check, MenuRow, ROW_PADDING_X, RowInfo, SECTION_PADDING, action_row, divider, leave_for,
     muted_line,
 };
-use super::roles::{EditChoice, edit_action};
+use super::roles::EditChoice;
 use super::{
     ChainTurn, ChipEvent, ChosenGroup, ComposerChips, MENU_PORTRAIT_WIDTH, NAME_LINE_HEIGHT,
     TEXT_LINES_GAP,
@@ -124,11 +125,11 @@ impl ComposerChips {
 }
 
 /// The menu's rows, one per member.
-pub(super) fn rows(cast: &[CastRow], chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<MenuRow> {
-    cast.iter().map(|member| row(member, chips, cx)).collect()
+pub(super) fn rows(cast: &[CastRow], cx: &App) -> Vec<MenuRow> {
+    cast.iter().map(|member| row(member, cx)).collect()
 }
 
-fn row(member: &CastRow, chips: &WeakEntity<ComposerChips>, cx: &App) -> MenuRow {
+fn row(member: &CastRow, cx: &App) -> MenuRow {
     let uuid = member.id.uuid();
     let marks = h_flex()
         .flex_shrink_0()
@@ -144,19 +145,11 @@ fn row(member: &CastRow, chips: &WeakEntity<ComposerChips>, cx: &App) -> MenuRow
         check: Check::Unchecked,
         boxed: false,
         selector: cast_member_selector(uuid),
-        content: [
+        content: vec![
             portrait(&member.name, member.picture.clone(), MENU_PORTRAIT_WIDTH).into_any_element(),
             name_and_bar(member, cx).into_any_element(),
             marks.into_any_element(),
-        ]
-        .into_iter()
-        .chain(
-            member
-                .problem
-                .is_none()
-                .then(|| edit_action(member.id.clone(), &member.name, chips, cx)),
-        )
-        .collect(),
+        ],
     }
 }
 

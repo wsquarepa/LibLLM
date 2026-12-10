@@ -11,9 +11,9 @@ use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Entity, Window};
 use gpui_component::WindowExt as _;
 
-use super::AppView;
 use super::roles::{StoredPicture, read_pictures};
 use super::worker::read_database;
+use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGroup};
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
@@ -54,15 +54,16 @@ impl AppView {
         self.edit_group.as_ref()
     }
 
-    /// Opens Edit group… for the group `id` and reads the group into it off the foreground. A
-    /// request made while the dialog is open is dropped.
+    /// Reads the group `id` off the foreground, then opens Edit group… on it, so that the
+    /// dialog's first frame is complete. A group that cannot be read says why in a toast. A
+    /// request made while the group is read, or while the dialog is open, is dropped.
     pub(super) fn open_edit_group(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edit_group.is_some() {
+        if self.edit_group.is_some() || self.edit_group_reading.is_some() {
             return;
         }
         let Some(location) = self.database_location() else {
@@ -71,9 +72,45 @@ impl AppView {
         let live = self.portraits.live_keys();
         let session_id = id.to_owned();
         let reading = read_database(cx, location, move |db| read_group(db, &session_id, &live));
-
-        let dialog = cx.new(|cx| EditGroupDialog::new(window, cx));
         let session_id = id.to_owned();
+        self.edit_group_reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            this.update_in(cx, |view, window, cx| {
+                view.edit_group_reading = None;
+                match read {
+                    Ok((group, pictures)) => {
+                        view.show_edit_group(session_id, group, pictures, window, cx);
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
+                        feedback::failure(
+                            "Could not open the group",
+                            format!("{error:#}"),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens the dialog on `group`, unless another dialog or session took over while it was
+    /// read.
+    fn show_edit_group(
+        &mut self,
+        session_id: String,
+        mut group: StoredGroup,
+        pictures: Vec<StoredPicture<CharacterId>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) || self.open_session_id() != Some(session_id.as_str()) {
+            return;
+        }
+        group.pictures = self.cache_pictures(pictures);
+        let dialog = cx.new(|cx| EditGroupDialog::new(group, window, cx));
         self._edit_group_subscription = Some(cx.subscribe_in(
             &dialog,
             window,
@@ -101,28 +138,10 @@ impl AppView {
                 })
         });
         window.focus(&dialog.read(cx).initial_focus(cx), cx);
-        let loading = dialog.downgrade();
         self.edit_group = Some(dialog);
-        cx.spawn_in(window, async move |this, cx| {
-            let read = reading.await;
-            if let Err(error) = &read {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
-            }
-            this.update_in(cx, |view, window, cx| {
-                let stored = read.map(|(mut group, pictures)| {
-                    group.pictures = view.cache_pictures(pictures);
-                    group
-                });
-                loading
-                    .update(cx, |dialog, cx| dialog.load(stored, window, cx))
-                    .ok();
-            })
-            .ok();
-        })
-        .detach();
     }
 
-    fn forget_edit_group(&mut self) {
+    pub(super) fn forget_edit_group(&mut self) {
         self.edit_group = None;
         self._edit_group_subscription = None;
     }

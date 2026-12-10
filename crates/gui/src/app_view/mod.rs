@@ -258,14 +258,18 @@ pub struct AppView {
     hidden_library: Option<library::HiddenLibrary>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
-    /// Whether the saved config the new-chat wizard opens with is being read.
-    new_chat_config_reading: bool,
+    /// The read of what the new-chat wizard opens with, while it runs. Dropping it keeps the
+    /// wizard from opening.
+    new_chat_reading: Option<Task<()>>,
     /// The wizard whose "+ New preset" opened the preset editor, which chooses the preset that
     /// editor saves. Forgotten when the Library closes.
     preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
     _new_chat_subscription: Option<Subscription>,
     /// The open group's Edit group… dialog, while it is open.
     edit_group: Option<Entity<EditGroupDialog>>,
+    /// The read of the group Edit group… opens with, while it runs. Dropping it keeps the dialog
+    /// from opening.
+    edit_group_reading: Option<Task<()>>,
     _edit_group_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
@@ -552,10 +556,11 @@ impl AppView {
             hidden_library: None,
             _library_subscription: None,
             new_chat: None,
-            new_chat_config_reading: false,
+            new_chat_reading: None,
             preset_for_wizard: None,
             _new_chat_subscription: None,
             edit_group: None,
+            edit_group_reading: None,
             _edit_group_subscription: None,
             remember_device,
             os_sign_in_work: None,
@@ -679,7 +684,10 @@ impl AppView {
         self._library_subscription = None;
         self.end_theme_preview(window, cx);
         self.new_chat = None;
+        self.new_chat_reading = None;
         self._new_chat_subscription = None;
+        self.forget_edit_group();
+        self.edit_group_reading = None;
         self.forget_passkey_form();
         self.forget_chain_passkey_form();
         self.forget_restore_form();

@@ -148,18 +148,20 @@ impl NewChatWizard {
 
     /// The listed fields of the chosen characters, in the order picked.
     pub(super) fn chosen_entries(&self) -> Vec<&LibraryEntry<CharacterId>> {
-        let Some(offer) = self.loaded() else {
-            return Vec::new();
-        };
         self.chosen_characters()
             .iter()
-            .filter_map(|chosen| offer.characters.iter().find(|entry| entry.id == *chosen))
+            .filter_map(|chosen| {
+                self.offer
+                    .characters
+                    .iter()
+                    .find(|entry| entry.id == *chosen)
+            })
             .collect()
     }
 
     /// Why the character `id` cannot be read, if it cannot.
     fn card_problem(&self, id: &CharacterId) -> Option<&str> {
-        self.loaded()?
+        self.offer
             .cards
             .iter()
             .find(|card| card.id == *id)?
@@ -309,10 +311,7 @@ impl CardGridHost for NewChatWizard {
     }
 
     fn stored_cards(&self) -> Option<Result<&[LibraryEntry<CharacterId>], &str>> {
-        Some(match self.offer.as_ref()? {
-            Ok(offer) => Ok(offer.characters.as_slice()),
-            Err(error) => Err(error.as_str()),
-        })
+        Some(Ok(self.offer.characters.as_slice()))
     }
 
     fn card_element_selector(&self, _: CardKind, id: &CharacterId) -> String {
@@ -362,13 +361,22 @@ mod tests {
     use adamantine_core::character::CharacterId;
     use gpui::TestAppContext;
 
+    use super::super::NewChatOffer;
     use super::NewChatWizard;
 
     #[gpui::test]
     fn next_waits_for_the_answer_to_the_check_of_a_group(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
-        let (wizard, visual) =
-            cx.add_window_view(|window, cx| NewChatWizard::new(None, window, cx));
+        let (wizard, visual) = cx.add_window_view(|window, cx| {
+            let offer = NewChatOffer {
+                characters: Vec::new(),
+                cards: Vec::new(),
+                personas: Vec::new(),
+                persona_entries: Vec::new(),
+                presets: Vec::new(),
+            };
+            NewChatWizard::new(offer, Default::default(), None, window, cx)
+        });
         let [ada, bob] = [CharacterId::generate(), CharacterId::generate()];
 
         wizard.update(visual, |wizard, cx| {

@@ -38,7 +38,7 @@ const NOTHING_LISTED: &str = "No persona to show";
 /// The persona chosen for the new chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersonaPick {
-    /// Nothing yet: the personas are still being read, or the default one cannot be used.
+    /// Nothing yet, because the default one cannot be used.
     Undecided,
     /// The chat has no persona.
     Without,
@@ -270,7 +270,7 @@ impl NewChatWizard {
     /// The stored fields of the persona the detail panel describes.
     pub(super) fn described_persona_entry(&self) -> Option<&LibraryEntry<PersonaId>> {
         let described = self.persona.described.as_ref()?;
-        self.loaded()?
+        self.offer
             .persona_entries
             .iter()
             .find(|entry| entry.id == *described)

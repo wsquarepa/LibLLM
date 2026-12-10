@@ -29,6 +29,7 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::detail_panel::section_label;
+use crate::dialog_controls::pointer_slider;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -283,14 +284,14 @@ impl GroupSettings {
                             .debug_selector(move || talkativeness_slider_selector(position))
                             .flex_1()
                             .min_w_0()
-                            .child(
+                            .child(pointer_slider(
                                 Slider::new(&member.slider)
                                     .disabled(disabled)
                                     .accessibility_label(format!(
                                         "Talkativeness of {}, {share} share",
                                         member.name
                                     )),
-                            ),
+                            )),
                     )
                     .child(
                         h_flex()

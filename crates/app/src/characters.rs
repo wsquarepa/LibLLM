@@ -1221,7 +1221,7 @@ pub(crate) mod tests {
 
     /// What a test needs besides [`RoleId`] to run one body for a character and for a persona.
     struct Probe<Id: RoleId> {
-        /// A document whose name is the argument and whose other fields are filled.
+        /// A document whose name is the argument and whose every other field is filled.
         named: fn(&str) -> Id::Document,
         seed: fn(&Database, &str) -> Id,
         picture_key: fn(&Database, &Id) -> Option<String>,
@@ -1231,10 +1231,20 @@ pub(crate) mod tests {
         Probe {
             named: |name| CharacterCard {
                 name: name.to_owned(),
-                description: "Writes programs.".to_owned(),
+                description: "Counts.".to_owned(),
                 creator_notes: Some("A pioneer.".to_owned()),
-                alternate_greetings: vec!["Hello.".to_owned()],
-                ..CharacterCard::default()
+                personality: "Curious".to_owned(),
+                scenario: "A study".to_owned(),
+                first_mes: "Good day.".to_owned(),
+                mes_example: "<START>".to_owned(),
+                system_prompt: "Be Ada.".to_owned(),
+                post_history_instructions: "Stay in voice.".to_owned(),
+                alternate_greetings: vec!["Hello.".to_owned(), "Well met.".to_owned()],
+                author_note: Some(adamantine_core::author_note::AuthorNote {
+                    text: "Formal.".to_owned(),
+                    depth: 2,
+                    at_top: true,
+                }),
             },
             seed: |db, name| import_card(db, name, "", ""),
             picture_key: |db, id| db.load_character_picture_key(id).expect("the key is read"),
@@ -1256,35 +1266,40 @@ pub(crate) mod tests {
     fn saving_refuses_a_bad_name_and_stores_the_picture_it_returns<Id>(probe: &Probe<Id>)
     where
         Id: RoleId + PartialEq,
+        Id::Document: serde::Serialize,
     {
         let (_dir, mut db) = database();
         let ada = (probe.seed)(&db, "Ada");
         (probe.seed)(&db, "Bob");
         let original = png_of(1, 1);
-        save(
-            &mut db,
-            Some(ada.clone()),
-            &(probe.named)("Ada"),
-            Some(original.clone()),
-        )
-        .expect("the picture is stored");
+        let stored = (probe.named)("Ada");
+        save(&mut db, Some(ada.clone()), &stored, Some(original.clone()))
+            .expect("the picture is stored");
+        let offered = encode_picture(&png_of(2, 2)).expect("a PNG is a picture");
 
         for blank in ["", "  "] {
             for id in [Some(ada.clone()), None] {
-                let error = save(&mut db, id, &(probe.named)(blank), None).expect_err("refused");
+                let error = save(&mut db, id, &(probe.named)(blank), Some(offered.clone()))
+                    .expect_err("refused");
                 assert!(matches!(error, RoleSaveError::NameRequired), "{error:?}");
             }
         }
         for id in [Some(ada.clone()), None] {
-            let error = save(&mut db, id, &(probe.named)(" bob "), None).expect_err("refused");
+            let error = save(&mut db, id, &(probe.named)(" bob "), Some(offered.clone()))
+                .expect_err("refused");
             assert!(
                 matches!(&error, RoleSaveError::NameTaken { name } if name == "Bob"),
                 "{error:?}"
             );
         }
         let ghost = Id::from_uuid(Uuid::new_v4());
-        let error =
-            save(&mut db, Some(ghost.clone()), &(probe.named)("Ghost"), None).expect_err("refused");
+        let error = save(
+            &mut db,
+            Some(ghost.clone()),
+            &(probe.named)("Ghost"),
+            Some(offered.clone()),
+        )
+        .expect_err("refused");
         assert!(
             matches!(&error, RoleSaveError::NotFound { id } if *id == ghost),
             "{error:?}"
@@ -1293,6 +1308,16 @@ pub(crate) mod tests {
             Id::list(&db).expect("listed").len(),
             2,
             "a refusal stores nothing"
+        );
+        assert_eq!(
+            serde_json::to_value(ada.load(&db).expect("read")).expect("serialized"),
+            serde_json::to_value(&stored).expect("serialized"),
+            "a refused update leaves the document as it was"
+        );
+        assert_eq!(
+            ada.load_picture(&db).expect("read"),
+            Some(original.clone()),
+            "and the picture it offered is not stored"
         );
 
         let saved = save(&mut db, Some(ada.clone()), &(probe.named)("ADA"), None)

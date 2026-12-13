@@ -8,8 +8,7 @@ use adamantine_core::persona::PersonaId;
 use rusqlite::{Connection, ToSql, types::Type};
 use uuid::Uuid;
 
-use super::read_uuid;
-
+use super::{Database, read_uuid};
 use crate::error::{DbError, Result};
 
 /// The rows of a `SELECT COUNT(...)` query.
@@ -30,8 +29,9 @@ fn to_count(count: i64, context: &str) -> Result<usize> {
     })
 }
 
-/// The sessions the character `id` leads or is in the cast of.
-pub fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
+/// The sessions the character `id` leads or is in the cast of. A free function because
+/// `release_deleted_character` counts inside its transaction.
+pub(super) fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     count(
         conn,
         "SELECT COUNT(*) FROM sessions
@@ -42,7 +42,9 @@ pub fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     )
 }
 
-pub fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
+/// The sessions that use the persona `id`. A free function because `delete_persona` counts inside
+/// its transaction.
+pub(super) fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
     count(
         conn,
         "SELECT COUNT(*) FROM sessions WHERE persona_id = ?1",
@@ -51,41 +53,54 @@ pub fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
     )
 }
 
-/// The sessions the World book `id` is attached to.
-pub fn with_worldbook(conn: &Connection, id: Uuid) -> Result<usize> {
-    count(
-        conn,
-        "SELECT COUNT(*) FROM session_worldbooks WHERE worldbook_id = ?1",
-        &[&id.to_string()],
-        "failed to count the sessions with a World book",
-    )
-}
+impl Database {
+    /// The sessions the character `id` leads or is in the cast of.
+    pub fn count_sessions_with_character(&self, id: &CharacterId) -> Result<usize> {
+        with_character(&self.conn, id)
+    }
 
-/// The sessions that link the system prompt `id`.
-pub fn with_system_prompt(conn: &Connection, id: Uuid) -> Result<usize> {
-    count(
-        conn,
-        "SELECT COUNT(*) FROM sessions WHERE system_prompt_id = ?1",
-        &[&id.to_string()],
-        "failed to count the sessions with a system prompt",
-    )
-}
+    pub fn count_sessions_with_persona(&self, id: &PersonaId) -> Result<usize> {
+        with_persona(&self.conn, id)
+    }
 
-/// The number of sessions linking each system prompt that any session links.
-pub fn by_system_prompt(conn: &Connection) -> Result<HashMap<Uuid, usize>> {
-    let context = "failed to count the sessions with each system prompt";
-    let query_error = |source| DbError::Query {
-        context: context.to_owned(),
-        source,
-    };
-    let mut statement = conn
-        .prepare("SELECT system_prompt_id, COUNT(*) FROM sessions GROUP BY system_prompt_id")
-        .map_err(query_error)?;
-    let rows = statement
-        .query_map([], |row| Ok((read_uuid(row, 0)?, row.get::<_, i64>(1)?)))
-        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-        .map_err(query_error)?;
-    rows.into_iter()
-        .map(|(id, count)| Ok((id, to_count(count, context)?)))
-        .collect()
+    /// The sessions the World book `id` is attached to.
+    pub fn count_sessions_with_worldbook(&self, id: Uuid) -> Result<usize> {
+        count(
+            &self.conn,
+            "SELECT COUNT(*) FROM session_worldbooks WHERE worldbook_id = ?1",
+            &[&id.to_string()],
+            "failed to count the sessions with a World book",
+        )
+    }
+
+    /// The sessions that link the system prompt `id`.
+    pub fn count_sessions_with_system_prompt(&self, id: Uuid) -> Result<usize> {
+        count(
+            &self.conn,
+            "SELECT COUNT(*) FROM sessions WHERE system_prompt_id = ?1",
+            &[&id.to_string()],
+            "failed to count the sessions with a system prompt",
+        )
+    }
+
+    /// The number of sessions linking each system prompt, in one query. A prompt no session
+    /// links has no entry.
+    pub fn count_sessions_by_system_prompt(&self) -> Result<HashMap<Uuid, usize>> {
+        let context = "failed to count the sessions with each system prompt";
+        let query_error = |source| DbError::Query {
+            context: context.to_owned(),
+            source,
+        };
+        let mut statement = self
+            .conn
+            .prepare("SELECT system_prompt_id, COUNT(*) FROM sessions GROUP BY system_prompt_id")
+            .map_err(query_error)?;
+        let rows = statement
+            .query_map([], |row| Ok((read_uuid(row, 0)?, row.get::<_, i64>(1)?)))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(query_error)?;
+        rows.into_iter()
+            .map(|(id, count)| Ok((id, to_count(count, context)?)))
+            .collect()
+    }
 }

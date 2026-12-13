@@ -616,20 +616,6 @@ impl Database {
         self.insert_character_with_picture(card, None)
     }
 
-    /// Lists live characters by name with their session counts and Library detail fields.
-    ///
-    /// Returns an error if the query fails.
-    pub fn library_characters(&self) -> Result<Vec<LibraryEntry<CharacterId>>> {
-        library::characters(&self.conn)
-    }
-
-    /// Lists personas by name with their session counts and Library detail fields.
-    ///
-    /// Returns an error if the query fails.
-    pub fn library_personas(&self) -> Result<Vec<LibraryEntry<PersonaId>>> {
-        library::personas(&self.conn)
-    }
-
     /// As [`Self::insert_character`], with the card's optional PNG bytes in the same write.
     pub fn insert_character_with_picture(
         &self,
@@ -853,31 +839,6 @@ impl Database {
 
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         sessions::session_exists(&self.conn, id)
-    }
-
-    /// The sessions the character `id` leads or is in the cast of.
-    pub fn count_sessions_with_character(&self, id: &CharacterId) -> Result<usize> {
-        session_usage::with_character(&self.conn, id)
-    }
-
-    pub fn count_sessions_with_persona(&self, id: &PersonaId) -> Result<usize> {
-        session_usage::with_persona(&self.conn, id)
-    }
-
-    /// The sessions the World book `id` is attached to.
-    pub fn count_sessions_with_worldbook(&self, id: Uuid) -> Result<usize> {
-        session_usage::with_worldbook(&self.conn, id)
-    }
-
-    /// The sessions that link the system prompt `id`.
-    pub fn count_sessions_with_system_prompt(&self, id: Uuid) -> Result<usize> {
-        session_usage::with_system_prompt(&self.conn, id)
-    }
-
-    /// The number of sessions linking each system prompt, in one query. A prompt no session
-    /// links has no entry.
-    pub fn count_sessions_by_system_prompt(&self) -> Result<HashMap<Uuid, usize>> {
-        session_usage::by_system_prompt(&self.conn)
     }
 
     pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {

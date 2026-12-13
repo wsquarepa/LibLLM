@@ -5,8 +5,7 @@ use adamantine_core::persona::PersonaId;
 use rusqlite::Connection;
 use uuid::Uuid;
 
-use super::read_uuid;
-
+use super::{Database, read_uuid};
 use crate::error::{DbError, Result};
 
 /// The stored fields the Library displays, read without parsing the prompt definition. `Id` is
@@ -24,40 +23,48 @@ pub struct LibraryEntry<Id> {
     pub picture_key: Option<String>,
 }
 
-pub(super) fn characters(conn: &Connection) -> Result<Vec<LibraryEntry<CharacterId>>> {
-    // A session's legacy `character` column counts only when it has no attachment rows, which is
-    // how `load_session` reads it. UNION counts a session once per character.
-    entries(
-        conn,
-        "WITH links AS (
-            SELECT character_id, session_id FROM session_characters
-            UNION
-            SELECT character_id, id FROM sessions
-            WHERE character_id IS NOT NULL
-              AND id NOT IN (SELECT session_id FROM session_characters)
-         ), counts AS (SELECT character_id, COUNT(*) AS n FROM links GROUP BY character_id)
-         SELECT c.id, c.name, COALESCE(counts.n, 0), c.creator_notes, c.first_mes, c.picture_key
-         FROM characters c LEFT JOIN counts ON counts.character_id = c.id
-         WHERE c.deleted_at IS NULL
-         ORDER BY c.name_key, c.name",
-        "failed to list Library characters",
-        CharacterId::from_uuid,
-    )
-}
+impl Database {
+    /// Lists live characters by name with their session counts and Library detail fields.
+    ///
+    /// Returns an error if the query fails.
+    pub fn library_characters(&self) -> Result<Vec<LibraryEntry<CharacterId>>> {
+        // A session's legacy `character` column counts only when it has no attachment rows, which is
+        // how `load_session` reads it. UNION counts a session once per character.
+        entries(
+            &self.conn,
+            "WITH links AS (
+                SELECT character_id, session_id FROM session_characters
+                UNION
+                SELECT character_id, id FROM sessions
+                WHERE character_id IS NOT NULL
+                  AND id NOT IN (SELECT session_id FROM session_characters)
+             ), counts AS (SELECT character_id, COUNT(*) AS n FROM links GROUP BY character_id)
+             SELECT c.id, c.name, COALESCE(counts.n, 0), c.creator_notes, c.first_mes, c.picture_key
+             FROM characters c LEFT JOIN counts ON counts.character_id = c.id
+             WHERE c.deleted_at IS NULL
+             ORDER BY c.name_key, c.name",
+            "failed to list Library characters",
+            CharacterId::from_uuid,
+        )
+    }
 
-pub(super) fn personas(conn: &Connection) -> Result<Vec<LibraryEntry<PersonaId>>> {
-    entries(
-        conn,
-        "WITH counts AS (
-            SELECT persona_id, COUNT(*) AS n FROM sessions
-            WHERE persona_id IS NOT NULL GROUP BY persona_id
-         )
-         SELECT p.id, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
-         FROM personas p LEFT JOIN counts ON counts.persona_id = p.id
-         ORDER BY p.name_key, p.name",
-        "failed to list Library personas",
-        PersonaId::from_uuid,
-    )
+    /// Lists personas by name with their session counts and Library detail fields.
+    ///
+    /// Returns an error if the query fails.
+    pub fn library_personas(&self) -> Result<Vec<LibraryEntry<PersonaId>>> {
+        entries(
+            &self.conn,
+            "WITH counts AS (
+                SELECT persona_id, COUNT(*) AS n FROM sessions
+                WHERE persona_id IS NOT NULL GROUP BY persona_id
+             )
+             SELECT p.id, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
+             FROM personas p LEFT JOIN counts ON counts.persona_id = p.id
+             ORDER BY p.name_key, p.name",
+            "failed to list Library personas",
+            PersonaId::from_uuid,
+        )
+    }
 }
 
 /// The rows of `sql`, whose first column is the stored UUID that `id` turns into the object's id.

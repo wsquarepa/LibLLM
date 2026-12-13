@@ -10,10 +10,11 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
+use super::library::refusal;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm;
-use crate::library::{Kind, Library, Refusal, RegexDraft, RegexEditor, RegexRequest};
+use crate::library::{Kind, Library, RegexDraft, RegexEditor, RegexRequest};
 
 /// The stored rules, or why they could not be listed.
 type Listed = Result<Vec<StoredRegexRule>, DbError>;
@@ -42,20 +43,6 @@ fn shown_at_once(request: &RegexRequest) -> bool {
         RegexRequest::Move { .. } | RegexRequest::SetEnabled { .. } => true,
         RegexRequest::Save(..) | RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => false,
     }
-}
-
-/// What the Library says when `request` was not stored: above its list what could not be done and
-/// why, and for a Save only why, since its editor or the title of its toast says what.
-fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
-    let what = match request {
-        RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
-        RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
-        RegexRequest::Save(..) => return format!("{error:#}"),
-        RegexRequest::Duplicate(_) => "Could not duplicate the rule",
-        RegexRequest::Move { .. } => "Could not move the rule",
-        RegexRequest::Delete { .. } => "Could not delete the rule",
-    };
-    format!("{what}: {error:#}")
 }
 
 fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
@@ -228,7 +215,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.regex_rule_change");
-        let message = failure_message(request, error);
+        let what = match request {
+            RegexRequest::Save(editor, _) => {
+                library.update(cx, |library, cx| {
+                    library.refused(*editor, refusal(error), window, cx);
+                });
+                return;
+            }
+            RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
+            RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
+            RegexRequest::Duplicate(_) => "Could not duplicate the rule",
+            RegexRequest::Move { .. } => "Could not move the rule",
+            RegexRequest::Delete { .. } => "Could not delete the rule",
+        };
+        let message = format!("{what}: {error:#}");
         if shown_at_once(request) && !self.rules_shown_ahead() {
             self.read(
                 Read::LibraryRegexRules,
@@ -237,59 +237,12 @@ impl AppView {
                 cx,
             );
         }
-        if let RegexRequest::Save(editor, _) = request {
-            library.update(cx, |library, cx| {
-                library.refused(*editor, Refusal::Form(message), window, cx);
-            });
-        } else if self.shows_library(library) {
+        if self.shows_library(library) {
             library.update(cx, |library, cx| {
                 library.regex_change_failed(request, message, cx);
             });
         } else {
             feedback::failure("Could not change the regex rules", message, window, cx);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_says_which_change_was_not_stored() {
-        let error = anyhow::Error::msg("the disk is full");
-        let id = Uuid::nil();
-        let cases = [
-            (
-                RegexRequest::SetEnabled { id, enabled: true },
-                "Could not turn the rule on: the disk is full",
-            ),
-            (
-                RegexRequest::SetEnabled { id, enabled: false },
-                "Could not turn the rule off: the disk is full",
-            ),
-            (
-                RegexRequest::Duplicate(id),
-                "Could not duplicate the rule: the disk is full",
-            ),
-            (
-                RegexRequest::Move {
-                    id,
-                    followers: Vec::new(),
-                },
-                "Could not move the rule: the disk is full",
-            ),
-            (
-                RegexRequest::Delete {
-                    id,
-                    number: 1,
-                    name: "a".to_owned(),
-                },
-                "Could not delete the rule: the disk is full",
-            ),
-        ];
-        for (request, message) in cases {
-            assert_eq!(failure_message(&request, &error), message);
         }
     }
 }

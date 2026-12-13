@@ -11,7 +11,7 @@ use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
 use gpui_component::WindowExt as _;
 
-use super::roles::{StoredPicture, read_pictures};
+use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, Modal, feedback};
@@ -26,7 +26,7 @@ fn read_group(
     db: &Database,
     id: &str,
     live: &HashSet<String>,
-) -> Result<(StoredGroup, Vec<StoredPicture<CharacterId>>), SessionStoreError> {
+) -> Result<(StoredGroup, Vec<ReadPicture<CharacterId>>), SessionStoreError> {
     let session = db.load_session_cast(id)?;
     let mut members = Vec::with_capacity(session.characters.len());
     for member in &session.characters {
@@ -93,7 +93,7 @@ impl AppView {
         &mut self,
         session_id: String,
         mut group: StoredGroup,
-        pictures: Vec<StoredPicture<CharacterId>>,
+        pictures: Vec<ReadPicture<CharacterId>>,
         returns_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,

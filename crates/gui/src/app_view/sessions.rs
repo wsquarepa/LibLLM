@@ -23,7 +23,7 @@ use gpui::{Context, EntityId, Window};
 use uuid::Uuid;
 
 use super::AppView;
-use super::roles::StoredPicture;
+use super::roles::ReadPicture;
 use super::work::{Asked, Read};
 use crate::chat_view::{ChatMessage, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
@@ -166,12 +166,12 @@ impl Opening {
 /// reading opens no session.
 struct SessionsRead {
     sessions: Vec<SessionSummary>,
-    pictures: Vec<StoredPicture<CharacterId>>,
+    pictures: Vec<ReadPicture<CharacterId>>,
     open: Option<Result<OpenSession, SessionStoreError>>,
 }
 
 /// Reads the sessions, the pictures of their characters and of the cast members their rows show,
-/// as [`StoredPicture::read`] reads them for the keys in `live`, and the session `opening` asks for.
+/// as [`ReadPicture::read`] reads them for the keys in `live`, and the session `opening` asks for.
 fn read_sessions(
     db: &Database,
     opening: &Opening,
@@ -196,7 +196,7 @@ fn read_sessions(
         })
         .filter(|(character, _)| read.insert(*character))
         .map(|(character, key)| {
-            StoredPicture::read(
+            ReadPicture::read(
                 db,
                 &PortraitId::Character(character.clone()),
                 key.clone(),
@@ -629,7 +629,7 @@ impl AppView {
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture<CharacterId>>,
+        pictures: Vec<ReadPicture<CharacterId>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -665,7 +665,7 @@ impl AppView {
     fn show_in_sidebar(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<StoredPicture<CharacterId>>,
+        pictures: Vec<ReadPicture<CharacterId>>,
         cx: &mut Context<Self>,
     ) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());

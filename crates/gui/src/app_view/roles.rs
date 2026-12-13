@@ -23,13 +23,13 @@ use crate::portrait::PortraitId;
 
 /// A stored picture read off the foreground: what it is shown for (a character, a persona, or a
 /// session id), its content key, and its bytes or why they cannot be read.
-pub(super) struct StoredPicture<K> {
+pub(super) struct ReadPicture<K> {
     shown_for: K,
     key: String,
     png: Result<Option<Vec<u8>>, DbError>,
 }
 
-impl<K> StoredPicture<K> {
+impl<K> ReadPicture<K> {
     /// Reads the bytes of the picture `key` of `portrait`, unless `live` holds the key: a key
     /// that had a live image as the read began takes its image from the cache.
     pub(super) fn read(
@@ -55,13 +55,13 @@ impl<K> StoredPicture<K> {
     }
 }
 
-/// The pictures of the choices with these ids, as [`StoredPicture::read`] reads them. A picture
+/// The pictures of the choices with these ids, as [`ReadPicture::read`] reads them. A picture
 /// whose key cannot be read is logged and left out.
 pub(super) fn read_pictures<'a, Id>(
     db: &Database,
     ids: impl Iterator<Item = &'a Id>,
     live: &HashSet<String>,
-) -> Vec<StoredPicture<Id>>
+) -> Vec<ReadPicture<Id>>
 where
     Id: Clone + Into<PortraitId> + 'a,
 {
@@ -78,7 +78,7 @@ where
                 return None;
             }
         };
-        Some(StoredPicture::read(db, &portrait, key, id.clone(), live))
+        Some(ReadPicture::read(db, &portrait, key, id.clone(), live))
     })
     .collect()
 }
@@ -87,8 +87,8 @@ where
 struct RolesRead {
     cards: Vec<CharacterEntry>,
     personas: Vec<PersonaEntry>,
-    character_pictures: Vec<StoredPicture<CharacterId>>,
-    persona_pictures: Vec<StoredPicture<PersonaId>>,
+    character_pictures: Vec<ReadPicture<CharacterId>>,
+    persona_pictures: Vec<ReadPicture<PersonaId>>,
 }
 
 fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, SessionStoreError> {
@@ -199,12 +199,12 @@ impl AppView {
     /// was read.
     pub(super) fn cache_pictures<K: Eq + Hash>(
         &mut self,
-        pictures: Vec<StoredPicture<K>>,
+        pictures: Vec<ReadPicture<K>>,
     ) -> HashMap<K, Arc<Image>> {
         pictures
             .into_iter()
             .filter_map(
-                |StoredPicture {
+                |ReadPicture {
                      shown_for,
                      key,
                      png,

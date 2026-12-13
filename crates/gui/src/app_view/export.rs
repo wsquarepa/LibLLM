@@ -11,7 +11,7 @@ use gpui::{App, Context, Window};
 use gpui_component::notification::NotificationType;
 
 use super::backend::ModelStatus;
-use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
+use super::work::{Exported, Read, run_blocking};
 use super::{AppView, feedback};
 
 const CONVERSATION_EXPORT_FAILED: &str = "Could not export the conversation";
@@ -50,18 +50,8 @@ impl AppView {
         id: String,
         end: RangeEnd,
         format: ExportFormat,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
-            report_export_failure(
-                CONVERSATION_EXPORT_FAILED,
-                &anyhow::Error::msg(DATABASE_CLOSED),
-                window,
-                cx,
-            );
-            return;
-        };
         let loaded_model = match &self.backend.model {
             ModelStatus::Ready(model) if self.open_session_id() == Some(id.as_str()) => {
                 Some(model.clone())
@@ -69,20 +59,17 @@ impl AppView {
             _ => None,
         };
         let config = self.saved_config.clone();
-        let rendering = read_database(cx, location, move |db| {
-            export_conversation(db, &config, &id, end, format, loaded_model.as_deref())
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let rendered = rendering.await;
-            this.update_in(cx, |view, window, cx| match rendered {
+        self.read(
+            Read::Export(Exported::Conversation(id.clone())),
+            move |db| export_conversation(db, &config, &id, end, format, loaded_model.as_deref()),
+            |view, rendered, window, cx| match rendered {
                 Ok(export) => {
                     view.save_export(export, CONVERSATION_EXPORT_FAILED, None, window, cx)
                 }
                 Err(error) => report_export_failure(CONVERSATION_EXPORT_FAILED, &error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     /// Asks where to save `export` with the platform's dialog, writes it there and toasts the

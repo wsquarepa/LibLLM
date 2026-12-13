@@ -17,7 +17,7 @@ use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::worker::run_blocking;
+use super::work::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{

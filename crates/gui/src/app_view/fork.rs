@@ -1,56 +1,35 @@
 //! Forking the open session at one of its messages.
 
-use adamantine_app::sessions_store::{self, SessionStoreError};
+use adamantine_app::sessions_store;
 use adamantine_core::session::NodeId;
-use adamantine_core::text::error_chain;
-use adamantine_storage::db::Database;
 use gpui::{Context, Focusable as _, Window};
 
 use super::AppView;
-use super::sessions::Opening;
-use super::worker::run_blocking;
+use super::sessions::{Opening, SessionWrite};
 
 impl AppView {
     /// Forks the open session at `node_id` off the foreground and opens the fork, or says in the
     /// chat why it could not. A request made while a fork is being stored is dropped, so a
     /// repeated key adds one fork.
-    pub(super) fn fork_session(
-        &mut self,
-        node_id: NodeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.forking {
-            return;
-        }
-        let (Some(id), Some((path, key))) = (
-            self.open_session_id().map(str::to_owned),
-            self.database_location(),
-        ) else {
+    pub(super) fn fork_session(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
-        self.forking = true;
-        let storing = run_blocking(cx, move || -> Result<_, SessionStoreError> {
-            let mut db = Database::open_current(&path, key.as_ref())?;
-            sessions_store::fork_session(&mut db, &id, node_id)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let stored = storing.await;
-            this.update_in(cx, |view, window, cx| {
-                view.forking = false;
-                match stored {
-                    Ok(fork) => view.open_fork(fork, window, cx),
-                    Err(error) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.fork_session");
-                        let message = format!("{error:#}");
-                        view.chat
-                            .update(cx, |chat, cx| chat.show_error(message, cx));
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
+        let asked = SessionWrite::Fork {
+            session: id.clone(),
+            at: node_id,
+        };
+        self.write_sessions(
+            "fork",
+            asked,
+            move |db| sessions_store::fork_session(db, &id, node_id),
+            |view, fork, window, cx| view.open_fork(fork, window, cx),
+            |view, message, _, cx| {
+                view.chat
+                    .update(cx, |chat, cx| chat.show_error(message, cx));
+            },
+            cx,
+        );
     }
 
     fn open_fork(&mut self, fork: String, window: &mut Window, cx: &mut Context<Self>) {

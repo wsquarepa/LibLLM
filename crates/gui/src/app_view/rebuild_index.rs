@@ -18,7 +18,7 @@ use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
-use super::worker::run_blocking;
+use super::work::run_blocking;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::settings_modal::Row;

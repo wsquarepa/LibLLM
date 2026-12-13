@@ -12,7 +12,7 @@ use gpui::Context;
 
 use super::AppView;
 use super::remembered_device::NO_STORE;
-use super::worker::run_blocking;
+use super::work::run_blocking;
 use crate::settings_modal::{OsSignIn, OsSignInActivity, OsSignInLock, PolkitInstall};
 use crate::tokio_bridge;
 

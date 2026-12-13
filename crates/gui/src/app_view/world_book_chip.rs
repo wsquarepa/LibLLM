@@ -7,7 +7,8 @@ use gpui::{Context, Window};
 use uuid::Uuid;
 
 use super::library::LibraryStart;
-use super::worker::read_database;
+use super::sessions::SessionWrite;
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{Arrival, WorldBookDraft};
 
@@ -16,9 +17,9 @@ impl AppView {
     /// the foreground. A reading that a later one overtakes is dropped. Until the reading for
     /// another session lands, the chip shows it is loading.
     pub(super) fn publish_world_book_chip(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let Some(session) = self.open_session_id().map(str::to_owned) else {
             return;
         };
@@ -28,21 +29,19 @@ impl AppView {
                 .update(cx, |chips, cx| chips.forget_world_books(cx));
         }
         let config_path = adamantine_config::config_path();
-        let reading = read_database(cx, location, move |db| {
-            worldbooks::for_session(db, &config_path, &session)
-        });
-        self.world_book_chip_reading = Some(cx.spawn(async move |this, cx| {
-            let listed = reading.await.map_err(|error| {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_chip_world_books");
-                error.context("The World books cannot be listed")
-            });
-            this.update(cx, |view, cx| {
+        self.read(
+            Read::WorldBookChip,
+            move |db| worldbooks::for_session(db, &config_path, &session),
+            |view, listed, _, cx| {
+                let listed = listed.map_err(|error| {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_chip_world_books");
+                    error.context("The World books cannot be listed")
+                });
                 view.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_world_books(listed, cx));
-                view.world_book_chip_reading = None;
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Attaches the book to the session, or detaches it, off the foreground, which the next
@@ -57,9 +56,14 @@ impl AppView {
         let session_id = session_id.to_owned();
         self.write_sessions(
             "set_world_book",
+            SessionWrite::AttachWorldBook {
+                session: session_id.clone(),
+                book,
+                attached,
+            },
             move |db| worldbooks::set_attached(db, &session_id, book, attached),
-            |view, (), cx| view.publish_world_book_chip(cx),
-            Self::report_chip_failure,
+            |view, (), _, cx| view.publish_world_book_chip(cx),
+            |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
     }

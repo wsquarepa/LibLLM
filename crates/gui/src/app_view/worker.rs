@@ -2,20 +2,13 @@
 //! worker did not return, and reads of the open database on a connection of the worker's own.
 
 use std::future::Future;
-use std::path::PathBuf;
 
-use adamantine_core::crypto::DerivedKey;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
 use gpui::{App, Context, Window};
 
 use super::AppView;
-use crate::tokio_bridge;
-
-pub(super) const DATABASE_CLOSED: &str = "The data directory is not open.";
-
-/// Where a worker thread opens its own connection, with the key of an encrypted directory.
-pub(super) type DatabaseLocation = (PathBuf, Option<DerivedKey>);
+use super::work::{DATABASE_CLOSED, DatabaseLocation, run_blocking};
 
 /// Where the one piece of work of a kind under way is kept, and what a request made meanwhile
 /// is told.
@@ -25,13 +18,6 @@ pub(super) struct WorkSlot<W: 'static> {
 }
 
 impl AppView {
-    /// Where a worker opens the database the session has open, if it has one open.
-    pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
-        let directory = self.session.directory()?;
-        let key = self.keys().map(|keys| keys.db_key().clone());
-        Some((directory.database_path(), key))
-    }
-
     /// Runs `work`, which `asked` names, off the foreground on a connection of its own, then
     /// gives `done` what came of it. The work under way is kept in `slot`, one at a time: a
     /// request equal to the one running is dropped, since the running one answers it, so a
@@ -76,21 +62,6 @@ impl AppView {
         })
         .detach();
     }
-}
-
-/// Runs `work` on the tokio runtime's blocking pool and resolves to its outcome. Fails with the
-/// error `work` returned, or with why the worker did not return.
-pub(super) fn run_blocking<T, E, F>(
-    cx: &App,
-    work: F,
-) -> impl Future<Output = anyhow::Result<T>> + use<T, E, F>
-where
-    F: FnOnce() -> Result<T, E> + Send + 'static,
-    T: Send + 'static,
-    E: Into<anyhow::Error>,
-{
-    let working = tokio_bridge::spawn_blocking(cx, move || work().map_err(Into::into));
-    async move { working.await? }
 }
 
 /// Runs `read` through [`run_blocking`] against a connection that only reads the database at

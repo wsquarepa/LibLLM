@@ -123,7 +123,7 @@ pub(crate) struct NewChatOffer {
 }
 
 /// The chat the user asked for on the last step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChosenChat {
     pub(crate) cast: ChosenCast,
     pub(crate) persona: Option<PersonaId>,
@@ -131,7 +131,7 @@ pub(crate) struct ChosenChat {
 }
 
 /// Who the chat the user asked for is with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChosenCast {
     Character(CharacterId),
     Group {

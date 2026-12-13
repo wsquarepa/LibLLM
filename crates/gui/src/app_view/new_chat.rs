@@ -7,6 +7,7 @@ use adamantine_app::characters::{self, LibraryEntries};
 use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
+use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
@@ -15,8 +16,8 @@ use gpui::{Context, Entity, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::roles::read_pictures;
-use super::sessions::Opening;
-use super::worker::{read_database, run_blocking};
+use super::sessions::{Opening, SessionWrite};
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{EditorStart, PresetDraft};
@@ -83,56 +84,49 @@ impl AppView {
     /// Reads the saved config and what the wizard offers off the foreground, then opens the
     /// wizard with both, so that its first frame is complete, unless another dialog took over
     /// meanwhile. A config that cannot be read refuses the chat in the sidebar, and an offer
-    /// that cannot be read says why in a toast. A request made while they are read, or while the
-    /// wizard is open, is dropped.
+    /// that cannot be read says why in a toast. A request made while the wizard is open is
+    /// dropped.
     pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_chat.is_some() || self.new_chat_reading.is_some() {
+        if self.new_chat.is_some() || self.session.open.is_none() {
             return;
         }
-        let Some(location) = self.database_location() else {
-            return;
-        };
         let returns_focus = self.focus_after_modal(window, cx);
         let config_path = adamantine_config::config_path();
-        let configuring = run_blocking(cx, move || adamantine_config::load_at(&config_path));
         let live = self.portraits.live_keys();
-        let offering = read_database(cx, location, move |db| {
-            let offer = read_offer(db)?;
-            let pictures =
-                read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
-            Ok::<_, SessionStoreError>((offer, pictures))
-        });
-        self.new_chat_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let saved = configuring.await;
-            let offered = offering.await;
-            this.update_in(cx, |view, window, cx| {
-                view.new_chat_reading = None;
-                match (saved, offered) {
-                    (Err(error), _) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_config");
-                        view.fail_in_sidebar(format!("{error:#}"), cx);
-                    }
-                    (Ok(_), Err(error)) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
-                        feedback::failure(
-                            "Could not start a new session",
-                            format!("{error:#}"),
-                            window,
-                            cx,
-                        );
-                    }
-                    (Ok(saved), Ok((offer, pictures))) => {
-                        let pictures = view.cache_pictures(pictures);
-                        // The dialog hands the focus back to whatever holds it as it opens.
-                        if !window.has_active_dialog(cx) {
-                            window.focus(&returns_focus, cx);
-                            view.show_new_chat(saved.default_persona, offer, pictures, window, cx);
-                        }
+        self.read(
+            Read::NewChat,
+            move |db| -> anyhow::Result<_> {
+                let saved = adamantine_config::load_at(&config_path)?;
+                let offer = read_offer(db)?;
+                let pictures =
+                    read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
+                Ok((saved.default_persona, offer, pictures))
+            },
+            move |view, read, window, cx| match read {
+                Ok((default_persona, offer, pictures)) => {
+                    let pictures = view.cache_pictures(pictures);
+                    // The dialog hands the focus back to whatever holds it as it opens.
+                    if !window.has_active_dialog(cx) {
+                        window.focus(&returns_focus, cx);
+                        view.show_new_chat(default_persona, offer, pictures, window, cx);
                     }
                 }
-            })
-            .ok();
-        }));
+                Err(error) if error.is::<ConfigError>() => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_config");
+                    view.fail_in_sidebar(format!("{error:#}"), cx);
+                }
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
+                    feedback::failure(
+                        "Could not start a new session",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
     }
 
     /// Opens the wizard in a dialog.
@@ -167,7 +161,7 @@ impl AppView {
                     view.check_wizard_cast(wizard, members.clone(), cx);
                 }
                 WizardEvent::Create(chosen) => {
-                    view.create_chosen_chat(wizard, chosen, window, cx);
+                    view.create_chosen_chat(wizard, chosen, cx);
                 }
                 WizardEvent::StartWithoutCharacter => {
                     view.close_new_chat(wizard, window, cx);
@@ -204,39 +198,36 @@ impl AppView {
         members: Vec<CharacterId>,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let checked = members.clone();
-        let checking = read_database(cx, location, move |db| {
-            validate_cast(db, &checked, &HashMap::new())?;
-            Ok::<_, SessionStoreError>(())
-        });
         let wizard = wizard.downgrade();
-        cx.spawn(async move |_, cx| {
-            let problem = checking.await.err().map(|error| {
-                let refused = matches!(
-                    error.downcast_ref::<SessionStoreError>(),
-                    Some(SessionStoreError::Cast(cast)) if cast.is_refusal()
-                );
-                if refused {
-                    tracing::info!(error = %error_chain(error.as_ref()), result = "refused", "app_view.new_chat_cast");
-                } else {
-                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
-                }
-                format!("{error:#}")
-            });
-            wizard
-                .update(cx, |wizard, cx| wizard.cast_checked(&members, problem, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    /// Whether the wizard's chat is still being stored.
-    #[doc(hidden)]
-    pub fn new_chat_is_storing(&self) -> bool {
-        self.creating_chat
+        self.read(
+            Read::WizardCast,
+            move |db| {
+                validate_cast(db, &checked, &HashMap::new())?;
+                Ok::<_, SessionStoreError>(())
+            },
+            move |_, checked, _, cx| {
+                let problem = checked.err().map(|error| {
+                    let refused = matches!(
+                        error.downcast_ref::<SessionStoreError>(),
+                        Some(SessionStoreError::Cast(cast)) if cast.is_refusal()
+                    );
+                    if refused {
+                        tracing::info!(error = %error_chain(error.as_ref()), result = "refused", "app_view.new_chat_cast");
+                    } else {
+                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
+                    }
+                    format!("{error:#}")
+                });
+                wizard
+                    .update(cx, |wizard, cx| wizard.cast_checked(&members, problem, cx))
+                    .ok();
+            },
+            cx,
+        );
     }
 
     fn forget_new_chat(&mut self) {
@@ -251,35 +242,19 @@ impl AppView {
         &mut self,
         wizard: &Entity<NewChatWizard>,
         chosen: &ChosenChat,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.creating_chat {
-            return;
-        }
-        let Some((path, key)) = self.database_location() else {
-            let closed = anyhow::Error::msg("The data directory is not open.");
-            return fail_new_chat(wizard, &closed, cx);
-        };
-        self.creating_chat = true;
         let chosen = chosen.clone();
-        let storing = run_blocking(cx, move || -> anyhow::Result<_> {
-            let mut db = Database::open_current(&path, key.as_ref())?;
-            Ok(store_chat(&mut db, &chosen)?)
-        });
-        let wizard = wizard.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let stored = storing.await;
-            this.update_in(cx, |view, window, cx| {
-                view.creating_chat = false;
-                match stored {
-                    Ok(id) => view.open_new_chat_stored(&wizard, id, window, cx),
-                    Err(error) => fail_new_chat(&wizard, &error, cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
+        let stored = wizard.clone();
+        let failed = wizard.clone();
+        self.write_sessions(
+            "create_chat",
+            SessionWrite::CreateChat(chosen.clone()),
+            move |db| store_chat(db, &chosen),
+            move |view, id, window, cx| view.open_new_chat_stored(&stored, id, window, cx),
+            move |_, message, _, cx| failed.update(cx, |wizard, cx| wizard.fail(message, cx)),
+            cx,
+        );
     }
 
     fn open_new_chat_stored(
@@ -311,23 +286,28 @@ impl AppView {
 
     /// Reads again which cards an open wizard refuses, since an import can replace one that
     /// cannot be read. Neither a save nor a deletion can make such a card readable.
-    pub(super) fn recheck_new_chat_cards(&self, cx: &mut Context<Self>) {
-        let (Some(wizard), Some(location)) = (&self.new_chat, self.database_location()) else {
+    pub(super) fn recheck_new_chat_cards(&mut self, cx: &mut Context<Self>) {
+        if self.session.open.is_none() {
+            return;
+        }
+        let Some(wizard) = self.new_chat.as_ref().map(Entity::downgrade) else {
             return;
         };
-        let reading = read_database(cx, location, unreadable_cards);
-        let wizard = wizard.downgrade();
-        cx.spawn(async move |_, cx| match reading.await {
-            Ok(unreadable) => {
-                wizard
-                    .update(cx, |wizard, cx| wizard.refuse_cards(unreadable, cx))
-                    .ok();
-            }
-            Err(error) => {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cards");
-            }
-        })
-        .detach();
+        self.read(
+            Read::UnreadableCards,
+            unreadable_cards,
+            move |_, unreadable, _, cx| match unreadable {
+                Ok(unreadable) => {
+                    wizard
+                        .update(cx, |wizard, cx| wizard.refuse_cards(unreadable, cx))
+                        .ok();
+                }
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cards");
+                }
+            },
+            cx,
+        );
     }
 
     /// Lists the characters among `entries` in an open wizard, which the Library covers while it
@@ -345,9 +325,4 @@ impl AppView {
             });
         }
     }
-}
-
-fn fail_new_chat(wizard: &Entity<NewChatWizard>, error: &anyhow::Error, cx: &mut Context<AppView>) {
-    tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat");
-    wizard.update(cx, |wizard, cx| wizard.fail(format!("{error:#}"), cx));
 }

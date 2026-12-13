@@ -12,20 +12,23 @@ use adamantine_app::sessions::likely_next_speaker;
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Task, Window};
+use gpui::{Context, Window};
+use uuid::Uuid;
 
 use super::AppView;
 use super::roles::StoredPicture;
-use super::worker::{DATABASE_CLOSED, read_database, run_blocking};
-use crate::chat_view::{ChatMessage, PendingWrite, ShownSession, visible_messages};
+use super::work::{Asked, Read};
+use crate::chat_view::{ChatMessage, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
-use crate::new_chat::missing_default_persona;
+use crate::edit_group::GroupChoices;
+use crate::new_chat::{ChosenChat, missing_default_persona};
 use crate::portrait::PortraitId;
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
@@ -221,11 +224,57 @@ enum FailedListing {
     ShowsNone,
 }
 
-/// The reading of the sessions under way: what it opens, and the task that shows it. Replacing
-/// it drops what it would still have shown, so an older listing never replaces a newer one.
-pub(super) struct SessionsReading {
-    opening: Opening,
-    _task: Task<()>,
+/// A change to the stored sessions, with everything it stores.
+#[derive(PartialEq)]
+pub(super) enum SessionWrite {
+    Create,
+    /// A session for the composer's draft.
+    CreateForDraft,
+    /// The chat the new-chat wizard asked for.
+    CreateChat(ChosenChat),
+    Fork {
+        session: String,
+        at: NodeId,
+    },
+    Rename {
+        session: String,
+        name: String,
+    },
+    Delete(String),
+    SwitchBranch {
+        session: String,
+        at: NodeId,
+        direction: Direction,
+    },
+    JumpTo {
+        session: String,
+        message: NodeId,
+    },
+    EditGroup {
+        session: String,
+        choices: GroupChoices,
+    },
+    ReplaceDeletedCharacter {
+        session: String,
+        character: CharacterId,
+    },
+    SetSamplingPreset {
+        session: String,
+        preset: Uuid,
+    },
+    SetSystemPrompt {
+        session: String,
+        prompt: Uuid,
+    },
+    SetAuthorNote {
+        session: String,
+        note: AuthorNote,
+    },
+    AttachWorldBook {
+        session: String,
+        book: Uuid,
+        attached: bool,
+    },
 }
 
 /// Why a new session was not created.
@@ -269,16 +318,17 @@ impl AppView {
         let Some(id) = self.open_session_id().map(str::to_owned) else {
             return;
         };
-        self.path_write_started(cx);
-        self.write_sessions(
+        let asked = SessionWrite::SwitchBranch {
+            session: id.clone(),
+            at: node_id,
+            direction,
+        };
+        self.write_branch_path(
             "switch_branch",
+            asked,
             move |db| branches::switch_branch(db, &id, node_id, direction),
-            |view, _, cx| {
-                view.path_write_ended(cx);
-                view.refresh_open_session(cx);
-            },
-            |view, message, cx| {
-                view.path_write_ended(cx);
+            |view, _, _, cx| view.refresh_open_session(cx),
+            |view, message, _, cx| {
                 view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
             },
@@ -286,28 +336,41 @@ impl AppView {
         );
     }
 
-    /// Holds sending in the chat while a write moves a stored Branch path, until the matching
-    /// [`Self::path_write_ended`].
-    pub(super) fn path_write_started(&mut self, cx: &mut Context<Self>) {
-        self.chat.update(cx, |chat, cx| chat.path_write_started(cx));
-    }
-
-    pub(super) fn path_write_ended(&mut self, cx: &mut Context<Self>) {
-        self.chat.update(cx, |chat, cx| chat.path_write_ended(cx));
-    }
-
-    /// Whether the sessions or the characters and personas shown with them are being read, or a
-    /// change to the sessions is being stored.
-    #[doc(hidden)]
-    pub fn sessions_busy(&self) -> bool {
-        self.sessions_reading.is_some() || self.roles_reading.is_some() || self.session_writes > 0
+    /// [`Self::write_sessions`] for a write that moves a stored Branch path, during which the chat
+    /// sends nothing.
+    pub(super) fn write_branch_path<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
+        &mut self,
+        operation: &'static str,
+        asked: SessionWrite,
+        write: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.write_sessions(
+            operation,
+            asked,
+            write,
+            |view, written, window, cx| {
+                view.chat.update(cx, |chat, cx| chat.path_write_ended(cx));
+                done(view, written, window, cx);
+            },
+            |view, message, window, cx| {
+                view.chat.update(cx, |chat, cx| chat.path_write_ended(cx));
+                failed(view, message, window, cx);
+            },
+            cx,
+        );
+        if asked == Asked::Queued {
+            self.chat.update(cx, |chat, cx| chat.path_write_started(cx));
+        }
     }
 
     /// What the panes open once the sessions are read again without asking for another session:
     /// what the reading under way opens, otherwise the session open now.
     fn current_opening(&self) -> Opening {
-        match (&self.sessions_reading, self.open_session_id()) {
-            (Some(reading), _) => reading.opening.clone(),
+        match (&self.sessions_opening, self.open_session_id()) {
+            (Some(opening), _) => opening.clone(),
             (None, Some(id)) => Opening::Session(id.to_owned()),
             (None, None) => Opening::Nothing,
         }
@@ -353,31 +416,21 @@ impl AppView {
         on_failure: FailedListing,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let display = Arc::clone(&self.display);
-        let read_opening = opening.clone();
         let live = self.portraits.live_keys();
-        let reading = read_database(cx, location, move |db| {
-            read_sessions(db, &read_opening, &display, &live)
-        });
-        let window = self.window;
-        let task = cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            cx.update_window(window, |_, window, cx| {
-                this.update(cx, |view, cx| {
-                    view.sessions_reading = None;
-                    view.sessions_read(read, on_failure, window, cx);
-                })
-                .ok();
-            })
-            .ok();
-        });
-        self.sessions_reading = Some(SessionsReading {
-            opening,
-            _task: task,
-        });
+        self.sessions_opening = Some(opening.clone());
+        self.read(
+            Read::Sessions,
+            move |db| read_sessions(db, &opening, &display, &live),
+            move |view, read, window, cx| {
+                view.sessions_opening = None;
+                view.sessions_read(read, on_failure, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Makes the session the reading loaded the open one (or none), remembers it, and refreshes
@@ -461,53 +514,30 @@ impl AppView {
         self.fail_in_sidebar(format!("{error:#}"), cx);
     }
 
-    /// Stores `write` off the foreground on a connection of its own, once every session write
-    /// asked for before it is over, so the writes land in the order they were asked for. Every
-    /// request the chat starts from now on waits for it too, so it reads what the user changed.
-    /// Then hands `done` what `write` returned, or `failed` the message of why it failed, which is
-    /// logged as `operation`. With no database open, `failed` hears so at once.
+    /// Queues `write` through [`AppView::write`] as the change `asked` to the sessions, then hands
+    /// `done` what it returned, or `failed` the message of why it failed, which is logged as
+    /// `operation`.
     pub(super) fn write_sessions<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
         &mut self,
         operation: &'static str,
+        asked: SessionWrite,
         write: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
-        failed: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) {
-        let Some((path, key)) = self.database_location() else {
-            tracing::error!(operation, "app_view.sessions_without_database");
-            failed(self, DATABASE_CLOSED.to_owned(), cx);
-            return;
-        };
-        let (write_done, written) = PendingWrite::new();
-        let previous = self.last_session_write.replace(written.clone());
-        self.chat
-            .update(cx, |chat, _| chat.wait_for_session_write(written));
-        self.session_writes += 1;
-        let writing = run_blocking(cx, move || -> anyhow::Result<T> {
-            let _write_done = write_done;
-            if let Some(previous) = previous {
-                previous.wait();
-            }
-            let mut db = Database::open_current(&path, key.as_ref())?;
-            write(&mut db).map_err(Into::into)
-        });
-        cx.spawn(async move |this, cx| {
-            let written = writing.await;
-            this.update(cx, |view, cx| {
-                view.session_writes -= 1;
-                match written {
-                    Ok(written) => done(view, written, cx),
-                    Err(error) => {
-                        tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
-                        failed(view, format!("{error:#}"), cx);
-                    }
+    ) -> Asked {
+        self.write(
+            asked,
+            write,
+            move |view, written, window, cx| match written {
+                Ok(written) => done(view, written, window, cx),
+                Err(error) => {
+                    tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
+                    failed(view, format!("{error:#}"), window, cx);
                 }
-                view.report_writes_settled();
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        )
     }
 
     pub(super) fn fail_in_sidebar(&mut self, message: String, cx: &mut Context<Self>) {
@@ -522,9 +552,10 @@ impl AppView {
         let config_path = adamantine_config::config_path();
         self.write_sessions(
             "create",
+            SessionWrite::Create,
             move |db| create_session_from_config(db, &config_path),
-            |view, id, cx| view.show_sessions(Opening::Session(id), cx),
-            Self::fail_in_sidebar,
+            |view, id, _, cx| view.show_sessions(Opening::Session(id), cx),
+            |view, message, _, cx| view.fail_in_sidebar(message, cx),
             cx,
         );
     }
@@ -532,18 +563,19 @@ impl AppView {
     /// Opens a new session as [`AppView::create_session`] does and sends the composer's draft in
     /// it. Does nothing while sessions are being read or stored, which may be about to open one.
     pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
-        if self.sessions_busy() {
+        if self.sessions_opening.is_some() || self.work.last_asked::<SessionWrite>().is_some() {
             return;
         }
         let config_path = adamantine_config::config_path();
         self.write_sessions(
             "create",
+            SessionWrite::CreateForDraft,
             move |db| create_session_from_config(db, &config_path),
-            |view, id, cx| {
+            |view, id, _, cx| {
                 view.session_for_draft = Some(id.clone());
                 view.show_sessions(Opening::Session(id), cx);
             },
-            |view, message, cx| {
+            |view, message, _, cx| {
                 view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
             },
@@ -555,13 +587,17 @@ impl AppView {
         let (id, name) = (id.to_owned(), name.to_owned());
         self.write_sessions(
             "rename",
+            SessionWrite::Rename {
+                session: id.clone(),
+                name: name.clone(),
+            },
             move |db| sessions_store::rename_session(db, &id, &name),
-            |view, (), cx| {
+            |view, (), _, cx| {
                 view.sidebar
                     .update(cx, |sidebar, cx| sidebar.finish_rename(cx));
                 view.relist_sessions(cx);
             },
-            Self::fail_in_sidebar,
+            |view, message, _, cx| view.fail_in_sidebar(message, cx),
             cx,
         );
     }
@@ -573,15 +609,16 @@ impl AppView {
         let deleted = id.clone();
         self.write_sessions(
             "delete",
+            SessionWrite::Delete(id.clone()),
             move |db| sessions_store::delete_session(db, &deleted),
-            move |view, (), cx| {
+            move |view, (), _, cx| {
                 let opening = match view.current_opening() {
                     Opening::Session(open) if open == id => Opening::MostRecent,
                     opening => opening,
                 };
                 view.show_sessions(opening, cx);
             },
-            Self::fail_in_sidebar,
+            |view, message, _, cx| view.fail_in_sidebar(message, cx),
             cx,
         );
     }

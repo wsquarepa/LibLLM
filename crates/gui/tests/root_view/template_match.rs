@@ -152,7 +152,9 @@ fn wait_for_template_match(
 }
 
 fn template_match_busy(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    view.read_with(visual, |view, _| view.server_template_busy())
+    view.read_with(visual, |view, _| {
+        view.server_template_fetching() || view.work_busy()
+    })
 }
 
 fn props_requests(runtime: &Runtime, server: &MockServer) -> usize {

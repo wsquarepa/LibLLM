@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::path::Path;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
@@ -6,21 +5,20 @@ use adamantine_app::session_backup::{self, SessionBackup};
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
-use tokio::sync::oneshot;
 
 use super::{AppView, Screen, feedback};
 use crate::library::Leave;
 
-/// How far closing the window has got: the backup taken on the way out, or the session writes a
-/// close without a backup waits for.
+/// How far closing the window has got: the backup taken on the way out, or the writes a close
+/// without a backup waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CloseProgress {
     NotStarted,
     BackingUp,
     /// The backup was written or it failed; either way the next close request closes.
     BackupAttempted,
-    /// No backup is taken and the close waits for the session writes asked for before it; the
-    /// next close request closes at once.
+    /// No backup is taken and the close waits for the writes under way; the next close request
+    /// closes at once.
     FinishingWrites,
 }
 
@@ -57,15 +55,15 @@ impl AppView {
     /// leave no database behind: it is answered once the database is back.
     ///
     /// A note typed in the open Prompt menu is stored before the window goes: before the backup
-    /// is taken, or, when none is, before the window closes, which then waits for the session
+    /// is taken, or, when none is, before the window closes, which then waits for the
     /// writes under way. A further request while it waits closes at once.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
     /// again. A guard already open for another way out keeps its own destination, so the close
     /// has to be asked for again afterwards. A close that waited asks the same before it ends, so
-    /// a draft changed while it waited is never discarded, and one that waited for the session
-    /// writes is held instead when the database went on loan meanwhile.
+    /// a draft changed while it waited is never discarded, and one that waited for the writes
+    /// is held instead when the database went on loan meanwhile.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -90,7 +88,7 @@ impl AppView {
             availability.pause();
         }
         if matches!(self.screen, Screen::Opening) {
-            self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
+            self.hold_close(request);
             return false;
         }
         match self.close_progress {
@@ -100,8 +98,7 @@ impl AppView {
             }
             _ if self.input_blocked() => {
                 tracing::info!(request = ?request, result = "held", "app_view.close");
-                self.held_close =
-                    Some(self.held_close.map_or(request, |held| held.joined(request)));
+                self.hold_close(request);
                 false
             }
             CloseProgress::BackingUp => {
@@ -109,15 +106,15 @@ impl AppView {
                 true
             }
             CloseProgress::FinishingWrites => {
-                tracing::warn!(result = "abandoned", "app_view.close_session_writes");
+                tracing::warn!(result = "abandoned", "app_view.close_writes");
                 true
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_note(cx);
-                if self.writes_under_way() == 0 {
+                if !self.work.is_writing() {
                     return true;
                 }
-                self.finish_after_session_writes(request, window, cx);
+                self.finish_after_writes(request, cx);
                 false
             }
         }
@@ -125,10 +122,10 @@ impl AppView {
 
     /// Stores the note typed in the open Prompt menu, which is otherwise stored on blur or when
     /// the menu closes: none of the ways out of the app moves focus first. The write is queued
-    /// at once, so [`Self::session_writes_over`] called next waits for it. Without a database
+    /// at once, so [`Self::after_writes`] called next waits for it. Without a database
     /// to write to, the note is left in the menu.
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
-        if self.database_location().is_none() {
+        if self.session.open.is_none() {
             return;
         }
         let unstored = self
@@ -192,75 +189,27 @@ impl AppView {
         }
     }
 
-    /// How many session writes and `config.toml` writes are under way.
-    fn writes_under_way(&self) -> usize {
-        self.session_writes + self.config_writes
-    }
-
-    /// Tells those waiting in [`Self::session_writes_over`] once no write is under way.
-    pub(super) fn report_writes_settled(&mut self) {
-        if self.writes_under_way() == 0 {
-            for settled in self.writes_settled.drain(..) {
-                settled.send(()).ok();
-            }
-        }
-    }
-
-    /// Resolves once no session write and no `config.toml` write is under way: every write asked
-    /// for so far is stored and its result handled, so both write counts are zero.
-    fn session_writes_over(&mut self) -> impl Future<Output = ()> + use<> {
-        let settled = (self.writes_under_way() > 0).then(|| {
-            let (sender, settled) = oneshot::channel();
-            self.writes_settled.push(sender);
-            settled
-        });
-        async move {
-            if let Some(settled) = settled {
-                // A view that went away has nothing left to wait for.
-                settled.await.ok();
-            }
-        }
-    }
-
-    /// Finishes `request` once the session writes under way are stored, so that quitting never
-    /// drops what the user just changed. A further request closes at once.
-    fn finish_after_session_writes(
-        &mut self,
-        request: CloseRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Finishes `request` once the writes under way are over, so that quitting never drops what the
+    /// user just changed, or holds it when the database went on loan meanwhile. A further request
+    /// closes at once.
+    fn finish_after_writes(&mut self, request: CloseRequest, cx: &mut Context<Self>) {
         self.close_progress = CloseProgress::FinishingWrites;
-        let writes = self.session_writes_over();
-        cx.spawn_in(window, async move |this, cx| {
-            writes.await;
-            this.update_in(cx, |view, window, cx| {
-                view.finish_when_writes_are_over(request, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.after_writes(
+            move |view, window, cx| {
+                if view.input_blocked() {
+                    view.hold_close(request);
+                } else {
+                    view.close_progress = CloseProgress::BackupAttempted;
+                    view.finish_close(request, window, cx);
+                }
+            },
+            cx,
+        );
     }
 
-    /// Finishes `request`, which waited for the session writes, as [`after_session_writes`]
-    /// decides from what began since they were reported over.
-    fn finish_when_writes_are_over(
-        &mut self,
-        request: CloseRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match after_session_writes(self.writes_under_way(), self.input_blocked()) {
-            AfterSessionWrites::Finish => {
-                self.close_progress = CloseProgress::BackupAttempted;
-                self.finish_close(request, window, cx);
-            }
-            AfterSessionWrites::WaitAgain => self.finish_after_session_writes(request, window, cx),
-            AfterSessionWrites::Hold => {
-                self.held_close =
-                    Some(self.held_close.map_or(request, |held| held.joined(request)));
-            }
-        }
+    /// Keeps `request` until the database is back from its loan.
+    fn hold_close(&mut self, request: CloseRequest) {
+        self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
     }
 
     /// Ends `request`, unless it was asked for interactively and the Library holds a draft that
@@ -284,7 +233,7 @@ impl AppView {
     }
 
     /// Waits for any running data operation to end, stores the note typed in the open Prompt
-    /// menu and waits for the session writes, then takes the close backup as a backup data
+    /// menu and waits for every write, then takes the close backup as a backup data
     /// operation of its own. A running Verify or Rebuild index is cancelled first, since
     /// either stops only where nothing partial is left (a rebuild already saving is waited
     /// for), and a long one would otherwise hold the close back. An open "Replace the backup
@@ -304,15 +253,12 @@ impl AppView {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
             // The database is back from any loan by now, so the note can be written, and the
             // snapshot then holds it.
-            let writes = this.update(cx, |view, cx| {
+            this.update(cx, |view, cx| {
                 view.hand_over_note(cx);
-                view.session_writes_over()
-            });
-            if let Ok(writes) = writes {
-                writes.await;
-            }
-            this.update_in(cx, |view, window, cx| {
-                view.take_close_backup(request, operation, window, cx);
+                view.after_writes(
+                    move |view, window, cx| view.take_close_backup(request, operation, window, cx),
+                    cx,
+                );
             })
             .ok();
         })
@@ -361,7 +307,6 @@ impl AppView {
                 view.session.open = Some(open);
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
             },
-            window,
             cx,
         );
     }
@@ -421,43 +366,5 @@ impl AppView {
             }
         }
         self.finish_close(request, window, cx);
-    }
-}
-
-/// What a close that waited for the session writes does once they were reported over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AfterSessionWrites {
-    Finish,
-    /// A write asked for since then is still being stored.
-    WaitAgain,
-    /// The database went on loan since then, so the close waits until it is back.
-    Hold,
-}
-
-/// What a close does once the session writes it waited for were reported over, with
-/// `session_writes` now under way and the database lent when `input_blocked` holds.
-fn after_session_writes(session_writes: usize, input_blocked: bool) -> AfterSessionWrites {
-    if input_blocked {
-        AfterSessionWrites::Hold
-    } else if session_writes > 0 {
-        AfterSessionWrites::WaitAgain
-    } else {
-        AfterSessionWrites::Finish
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_close_after_the_writes_waits_for_new_writes_and_holds_for_a_loan() {
-        assert_eq!(after_session_writes(0, false), AfterSessionWrites::Finish);
-        assert_eq!(
-            after_session_writes(1, false),
-            AfterSessionWrites::WaitAgain
-        );
-        assert_eq!(after_session_writes(0, true), AfterSessionWrites::Hold);
-        assert_eq!(after_session_writes(2, true), AfterSessionWrites::Hold);
     }
 }

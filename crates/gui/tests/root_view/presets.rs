@@ -720,12 +720,6 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
 const PRESET_WORK_BUSY: &str =
     "Another change to the sampling presets is under way. Try again once it ends.";
 
-/// Presses `keystrokes` without waiting for the preset work they start.
-fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) {
-    visual.simulate_keystrokes(keystrokes);
-    visual.run_until_parked();
-}
-
 #[gpui::test]
 async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wait(
     cx: &mut TestAppContext,

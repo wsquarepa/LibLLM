@@ -253,7 +253,7 @@ async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
     let previous = bounds_of(&mut visual, leak(previous_selector(1)));
     visual.simulate_click(previous.center(), Modifiers::none());
 
-    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert!(view.read_with(&visual, |view, _| view.work_busy()));
     assert_eq!(branch_labels(&view, &visual)[1], Some("2/2".to_owned()));
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
@@ -285,7 +285,7 @@ async fn nothing_is_sent_until_a_branch_switch_is_stored(cx: &mut TestAppContext
     type_text(&mut visual, "Next question");
     press_enter(&mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.sessions_busy()));
+    assert!(view.read_with(&visual, |view, _| view.work_busy()));
     assert!(chat_value(&view, &visual, |chat, cx| {
         chat.send_unavailable_reason(cx).is_some()
     }));

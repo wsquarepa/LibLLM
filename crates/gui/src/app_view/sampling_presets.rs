@@ -8,7 +8,9 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::sessions::SessionWrite;
+use super::work::{DATABASE_CLOSED, Read};
+use super::worker::{WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
@@ -64,28 +66,28 @@ impl AppView {
     /// the foreground. A reading that a later one overtakes is dropped. Until the reading for
     /// another session lands, the chip shows no preset as that session's.
     pub(super) fn publish_sampling_chip(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let session = self.open_session_id().map(str::to_owned);
         if self.sampling_chip_session != session {
             self.sampling_chip_session = session.clone();
             self.composer_chips(cx)
                 .update(cx, |chips, cx| chips.forget_active_sampling(cx));
         }
-        let reading = read_database(cx, location, move |db| read_choices(db, session.as_deref()));
-        self.sampling_chip_reading = Some(cx.spawn(async move |this, cx| {
-            let listed = reading.await.map_err(|error| {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_sampling_presets");
-                error.context("The sampling presets cannot be listed")
-            });
-            this.update(cx, |view, cx| {
+        self.read(
+            Read::SamplingChip,
+            move |db| read_choices(db, session.as_deref()),
+            |view, listed, _, cx| {
+                let listed = listed.map_err(|error| {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_sampling_presets");
+                    error.context("The sampling presets cannot be listed")
+                });
                 view.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_sampling(listed, cx));
-                view.sampling_chip_reading = None;
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Links the session to the preset off the foreground, which the next request resolves.
@@ -98,9 +100,13 @@ impl AppView {
         let session_id = session_id.to_owned();
         self.write_sessions(
             "set_sampling_preset",
+            SessionWrite::SetSamplingPreset {
+                session: session_id.clone(),
+                preset: preset_id,
+            },
             move |db| sampling_presets::set_for_session(db, &session_id, preset_id),
-            |view, (), cx| view.refresh_open_session(cx),
-            Self::report_chip_failure,
+            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
     }
@@ -172,9 +178,7 @@ impl AppView {
     /// Whether the sampling presets are still being read or changed.
     #[doc(hidden)]
     pub fn sampling_presets_busy(&self) -> bool {
-        self.preset_work.is_some()
-            || self.sampling_chip_reading.is_some()
-            || self.library_presets_reading.is_some()
+        self.preset_work.is_some() || self.library_presets_reading.is_some()
     }
 
     /// Shows the presets as a change left them wherever they are listed.

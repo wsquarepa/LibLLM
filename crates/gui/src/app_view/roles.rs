@@ -14,7 +14,8 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
 
 use super::AppView;
-use super::worker::read_database;
+use super::sessions::SessionWrite;
+use super::work::Read;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
 use crate::library::{EditorStart, PresetDraft, SystemPromptEditorStart};
 use crate::portrait::PortraitId;
@@ -124,9 +125,7 @@ impl AppView {
             ChipEvent::EditSamplingPreset(preset) => {
                 self.open_preset_editor(EditorStart::Stored(preset), window, cx);
             }
-            ChipEvent::DuplicateSamplingPreset(preset) => {
-                self.edit_preset_copy(preset, window, cx);
-            }
+            ChipEvent::DuplicateSamplingPreset(preset) => self.edit_preset_copy(preset, window, cx),
             ChipEvent::NewSamplingPreset => {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
                 self.open_preset_editor(blank, window, cx);
@@ -173,9 +172,13 @@ impl AppView {
         let id = id.to_owned();
         self.write_sessions(
             "replace_deleted_character",
+            SessionWrite::ReplaceDeletedCharacter {
+                session: id.clone(),
+                character: character.clone(),
+            },
             move |db| characters::replace_deleted_character(db, &id, &character),
-            |view, (), cx| view.refresh_open_session(cx),
-            Self::report_chip_failure,
+            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
     }
@@ -216,19 +219,16 @@ impl AppView {
     /// gives them to the composer's chips with the open session's choice. A reading that a later
     /// one overtakes is dropped.
     pub(super) fn publish_roles(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let live = self.portraits.live_keys();
-        let reading = read_database(cx, location, move |db| read_roles(db, &live));
-        self.roles_reading = Some(cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            this.update(cx, |view, cx| {
-                view.roles_reading = None;
-                view.show_roles(read, cx);
-            })
-            .ok();
-        }));
+        self.read(
+            Read::Roles,
+            move |db| read_roles(db, &live),
+            |view, read, _, cx| view.show_roles(read, cx),
+            cx,
+        );
     }
 
     fn show_roles(&mut self, read: anyhow::Result<RolesRead>, cx: &mut Context<Self>) {

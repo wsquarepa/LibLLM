@@ -109,13 +109,13 @@ impl ChatView {
                 Some(node_id)
             }
         };
-        let session_write = self.session_write.clone();
+        let last_write = self.last_write.clone();
         let stop = StopHandle::default();
         let run_stop = stop.clone();
         let (summarizing_tx, summarizing_rx) = oneshot::channel();
         let condensing = tokio_bridge::spawn(cx, async move {
             let ctx = tokio::task::spawn_blocking(move || {
-                if let Some(write) = session_write {
+                if let Some(write) = last_write {
                     write.wait();
                 }
                 connection.read_context()

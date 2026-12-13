@@ -961,9 +961,9 @@ pub struct ChatView {
     context_limit: Option<usize>,
     /// The count under way. Replacing it drops what it would still have shown.
     count_task: Option<Task<()>>,
-    /// The latest change to the sessions, such as the open one's sampling preset or persona,
+    /// The last write the window queued, such as of the open session's sampling preset or persona,
     /// which a request waits for so that it reads what the user picked.
-    session_write: Option<PendingWrite>,
+    last_write: Option<PendingWrite>,
     /// The writes under way that move a stored Branch path, during which nothing is sent: a
     /// message sent then would show on the Branch the write leaves.
     path_writes: usize,
@@ -1100,7 +1100,7 @@ impl ChatView {
             prompt_tokens: None,
             context_limit: None,
             count_task: None,
-            session_write: None,
+            last_write: None,
             path_writes: 0,
             prompt_reads: PromptReads::new(),
             file_drag_over_composer: false,
@@ -1115,10 +1115,10 @@ impl ChatView {
         }
     }
 
-    /// Makes every request from now on wait for `write`, a change to the sessions, before it
-    /// reads the session.
-    pub(crate) fn wait_for_session_write(&mut self, write: PendingWrite) {
-        self.session_write = Some(write);
+    /// Makes every request from now on wait for `write` before it reads the session, the config and
+    /// what else a prompt is built from.
+    pub(crate) fn wait_for_write(&mut self, write: PendingWrite) {
+        self.last_write = Some(write);
     }
 
     /// Holds sending until the matching [`path_write_ended`](Self::path_write_ended), for a
@@ -1902,9 +1902,9 @@ impl ChatView {
         let stop = StopHandle::default();
         let sent = request.clone();
         let blocking_stop = stop.clone();
-        let session_write = self.session_write.clone();
+        let last_write = self.last_write.clone();
         let work = move || {
-            if let Some(write) = session_write {
+            if let Some(write) = last_write {
                 write.wait();
             }
             let context = connection.read_context()?;

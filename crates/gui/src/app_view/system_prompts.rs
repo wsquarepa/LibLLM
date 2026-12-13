@@ -9,7 +9,9 @@ use adamantine_storage::error::DbError;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
-use super::worker::{read_database, run_blocking};
+use super::sessions::SessionWrite;
+use super::work::{Read, run_blocking};
+use super::worker::read_database;
 use super::{AppView, feedback};
 use crate::library::{
     EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
@@ -20,12 +22,12 @@ impl AppView {
     /// foreground. A reading that a later one overtakes is dropped. Until the reading for another
     /// session lands, the chip shows it is loading.
     pub(super) fn publish_prompt_chip(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let Some(session) = self.open_session_id().map(str::to_owned) else {
             self.prompt_chip_session = None;
-            self.prompt_chip_reading = None;
+            self.work.forget_read(&Read::PromptChip);
             self.composer_chips(cx)
                 .update(cx, |chips, cx| chips.forget_prompt(cx));
             return;
@@ -36,27 +38,19 @@ impl AppView {
                 .update(cx, |chips, cx| chips.forget_prompt(cx));
         }
         let read_session = session.clone();
-        let reading = read_database(cx, location, move |db| {
-            session_prompt::choices_for_session(db, &read_session)
-        });
-        self.prompt_chip_reading = Some(cx.spawn(async move |this, cx| {
-            let listed = reading.await.map_err(|error| {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.read_prompt_chip");
-                error.context("The system prompts cannot be listed")
-            });
-            this.update(cx, |view, cx| {
+        self.read(
+            Read::PromptChip,
+            move |db| session_prompt::choices_for_session(db, &read_session),
+            move |view, listed, _, cx| {
+                let listed = listed.map_err(|error| {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.read_prompt_chip");
+                    error.context("The system prompts cannot be listed")
+                });
                 view.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_prompt(session, listed, cx));
-                view.prompt_chip_reading = None;
-            })
-            .ok();
-        }));
-    }
-
-    /// Whether the Prompt chip's prompts are still being read.
-    #[doc(hidden)]
-    pub fn prompt_chip_busy(&self) -> bool {
-        self.prompt_chip_reading.is_some()
+            },
+            cx,
+        );
     }
 
     /// Links the session to the prompt off the foreground, which the next request resolves.
@@ -69,9 +63,13 @@ impl AppView {
         let session_id = session_id.to_owned();
         self.write_sessions(
             "set_system_prompt",
+            SessionWrite::SetSystemPrompt {
+                session: session_id.clone(),
+                prompt: prompt_id,
+            },
             move |db| session_prompt::set_for_session(db, &session_id, prompt_id),
-            |view, (), cx| view.refresh_open_session(cx),
-            Self::report_chip_failure,
+            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
     }
@@ -88,9 +86,13 @@ impl AppView {
         let unstored = (session_id.clone(), note.clone());
         self.write_sessions(
             "set_author_note",
+            SessionWrite::SetAuthorNote {
+                session: session_id.clone(),
+                note: note.clone(),
+            },
             move |db| session_prompt::set_note_for_session(db, &session_id, &note),
-            |view, (), cx| view.publish_prompt_chip(cx),
-            move |view, message, cx| {
+            |view, (), _, cx| view.publish_prompt_chip(cx),
+            move |view, message, _, cx| {
                 let (session_id, note) = unstored;
                 view.composer_chips(cx)
                     .update(cx, |chips, _| chips.note_not_stored(&session_id, &note));

@@ -7,10 +7,10 @@ use adamantine_app::chat::ChatError;
 use adamantine_app::message_search::{self, Found};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
-use gpui::{App, AppContext as _, Context, Window};
+use gpui::{App, Context, Window};
 
-use super::sessions::Opening;
-use super::worker::read_database;
+use super::sessions::{Opening, SessionWrite};
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::JumpInShown;
 use crate::sidebar::message_hits::{MessageResults, UnopenedHit};
@@ -61,28 +61,24 @@ impl AppView {
         gone: Option<UnopenedHit>,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         let searched = query.clone();
-        let reading = read_database(cx, location, move |db| -> anyhow::Result<Found> {
-            Ok(message_search::search_messages(db, &searched)?)
-        });
-        let window = self.window;
-        let sidebar = self.sidebar.clone();
-        self.message_search = Some(cx.spawn(async move |this, cx| {
-            let found = reading.await;
-            // A window that is gone has no group left to fill.
-            cx.update_window(window, |_, window, cx| {
-                this.update(cx, |view, _| view.message_search = None).ok();
+        self.read(
+            Read::MessageSearch,
+            move |db| -> anyhow::Result<Found> {
+                Ok(message_search::search_messages(db, &searched)?)
+            },
+            move |view, found, window, cx| {
                 let results = shown_or_reported(found, window, cx);
-                sidebar.update(cx, |sidebar, cx| match gone {
+                view.sidebar.update(cx, |sidebar, cx| match gone {
                     Some(gone) => sidebar.show_stale_hit(gone, &query, results, window, cx),
                     None => sidebar.show_message_results(&query, results, window, cx),
                 });
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Searches the messages again for the query the Messages group shows hits for, if it shows
@@ -93,12 +89,6 @@ impl AppView {
         if let Some(query) = query {
             self.search_messages(query, None, cx);
         }
-    }
-
-    /// Whether a message search is under way.
-    #[doc(hidden)]
-    pub fn message_search_busy(&self) -> bool {
-        self.message_search.is_some()
     }
 
     /// Makes message `message_id` of session `session_id` part of its stored Branch path, then
@@ -146,18 +136,18 @@ impl AppView {
             }
         }
         let id = session_id.clone();
-        self.path_write_started(cx);
-        self.write_sessions(
+        let asked = SessionWrite::JumpTo {
+            session: id.clone(),
+            message,
+        };
+        self.write_branch_path(
             "jump_to_message",
+            asked,
             move |db| anyhow::Ok(branches::jump_to_message(db, &id, message)),
-            move |view, jumped, cx| {
-                view.path_write_ended(cx);
-                view.jumped(session_id, message, first_match, jumped, cx);
+            move |view, jumped, window, cx| {
+                view.jumped(session_id, message, first_match, jumped, window, cx);
             },
-            |view, report, cx| {
-                view.path_write_ended(cx);
-                view.report_jump_failure(report, cx);
-            },
+            |_, report, window, cx| feedback::failure(OPEN_MESSAGE_FAILED, report, window, cx),
             cx,
         );
     }
@@ -168,6 +158,7 @@ impl AppView {
         message: NodeId,
         first_match: Option<usize>,
         jumped: Result<NodeId, ChatError>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match jumped {
@@ -190,7 +181,7 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(session_id, message, error = %error_chain(&error), "app_view.jump_to_message");
-                self.report_jump_failure(error_chain(&error), cx);
+                feedback::failure(OPEN_MESSAGE_FAILED, error_chain(&error), window, cx);
             }
         }
     }
@@ -209,14 +200,6 @@ impl AppView {
         if let Some(query) = query {
             self.search_messages(query, Some(stale), cx);
         }
-    }
-
-    fn report_jump_failure(&mut self, report: String, cx: &mut Context<Self>) {
-        // A window that is gone has nowhere left to say so.
-        cx.update_window(self.window, |_, window, cx| {
-            feedback::failure(OPEN_MESSAGE_FAILED, report, window, cx);
-        })
-        .ok();
     }
 
     /// Focuses the message a jump asked for once its session is the one shown. Runs on every

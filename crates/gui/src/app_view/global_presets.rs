@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::work::DATABASE_CLOSED;
+use super::worker::{WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{
@@ -102,14 +103,6 @@ impl GlobalPresets {
             PresetKind::Context => &mut self.context,
             PresetKind::Reasoning => &mut self.reasoning,
         }
-    }
-
-    /// Drops every kind's reading and the editor waiting for it, which a closed database leaves
-    /// with nothing to read.
-    pub(super) fn forget_readings(&mut self) {
-        self.instruct = KindReading::default();
-        self.context = KindReading::default();
-        self.reasoning = KindReading::default();
     }
 
     /// Whether a change is under way or any kind is still being read.

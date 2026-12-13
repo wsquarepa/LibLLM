@@ -211,7 +211,7 @@ pub(super) struct ThemeStart {
 }
 
 /// What a save stores.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThemeDraft {
     /// The stored theme the edit is saved into, or `None` to store a new theme.
     pub(crate) stored: Option<StoredDraft>,
@@ -221,7 +221,7 @@ pub(crate) struct ThemeDraft {
 }
 
 /// Where a draft of a stored theme is saved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StoredDraft {
     /// The name the theme's file holds as last listed, which the config's slots may name.
     pub(crate) name: String,

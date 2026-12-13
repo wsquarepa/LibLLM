@@ -93,7 +93,7 @@ impl AppView {
     /// Takes a backup point now, whether or not automatic backups are on, with the retention
     /// settings `config.toml` holds now. It runs as the backup data operation, so nothing starts
     /// while another data operation runs; the Back up now row already says what it waits for.
-    pub(super) fn back_up_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn back_up_now(&mut self, cx: &mut Context<Self>) {
         let Some(directory) = self.session.directory().cloned() else {
             return;
         };
@@ -112,19 +112,17 @@ impl AppView {
             operation,
             backup_points::back_up_now,
             Self::finish_back_up_now,
-            window,
             cx,
         );
     }
 
-    /// Runs `backup` on the background executor against `directory`, with the session's keys
-    /// and the `[backup]` settings `config.toml` holds once the settings changes asked for so
-    /// far are written, as the data operation `operation`
-    /// holds. The operation ends as soon as `backup` returns, before `finish` runs and whether
-    /// or not anything still waits for the outcome, so work that must hold the operation
-    /// (the operation a guarding backup guards) belongs inside `backup`. `finish` gets the
-    /// outcome on the foreground, or why `config.toml` could not be read, in which case `backup`
-    /// never ran.
+    /// Runs `backup` on the background executor against `directory`, with the session's keys and the
+    /// `[backup]` settings `config.toml` holds once every write asked for so far is over, as the
+    /// data operation `operation` holds. The operation ends as soon as `backup` returns, before
+    /// `finish` runs and whether or not anything still waits for the outcome, so work that must
+    /// hold the operation (the operation a guarding backup guards) belongs inside `backup`.
+    /// `finish` gets the outcome on the foreground, or why `config.toml` could not be read, in
+    /// which case `backup` never ran.
     ///
     /// Only for backups whose `finish` restores no session state. An operation that lends the
     /// session's database and keys to its worker (a restore, a database replace) must keep its
@@ -140,13 +138,12 @@ impl AppView {
         operation: DataOperationGuard,
         backup: impl FnOnce(&Path, Option<&KeySet>, &BackupConfig) -> Result<T, E> + Send + 'static,
         finish: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) where
         T: Send + 'static,
         E: Into<anyhow::Error>,
     {
-        self.after_settings_writes(
+        self.after_writes(
             move |view, window, cx| {
                 view.back_up_with_saved_settings(
                     (directory, keys),
@@ -157,7 +154,6 @@ impl AppView {
                     cx,
                 );
             },
-            window,
             cx,
         );
     }

@@ -423,7 +423,7 @@ fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
 }
 
 /// A picture the grid is about to draw, with its stored content key.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PictureRequest {
     pub(crate) target: PortraitId,
     pub(crate) key: String,
@@ -499,6 +499,7 @@ pub(crate) enum PersonaRequest {
 }
 
 /// A change to the stored sampling presets that the user asked for.
+#[derive(PartialEq)]
 pub(crate) enum PresetRequest {
     /// Answered by [`Library::preset_saved`] or [`Library::draft_save_failed`].
     Save(PresetDraft),
@@ -551,6 +552,7 @@ pub(crate) enum RegexRequest {
 }
 
 /// A change to the stored World books that the user asked for.
+#[derive(Clone, PartialEq)]
 pub(crate) enum WorldBookRequest {
     /// Open the editor on the stored book. Answered by [`Library::open_world_book_editor`], or
     /// by a toast when the book cannot be read.

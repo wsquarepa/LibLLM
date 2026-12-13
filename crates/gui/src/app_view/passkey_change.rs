@@ -55,7 +55,7 @@ impl AppView {
             &form,
             window,
             |view, _, event: &PasskeyDialogEvent, window, cx| match event {
-                PasskeyDialogEvent::Submit => view.submit_passkey_change(window, cx),
+                PasskeyDialogEvent::Submit => view.submit_passkey_change(cx),
                 PasskeyDialogEvent::Cancel => view.close_passkey_dialog(window, cx),
             },
         ));
@@ -85,15 +85,19 @@ impl AppView {
     /// between the backup and the re-key. A failed backup aborts the change and the form reports
     /// it. The re-key starts only once the counts' database reads have ended. The database and
     /// the keys travel with the work and come back with its result, because
-    /// the database is re-keyed in place and nothing else may use it meanwhile.
-    fn submit_passkey_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_settings_writes(Self::change_passkey_with_saved_settings, window, cx);
+    /// the database is re-keyed in place and nothing else may use it meanwhile. All of it waits
+    /// for every write asked for so far, which the re-key would otherwise fail under its key.
+    fn submit_passkey_change(&mut self, cx: &mut Context<Self>) {
+        self.after_writes(Self::change_passkey_with_saved_settings, cx);
     }
 
     fn change_passkey_with_saved_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.passkey_dialog.clone() else {
             return;
         };
+        if form.read(cx).is_busy() {
+            return;
+        }
         // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
         let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
             Ok(operation) => operation,
@@ -102,9 +106,9 @@ impl AppView {
                 return;
             }
         };
-        // The backup taken first uses the retention settings `config.toml` holds once the settings
-        // changes asked for before are written. They are
-        // read before the entries are taken, so a config that cannot be read keeps what was typed.
+        // The backup taken first uses the retention settings `config.toml` holds now that every
+        // write is over. They are read before the entries are taken, so a config that cannot be
+        // read keeps what was typed.
         let backup = match adamantine_config::load() {
             Ok(config) => config.backup,
             Err(error) => {
@@ -127,7 +131,6 @@ impl AppView {
             self.session.open = Some(open);
             return;
         };
-        self.global_presets.forget_readings();
         // Takes the chat's connection away while the database is gone, so that no count holds a
         // connection across the re-key. `finish_passkey_change` connects it again.
         self.chat.update(cx, |chat, cx| {

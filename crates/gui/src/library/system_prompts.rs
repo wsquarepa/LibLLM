@@ -23,7 +23,7 @@ use gpui_kit_assets::IconName;
 
 const ROW_HEIGHT: Pixels = px(36.);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum SystemPromptRequest {
     Save {
         id: Option<Uuid>,

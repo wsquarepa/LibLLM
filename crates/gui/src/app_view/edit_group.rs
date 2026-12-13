@@ -12,7 +12,8 @@ use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
 use gpui_component::WindowExt as _;
 
 use super::roles::{StoredPicture, read_pictures};
-use super::worker::read_database;
+use super::sessions::SessionWrite;
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGroup};
@@ -56,52 +57,34 @@ impl AppView {
 
     /// Reads the group `id` off the foreground, then opens Edit group… on it, so that the
     /// dialog's first frame is complete. A group that cannot be read says why in a toast. A
-    /// request made while the group is read, or while the dialog is open, is dropped.
+    /// request made while the dialog is open is dropped.
     pub(super) fn open_edit_group(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edit_group.is_some() || self.edit_group_reading.is_some() {
+        if self.edit_group.is_some() || self.session.open.is_none() {
             return;
         }
-        let Some(location) = self.database_location() else {
-            return;
-        };
         let returns_focus = self.focus_after_modal(window, cx);
         let live = self.portraits.live_keys();
         let session_id = id.to_owned();
-        let reading = read_database(cx, location, move |db| read_group(db, &session_id, &live));
-        let session_id = id.to_owned();
-        self.edit_group_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let read = reading.await;
-            this.update_in(cx, |view, window, cx| {
-                view.edit_group_reading = None;
-                match read {
-                    Ok((group, pictures)) => {
-                        view.show_edit_group(
-                            session_id,
-                            group,
-                            pictures,
-                            &returns_focus,
-                            window,
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
-                        feedback::failure(
-                            "Could not open the group",
-                            format!("{error:#}"),
-                            window,
-                            cx,
-                        );
-                    }
+        let read_id = session_id.clone();
+        self.read(
+            Read::EditGroup,
+            move |db| read_group(db, &read_id, &live),
+            move |view, read, window, cx| match read {
+                Ok((group, pictures)) => {
+                    view.show_edit_group(session_id, group, pictures, &returns_focus, window, cx);
                 }
-            })
-            .ok();
-        }));
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
+                    feedback::failure("Could not open the group", format!("{error:#}"), window, cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// Opens the dialog on `group`, unless another dialog or session took over while it was
@@ -185,8 +168,13 @@ impl AppView {
         let id = id.to_owned();
         let stored = dialog.downgrade();
         let failed = dialog.downgrade();
+        let asked = SessionWrite::EditGroup {
+            session: id.clone(),
+            choices: choices.clone(),
+        };
         self.write_sessions(
             "edit_group",
+            asked,
             move |db| {
                 let edit = GroupEdit {
                     members: &choices.members,
@@ -196,32 +184,18 @@ impl AppView {
                 };
                 sessions_store::edit_group(db, &id, &edit)
             },
-            move |view, (), cx| {
+            move |view, (), window, cx| {
                 if let Some(dialog) = stored.upgrade() {
-                    view.close_stored_edit_group(&dialog, cx);
+                    view.close_edit_group(&dialog, window, cx);
                 }
                 view.refresh_open_session(cx);
             },
-            move |_, message, cx| {
+            move |_, message, _, cx| {
                 failed
                     .update(cx, |dialog, cx| dialog.fail(message, cx))
                     .ok();
             },
             cx,
         );
-    }
-
-    fn close_stored_edit_group(
-        &mut self,
-        dialog: &Entity<EditGroupDialog>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.edit_group.as_ref() != Some(dialog) {
-            return;
-        }
-        self.forget_edit_group();
-        // Closing the dialog this way runs none of its close handlers.
-        cx.update_window(self.window, |_, window, cx| window.close_dialog(cx))
-            .ok();
     }
 }

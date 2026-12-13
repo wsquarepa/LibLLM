@@ -17,7 +17,8 @@ use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
 use super::global_presets::PendingEditor;
-use super::worker::{DatabaseLocation, read_database, run_blocking};
+use super::work::{DatabaseLocation, run_blocking};
+use super::worker::read_database;
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{

@@ -179,7 +179,7 @@ async fn forking_waits_for_the_database_off_the_ui_thread_and_adds_one_fork_at_a
     focus_message(&mut visual, 1);
     let (release, holder) = hold_write_lock();
 
-    keys(&mut visual, "f f");
+    press_unsettled(&mut visual, "f f");
     assert_eq!(
         open_id(&view, &visual),
         Some(id.clone()),

@@ -7,7 +7,7 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 
-use super::worker::run_blocking;
+use super::work::run_blocking;
 use super::{AppView, feedback};
 use crate::tokio_bridge::{self, TokioBridgeError};
 

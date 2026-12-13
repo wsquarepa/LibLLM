@@ -24,13 +24,11 @@ pub(super) struct HourlyBackupTimer {
 
 impl AppView {
     /// Starts the hourly backup timer for the directory just unlocked, counting from now.
-    pub(super) fn start_hourly_backups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ticks = cx.spawn_in(window, async move |this, cx| {
+    pub(super) fn start_hourly_backups(&mut self, cx: &mut Context<Self>) {
+        let ticks = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                let ticked = this.update_in(cx, |view, window, cx| {
-                    view.hourly_backup_tick(window, cx);
-                });
+                let ticked = this.update(cx, |view, cx| view.hourly_backup_tick(cx));
                 if ticked.is_err() {
                     break;
                 }
@@ -42,7 +40,7 @@ impl AppView {
         });
     }
 
-    fn hourly_backup_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn hourly_backup_tick(&mut self, cx: &mut Context<Self>) {
         let Some(timer) = &self.hourly_backup else {
             return;
         };
@@ -57,14 +55,14 @@ impl AppView {
         match backup_schedule::decide_hourly_backup(&state) {
             HourlyBackupDecision::Off | HourlyBackupDecision::NotDue => {}
             HourlyBackupDecision::Blocked(blocker) => defer_hourly_backup(blocker),
-            HourlyBackupDecision::Due => self.take_hourly_backup(now, window, cx),
+            HourlyBackupDecision::Due => self.take_hourly_backup(now, cx),
         }
     }
 
     /// Takes the hourly backup off the foreground thread as a backup data operation, with the
     /// retention settings `config.toml` holds now. A failure is a toast with Details; either
     /// way the next attempt is an hour later.
-    fn take_hourly_backup(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_hourly_backup(&mut self, now: Instant, cx: &mut Context<Self>) {
         let (Some(directory), Some(timer)) = (
             self.session.directory().cloned(),
             self.hourly_backup.as_mut(),
@@ -84,7 +82,6 @@ impl AppView {
             operation,
             backup_schedule::take_hourly_backup,
             Self::finish_hourly_backup,
-            window,
             cx,
         );
     }

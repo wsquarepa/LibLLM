@@ -30,9 +30,6 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
 
-const SESSION_WRITE_NOTE: &str =
-    "A change to the sessions is still being saved. Try again in a moment.";
-
 const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
 
 /// Why the database could not be lent: the session has no data directory or no open database.
@@ -62,15 +59,11 @@ impl AppView {
         self.loan_progress.is_some()
     }
 
-    /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait
-    /// for, a change to the sessions is still being stored on a connection of its own, which
-    /// replacing the file under it would lose, or another data operation runs.
+    /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait for, or
+    /// another data operation runs. A write under way is no reason, as the loan waits for it.
     pub(super) fn loan_refusal(&self, streaming: &str, cx: &Context<Self>) -> Option<String> {
         if self.chat.read(cx).is_generating() {
             return Some(streaming.to_owned());
-        }
-        if self.session_writes > 0 {
-            return Some(SESSION_WRITE_NOTE.to_owned());
         }
         self.data_operations
             .running()
@@ -93,34 +86,57 @@ impl AppView {
     }
 
     /// Lends the open database and keys to `work` on a worker thread, as the data operation
-    /// `operation` holds, while the window takes no input and shows `progress`. `work` gets the
-    /// data directory and the keys (`None` for a plaintext directory) with no connection to the
-    /// database open, and cannot be cancelled. Afterwards the database is reopened, migrations
-    /// and all, whether or not `work` succeeded, the sidebar and the open session reload, and
-    /// then `finished` gets the outcome with the window taking input again.
+    /// `operation` holds, while the window takes no input and shows `progress`. The loan begins
+    /// once every write asked for so far is over, and input is blocked before that, so no write is
+    /// lost with the file that is replaced. `work` gets the data directory and the keys (`None` for
+    /// a plaintext directory) with no connection to the database open, and cannot be cancelled.
+    /// Afterwards the database is reopened, migrations and all, whether or not `work` succeeded,
+    /// the sidebar and the open session reload, and then `finished` gets the outcome with the
+    /// window taking input again.
     ///
     /// A database that cannot be reopened, or a worker that never returns it, leaves the app
-    /// with no database: the error screen says so and `finished` does not run. Errors with
-    /// [`NothingToLend`], ending `operation` and changing nothing, when the session has no data
-    /// directory or no open database.
+    /// with no database: the error screen says so and `finished` does not run. `finished` gets
+    /// [`NothingToLend`], with nothing changed, when the session has no open database.
     pub(super) fn lend_database<T: Send + 'static>(
         &mut self,
         operation: DataOperationGuard,
         progress: &'static str,
         work: impl FnOnce(&Path, Option<&KeySet>) -> T + Send + 'static,
-        finished: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        finished: impl FnOnce(&mut Self, Result<T, NothingToLend>, &mut Window, &mut Context<Self>)
+        + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), NothingToLend> {
-        let OpenDirectory {
+    ) {
+        self.block_input(progress, window, cx);
+        self.after_writes(
+            move |view, window, cx| view.lend_now(operation, work, finished, window, cx),
+            cx,
+        );
+    }
+
+    fn lend_now<T: Send + 'static>(
+        &mut self,
+        operation: DataOperationGuard,
+        work: impl FnOnce(&Path, Option<&KeySet>) -> T + Send + 'static,
+        finished: impl FnOnce(&mut Self, Result<T, NothingToLend>, &mut Window, &mut Context<Self>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(OpenDirectory {
             directory,
             database,
             keys,
-        } = self.session.open.take().ok_or(NothingToLend)?;
-        self.global_presets.forget_readings();
+        }) = self.session.open.take()
+        else {
+            drop(operation);
+            self.unblock_input(window, cx);
+            finished(self, Err(NothingToLend), window, cx);
+            self.release_held_close(window, cx);
+            return;
+        };
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
-        self.block_input(progress, window, cx);
         let worker = tokio_bridge::spawn_blocking(cx, move || {
             drop(database);
             let path = directory.path();
@@ -151,14 +167,13 @@ impl AppView {
                 drop(operation);
                 view.redraw_settings(cx);
                 if let Some(outcome) = outcome {
-                    finished(view, outcome, window, cx);
+                    finished(view, Ok(outcome), window, cx);
                 }
                 view.release_held_close(window, cx);
             })
             .ok();
         })
         .detach();
-        Ok(())
     }
 
     /// Covers the window with a dialog that names `progress` and that nothing dismisses.
@@ -184,6 +199,11 @@ impl AppView {
         cx.notify();
     }
 
+    fn unblock_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loan_progress = None;
+        window.close_dialog(cx);
+    }
+
     /// Puts what the worker returned back on the session and lets the window take input again.
     /// Gives the work's outcome once the database is open again, and `None` after showing the
     /// error screen when it is not.
@@ -193,8 +213,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<T> {
-        self.loan_progress = None;
-        window.close_dialog(cx);
+        self.unblock_input(window, cx);
         let failure = match returned {
             Ok(Returned {
                 reopened:

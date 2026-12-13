@@ -1,0 +1,336 @@
+//! The one queue every write joins: closing, restoring, replacing the database and changing the
+//! passkey wait for it.
+
+use std::time::{Duration, Instant};
+
+use adamantine_app::data_dir::set_up_passkey;
+use adamantine_app::display::DisplaySettings;
+use adamantine_app::regex_rules;
+use adamantine_app::sessions_store;
+use adamantine_core::commands::{Action, COMMANDS};
+use adamantine_core::config::Config;
+use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
+use adamantine_core::session::{Message, Session, generate_session_id};
+use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
+use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::{Kind, rail_selector, regex_rule_row_selector};
+use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
+use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
+use adamantine_gui::settings_modal::{
+    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, restore_selector,
+    section_selector,
+};
+use adamantine_storage::db::Database;
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use uuid::Uuid;
+
+use crate::support::*;
+
+/// Long enough for work that does not wait for the write lock to have shown that it did not.
+const HELD_FOR: Duration = Duration::from_millis(1500);
+const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
+
+/// One kind of write, asked for in the window as the user does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    Fork,
+    WizardChat,
+    SystemPrompt,
+    RegexRule,
+    Preset,
+}
+
+impl Write {
+    const ALL: [Self; 5] = [
+        Self::Fork,
+        Self::WizardChat,
+        Self::SystemPrompt,
+        Self::RegexRule,
+        Self::Preset,
+    ];
+
+    /// Goes to where the write is asked for, up to the last key.
+    fn prepare(self, view: &Entity<AppView>, visual: &mut VisualTestContext) {
+        match self {
+            Self::Fork => focus_message(visual, 1),
+            Self::WizardChat => {
+                open_wizard(view, visual);
+                click(visual, leak(new_chat_card(BOB_NAME)));
+                press(visual, primary_enter());
+                press(visual, primary_enter());
+            }
+            Self::SystemPrompt => {
+                show_library(visual, Kind::SystemPrompt);
+                click(visual, leak(format!("library-system-prompt-{PROMPT_ID}")));
+                keys(visual, "delete");
+            }
+            Self::RegexRule => {
+                let rule =
+                    regex_rules::list(&stored_database()).expect("the rules are listed")[0].id;
+                show_library(visual, Kind::RegexRule);
+                click(visual, leak(regex_rule_row_selector(rule)));
+            }
+            Self::Preset => {
+                show_library(visual, Kind::SamplingPreset);
+                let creative = stored_database()
+                    .list_sampling_presets()
+                    .expect("the presets are listed")
+                    .into_iter()
+                    .find(|preset| preset.name == "Creative")
+                    .expect("Creative is stored")
+                    .id;
+                click(visual, preset_row(creative));
+            }
+        }
+    }
+
+    /// Asks for the write and leaves it in flight.
+    fn ask(self, visual: &mut VisualTestContext) {
+        match self {
+            Self::Fork => press_unsettled(visual, "f"),
+            Self::WizardChat => press_unsettled(visual, primary_enter()),
+            Self::SystemPrompt => click_unsettled(visual, CONFIRM_ACCEPT_SELECTOR),
+            Self::RegexRule => press_unsettled(visual, "space"),
+            Self::Preset => press_unsettled(visual, DUPLICATE_ITEM_KEYS),
+        }
+    }
+
+    fn is_stored_in(self, db: &Database) -> bool {
+        match self {
+            Self::Fork | Self::WizardChat => {
+                sessions_store::list_sessions(db, &DisplaySettings::new(&[], None))
+                    .expect("the sessions are listed")
+                    .len()
+                    == 2
+            }
+            Self::SystemPrompt => db.load_system_prompt(PROMPT_ID).is_err(),
+            Self::RegexRule => {
+                !regex_rules::list(db).expect("the rules are listed")[0]
+                    .rule
+                    .enabled
+            }
+            Self::Preset => db
+                .list_sampling_presets()
+                .expect("the presets are listed")
+                .iter()
+                .any(|preset| preset.name == "Creative copy"),
+        }
+    }
+}
+
+fn click_unsettled(visual: &mut VisualTestContext, selector: &'static str) {
+    let place = bounds_of(visual, selector).center();
+    visual.simulate_click(place, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn show_library(visual: &mut VisualTestContext, kind: Kind) {
+    allow_library_reads(visual);
+    press_library_button(visual);
+    click(visual, leak(rail_selector(kind)));
+    keys(visual, filter_shortcut());
+}
+
+/// Opens Settings › Data & security over whatever is open, with writes left in flight.
+fn show_data_security(visual: &mut VisualTestContext) {
+    press_unsettled(visual, OPEN_SETTINGS_KEYS);
+    click_unsettled(visual, section_selector(Section::DataSecurity));
+}
+
+/// What each [`Write`] needs: an open session of four messages, the character Bob, the preset
+/// "Creative", a system prompt and a regex rule.
+fn prepare_database(db: &mut Database) {
+    let mut session = Session::default();
+    let mut parent = None;
+    for (role, text) in FOUR_MESSAGES {
+        parent = Some(
+            session
+                .tree
+                .push(parent, Message::new(role, text.to_owned())),
+        );
+    }
+    db.insert_session(&generate_session_id(), &session, None)
+        .expect("the session is stored");
+    import_card(db, r#"{"name": "Bob Builder", "description": "Builds."}"#);
+    store_preset(db, "Creative", 1.3);
+    db.insert_system_prompt(PROMPT_ID, "Alpha", "Talk.")
+        .expect("the system prompt is stored");
+    let rule = RegexRule {
+        name: "spelling".to_owned(),
+        pattern: "colour".to_owned(),
+        replacement: "color".to_owned(),
+        scopes: [Scope::Display].into(),
+        targets: [RuleTarget::Assistant].into(),
+        enabled: true,
+    };
+    regex_rules::create(db, &rule).expect("the rule is stored");
+}
+
+fn encrypted_startup() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let (mut opened, _) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    prepare_database(&mut opened.database);
+    drop(opened);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+/// Lets the app run while the write lock is held, long enough for work that does not wait for
+/// the write to have gone ahead.
+fn run_while_held(visual: &mut VisualTestContext) {
+    let started = Instant::now();
+    while started.elapsed() < HELD_FOR {
+        visual.run_until_parked();
+        std::thread::sleep(WAIT_STEP);
+    }
+}
+
+#[gpui::test]
+async fn a_restore_waits_for_a_write_so_the_safety_copy_holds_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    Write::Fork.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::Fork.ask(&mut visual);
+
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    run_while_held(&mut visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_restore(&view, &mut visual);
+
+    assert!(Write::Fork.is_stored_in(&safety_copy()));
+    assert!(!Write::Fork.is_stored_in(&stored_database()));
+}
+
+/// The database a restore replaced, opened as the safety copy it left.
+fn safety_copy() -> Database {
+    let copies = adamantine_config::data_dir().join("pre_restore");
+    let copy = std::fs::read_dir(copies)
+        .expect("a safety copy was made")
+        .map(|entry| entry.expect("the entry reads").path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "db"))
+        .expect("the safety copy is a database");
+    Database::open(&copy, None).expect("the safety copy opens")
+}
+
+#[gpui::test]
+async fn a_restore_waits_for_a_session_write_asked_for_while_its_dialog_is_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    let (release, holder) = hold_write_lock();
+    ask_for_a_session(&view, &mut visual);
+
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    run_while_held(&mut visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(session_count(&safety_copy()), 2);
+    assert_eq!(session_count(&stored_database()), 1);
+}
+
+fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let new_chat = COMMANDS
+        .iter()
+        .find(|command| command.action == Action::NewChat)
+        .expect("there is a command for a new session");
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.run_command(new_chat, window, cx));
+    });
+    visual.run_until_parked();
+}
+
+fn session_count(db: &Database) -> usize {
+    sessions_store::list_sessions(db, &DisplaySettings::new(&[], None))
+        .expect("the sessions are listed")
+        .len()
+}
+
+#[gpui::test]
+async fn replacing_the_database_waits_for_a_write_so_the_backup_holds_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    let (_copy_dir, copy) = plaintext_copy_with_session("copied", "From the file");
+    Write::Fork.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::Fork.ask(&mut visual);
+
+    show_data_security(&mut visual);
+    click_unsettled(&mut visual, REPLACE_DATABASE_SELECTOR);
+    visual.simulate_path_prompt_response(move |_| Some(vec![copy]));
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    run_while_held(&mut visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_restore(&view, &mut visual);
+
+    let points = indexed_points_newest_first();
+    let dir = adamantine_config::data_dir();
+    let point = adamantine_backup::restore::replay_point(&dir, &points[0], None, None)
+        .expect("the point replays");
+    let replayed = dir.join("replayed.db");
+    point
+        .open()
+        .and_then(|backup| backup.execute("VACUUM INTO ?1", [replayed.to_str()]))
+        .expect("the point is written to a file");
+    let replayed = Database::open(&replayed, None).expect("the point opens");
+    assert!(Write::Fork.is_stored_in(&replayed));
+    assert!(!Write::Fork.is_stored_in(&stored_database()));
+}
+
+#[gpui::test]
+async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, Config::default(), encrypted_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    settle_stored_work(&mut visual);
+    show_data_security(&mut visual);
+    click_unsettled(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {
+        type_into_focus(&mut visual, text);
+        keys(&mut visual, "tab");
+    }
+    let (release, holder) =
+        hold_write_lock_of(Some(derived_keys(PASSKEY).db_key().clone()), String::new());
+    ask_for_a_session(&view, &mut visual);
+
+    click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    run_while_held(&mut visual);
+    let began = data_dir.path().join("backups").exists();
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+    });
+    settle_stored_work(&mut visual);
+
+    assert!(!began, "the change began before the write was stored");
+    let db = Database::open(
+        &data_dir.path().join("data.db"),
+        Some(derived_keys(NEW_PASSKEY).db_key()),
+    )
+    .expect("the database opens under the new passkey");
+    assert_eq!(session_count(&db), 2);
+}

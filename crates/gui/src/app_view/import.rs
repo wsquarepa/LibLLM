@@ -19,7 +19,8 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 
-use super::worker::{read_database, run_blocking};
+use super::work::run_blocking;
+use super::worker::read_database;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};

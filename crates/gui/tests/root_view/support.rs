@@ -35,6 +35,7 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeChoice,
 };
+use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
@@ -1934,11 +1935,19 @@ pub(crate) fn hold_write_lock() -> (std::sync::mpsc::Sender<()>, std::thread::Jo
 pub(crate) fn hold_write_lock_then(
     sql: String,
 ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    hold_write_lock_of(None, sql)
+}
+
+/// [`hold_write_lock_then`] on a database encrypted with `key`.
+pub(crate) fn hold_write_lock_of(
+    key: Option<DerivedKey>,
+    sql: String,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let path = adamantine_config::data_dir().join("data.db");
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
-        let other = Database::open(&path, None).expect("second connection opens");
+        let other = Database::open(&path, key.as_ref()).expect("second connection opens");
         other
             .execute_batch("BEGIN IMMEDIATE")
             .expect("the write lock is taken");
@@ -2318,6 +2327,12 @@ pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     settle_stored_work(visual);
 }
 
+/// [`press`] that leaves the work it starts in flight.
+pub(crate) fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) {
+    visual.simulate_keystrokes(keystrokes);
+    visual.run_until_parked();
+}
+
 /// Waits for the `config.toml` writes of every window on the GUI's tokio runtime, for a test
 /// without a visual context.
 pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
@@ -2326,7 +2341,7 @@ pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
             cx.update_window(window, |_, window, cx| {
                 let root = window.root::<Root>().flatten()?;
                 let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
-                Some(view.read(cx).config_writes_busy())
+                Some(view.read(cx).work_busy())
             })
             .is_ok_and(|busy| busy == Some(true))
         })
@@ -2342,9 +2357,8 @@ pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
     panic!("the config writes did not settle within {WAIT_STEPS} polls");
 }
 
-/// Waits for Macro, preset, regex rule and World book database work, new chats started
-/// by the wizard, session reads and writes, and `config.toml` writes on the GUI's
-/// tokio runtime. Every other kind of work is left in flight.
+/// Waits for the reads and writes of every window's queue, `config.toml` writes included. Data
+/// operations, probes of the server and what the chat itself runs are left in flight.
 pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
     visual.run_until_parked();
     // A save asked for on the way out closes the window, so the windows are looked up each time.
@@ -2356,19 +2370,15 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                     let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
                     let view = view.read(cx);
                     Some(
-                        view.sampling_presets_busy()
-                            || view.prompt_chip_busy()
+                        view.work_busy()
+                            || view.sampling_presets_busy()
                             || view.regex_rules_busy()
                             || view.macros_busy()
                             || view.world_books_busy()
                             || view.characters_busy()
                             || view.personas_busy()
-                            || view.new_chat_is_storing()
-                            || view.sessions_busy()
-                            || view.message_search_busy()
                             || view.themes_busy()
-                            || view.global_presets_busy()
-                            || view.config_writes_busy(),
+                            || view.global_presets_busy(),
                     )
                 })
                 .is_ok_and(|busy| busy == Some(true))

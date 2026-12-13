@@ -17,6 +17,7 @@ use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
+use super::database_loan::NothingToLend;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
@@ -254,7 +255,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lent = self.lend_database(
+        self.lend_database(
             operation,
             RESTORE_PROGRESS,
             move |path, keys| {
@@ -266,15 +267,23 @@ impl AppView {
             window,
             cx,
         );
-        if let Err(nothing) = lent {
-            tracing::error!(error = %error_chain(&nothing), "app_view.restore");
-            self.report_restore_problem(format!("The restore failed: {nothing}"), window, cx);
-        }
     }
 
     /// Says how the restore went, or asks whether to discard what the guard counted.
-    fn finish_restore(&mut self, restored: Restored, window: &mut Window, cx: &mut Context<Self>) {
-        let (point_id, archived, outcome) = restored;
+    fn finish_restore(
+        &mut self,
+        restored: Result<Restored, NothingToLend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (point_id, archived, outcome) = match restored {
+            Ok(restored) => restored,
+            Err(nothing) => {
+                tracing::error!(error = %nothing, "app_view.restore");
+                self.report_restore_problem(format!("The restore failed: {nothing}"), window, cx);
+                return;
+            }
+        };
         let question = match outcome {
             Ok(()) => {
                 tracing::info!(point_id = %point_id, result = "restored", "app_view.restore");

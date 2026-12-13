@@ -10,7 +10,8 @@ use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::work::DATABASE_CLOSED;
+use super::worker::{WorkSlot, read_database};
 use super::{AppView, Screen};
 use crate::confirm::{self, Reported};
 use crate::library::{Library, MacroDraft, MacroRequest};

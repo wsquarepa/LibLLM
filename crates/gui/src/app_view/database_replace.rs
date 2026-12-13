@@ -16,6 +16,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 
 use super::closing::CloseProgress;
+use super::database_loan::NothingToLend;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -136,22 +137,20 @@ impl AppView {
             REPLACE_VERB,
             window,
             cx,
-            move |window, cx| {
+            move |_, cx| {
                 let copy = copy.clone();
-                this.update(cx, |view, cx| view.replace_database(copy, window, cx))
+                this.update(cx, |view, cx| view.replace_database(copy, cx))
                     .ok();
             },
         );
     }
 
     /// Begins the database replace data operation and replaces the database with `copy`, the
-    /// mandatory backup first, with the `[backup]` settings `config.toml` holds once the settings
-    /// changes asked for so far are written. A refusal is reported inline and nothing is
-    /// replaced.
-    fn replace_database(&mut self, copy: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_settings_writes(
+    /// mandatory backup first, with the `[backup]` settings `config.toml` holds once every write
+    /// asked for so far is over. A refusal is reported inline and nothing is replaced.
+    fn replace_database(&mut self, copy: PathBuf, cx: &mut Context<Self>) {
+        self.after_writes(
             move |view, window, cx| view.replace_with_saved_settings(copy, window, cx),
-            window,
             cx,
         );
     }
@@ -186,7 +185,7 @@ impl AppView {
             }
         };
         tracing::info!(copy = %copy.display(), "app_view.replace_database");
-        let lent = self.lend_database(
+        self.lend_database(
             operation,
             REPLACE_PROGRESS,
             move |path, keys| database_replace::replace_database(path, keys, &copy, &backup),
@@ -194,25 +193,25 @@ impl AppView {
             window,
             cx,
         );
-        if let Err(nothing) = lent {
-            tracing::error!(error = %error_chain(&nothing), "app_view.replace_database");
-            let message = format!("The database was not replaced: {nothing}");
-            self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
-        }
     }
 
     fn finish_replace(
         &mut self,
-        outcome: Result<(), DatabaseReplaceError>,
+        outcome: Result<Result<(), DatabaseReplaceError>, NothingToLend>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(()) => {
+            Ok(Ok(())) => {
                 tracing::info!(result = "replaced", "app_view.replace_database");
                 feedback::success(REPLACED, window, cx);
             }
-            Err(error) => {
+            Err(nothing) => {
+                tracing::error!(error = %nothing, "app_view.replace_database");
+                let message = format!("The database was not replaced: {nothing}");
+                self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+            }
+            Ok(Err(error)) => {
                 tracing::error!(error = %error_chain(&error), "app_view.replace_database");
                 if let DatabaseReplaceError::IndexUnavailable(unavailable) = &error {
                     self.set_backup_index_unavailable(Some(unavailable.clone()), cx);

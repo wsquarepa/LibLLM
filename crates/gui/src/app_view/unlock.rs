@@ -12,7 +12,7 @@ use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::presets::{StoredLibrary, read_library};
 use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
-use super::worker::run_blocking;
+use super::work::run_blocking;
 use super::{AppView, OpenDirectory, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
@@ -254,7 +254,7 @@ impl AppView {
         self.report_skipped_regex_rules(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
-        self.start_hourly_backups(window, cx);
+        self.start_hourly_backups(cx);
         cx.notify();
     }
 

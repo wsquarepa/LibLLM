@@ -11,7 +11,8 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, EntityId, Window};
 
 use super::library::{prompt_for_picture, read_picture_file};
-use super::worker::{WorkSlot, run_blocking};
+use super::work::run_blocking;
+use super::worker::WorkSlot;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, CharacterRequest, CharacterSave, Library};

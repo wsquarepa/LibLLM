@@ -218,7 +218,7 @@ pub(crate) struct CharacterDraft {
 /// What a save stores: the card, and a picture chosen in the editor as PNG bytes, which
 /// replaces the stored one. Without one the stored picture stays. `id` is the stored card to
 /// overwrite, or `None` to store a new one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CharacterSave {
     pub(crate) id: Option<CharacterId>,
     pub(crate) card: CharacterCard,

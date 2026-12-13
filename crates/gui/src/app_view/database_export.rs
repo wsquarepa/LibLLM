@@ -19,7 +19,7 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
 use gpui_component::notification::NotificationType;
 
-use super::worker::{DATABASE_CLOSED, run_blocking};
+use super::work::{DATABASE_CLOSED, run_blocking};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::settings_modal::{ExportStopped, Row};

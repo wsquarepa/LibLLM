@@ -10,7 +10,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::library::{CardStart, LibraryStart};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
-use super::worker::{read_database, run_blocking};
+use super::work::{EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
@@ -127,7 +127,7 @@ impl AppView {
                 if previous_match != self.saved_config.server_template_match {
                     self.template_match_mode_changed(previous_match, window, cx);
                 } else if instruct_changed {
-                    self.instruct_default_changed(window, cx);
+                    self.instruct_default_changed(cx);
                 }
                 self.connect_chat(cx);
                 self.publish_settings(window, cx);
@@ -196,30 +196,27 @@ impl AppView {
 
     /// Reads the stored personas off the foreground and offers them in the default persona
     /// select of `modal`.
-    fn publish_personas(
-        &self,
-        modal: &Entity<SettingsModal>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(location) = self.database_location() else {
+    fn publish_personas(&mut self, modal: &Entity<SettingsModal>, cx: &mut Context<Self>) {
+        if self.session.open.is_none() {
             return;
-        };
-        let reading = read_database(cx, location, characters::persona_names);
+        }
         let modal = modal.downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            let listed = reading.await;
-            modal
-                .update_in(cx, |modal, window, cx| match listed {
-                    Ok(personas) => modal.show_personas(personas, window, cx),
-                    Err(error) => {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.settings_personas");
-                        modal.fail(format!("The personas cannot be listed: {error:#}"), cx);
-                    }
-                })
-                .ok();
-        })
-        .detach();
+        self.read(
+            Read::SettingsPersonas,
+            characters::persona_names,
+            move |_, listed, window, cx| {
+                modal
+                    .update(cx, |modal, cx| match listed {
+                        Ok(personas) => modal.show_personas(personas, window, cx),
+                        Err(error) => {
+                            tracing::error!(error = %error_chain(error.as_ref()), "app_view.settings_personas");
+                            modal.fail(format!("The personas cannot be listed: {error:#}"), cx);
+                        }
+                    })
+                    .ok();
+            },
+            cx,
+        );
     }
 
     /// Opens the editor of the default persona `id` in place of Settings, which finishing the
@@ -276,12 +273,6 @@ impl AppView {
         }
     }
 
-    /// Whether a write of `config.toml` is under way.
-    #[doc(hidden)]
-    pub fn config_writes_busy(&self) -> bool {
-        self.config_writes > 0
-    }
-
     /// Saves the window and appearance edits not written yet off the foreground. A failure is
     /// logged, not raised: losing a window position must not take the app down. The edits stay
     /// pending, so the next save retries them.
@@ -289,20 +280,16 @@ impl AppView {
         let Some(save) = self.settings.pending_save() else {
             return;
         };
-        self.config_writes += 1;
-        let saving = run_blocking(cx, move || save.run());
-        cx.spawn(async move |this, cx| {
-            let saved = saving.await;
-            this.update(cx, |view, _| {
-                view.config_writes -= 1;
+        self.write_files(
+            EveryTime,
+            move || save.run(),
+            |_, saved, _, _| {
                 if let Err(error) = saved {
                     tracing::error!(error = %error_chain(error.as_ref()), "settings.save");
                 }
-                view.report_writes_settled();
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     /// Saves the window and appearance edits not written yet on this thread, for a quit, which
@@ -316,71 +303,33 @@ impl AppView {
         }
     }
 
-    /// Runs `then` once every settings change asked for so far is written and taken up, at once
-    /// when none is under way, for work that reads `config.toml` and must see what the user
-    /// just chose.
-    pub(super) fn after_settings_writes(
-        &mut self,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.setting_writes == 0 {
-            then(self, window, cx);
-            return;
-        }
-        let previous = self.settings_writing.take();
-        self.settings_writing = Some(cx.spawn_in(window, async move |this, cx| {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            this.update_in(cx, then).ok();
-        }));
-    }
-
-    /// Writes `changes` in order off the foreground, once every change asked for before them is
-    /// written and taken up, stopping at the first one refused. Then takes up the settings that
-    /// result, shows a refusal in Settings, and hands `then` what came of it.
+    /// Writes `changes` in order, stopping at the first one refused. Then takes up the settings
+    /// that result, shows a refusal in Settings, and hands `then` what came of it.
     pub(super) fn apply_settings(
         &mut self,
         changes: Vec<SettingChange>,
         then: impl FnOnce(&mut Self, SettingsWrite, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.settings_writing.take();
         let config_path = adamantine_config::config_path();
         let environment = self.process.environment.clone();
-        self.config_writes += 1;
-        self.setting_writes += 1;
-        self.settings_writing = Some(cx.spawn_in(window, async move |this, cx| {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            let writing = this.update(cx, |_, cx| {
-                run_blocking(cx, move || {
-                    changes.iter().try_for_each(|change| {
-                        settings::write_settings(
-                            &config_path,
-                            &environment,
-                            std::slice::from_ref(change),
-                        )
-                    })
+        self.write_files(
+            EveryTime,
+            move || {
+                changes.iter().try_for_each(|change| {
+                    settings::write_settings(
+                        &config_path,
+                        &environment,
+                        std::slice::from_ref(change),
+                    )
                 })
-            });
-            let Ok(writing) = writing else {
-                return;
-            };
-            let outcome = writing.await;
-            this.update_in(cx, |view, window, cx| {
-                view.config_writes -= 1;
-                view.setting_writes -= 1;
+            },
+            |view, outcome, window, cx| {
                 let written = view.take_up_settings_write(outcome, window, cx);
                 then(view, written, window, cx);
-                view.report_writes_settled();
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Takes up the settings a write of changes left in `config.toml`, showing a refusal in
@@ -469,17 +418,15 @@ impl AppView {
             modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
                 .bg(cx.theme().popover)
                 .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
-                .on_close(move |_, window, cx| {
-                    closed
-                        .update(cx, |view, cx| view.settings_closed(window, cx))
-                        .ok();
+                .on_close(move |_, _, cx| {
+                    closed.update(cx, |view, cx| view.settings_closed(cx)).ok();
                 })
         });
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.settings_modal = Some(modal.clone());
         self.publish_settings(window, cx);
-        self.publish_personas(&modal, window, cx);
+        self.publish_personas(&modal, cx);
         self.publish_backup_index(cx);
         self.read_dismissed_templates(cx);
         self.read_os_sign_in(cx);
@@ -492,20 +439,20 @@ impl AppView {
     /// handlers, so what they do is done here.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_modal.is_some() {
-            self.settings_closed(window, cx);
+            self.settings_closed(cx);
             window.close_dialog(cx);
         }
     }
 
     /// Closing the dialog must not lose what was typed into a field and not yet committed.
-    fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn settings_closed(&mut self, cx: &mut Context<Self>) {
         let Some(modal) = self.settings_modal.take() else {
             return;
         };
         self._settings_subscription = None;
         self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
-            self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
+            self.apply_settings(vec![change], |_, _, _, _| {}, cx);
         }
         cx.notify();
     }
@@ -518,7 +465,7 @@ impl AppView {
     ) {
         match event {
             SettingsEvent::Change(change) => {
-                self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
+                self.apply_settings(vec![change], |_, _, _, _| {}, cx);
             }
             SettingsEvent::Theme(choice) => {
                 self.set_theme(choice, window, cx);
@@ -531,20 +478,14 @@ impl AppView {
             SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),
             SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
-            SettingsEvent::TestConnection => self.test_connection(window, cx),
-            SettingsEvent::ForgetDismissedTemplates => {
-                self.forget_dismissed_templates(window, cx);
-            }
+            SettingsEvent::TestConnection => self.test_connection(cx),
+            SettingsEvent::ForgetDismissedTemplates => self.forget_dismissed_templates(cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
-                self.commit_typed_inputs(
-                    |view, window, cx| view.back_up_now(window, cx),
-                    window,
-                    cx,
-                );
+                self.commit_typed_inputs(|view, _, cx| view.back_up_now(cx), cx);
             }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
@@ -564,7 +505,6 @@ impl AppView {
     fn commit_typed_inputs(
         &mut self,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let changes = match &self.settings_modal {
@@ -572,7 +512,7 @@ impl AppView {
             None => Vec::new(),
         };
         if changes.is_empty() {
-            self.after_settings_writes(then, window, cx);
+            self.after_writes(then, cx);
             return;
         }
         self.apply_settings(
@@ -582,7 +522,6 @@ impl AppView {
                     then(view, window, cx);
                 }
             },
-            window,
             cx,
         );
     }
@@ -590,8 +529,8 @@ impl AppView {
     /// Saves what the inputs hold, probes the backend with the saved settings on the tokio
     /// runtime and shows the report in Settings. An input that cannot be saved is reported
     /// instead, and nothing is probed.
-    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typed_inputs(Self::probe_connection, window, cx);
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        self.commit_typed_inputs(Self::probe_connection, cx);
     }
 
     fn probe_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

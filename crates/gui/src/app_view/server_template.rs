@@ -10,34 +10,27 @@ use adamantine_core::config::{Config, ServerTemplateMatch};
 use adamantine_core::preset::InstructPreset;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Task, Window};
+use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
 use super::backend::ModelStatus;
 use super::global_presets::PendingEditor;
 use super::library::LibraryStart;
 use super::settings::SettingsWrite;
-use super::worker::{WorkSlot, read_database};
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
 use crate::library::{Arrival, Kind};
 use crate::tokio_bridge;
 
-static TEMPLATE_WORK: WorkSlot<TemplateWork> = WorkSlot {
-    running: |view| &mut view.server_template.work,
-    busy: "Another change to the dismissed template suggestions is under way. Try again once \
-           it ends.",
-};
-
-/// A change to the dismissed templates under way.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum TemplateWork {
-    Dismiss,
+/// A change to the dismissed templates.
+#[derive(PartialEq)]
+enum TemplateWrite {
+    Dismiss(TemplateSuggestion),
     Forget,
 }
 
-/// When the template-match probe runs, what it fetched, the probe and the decision under way,
-/// and the change to the dismissed templates under way.
+/// When the template-match probe runs, what it fetched and the probe under way.
 #[derive(Default)]
 pub(super) struct ServerTemplate {
     schedule: MatchSchedule,
@@ -46,9 +39,6 @@ pub(super) struct ServerTemplate {
     fetched: Option<String>,
     /// Replacing it drops what the replaced probe would still have shown.
     fetch: Option<Task<()>>,
-    /// Replacing it drops what the replaced decision would still have shown.
-    decision: Option<Task<()>>,
-    work: Option<TemplateWork>,
 }
 
 /// Which outcomes of a template decision are acted on.
@@ -80,10 +70,10 @@ fn suggested_preset(suggestion: &TemplateSuggestion) -> Option<Uuid> {
 }
 
 impl AppView {
-    /// Whether a template match has started and not yet been applied.
+    /// Whether the server is being asked for its template, which no [`Self::work_busy`] covers.
     #[doc(hidden)]
-    pub fn server_template_busy(&self) -> bool {
-        self.server_template.fetch.is_some() || self.server_template.decision.is_some()
+    pub fn server_template_fetching(&self) -> bool {
+        self.server_template.fetch.is_some()
     }
 
     /// A new connection is probed: what the former server's template led to no longer applies,
@@ -99,7 +89,7 @@ impl AppView {
         let state = &mut self.server_template;
         state.fetched = None;
         state.fetch = None;
-        state.decision = None;
+        self.work.forget_read(&Read::TemplateDecision);
         self.show_template_suggestion(None, cx);
     }
 
@@ -120,8 +110,8 @@ impl AppView {
     /// a banner, and a banner on screen may now offer the preset in use or name the wrong one, so
     /// the template already fetched is decided on again. A Switch it leads to is left alone, so
     /// under Always the instruct preset the user just chose is not overwritten.
-    pub(super) fn instruct_default_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.decide_server_template(Outcomes::BannerOnly, window, cx);
+    pub(super) fn instruct_default_changed(&mut self, cx: &mut Context<Self>) {
+        self.decide_server_template(Outcomes::BannerOnly, cx);
     }
 
     /// The match behaviour changed from `previous`: under Never the match ends and its banner
@@ -140,7 +130,7 @@ impl AppView {
                 self.match_server_template(window, cx);
             }
         } else {
-            self.decide_server_template(Outcomes::All, window, cx);
+            self.decide_server_template(Outcomes::All, cx);
         }
     }
 
@@ -164,10 +154,10 @@ impl AppView {
                 tracing::error!(error = %error_chain(&error), "app_view.template_probe");
                 None
             });
-            this.update_in(cx, |view, window, cx| {
+            this.update(cx, |view, cx| {
                 view.server_template.fetch = None;
                 view.server_template.fetched = template;
-                view.decide_server_template(Outcomes::All, window, cx);
+                view.decide_server_template(Outcomes::All, cx);
             })
             .ok();
         });
@@ -178,45 +168,33 @@ impl AppView {
     /// then applies it. Without a template or an open database there is nothing to decide, and
     /// no banner. A decision whose settings changed while it was made is made again. `outcomes`
     /// says whether a Switch it leads to is applied.
-    fn decide_server_template(
-        &mut self,
-        outcomes: Outcomes,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(template), Some(location)) = (
-            self.server_template.fetched.clone(),
-            self.database_location(),
-        ) else {
-            self.server_template.decision = None;
+    fn decide_server_template(&mut self, outcomes: Outcomes, cx: &mut Context<Self>) {
+        let template = self.server_template.fetched.clone();
+        let Some(template) = template.filter(|_| self.session.open.is_some()) else {
+            self.work.forget_read(&Read::TemplateDecision);
             self.show_template_suggestion(None, cx);
             return;
         };
         let decided = self.saved_config.clone();
         let config = decided.clone();
-        let deciding = read_database(cx, location, move |db| {
-            server_template::decide(db, &config, &template)
-        });
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let decision = deciding.await;
-            this.update_in(cx, |view, window, cx| {
-                view.server_template.decision = None;
+        self.read(
+            Read::TemplateDecision,
+            move |db| server_template::decide(db, &config, &template),
+            move |view, decision, _, cx| {
                 if same_choices(&decided, &view.saved_config) {
-                    view.apply_template_decision(decision, outcomes, window, cx);
+                    view.apply_template_decision(decision, outcomes, cx);
                 } else {
-                    view.decide_server_template(outcomes, window, cx);
+                    view.decide_server_template(outcomes, cx);
                 }
-            })
-            .ok();
-        });
-        self.server_template.decision = Some(task);
+            },
+            cx,
+        );
     }
 
     fn apply_template_decision(
         &mut self,
         decision: anyhow::Result<TemplateDecision>,
         outcomes: Outcomes,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match decision {
@@ -234,7 +212,7 @@ impl AppView {
                             feedback::success(switched_message(&name), window, cx);
                         }
                     };
-                self.apply_settings(vec![change], switched, window, cx);
+                self.apply_settings(vec![change], switched, cx);
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_decide");
@@ -275,7 +253,7 @@ impl AppView {
                             view.show_template_suggestion(Some(suggestion), cx);
                         }
                     };
-                self.apply_settings(vec![change], refused, window, cx);
+                self.apply_settings(vec![change], refused, cx);
             }
             TemplateBannerAction::Compare => {
                 let Some(preset) = suggested_preset(&suggestion) else {
@@ -292,21 +270,15 @@ impl AppView {
                     });
                 }
             }
-            TemplateBannerAction::Dismiss => self.dismiss_template(suggestion, window, cx),
+            TemplateBannerAction::Dismiss => self.dismiss_template(suggestion, cx),
         }
     }
 
     /// Remembers the template `suggestion` is about, then closes its banner.
-    fn dismiss_template(
-        &mut self,
-        suggestion: TemplateSuggestion,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn dismiss_template(&mut self, suggestion: TemplateSuggestion, cx: &mut Context<Self>) {
         let dismissed = suggestion.clone();
-        self.request_work(
-            &TEMPLATE_WORK,
-            TemplateWork::Dismiss,
+        self.write(
+            TemplateWrite::Dismiss(suggestion.clone()),
             move |db| server_template::dismiss(db, &suggestion),
             move |view, outcome, window, cx| match outcome {
                 Ok(()) => {
@@ -324,58 +296,55 @@ impl AppView {
                     );
                 }
             },
-            window,
             cx,
         );
     }
 
     /// Shows the open Settings how many templates are dismissed, read off the foreground.
-    pub(super) fn read_dismissed_templates(&self, cx: &mut Context<Self>) {
-        let (Some(modal), Some(location)) = (self.settings_modal.clone(), self.database_location())
-        else {
+    pub(super) fn read_dismissed_templates(&mut self, cx: &mut Context<Self>) {
+        if self.session.open.is_none() {
+            return;
+        }
+        let Some(modal) = self.settings_modal.as_ref().map(Entity::downgrade) else {
             return;
         };
-        let reading = read_database(cx, location, server_template::dismissed_count);
-        let modal = modal.downgrade();
-        cx.spawn(async move |_, cx| match reading.await {
-            Ok(count) => {
-                modal
-                    .update(cx, |modal, cx| modal.show_dismissed_templates(count, cx))
-                    .ok();
-            }
-            Err(error) => {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.dismissed_templates");
-            }
-        })
-        .detach();
+        self.read(
+            Read::DismissedTemplates,
+            server_template::dismissed_count,
+            move |_, counted, _, cx| match counted {
+                Ok(count) => {
+                    modal
+                        .update(cx, |modal, cx| modal.show_dismissed_templates(count, cx))
+                        .ok();
+                }
+                Err(error) => {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.dismissed_templates");
+                }
+            },
+            cx,
+        );
     }
 
     /// Forgets every dismissed template, shows Settings the count of none, and decides on the
     /// template already fetched again, so a suggestion dismissed for it comes back. Dismissals
     /// never stop a switch under Always, so a Switch that decision leads to is left alone: acting
     /// on it would overwrite an instruct default the user chose after the first switch.
-    pub(super) fn forget_dismissed_templates(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_work(
-            &TEMPLATE_WORK,
-            TemplateWork::Forget,
+    pub(super) fn forget_dismissed_templates(&mut self, cx: &mut Context<Self>) {
+        self.write(
+            TemplateWrite::Forget,
             |db| server_template::forget_dismissals(db),
-            |view, outcome, window, cx| match outcome {
+            |view, outcome, _, cx| match outcome {
                 Ok(_) => {
                     if let Some(modal) = &view.settings_modal {
                         modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
                     }
-                    view.decide_server_template(Outcomes::BannerOnly, window, cx);
+                    view.decide_server_template(Outcomes::BannerOnly, cx);
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");
                     view.show_settings_error(error_chain(error.as_ref()), cx);
                 }
             },
-            window,
             cx,
         );
     }

@@ -8,6 +8,7 @@
 
 mod attachment_edits;
 mod attachments;
+mod background_work;
 mod backups;
 mod branching;
 mod characters;

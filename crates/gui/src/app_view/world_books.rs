@@ -10,7 +10,8 @@ use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
 use super::export::report_export_failure;
-use super::worker::{DATABASE_CLOSED, WorkSlot, read_database};
+use super::work::DATABASE_CLOSED;
+use super::worker::{WorkSlot, read_database};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
@@ -124,9 +125,7 @@ impl AppView {
     /// Whether the World books are still being read or changed.
     #[doc(hidden)]
     pub fn world_books_busy(&self) -> bool {
-        self.world_book_work.is_some()
-            || self.library_world_books_reading.is_some()
-            || self.world_book_chip_reading.is_some()
+        self.world_book_work.is_some() || self.library_world_books_reading.is_some()
     }
 
     /// Shows the World books as a change left them in the Library.

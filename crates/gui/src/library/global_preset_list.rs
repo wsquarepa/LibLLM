@@ -50,6 +50,7 @@ pub(crate) struct GlobalDraft<T> {
 }
 
 /// A change to the stored presets of one kind that the user asked for.
+#[derive(PartialEq)]
 pub(crate) enum GlobalPresetChange<T> {
     /// Answered by [`Library::global_preset_saved`] or [`Library::draft_save_failed`].
     Save(GlobalDraft<T>),

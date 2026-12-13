@@ -43,6 +43,7 @@ mod unlock;
 mod updates;
 mod verify;
 mod window_geometry;
+mod work;
 mod worker;
 mod world_book_chip;
 mod world_books;
@@ -74,7 +75,6 @@ use gpui::{
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
-use tokio::sync::oneshot;
 
 pub use self::backend::{BackendState, ModelStatus};
 use self::characters::CharacterWork;
@@ -97,11 +97,12 @@ use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::sampling_presets::PresetWork;
 use self::server_template::ServerTemplate;
-use self::sessions::{OpenSession, Opening, SessionsReading};
+use self::sessions::{OpenSession, Opening};
 pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
+use self::work::{Read, Work};
 use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
-use crate::chat_view::{ChatView, ChatViewEvent, PendingWrite};
+use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::edit_group::EditGroupDialog;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
@@ -212,11 +213,6 @@ pub struct AppView {
     themes: CustomThemes,
     /// Reads the themes folder again on each change the store reports, while it is watched.
     theme_watch: Option<Task<()>>,
-    /// Counts the reads of the themes folder asked for, each moving it on as it is asked for, so
-    /// a listing can tell that a newer one overtook it while it was read.
-    theme_generation: u64,
-    /// The theme file writes, and the reads of the folder after the app's own writes, under way.
-    theme_tasks: usize,
     /// The configured theme the window shows a built-in in place of, as its toast says.
     theme_fallback: Option<Fallback>,
     /// The theme editor's draft, which the window shows in place of the configured theme while
@@ -256,18 +252,12 @@ pub struct AppView {
     hidden_library: Option<library::HiddenLibrary>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Entity<NewChatWizard>>,
-    /// The read of what the new-chat wizard opens with, while it runs. Dropping it keeps the
-    /// wizard from opening.
-    new_chat_reading: Option<Task<()>>,
     /// The wizard whose "+ New preset" opened the preset editor, which chooses the preset that
     /// editor saves. Forgotten when the Library closes.
     preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
     _new_chat_subscription: Option<Subscription>,
     /// The open group's Edit group… dialog, while it is open.
     edit_group: Option<Entity<EditGroupDialog>>,
-    /// The read of the group Edit group… opens with, while it runs. Dropping it keeps the dialog
-    /// from opening.
-    edit_group_reading: Option<Task<()>>,
     _edit_group_subscription: Option<Subscription>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
@@ -285,62 +275,33 @@ pub struct AppView {
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
-    /// The reading of the sessions whose result the panes will show, if one is under way.
-    sessions_reading: Option<SessionsReading>,
-    /// The latest reading of the characters and personas for the composer's chips. Replacing it
-    /// drops what it would still have shown.
-    roles_reading: Option<Task<()>>,
+    /// What the reading of the sessions under way opens, if one is.
+    sessions_opening: Option<Opening>,
     /// The session whose deletion was confirmed in the sidebar, until a listing without it is
     /// shown.
     deleted_row: Option<String>,
-    /// How many changes to the sessions are being stored.
-    session_writes: usize,
     /// The message a jump to a search hit focuses once its session is shown.
     message_to_reveal: Option<MessageToReveal>,
     /// The session created for the composer's draft, which is sent once that session is shown.
     session_for_draft: Option<String>,
-    /// The message search whose answer the sidebar will show, if one is under way. Replacing it
-    /// drops what it would still have shown.
-    message_search: Option<Task<()>>,
-    /// Told when `session_writes` and `config_writes` next are both zero.
-    writes_settled: Vec<oneshot::Sender<()>>,
-    /// How many writes of `config.toml` are under way: settings changes and saves of the
-    /// window and appearance settings.
-    config_writes: usize,
-    /// How many of `config_writes` write settings changes.
-    setting_writes: usize,
-    /// The latest settings change written, which the next one waits for.
-    settings_writing: Option<Task<()>>,
-    /// The latest change to the sessions, which the next one and every request wait for.
-    last_session_write: Option<PendingWrite>,
-    /// Whether a fork is being stored.
-    forking: bool,
-    /// Whether the new-chat wizard's chat is being stored.
-    creating_chat: bool,
     /// The change to the sampling presets, or the question about one, that is under way.
     preset_work: Option<PresetWork>,
     /// The work on the instruct, context and reasoning presets.
     global_presets: GlobalPresets,
     /// The changes to the regex rules being stored and the reading of them under way.
     regex_work: RegexWork,
-    /// The latest readings for the Sampling preset chip and the Library's presets. Replacing one
-    /// drops what it would still have shown.
-    sampling_chip_reading: Option<Task<()>>,
+    /// The latest reading for the Library's presets. Replacing it drops what it would still have
+    /// shown.
     library_presets_reading: Option<Task<()>>,
-    /// The session whose preset the Sampling preset chip was last asked to show.
-    sampling_chip_session: Option<String>,
-    /// The latest reading for the Prompt chip. Replacing it drops what it would still have shown.
-    prompt_chip_reading: Option<Task<()>>,
-    /// The session whose prompts the Prompt chip was last asked to show.
-    prompt_chip_session: Option<String>,
+    /// Counts the reads of the themes folder asked for, each moving it on as it is asked for, so
+    /// a listing can tell that a newer one overtook it while it was read.
+    theme_generation: u64,
+    /// The theme file writes, and the reads of the folder after the app's own writes, under way.
+    theme_tasks: usize,
     /// Only the latest Macro submission can still apply an expansion.
     macro_reading: Option<Task<()>>,
-    /// Keeps a Macro submission's lookup waiting while a test holds it.
-    macro_lookup_gate: Option<macros::LookupGate>,
     /// Only the latest read of the Macros for the command drawer can still show them.
     macro_list_reading: Option<Task<()>>,
-    /// The editor the Library opens once its presets are listed, by whichever listing lands.
-    pending_preset_editor: Option<EditorStart>,
     /// The change to the World books, or the question about one, that is under way.
     world_book_work: Option<WorldBookWork>,
     /// The read or change of a stored character that is under way.
@@ -356,9 +317,14 @@ pub struct AppView {
     /// The latest reading of the Library's World books. Replacing it drops what it would still
     /// have shown.
     library_world_books_reading: Option<Task<()>>,
-    /// The latest reading for the World books chip. Replacing it drops what it would still have
-    /// shown.
-    world_book_chip_reading: Option<Task<()>>,
+    /// The session whose preset the Sampling preset chip was last asked to show.
+    sampling_chip_session: Option<String>,
+    /// The session whose prompts the Prompt chip was last asked to show.
+    prompt_chip_session: Option<String>,
+    /// Keeps a Macro submission's lookup waiting while a test holds it.
+    macro_lookup_gate: Option<macros::LookupGate>,
+    /// The editor the Library opens once its presets are listed, by whichever listing lands.
+    pending_preset_editor: Option<EditorStart>,
     /// The session whose attached books the World books chip was last asked to show.
     world_book_chip_session: Option<String>,
     /// The session that "+ New World book…" opened the editor for, which attaches the book that
@@ -377,6 +343,8 @@ pub struct AppView {
     close_progress: CloseProgress,
     /// A close requested while the database was lent, answered once it is back.
     held_close: Option<CloseRequest>,
+    /// The reads and writes under way.
+    work: Work,
     /// The one data operation that may run at a time.
     data_operations: DataOperations,
     /// Shows the latest read of the backup points in Settings. Replacing it drops what the
@@ -493,16 +461,10 @@ impl AppView {
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
                 }
-                ChatViewEvent::Fork { node_id } => view.fork_session(node_id, window, cx),
+                ChatViewEvent::Fork { node_id } => view.fork_session(node_id, cx),
                 ChatViewEvent::Export { node_id, format } => {
                     if let Some(id) = view.open_session_id().map(str::to_owned) {
-                        view.export_conversation(
-                            id,
-                            RangeEnd::Message(node_id),
-                            format,
-                            window,
-                            cx,
-                        );
+                        view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
                     }
                 }
                 ChatViewEvent::Command(command) => view.run_command(command, window, cx),
@@ -532,8 +494,6 @@ impl AppView {
             theme_store,
             themes,
             theme_watch: None,
-            theme_generation: 0,
-            theme_tasks: 0,
             theme_fallback,
             theme_preview: None,
             turn_prompt_previews: Vec::new(),
@@ -556,11 +516,9 @@ impl AppView {
             hidden_library: None,
             _library_subscription: None,
             new_chat: None,
-            new_chat_reading: None,
             preset_for_wizard: None,
             _new_chat_subscription: None,
             edit_group: None,
-            edit_group_reading: None,
             _edit_group_subscription: None,
             remember_device,
             os_sign_in_work: None,
@@ -570,39 +528,28 @@ impl AppView {
             focus_handle,
             panes,
             open: None,
-            sessions_reading: None,
-            roles_reading: None,
+            sessions_opening: None,
             deleted_row: None,
-            session_writes: 0,
             message_to_reveal: None,
             session_for_draft: None,
-            message_search: None,
-            writes_settled: Vec::new(),
-            config_writes: 0,
-            setting_writes: 0,
-            settings_writing: None,
-            last_session_write: None,
-            forking: false,
-            creating_chat: false,
             preset_work: None,
             global_presets: GlobalPresets::default(),
             regex_work: RegexWork::default(),
-            sampling_chip_reading: None,
             library_presets_reading: None,
-            sampling_chip_session: None,
-            prompt_chip_reading: None,
-            prompt_chip_session: None,
+            theme_generation: 0,
+            theme_tasks: 0,
             macro_reading: None,
-            macro_lookup_gate: None,
             macro_list_reading: None,
-            pending_preset_editor: None,
             world_book_work: None,
             character_work: None,
             persona_work: None,
             macro_work: None,
             library_macros_reading: None,
             library_world_books_reading: None,
-            world_book_chip_reading: None,
+            sampling_chip_session: None,
+            prompt_chip_session: None,
+            macro_lookup_gate: None,
+            pending_preset_editor: None,
             world_book_chip_session: None,
             world_book_for_chat: None,
             sidebar,
@@ -611,6 +558,7 @@ impl AppView {
             pending_geometry_save: None,
             close_progress: CloseProgress::NotStarted,
             held_close: None,
+            work: Work::default(),
             data_operations: DataOperations::default(),
             backup_points_reading: None,
             backup_index_unavailable: None,
@@ -685,10 +633,10 @@ impl AppView {
         self._library_subscription = None;
         self.end_theme_preview(window, cx);
         self.new_chat = None;
-        self.new_chat_reading = None;
+        self.work.forget_read(&Read::NewChat);
         self._new_chat_subscription = None;
         self.forget_edit_group();
-        self.edit_group_reading = None;
+        self.work.forget_read(&Read::EditGroup);
         self.forget_passkey_form();
         self.forget_chain_passkey_form();
         self.forget_restore_form();
@@ -754,7 +702,7 @@ impl AppView {
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
             SidebarEvent::Export { id, format } => {
-                self.export_conversation(id, RangeEnd::Head, format, window, cx);
+                self.export_conversation(id, RangeEnd::Head, format, cx);
             }
             SidebarEvent::SearchMessages(query) => self.search_messages(query, None, cx),
             SidebarEvent::OpenMessage {

@@ -12,8 +12,9 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
-use super::worker::DATABASE_CLOSED;
-use super::worker::{read_database, run_blocking};
+use super::work::DATABASE_CLOSED;
+use super::work::run_blocking;
+use super::worker::read_database;
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{Kind, Library, RegexDraft, RegexRequest};

@@ -57,7 +57,7 @@ pub(crate) struct PersonaDraft {
 /// What a save stores: the persona, and a picture chosen in the editor as PNG bytes, which
 /// replaces the stored one. Without one the stored picture stays. `id` is the stored persona to
 /// overwrite, or `None` to store a new one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PersonaSave {
     pub(crate) id: Option<PersonaId>,
     pub(crate) persona: PersonaFile,

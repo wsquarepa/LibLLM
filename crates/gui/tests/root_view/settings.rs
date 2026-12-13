@@ -1095,6 +1095,35 @@ async fn editing_the_url_saves_it_and_rebuilds_the_client(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Bearer);
+    for (field, text) in [(Field::ApiUrl, "not a url"), (Field::BearerToken, "typed")] {
+        click(&mut visual, field.selector());
+        keys(&mut visual, "ctrl-a");
+        visual.simulate_input(text);
+        visual.run_until_parked();
+    }
+
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+
+    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    assert!(error.contains("api_url"), "{error}");
+    let saved = saved_config();
+    assert_eq!(saved.api_url, None);
+    assert_eq!(
+        saved.auth,
+        Auth::Bearer {
+            token: "typed".to_owned()
+        }
+    );
+}
+
+#[gpui::test]
 async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

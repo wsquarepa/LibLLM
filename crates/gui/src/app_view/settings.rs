@@ -23,7 +23,7 @@ use crate::{theme, tokio_bridge};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsWrite {
     Saved,
-    /// A change was refused; the ones before it were written.
+    /// A change was refused; the others were written.
     Refused,
 }
 
@@ -307,8 +307,10 @@ impl AppView {
         }
     }
 
-    /// Writes `changes` in order, stopping at the first one refused. Then takes up the settings
-    /// that result, shows a refusal in Settings, and hands `then` what came of it.
+    /// Writes `changes` in order, in one write, each standing alone: one refused does not keep the
+    /// others from being saved, since showing the refusal puts the saved values back into the
+    /// inputs, and text typed with it would be lost. Then takes up the settings that result, shows
+    /// the refusals in Settings, and hands `then` what came of it.
     pub(super) fn apply_settings(
         &mut self,
         changes: Vec<SettingChange>,
@@ -319,15 +321,7 @@ impl AppView {
         let environment = self.process.environment.clone();
         self.write_files(
             EveryTime,
-            move || {
-                changes.iter().try_for_each(|change| {
-                    settings::write_settings(
-                        &config_path,
-                        &environment,
-                        std::slice::from_ref(change),
-                    )
-                })
-            },
+            move || settings::write_settings(&config_path, &environment, &changes),
             |view, outcome, window, cx| {
                 let written = view.take_up_settings_write(outcome, window, cx);
                 then(view, written, window, cx);
@@ -458,8 +452,9 @@ impl AppView {
             return;
         };
         self.forget_passkey_form();
-        for change in modal.read(cx).uncommitted_changes(cx) {
-            self.apply_settings(vec![change], |_, _, _, _| {}, cx);
+        let changes = modal.read(cx).uncommitted_changes(cx);
+        if !changes.is_empty() {
+            self.apply_settings(changes, |_, _, _, _| {}, cx);
         }
         cx.notify();
     }

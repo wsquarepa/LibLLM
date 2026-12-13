@@ -316,8 +316,8 @@ impl NumberSetting {
     }
 
     /// Sets the number `text` reads as, ignoring surrounding spaces. Errors with
-    /// [`SettingsWriteError::Invalid`] when it is not a whole number the setting accepts.
-    fn set(self, config: &mut Config, text: &str) -> Result<(), SettingsWriteError> {
+    /// [`SettingRefusal::Invalid`] when it is not a whole number the setting accepts.
+    fn set(self, config: &mut Config, text: &str) -> Result<(), SettingRefusal> {
         let NumberRow {
             field,
             min,
@@ -330,7 +330,7 @@ impl NumberSetting {
             .ok()
             .filter(|value| (min..=max.unwrap_or(usize::MAX)).contains(value))
             .and_then(|value| set(config, value))
-            .ok_or_else(|| SettingsWriteError::Invalid {
+            .ok_or_else(|| SettingRefusal::Invalid {
                 field,
                 reason: match max {
                     None => format!("{text:?} is not a whole number of {min} or more"),
@@ -471,8 +471,9 @@ impl SettingChange {
     }
 }
 
+/// Why one change was not made.
 #[derive(Debug, Error)]
-pub enum SettingsWriteError {
+pub enum SettingRefusal {
     #[error("{field} is not editable here: Set by {variable}")]
     Overridden {
         field: &'static str,
@@ -487,11 +488,24 @@ pub enum SettingsWriteError {
     },
     #[error("{field}: {reason}")]
     Invalid { field: &'static str, reason: String },
+}
+
+#[derive(Debug, Error)]
+pub enum SettingsWriteError {
+    /// The changes not made, in order. The others are saved.
+    #[error("{}", joined(.0))]
+    Refused(Vec<SettingRefusal>),
+    /// Nothing is saved.
     #[error(transparent)]
     Config(#[from] ConfigError),
 }
 
-fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, SettingsWriteError> {
+fn joined(refusals: &[SettingRefusal]) -> String {
+    let refusals: Vec<_> = refusals.iter().map(ToString::to_string).collect();
+    refusals.join("; ")
+}
+
+fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, SettingRefusal> {
     let url = raw.trim();
     if url.is_empty() {
         return Ok(None);
@@ -499,20 +513,20 @@ fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, Set
     if url.starts_with("http://") || url.starts_with("https://") {
         Ok(Some(url.to_owned()))
     } else {
-        Err(SettingsWriteError::Invalid {
+        Err(SettingRefusal::Invalid {
             field,
             reason: "must start with http:// or https://".to_owned(),
         })
     }
 }
 
-fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingsWriteError> {
+fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingRefusal> {
     let required = match kind {
         PromptKind::File | PromptKind::Conversation => true,
         PromptKind::SpeakerNudge => false,
     };
     if required && text.trim().is_empty() {
-        return Err(SettingsWriteError::Invalid {
+        return Err(SettingRefusal::Invalid {
             field: kind.field(),
             reason: "the prompt cannot be empty; use Reset to default to restore it".to_owned(),
         });
@@ -520,7 +534,7 @@ fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingsWrit
     Ok(text)
 }
 
-fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), SettingsWriteError> {
+fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), SettingRefusal> {
     let file_mode = auth.kind();
     let field = change.field();
     match (auth, change) {
@@ -530,7 +544,7 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), Settings
         (Auth::Header { name, .. }, SettingChange::HeaderName(v)) => {
             // An empty name is an entry in progress; the request refuses it until it is filled.
             if !v.is_empty() {
-                validate_header_name(&v).map_err(|error| SettingsWriteError::Invalid {
+                validate_header_name(&v).map_err(|error| SettingRefusal::Invalid {
                     field,
                     reason: error_chain(&error),
                 })?;
@@ -540,12 +554,27 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), Settings
         (Auth::Header { value, .. }, SettingChange::HeaderValue(v)) => *value = v,
         (Auth::Query { name, .. }, SettingChange::QueryName(v)) => *name = v,
         (Auth::Query { value, .. }, SettingChange::QueryValue(v)) => *value = v,
-        _ => return Err(SettingsWriteError::AuthModeMismatch { field, file_mode }),
+        _ => return Err(SettingRefusal::AuthModeMismatch { field, file_mode }),
     }
     Ok(())
 }
 
-fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsWriteError> {
+/// Makes `change` in `cfg`, which is left as it is when the change targets a value that `env` sets
+/// or is invalid.
+fn apply_change(
+    cfg: &mut Config,
+    env: &Environment,
+    change: SettingChange,
+) -> Result<(), SettingRefusal> {
+    if let Some(variable) = change
+        .environment_setting()
+        .and_then(|setting| env.variable_for(setting))
+    {
+        return Err(SettingRefusal::Overridden {
+            field: change.field(),
+            variable,
+        });
+    }
     match change {
         SettingChange::ApiUrl(url) => cfg.api_url = checked_api_url("api_url", &url)?,
         SettingChange::TlsSkipVerify(skip) => cfg.tls_skip_verify = skip,
@@ -575,40 +604,28 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
     Ok(())
 }
 
-/// Applies `changes` to `file` in order. Fails without a result when any change targets a value
-/// that `env` sets or is invalid, so a batch is all or nothing.
-pub fn apply_changes(
-    mut file: Config,
-    env: &Environment,
-    changes: &[SettingChange],
-) -> Result<Config, SettingsWriteError> {
-    for change in changes {
-        if let Some(variable) = change
-            .environment_setting()
-            .and_then(|setting| env.variable_for(setting))
-        {
-            return Err(SettingsWriteError::Overridden {
-                field: change.field(),
-                variable,
-            });
-        }
-        apply_change(&mut file, change.clone())?;
-    }
-    Ok(file)
-}
-
-/// Loads the config at `config_path`, applies `changes` and saves it atomically. Nothing is
-/// written when the file does not parse (saving would replace the user's file with defaults),
-/// when a change targets a value `env` sets, or when a value is invalid.
+/// Loads the config at `config_path`, makes each of `changes` in order and saves it atomically.
+/// Each change stands alone: one that targets a value `env` sets, or whose value is invalid, is
+/// left out and the others are saved. Nothing is written when none is made, or when the file does
+/// not parse (saving would replace the user's file with defaults).
 pub fn write_settings(
     config_path: &Path,
     env: &Environment,
     changes: &[SettingChange],
 ) -> Result<(), SettingsWriteError> {
     let mut config = adamantine_config::edit_at(config_path)?;
-    *config = apply_changes(config.clone(), env, changes)?;
-    config.save()?;
-    Ok(())
+    let refusals: Vec<_> = changes
+        .iter()
+        .filter_map(|change| apply_change(&mut config, env, change.clone()).err())
+        .collect();
+    if refusals.len() < changes.len() {
+        config.save()?;
+    }
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(SettingsWriteError::Refused(refusals))
+    }
 }
 
 #[cfg(test)]
@@ -898,31 +915,40 @@ mod tests {
     }
 
     #[test]
-    fn a_field_of_another_auth_mode_is_refused() {
+    fn a_refused_change_does_not_keep_the_others_from_being_saved() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
 
         let error = write_settings(
             &adamantine_config::config_path(),
-            &Environment::default(),
-            &[SettingChange::BasicUsername("ann".to_owned())],
+            &environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]),
+            &[
+                SettingChange::ApiUrl("http://typed.test/v1".to_owned()),
+                SettingChange::BasicUsername("ann".to_owned()),
+                SettingChange::BearerToken("new-token".to_owned()),
+                SettingChange::Number(NumberSetting::KeptMessages, "many".to_owned()),
+            ],
         )
         .unwrap_err();
 
-        assert!(
-            matches!(
-                error,
-                SettingsWriteError::AuthModeMismatch {
-                    field: "auth.basic_username",
-                    file_mode: AuthKind::Bearer
-                }
-            ),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            "api_url is not editable here: Set by ADAMANTINE_API_URL; auth.basic_username does \
+             not apply to the saved authentication mode (Bearer); choose its mode first; \
+             summarization.keep_last: \"many\" is not a whole number of 1 or more"
+        );
+        let saved = adamantine_config::load().unwrap();
+        assert_eq!(saved.api_url, bearer_config().api_url);
+        assert_eq!(
+            saved.auth,
+            Auth::Bearer {
+                token: "new-token".to_owned()
+            }
         );
     }
 
     #[test]
-    fn a_value_the_environment_sets_is_refused_by_name_and_nothing_of_its_batch_is_written() {
+    fn a_value_the_environment_sets_is_refused_by_name_and_kept_in_the_file() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
         let before = std::fs::read_to_string(adamantine_config::config_path()).unwrap();
@@ -959,12 +985,8 @@ mod tests {
             assert_eq!(Environment::default().variable_for(setting), None);
             let refusal = format!("{} is not editable here: Set by {variable}", change.field());
 
-            let error = write_settings(
-                &adamantine_config::config_path(),
-                &env,
-                &[SettingChange::TlsSkipVerify(true), change],
-            )
-            .unwrap_err();
+            let error =
+                write_settings(&adamantine_config::config_path(), &env, &[change]).unwrap_err();
 
             assert_eq!(error.to_string(), refusal);
             assert_eq!(
@@ -1124,11 +1146,9 @@ mod tests {
             ),
         ] {
             let apply = |text: &str| {
-                apply_changes(
-                    Config::default(),
-                    &Environment::default(),
-                    &[SettingChange::Number(number, text.to_owned())],
-                )
+                let mut config = Config::default();
+                let change = SettingChange::Number(number, text.to_owned());
+                apply_change(&mut config, &Environment::default(), change).map(|()| config)
             };
             for text in [smallest, largest] {
                 let saved = apply(&format!(" {text} ")).unwrap();
@@ -1214,13 +1234,7 @@ mod tests {
         let error = write("bad name").unwrap_err();
 
         assert!(
-            matches!(
-                &error,
-                SettingsWriteError::Invalid {
-                    field: "auth.header_name",
-                    ..
-                }
-            ),
+            error.to_string().starts_with("auth.header_name: "),
             "{error}"
         );
         assert_eq!(

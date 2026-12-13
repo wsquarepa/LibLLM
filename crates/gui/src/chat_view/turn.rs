@@ -72,27 +72,21 @@ impl ChatView {
     /// otherwise once the chain has chosen its speaker. A continued reply starts with its text.
     pub(super) fn first_draft(&self, ask: &Ask) -> Option<Draft> {
         let messages = self.messages();
-        let (rewritten, text) = match ask {
-            Ask::RetryReply(node_id) => {
-                let reply = messages
-                    .iter()
-                    .find(|message| message.node_id == Some(*node_id));
-                (reply, String::new())
-            }
-            Ask::Continue => {
-                let reply = messages
-                    .last()
-                    .filter(|message| message.role == Role::Assistant);
-                let text = reply.map(|reply| reply.stored_text.clone());
-                (reply, text.unwrap_or_default())
-            }
+        let rewritten = match ask {
+            Ask::RetryReply(node_id) => messages
+                .iter()
+                .find(|message| message.node_id == Some(*node_id)),
+            Ask::Continue => messages
+                .last()
+                .filter(|message| message.role == Role::Assistant),
             Ask::Send { .. } | Ask::Edit { .. } | Ask::Answer { .. } => {
                 return (self.answerer() == Answerer::Solo).then(Draft::default);
             }
         };
+        let continued = rewritten.filter(|_| *ask == Ask::Continue);
         Some(Draft {
             speaker: rewritten.and_then(|reply| self.speaker_of(reply)),
-            text,
+            text: continued.map_or_else(String::new, |reply| reply.stored_text.clone()),
             ..Draft::default()
         })
     }
@@ -159,7 +153,7 @@ impl ChatView {
             }
             TurnEvent::ReasoningFinished { seconds } => {
                 if let Some(draft) = self.open.turn.streaming_draft() {
-                    draft.thought = Thought::Finished { seconds };
+                    draft.thought = Thought::Finished(seconds);
                 }
                 cx.notify();
             }
@@ -215,7 +209,7 @@ impl ChatView {
         }
         let reply = draft.show(self.open.session.as_ref(), &self.display);
         let thought_seconds = match draft.thought {
-            Thought::Finished { seconds } => seconds,
+            Thought::Finished(seconds) => seconds,
             Thought::Thinking => None,
         };
         if let Some(shown) = self.open.session.as_mut() {

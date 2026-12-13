@@ -167,14 +167,7 @@ impl ChatView {
         if let Some(node_id) = self.message_node(index)
             && !expanded
         {
-            let was_cut = self.is_summary_cut(index);
-            parts.push(Self::cut_watch(
-                node_id,
-                text.to_owned().into(),
-                layout,
-                was_cut,
-                cx,
-            ));
+            parts.push(self.cut_watch(node_id, text.to_owned().into(), layout, cx));
         }
         if !expanded && !self.is_summary_cut(index) {
             return parts;
@@ -205,13 +198,15 @@ impl ChatView {
     /// Records whether `layout` cut the collapsed Summary `node_id` short, and draws the view
     /// again when that changed.
     fn cut_watch(
+        &self,
         node_id: NodeId,
         text: SharedString,
         layout: TextLayout,
-        was_cut: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
+        let look = self.open.looks.get(&node_id);
+        let was_cut = look.is_some_and(|look| look.cut);
         watch_cut(layout, text, was_cut, move |cut, cx| {
             // Nothing to record once the view has gone.
             view.update(cx, |view, cx| {

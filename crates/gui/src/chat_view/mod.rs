@@ -563,16 +563,15 @@ impl Draft {
 enum Thought {
     #[default]
     Thinking,
-    Finished {
-        seconds: Option<u32>,
-    },
+    /// After this many seconds, when that is known.
+    Finished(Option<u32>),
 }
 
 impl Thought {
     fn label(&self) -> String {
         match self {
             Self::Thinking => "Thinking".to_owned(),
-            Self::Finished { seconds } => thought_label(*seconds),
+            Self::Finished(seconds) => thought_label(*seconds),
         }
     }
 }
@@ -696,23 +695,15 @@ impl TurnState {
     fn unsaved_reply(&self) -> Option<&UnsavedReply> {
         match self {
             Self::Unsaved {
-                reply,
-                progress: Progress::NotSaving | Progress::Saving,
-                ..
-            } => Some(reply),
+                reply, progress, ..
+            } if *progress != Progress::Stored => Some(reply),
             _ => None,
         }
     }
 
     /// Whether the reply is being saved, until the owner has shown it stored.
     fn is_saving_reply(&self) -> bool {
-        matches!(
-            self,
-            Self::Unsaved {
-                progress: Progress::Saving | Progress::Stored,
-                ..
-            }
-        )
+        matches!(self, Self::Unsaved { progress, .. } if *progress != Progress::NotSaving)
     }
 }
 
@@ -1408,9 +1399,7 @@ impl ChatView {
         if session.role_problem != self.open.dismissed_role_problem {
             self.open.dismissed_role_problem = None;
         }
-        if let Some(running) = self.open.turn.running()
-            && let Some(former) = former
-        {
+        if let (Some(running), Some(former)) = (self.open.turn.running(), former) {
             session.messages = former.messages;
             if let Some(speaker) = running.draft.as_ref().and_then(|it| it.speaker.as_ref()) {
                 session
@@ -1424,16 +1413,17 @@ impl ChatView {
     /// as it streamed. Returns the request that waited too. A reply that is not stored yet stays:
     /// what the owner shows was stored before it.
     fn reloaded(&mut self) -> Option<Request> {
-        let next = match &mut self.open.turn {
-            TurnState::Reloading { next, .. } => next.take(),
+        match std::mem::take(&mut self.open.turn) {
+            TurnState::Reloading { next, .. } => next,
             TurnState::Unsaved {
                 progress: Progress::Stored,
                 ..
             } => None,
-            TurnState::Idle | TurnState::Running(_) | TurnState::Unsaved { .. } => return None,
-        };
-        self.open.turn = TurnState::Idle;
-        next
+            turn => {
+                self.open.turn = turn;
+                None
+            }
+        }
     }
 
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
@@ -1533,10 +1523,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.waits_for_save(cx)
-            || matches!(
-                self.open.turn,
-                TurnState::Running(_) | TurnState::Reloading { .. }
-            )
+            || self.is_generating()
+            || matches!(self.open.turn, TurnState::Reloading { .. })
             || self.attachments.is_reading()
             || self.path_writes > 0
             || self.connection.is_none()
@@ -1624,16 +1612,15 @@ impl ChatView {
 
     /// Who answers in the open session: its group's cast, or one reply.
     fn answerer(&self) -> Answerer {
-        if self
-            .open
-            .session
-            .as_ref()
-            .is_some_and(|shown| shown.speaker_mode.is_some())
-        {
-            Answerer::Cast
-        } else {
-            Answerer::Solo
+        match self.speaker_mode() {
+            Some(_) => Answerer::Cast,
+            None => Answerer::Solo,
         }
+    }
+
+    /// How the open group picks its next speaker; `None` outside a group.
+    fn speaker_mode(&self) -> Option<ChatMode> {
+        self.open.session.as_ref()?.speaker_mode
     }
 
     /// Whether every character of the open session is a deleted character, which leaves it
@@ -2539,23 +2526,18 @@ impl ChatView {
     /// now on screen. A row whose text did not change is not parsed again, and the renderer
     /// appends to a row whose text only grew.
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
-        let Self {
-            open:
-                Open {
-                    session,
-                    turn,
-                    rows,
-                    ..
-                },
-            display,
+        let Open {
+            session,
+            turn,
+            rows,
             ..
-        } = self;
+        } = &mut self.open;
         let messages = session.as_ref().map_or(&[][..], |shown| &shown.messages);
         for (row, message) in rows.iter_mut().zip(messages) {
             row.body.show(&message.text, cx);
         }
         if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
-            let shown = draft.show(session.as_ref(), display);
+            let shown = draft.show(session.as_ref(), &self.display);
             let text = if shown.text.is_empty() {
                 WAITING_FOR_REPLY
             } else {

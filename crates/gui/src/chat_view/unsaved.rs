@@ -65,37 +65,27 @@ impl ChatView {
         saved: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        match save {
-            Save::Edit(edit) => self.edit_save_ended(edit, saved, cx),
-            Save::Reply(reply) => self.reply_save_ended(reply, saved),
+        match (save, &mut self.open.turn) {
+            (Save::Edit(edit), _) => self.edit_save_ended(edit, saved, cx),
+            (
+                Save::Reply(saved_reply),
+                TurnState::Unsaved {
+                    reply, progress, ..
+                },
+            ) if reply == saved_reply => {
+                let retry = self.open.failure.take().and_then(|failure| failure.retry);
+                *progress = match saved {
+                    Ok(()) => Progress::Stored,
+                    Err(reason) => {
+                        let reason = format!("The reply could not be saved: {reason}");
+                        self.open.failure = Some(Failure::plain(reason, retry));
+                        Progress::NotSaving
+                    }
+                };
+            }
+            (Save::Reply(_), _) => {}
         }
         cx.notify();
-    }
-
-    /// Keeps the reply that was saved on screen, once it is stored until the session is shown with
-    /// it, and otherwise as it was, with the new reason said.
-    fn reply_save_ended(&mut self, saved_reply: &UnsavedReply, saved: Result<(), String>) {
-        let TurnState::Unsaved {
-            reply, progress, ..
-        } = &mut self.open.turn
-        else {
-            return;
-        };
-        if **reply != *saved_reply || *progress != Progress::Saving {
-            return;
-        }
-        match saved {
-            Ok(()) => {
-                *progress = Progress::Stored;
-                self.open.failure = None;
-            }
-            Err(reason) => {
-                *progress = Progress::NotSaving;
-                let retry = self.open.failure.take().and_then(|failure| failure.retry);
-                let reason = format!("The reply could not be saved: {reason}");
-                self.open.failure = Some(Failure::plain(reason, retry));
-            }
-        }
     }
 
     /// What is not stored of the session shown: the edit, then the reply.

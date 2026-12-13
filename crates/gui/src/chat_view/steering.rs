@@ -86,11 +86,7 @@ impl ChatView {
     /// Shows the banner when the turn chain that ended with `end` leaves the choice of the next
     /// speaker to the user.
     pub(super) fn ask_who_speaks_after(&mut self, end: &TurnEnd) {
-        let mode = self
-            .open
-            .session
-            .as_ref()
-            .and_then(|shown| shown.speaker_mode);
+        let mode = self.speaker_mode();
         let replies = self
             .open
             .turn
@@ -117,12 +113,7 @@ impl ChatView {
     /// command). Outside a group, in Directed mode, which never picks a speaker, and without a
     /// connection, it is refused in a note.
     pub fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self
-            .open
-            .session
-            .as_ref()
-            .and_then(|shown| shown.speaker_mode);
-        match mode {
+        match self.speaker_mode() {
             None => self.show_note(NEXT_OUTSIDE_A_GROUP, cx),
             Some(ChatMode::Directed) => self.show_note(DIRECTED_NEXT, cx),
             Some(_) if self.connection.is_none() => self.show_note(NOT_CONNECTED, cx),

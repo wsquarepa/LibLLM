@@ -53,19 +53,16 @@ use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
 use adamantine_app::conversation_export::RangeEnd;
-use adamantine_app::data_dir::OpenedDataDir;
+use adamantine_app::data_dir::{OpenedDataDir, OpeningReport};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::file_summarizer::SummariesInFlight;
-use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::settings::Connection;
 use adamantine_app::theme_store::ThemeStore;
-use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::{Action, CommandInfo};
 use adamantine_core::config::{Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
-use adamantine_core::preset::RejectedPresetFile;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
 use gpui::{
@@ -234,14 +231,8 @@ pub struct AppView {
     /// wizard, which chooses what is made there.
     modals: Vec<OpenModal>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
-    /// Preset files the import left on disk that the user has not been told about yet.
-    rejected_presets: Vec<RejectedPresetFile>,
-    /// `[[regex]]` entries removed from the config unimported that the user has not been told
-    /// about yet.
-    unimported_regex_rules: Vec<UnimportedRegexRules>,
-    /// `[macros]` entries renamed by the import or removed from the config unimported that the
-    /// user has not been told about yet.
-    macro_migrations: Vec<MacroMigrationReport>,
+    /// What opening the database left for the user to hear and they have not been told yet.
+    opening_reports: Vec<OpeningReport>,
     /// The preset editor that a wizard's "+ New preset" opened, and that wizard, which chooses
     /// the preset the editor creates.
     preset_for_wizard: Option<(EditorId, WeakEntity<NewChatWizard>)>,
@@ -444,9 +435,7 @@ impl AppView {
             server_template: ServerTemplate::default(),
             modals: Vec::new(),
             remembered_device_problem: None,
-            rejected_presets: Vec::new(),
-            unimported_regex_rules: Vec::new(),
-            macro_migrations: Vec::new(),
+            opening_reports: Vec::new(),
             preset_for_wizard: None,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),

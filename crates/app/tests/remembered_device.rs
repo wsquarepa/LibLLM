@@ -116,6 +116,7 @@ fn opening_a_remembered_directory_reports_the_preset_files_it_could_not_import()
         unlock(&store, &ScriptedAuthenticator::passing(), directory.path()).unwrap();
 
     let rejected: Vec<_> = opened
+        .report
         .rejected_presets
         .iter()
         .map(|file| &file.path)

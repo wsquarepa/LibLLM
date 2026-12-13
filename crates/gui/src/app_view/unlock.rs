@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::vec::IntoIter;
 
-use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
+use adamantine_app::data_dir::{
+    self, DataDirState, MainDatabase, OpenedDataDir, OpeningReport, UnlockError,
+};
 use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device::RememberedDeviceError;
@@ -241,19 +243,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let ReadDirectory {
-            opened:
-                MainDatabase {
-                    database,
-                    rejected_presets,
-                    unimported_regex_rules,
-                    macro_migration,
-                },
+            opened: MainDatabase { database, report },
             library,
             settings,
         } = read;
-        self.rejected_presets.extend(rejected_presets);
-        self.unimported_regex_rules.extend(unimported_regex_rules);
-        self.macro_migrations.extend(macro_migration);
+        self.opening_reports.push(report);
         let Some(directory) = self.session.opening.take() else {
             return;
         };
@@ -285,15 +279,21 @@ impl AppView {
     /// from the config unimported, and which `[macros]` entries were renamed or removed
     /// unimported, once each.
     pub(super) fn report_skipped_imports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rejected = std::mem::take(&mut self.rejected_presets);
-        if !rejected.is_empty() {
-            feedback::presets_not_imported(&rejected, window, cx);
-        }
-        for unimported in std::mem::take(&mut self.unimported_regex_rules) {
-            feedback::regex_rules_not_imported(&unimported, window, cx);
-        }
-        for report in std::mem::take(&mut self.macro_migrations) {
-            feedback::macros_migrated(&report, window, cx);
+        for report in std::mem::take(&mut self.opening_reports) {
+            let OpeningReport {
+                rejected_presets,
+                unimported_regex_rules,
+                macro_migration,
+            } = report;
+            if !rejected_presets.is_empty() {
+                feedback::presets_not_imported(&rejected_presets, window, cx);
+            }
+            if let Some(unimported) = unimported_regex_rules {
+                feedback::regex_rules_not_imported(&unimported, window, cx);
+            }
+            if let Some(migration) = macro_migration {
+                feedback::macros_migrated(&migration, window, cx);
+            }
         }
     }
 
@@ -444,11 +444,7 @@ impl AppView {
                     // An attempt the user gave up on may still have been the one to run the
                     // import or the config rewrite, and no later open reports what they left.
                     if let Ok(Unlocked { directory, .. }) = outcome {
-                        let opened = directory.opened;
-                        view.rejected_presets.extend(opened.rejected_presets);
-                        view.unimported_regex_rules
-                            .extend(opened.unimported_regex_rules);
-                        view.macro_migrations.extend(opened.macro_migration);
+                        view.opening_reports.push(directory.opened.report);
                         if matches!(view.screen, Screen::Main) {
                             view.report_skipped_imports(window, cx);
                         }

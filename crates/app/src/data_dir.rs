@@ -191,6 +191,12 @@ pub enum UnlockError {
 /// The main database as opening it leaves it.
 pub struct MainDatabase {
     pub database: Database,
+    pub report: OpeningReport,
+}
+
+/// What one open of the database has to tell the user. No later open finds it again, so whoever
+/// opens the database says it, or passes it on.
+pub struct OpeningReport {
     /// The preset files a migration run by this call could not import. They are still on disk.
     pub rejected_presets: Vec<RejectedPresetFile>,
     /// The `[[regex]]` entries this call found in `config.toml` after the regex rule import that
@@ -563,9 +569,11 @@ fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
     });
     MainDatabase {
         database,
-        rejected_presets,
-        unimported_regex_rules,
-        macro_migration: MacroMigrationReport::of(renamed_macros, unheld_macros),
+        report: OpeningReport {
+            rejected_presets,
+            unimported_regex_rules,
+            macro_migration: MacroMigrationReport::of(renamed_macros, unheld_macros),
+        },
     }
 }
 
@@ -1270,7 +1278,7 @@ target = ["assistant", "system"]
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(opened.unimported_regex_rules.is_none());
+        assert!(opened.report.unimported_regex_rules.is_none());
     }
 
     #[test]
@@ -1290,7 +1298,7 @@ target = ["assistant", "system"]
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(opened.unimported_regex_rules.is_none());
+        assert!(opened.report.unimported_regex_rules.is_none());
     }
 
     #[cfg(unix)]
@@ -1324,7 +1332,7 @@ target = ["assistant", "system"]
             return;
         }
 
-        let failed = open_plaintext(dir.path()).map(|opened| opened.unimported_regex_rules);
+        let failed = open_plaintext(dir.path()).map(|opened| opened.report.unimported_regex_rules);
         let kept = fs::read_to_string(&config);
         set_mode(0o700);
         let retried = open_plaintext(dir.path()).unwrap();
@@ -1336,7 +1344,7 @@ target = ["assistant", "system"]
             legacy_rules()
         );
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(retried.unimported_regex_rules.is_none());
+        assert!(retried.report.unimported_regex_rules.is_none());
     }
 
     fn saved_regex_rules(report: Option<UnimportedRegexRules>) -> (Vec<RegexRule>, PathBuf) {
@@ -1375,7 +1383,7 @@ target = ["assistant", "system"]
             return;
         }
 
-        let failed = open_plaintext(dir.path()).map(|opened| opened.unimported_regex_rules);
+        let failed = open_plaintext(dir.path()).map(|opened| opened.report.unimported_regex_rules);
         let kept = fs::read_to_string(&config);
         set_mode(0o700);
         let retried = open_plaintext(dir.path()).unwrap();
@@ -1386,7 +1394,7 @@ target = ["assistant", "system"]
         assert_eq!(rules, legacy_rules());
         assert_eq!(error.directory, dir.path());
         assert_eq!(kept.unwrap(), original);
-        let (saved, file) = saved_regex_rules(retried.unimported_regex_rules);
+        let (saved, file) = saved_regex_rules(retried.report.unimported_regex_rules);
         assert_eq!(saved, legacy_rules());
         assert_eq!(fs::read_to_string(file).unwrap(), LEGACY_REGEX);
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
@@ -1407,7 +1415,7 @@ target = ["assistant", "system"]
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
         assert_eq!(regex_rules::rules(&opened.database).unwrap(), [held]);
         let broken = legacy_rules().swap_remove(1);
-        let (rules, file) = saved_regex_rules(opened.unimported_regex_rules);
+        let (rules, file) = saved_regex_rules(opened.report.unimported_regex_rules);
         assert_eq!(rules, [broken, colour]);
         let from_broken = LEGACY_REGEX.find("\n[[regex]]\nname = \"broken\"").unwrap();
         assert_eq!(
@@ -1440,7 +1448,7 @@ target = ["assistant", "system"]
 
         let opened = open_plaintext(dir.path()).unwrap();
 
-        let (rules, _) = saved_regex_rules(opened.unimported_regex_rules);
+        let (rules, _) = saved_regex_rules(opened.report.unimported_regex_rules);
         assert_eq!(
             rules,
             [RegexRule {
@@ -1464,7 +1472,7 @@ target = ["assistant", "system"]
         let opened = open_plaintext(dir.path()).unwrap();
 
         assert_eq!(fs::read_to_string(&config).unwrap(), unparsable);
-        assert!(opened.unimported_regex_rules.is_none());
+        assert!(opened.report.unimported_regex_rules.is_none());
     }
 
     #[test]
@@ -1484,7 +1492,7 @@ target = ["assistant", "system"]
         let opened = open_plaintext(dir.path()).unwrap();
 
         assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
-        assert!(opened.unimported_regex_rules.is_none());
+        assert!(opened.report.unimported_regex_rules.is_none());
     }
 
     #[test]

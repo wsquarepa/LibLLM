@@ -227,7 +227,7 @@ fn consult_remembered(
     if matches!(key_use, KeyUse::WriteDatabase) {
         return match remembered_device::unlock(sources.store, sources.os_check(), data_dir) {
             Ok((opened, keys)) => {
-                warn_skipped_imports(&opened);
+                warn_skipped_imports(&opened.report);
                 Ok(Remembered::Keys(ResolvedKeys {
                     keys,
                     database: Some(opened.database),

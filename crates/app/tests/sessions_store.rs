@@ -670,8 +670,8 @@ fn upgrading_a_directory_imports_its_preset_files_and_points_the_config_at_them(
     let opened = adamantine_app::data_dir::open_database(dir.path(), None).unwrap();
 
     let broken = dir.path().join("presets/reasoning/Broken.json");
-    assert_eq!(opened.rejected_presets.len(), 1);
-    assert_eq!(opened.rejected_presets[0].path, broken);
+    assert_eq!(opened.report.rejected_presets.len(), 1);
+    assert_eq!(opened.report.rejected_presets[0].path, broken);
     assert!(broken.exists());
     for imported in [
         "instruct/ChatML.json",
@@ -1139,7 +1139,7 @@ fn an_upgrade_drops_the_preset_fields_no_prompt_used_and_files_that_set_them_sti
 
     let opened = adamantine_app::data_dir::open_plaintext(dir.path()).unwrap();
 
-    assert!(opened.rejected_presets.is_empty());
+    assert!(opened.report.rejected_presets.is_empty());
     let db = opened.database;
     let instruct = db.list_presets::<InstructPreset>().unwrap();
     let wrapped = instruct

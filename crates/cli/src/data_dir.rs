@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DatabaseLost, MainDatabase, way_back};
+use adamantine_app::data_dir::{DatabaseLost, OpeningReport, way_back};
+use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::RejectedPresetFile;
@@ -22,7 +23,7 @@ use crate::validation::{self, KeyUse, UnlockSources};
 pub(crate) fn open_database(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Database> {
     let opened = adamantine_app::data_dir::open_database(data_dir, key)
         .map_err(|error| head_with_the_way_back(data_dir, error.into()))?;
-    warn_skipped_imports(&opened);
+    warn_skipped_imports(&opened.report);
     Ok(opened.database)
 }
 
@@ -77,13 +78,13 @@ pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> a
 /// from `config.toml` without being imported, and each `[macros]` entry the import renamed or
 /// that was removed without being imported. Every writing open of the database can be the one
 /// that did any of these, so every such open must pass its report here.
-pub(crate) fn warn_skipped_imports(opened: &MainDatabase) {
-    warn_rejected_presets(&opened.rejected_presets);
-    warn_unimported_regex_rules(opened.unimported_regex_rules.as_ref());
-    for line in opened
+pub(crate) fn warn_skipped_imports(report: &OpeningReport) {
+    warn_rejected_presets(&report.rejected_presets);
+    warn_unimported_regex_rules(report.unimported_regex_rules.as_ref());
+    for line in report
         .macro_migration
         .iter()
-        .flat_map(|report| report.lines())
+        .flat_map(MacroMigrationReport::lines)
     {
         eprintln!("Warning: {line}");
     }

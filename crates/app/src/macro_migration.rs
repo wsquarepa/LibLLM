@@ -212,7 +212,10 @@ TR = "{{0}} is not valid"
             fs::read_to_string(dir.path().join("config.toml")).unwrap(),
             KEPT_CONFIG
         );
-        let report = opened.macro_migration.expect("the renames are reported");
+        let report = opened
+            .report
+            .macro_migration
+            .expect("the renames are reported");
         assert_eq!(
             renames(&report),
             [
@@ -244,7 +247,7 @@ TR = "{{0}} is not valid"
 
         assert_eq!(opened.database.list_macros().unwrap(), imported());
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
-        assert!(opened.macro_migration.is_none());
+        assert!(opened.report.macro_migration.is_none());
     }
 
     #[test]
@@ -278,6 +281,7 @@ TR = "{{0}} is not valid"
             ]
         );
         let report = opened
+            .report
             .macro_migration
             .expect("the unheld entries are reported");
         assert!(report.renamed.is_empty());
@@ -308,7 +312,7 @@ TR = "{{0}} is not valid"
         let opened = open_plaintext(dir.path()).unwrap();
 
         assert_eq!(fs::read_to_string(&config).unwrap(), unreadable);
-        assert!(opened.macro_migration.is_none());
+        assert!(opened.report.macro_migration.is_none());
     }
 
     #[test]

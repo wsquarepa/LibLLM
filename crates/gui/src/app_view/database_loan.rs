@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{self, DataDirError};
+use adamantine_app::data_dir::{self, DataDirError, OpeningReport};
 use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
 use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_core::crypto::KeySet;
@@ -22,10 +22,7 @@ use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
 use super::presets::{StoredLibrary, read_library};
-use super::{
-    AppView, MacroMigrationReport, OpenDirectory, RejectedPresetFile, UnimportedRegexRules,
-    feedback,
-};
+use super::{AppView, OpenDirectory, feedback};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -43,9 +40,7 @@ pub(super) struct NothingToLend;
 struct Reopened {
     open: OpenDirectory,
     library: StoredLibrary,
-    rejected_presets: Vec<RejectedPresetFile>,
-    unimported_regex_rules: Option<UnimportedRegexRules>,
-    macro_migration: Option<MacroMigrationReport>,
+    report: OpeningReport,
 }
 
 /// What the worker hands back: the keys it was lent, the database reopened after the work with
@@ -164,9 +159,7 @@ impl AppView {
                             file_summaries: SummariesInFlight::default(),
                         },
                         library,
-                        rejected_presets: opened.rejected_presets,
-                        unimported_regex_rules: opened.unimported_regex_rules,
-                        macro_migration: opened.macro_migration,
+                        report: opened.report,
                     }
                 });
             Returned { reopened, outcome }
@@ -234,17 +227,13 @@ impl AppView {
                     Ok(Reopened {
                         open,
                         library,
-                        rejected_presets,
-                        unimported_regex_rules,
-                        macro_migration,
+                        report,
                     }),
                 outcome,
             }) => {
                 self.session.open = Some(open);
                 self.session.library = Some(library);
-                self.rejected_presets.extend(rejected_presets);
-                self.unimported_regex_rules.extend(unimported_regex_rules);
-                self.macro_migrations.extend(macro_migration);
+                self.opening_reports.push(report);
                 self.reload_after_loan(window, cx);
                 return Some(outcome);
             }

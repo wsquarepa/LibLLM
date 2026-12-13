@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role};
@@ -16,7 +15,7 @@ use adamantine_gui::chat_view::{
     edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
     summary_toggle_selector,
 };
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tempfile::TempDir;
@@ -1530,18 +1529,11 @@ fn close_window(view: Entity<AppView>, mut visual: VisualTestContext, cx: &mut T
 /// Appends `messages` to the branch of session `id` below its head.
 fn append_stored(id: &str, messages: &[(Role, &str)]) {
     let mut db = stored_database();
-    let mut session = sessions_store::open_session(&db, id).expect("session opens");
-    let stored = session.tree.node_count();
-    let mut parent = session.tree.head();
     for (role, text) in messages {
-        parent = Some(
-            session
-                .tree
-                .push(parent, Message::new(*role, (*text).to_owned())),
-        );
+        let message = Message::new(*role, (*text).to_owned());
+        db.append_message(id, Under::Head, &[], &message, None)
+            .expect("the message is stored");
     }
-    db.append_nodes(id, &session.tree.nodes()[stored..])
-        .expect("session is stored");
 }
 
 #[gpui::test]

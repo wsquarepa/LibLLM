@@ -28,7 +28,7 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingOverrides;
 use adamantine_core::segmented_text::SegmentedText;
-use adamantine_core::session::{Message, Node, NodeId, Role, Session};
+use adamantine_core::session::{Message, NodeId, Role, Session};
 use adamantine_core::system_block::SystemBlockInputs;
 use adamantine_core::text::error_chain;
 use adamantine_core::thought::{
@@ -38,7 +38,7 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
 use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, Under};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
@@ -274,6 +274,7 @@ impl From<DbError> for ChatError {
     fn from(error: DbError) -> Self {
         match error {
             DbError::SessionNotFound { id } => Self::SessionNotFound { id },
+            DbError::MessageNotFound { node_id, .. } => Self::NodeNotFound { id: node_id },
             other => Self::Storage(other),
         }
     }
@@ -315,17 +316,6 @@ impl StopHandle {
 
     pub(crate) fn has_ended(&self) -> bool {
         self.0.is_closed()
-    }
-}
-
-/// Runs `store`, which reads a session and adds messages to it, and once more when condensing
-/// added its Summary in between, whose id the messages then would have taken.
-pub(crate) fn stored_after_condensing<T>(
-    store: impl Fn() -> Result<T, ChatError>,
-) -> Result<T, ChatError> {
-    match store() {
-        Err(ChatError::Storage(DbError::MessageIdTaken { .. })) => store(),
-        outcome => outcome,
     }
 }
 
@@ -537,34 +527,6 @@ pub(crate) fn open_session(
     Ok((db, session))
 }
 
-/// Pushes `messages` under `parent` in `session`'s tree, each under the one before. Returns their
-/// nodes, in order, which are not stored yet.
-pub(crate) fn push_nodes(
-    session: &mut Session,
-    mut parent: Option<NodeId>,
-    messages: Vec<Message>,
-) -> Vec<Node> {
-    messages
-        .into_iter()
-        .map(|message| {
-            let node = push_node(session, parent, message);
-            parent = Some(node.id);
-            node
-        })
-        .collect()
-}
-
-/// Pushes `message` under `parent` in `session`'s tree. Returns its node, which is not stored
-/// yet.
-pub(crate) fn push_node(session: &mut Session, parent: Option<NodeId>, message: Message) -> Node {
-    Node {
-        id: session.tree.push(parent, message.clone()),
-        parent,
-        children: Vec::new(),
-        message,
-    }
-}
-
 /// How the request for a reply ended.
 enum Outcome {
     Completed,
@@ -572,38 +534,29 @@ enum Outcome {
     Failed(ReplyFailure),
 }
 
-/// Stores `reply` where it would have been stored, as the next message under the one it
-/// answers, and makes it the session's head; a group reply's change to the action values is
-/// applied with it, to the values as stored then. Blocks on the database, so call it off the UI
-/// thread.
+/// Stores `reply` where it would have been stored, under the message it answers, and makes it the
+/// session's head; a group reply's change to the action values is applied with it, to the values
+/// as stored then. Blocks on the database, so call it off the UI thread.
 ///
 /// Errors with [`ChatError::SessionNotFound`] when its session is gone,
 /// [`ChatError::NodeNotFound`] when the message it answers is gone, and [`ChatError::Storage`]
 /// when the database cannot be read or written.
 pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<NodeId, ChatError> {
-    let (mut db, mut session) = open_session(ctx, &reply.session_id)?;
-    if let Some(parent) = reply.parent
-        && session.tree.node(parent).is_none()
-    {
-        return Err(ChatError::NodeNotFound { id: parent });
-    }
-    let node = push_node(&mut session, reply.parent, reply.message.clone());
-    let id = node.id;
-    append_nodes(&mut db, &reply.session_id, &[node], reply.change.as_ref())?;
-    Ok(id)
+    let mut db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())?;
+    Ok(reply.store(&mut db)?)
 }
 
-/// Stores `nodes` in session `session_id` and, when there is a `change`, applies it to the
-/// group's action values as stored, all or nothing.
-pub(crate) fn append_nodes(
-    db: &mut Database,
-    session_id: &str,
-    nodes: &[Node],
-    change: Option<&ActionValueChange>,
-) -> Result<(), DbError> {
-    match change {
-        Some(change) => db.append_nodes_changing_action_values(session_id, nodes, change),
-        None => db.append_nodes(session_id, nodes),
+impl UnsavedReply {
+    /// Stores it under the message it answers, wherever the session's head is by then: condensing
+    /// may have added a Summary meanwhile, and another turn a message.
+    fn store(&self, db: &mut Database) -> Result<NodeId, DbError> {
+        db.append_message(
+            &self.session_id,
+            Under::Message(self.parent),
+            &[],
+            &self.message,
+            self.change.as_ref(),
+        )
     }
 }
 
@@ -676,39 +629,6 @@ impl ReplyStorage {
             }
         }
     }
-
-    fn unsaved(&self, message: Message) -> UnsavedReply {
-        UnsavedReply {
-            session_id: self.session_id.clone(),
-            parent: self.parent,
-            message,
-            change: self.group.as_ref().and_then(|group| group.change.clone()),
-        }
-    }
-
-    /// Stores the reply against the session as it is stored now, not as it was when the request
-    /// started: condensing may have spliced a Summary in meanwhile, and the reply's id is the next
-    /// free one only in the session read here. Errors with [`DbError::MessageNotFound`] when the
-    /// message it answers is gone.
-    ///
-    /// A group reply's change to the action values is stored with it, applied to the action
-    /// values as they are stored then.
-    fn append_reply(mut self, message: Message) -> Result<NodeId, DbError> {
-        let mut session = self.db.load_session(&self.session_id)?;
-        if let Some(parent) = self.parent
-            && session.tree.node(parent).is_none()
-        {
-            return Err(DbError::MessageNotFound {
-                session_id: self.session_id,
-                node_id: parent,
-            });
-        }
-        let change = self.group.and_then(|group| group.change);
-        let node = push_node(&mut session, self.parent, message);
-        let id = node.id;
-        append_nodes(&mut self.db, &self.session_id, &[node], change.as_ref())?;
-        Ok(id)
-    }
 }
 
 #[derive(Debug, Error)]
@@ -725,11 +645,18 @@ async fn store_reply(
     storage: ReplyStorage,
     message: Message,
 ) -> Result<NodeId, (StoreError, Box<UnsavedReply>)> {
-    let unsaved = Box::new(storage.unsaved(message.clone()));
-    match tokio::task::spawn_blocking(move || storage.append_reply(message)).await {
+    let mut db = storage.db;
+    let reply = Box::new(UnsavedReply {
+        session_id: storage.session_id,
+        parent: storage.parent,
+        message,
+        change: storage.group.and_then(|group| group.change),
+    });
+    let storing = reply.clone();
+    match tokio::task::spawn_blocking(move || storing.store(&mut db)).await {
         Ok(Ok(node_id)) => Ok(node_id),
-        Ok(Err(error)) => Err((StoreError::Database(error), unsaved)),
-        Err(error) => Err((StoreError::Interrupted(error), unsaved)),
+        Ok(Err(error)) => Err((StoreError::Database(error), reply)),
+        Err(error) => Err((StoreError::Interrupted(error), reply)),
     }
 }
 
@@ -1097,36 +1024,61 @@ pub(crate) mod tests {
         (url, closed_rx)
     }
 
-    #[test]
-    fn a_message_is_stored_though_condensing_stored_its_summary_since_the_session_was_read() {
+    #[tokio::test]
+    async fn a_stopped_turns_reply_and_the_next_turns_message_are_stored_whatever_else_is() {
         let store = store();
-        let ctx = context(&store, "http://127.0.0.1:9/v1");
-        let post = |text: &str| {
-            let (mut db, mut session) = open_session(&ctx, &store.session_id)?;
-            if text == "Second" && session.tree.node_count() == 1 {
-                let summary = Message::new(Role::Summary, "They met.".to_owned());
-                open_session(&ctx, &store.session_id)?.0.splice_message(
-                    &store.session_id,
-                    0,
-                    &summary,
-                )?;
-            }
-            let head = session.tree.head();
-            let message = Message::new(Role::User, text.to_owned());
-            let node = push_node(&mut session, head, message);
-            Ok(append_nodes(&mut db, &store.session_id, &[node], None)?)
+        let (stalled, _closed) = stalled_stream(&["Half"]).await;
+        let server =
+            mock_completions(ResponseTemplate::new(200).set_body_string(sse_body(&["Whole"])))
+                .await;
+        let stop = StopHandle::default();
+        let mut first = start(
+            &context(&store, &stalled),
+            &store.session_id,
+            say("First"),
+            stop.clone(),
+        );
+        assert!(matches!(
+            next_event(&mut first).await,
+            Some(TurnEvent::Token(_))
+        ));
+
+        // Another writer stores a message while both wait to store theirs.
+        let other = Database::open(store.reader.path(), None).expect("another connection opens");
+        other
+            .execute_batch(
+                "BEGIN IMMEDIATE;
+                 INSERT INTO messages (id, session_id, parent_id, role, content, timestamp)
+                 SELECT 1, session_id, 0, 'system', 'Elsewhere', timestamp FROM messages;",
+            )
+            .expect("the write lock is taken");
+        stop.stop();
+        let ctx = context(&store, &api_url(&server));
+        let mut second = start(
+            &ctx,
+            &store.session_id,
+            say("Second"),
+            StopHandle::default(),
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        other.execute_batch("COMMIT").expect("the lock is released");
+        all_events(&mut first).await;
+        all_events(&mut second).await;
+
+        let tree = stored(&store).tree;
+        let under = |text: &str| {
+            let node = tree
+                .nodes()
+                .iter()
+                .find(|node| node.message.content == text);
+            let parent = node.unwrap_or_else(|| panic!("{text} is stored")).parent;
+            parent
+                .and_then(|id| tree.node(id))
+                .map(|node| node.message.content.as_str())
         };
-        post("First").expect("the message is stored");
-
-        stored_after_condensing(|| post("Second")).expect("the message is stored");
-
-        let texts: Vec<_> = stored(&store)
-            .tree
-            .nodes()
-            .iter()
-            .map(|node| node.message.content.clone())
-            .collect();
-        assert_eq!(texts, ["First", "They met.", "Second"]);
+        assert_eq!(under("Elsewhere"), Some("First"));
+        assert_eq!(under("Half"), Some("First"));
+        assert_eq!(under("Whole"), Some("Second"));
     }
 
     #[tokio::test]
@@ -1542,13 +1494,10 @@ pub(crate) mod tests {
 
     /// Stores `messages` in order at the end of the session's visible branch.
     fn seed(store: &mut Store, messages: Vec<Message>) {
-        let mut session = stored(store);
-        for message in messages {
-            let head = session.tree.head();
-            let node = push_node(&mut session, head, message);
+        for message in &messages {
             store
                 .reader
-                .append_nodes(&store.session_id, &[node])
+                .append_message(&store.session_id, Under::Head, &[], message, None)
                 .expect("message is stored");
         }
     }

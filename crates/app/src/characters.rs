@@ -703,6 +703,8 @@ pub(crate) mod tests {
     use image::ImageFormat;
     use tempfile::TempDir;
 
+    use adamantine_storage::db::Under;
+
     use super::*;
     use crate::display::DisplaySettings;
     use crate::prompt::rendered_branch;
@@ -948,9 +950,8 @@ pub(crate) mod tests {
             },
         )
         .expect("session is created");
-        let mut tree = MessageTree::new();
-        tree.push(None, Message::new(Role::User, "Hi".to_owned()));
-        db.append_nodes(&id, tree.nodes())
+        let message = Message::new(Role::User, "Hi".to_owned());
+        db.append_message(&id, Under::Head, &[], &message, None)
             .expect("message is stored");
         delete_character(db, lost).expect("card is deleted");
         id

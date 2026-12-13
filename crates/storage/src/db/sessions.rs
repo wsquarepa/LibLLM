@@ -607,6 +607,42 @@ pub struct SessionChanges {
     pub scenario: Option<String>,
 }
 
+/// What an appended message goes on from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// The session's head as it is stored then, wherever another writer moved it meanwhile.
+    Head,
+    /// This message, or with none, nothing: the appended message is the first of its branch.
+    Message(Option<NodeId>),
+}
+
+/// Applies `change` to the group's action values as stored, so a cast edit made since the change
+/// was decided is kept.
+fn change_action_values(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    change: &ActionValueChange,
+) -> Result<()> {
+    let mut cast = load_session_characters(tx, session_id)?;
+    change.apply(&mut cast);
+    for member in &cast {
+        tx.execute(
+            "UPDATE session_characters SET action_points = ?3
+             WHERE session_id = ?1 AND character_id = ?2",
+            params![
+                session_id,
+                member.id.to_string(),
+                member.action_points as f64
+            ],
+        )
+        .map_err(query_error(format_args!(
+            "failed to store the action value of {}",
+            member.id
+        )))?;
+    }
+    Ok(())
+}
+
 fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
     let updated = conn
         .execute(
@@ -661,34 +697,77 @@ fn insert_message(
     Ok(())
 }
 
-/// The writes of [`Database::append_nodes`], inside the caller's transaction.
-fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Result<()> {
-    for node in nodes {
-        let taken: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND id = ?2)",
-                params![session_id, node.id as i64],
-                |row| row.get(0),
-            )
-            .map_err(query_error(format_args!(
-                "failed to check whether message {} exists",
-                node.id
-            )))?;
-        if taken {
-            return Err(DbError::MessageIdTaken {
-                session_id: session_id.to_owned(),
-                node_id: node.id,
-            });
-        }
-        insert_message(tx, session_id, node, None)?;
-        if let Some(parent) = node.parent {
-            update_preferred_child(tx, session_id, parent, node.id)?;
-        }
+/// The writes of [`Database::append_message`], inside the caller's transaction.
+fn write_appended(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    under: Under,
+    above: &[Message],
+    message: &Message,
+) -> Result<NodeId> {
+    let head = stored_head(tx, session_id)?;
+    let mut parent = match under {
+        Under::Head => head,
+        Under::Message(parent) => parent,
+    };
+    for message in above {
+        parent = Some(write_message(tx, session_id, parent, message)?);
     }
-    if let Some(last) = nodes.last() {
-        update_head(tx, session_id, Some(last.id))?;
+    let id = write_message(tx, session_id, parent, message)?;
+    update_head(tx, session_id, Some(id))?;
+    Ok(id)
+}
+
+/// Stores `message` under `parent` as the branch it follows, and returns its id.
+fn write_message(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    parent: Option<NodeId>,
+    message: &Message,
+) -> Result<NodeId> {
+    let node = Node {
+        id: next_message_id(tx, session_id)?,
+        parent,
+        children: Vec::new(),
+        message: message.clone(),
+    };
+    if let Some(parent) = parent
+        && update_preferred_child(tx, session_id, parent, node.id)? == 0
+    {
+        return Err(DbError::MessageNotFound {
+            session_id: session_id.to_owned(),
+            node_id: parent,
+        });
     }
-    Ok(())
+    insert_message(tx, session_id, &node, None)?;
+    Ok(node.id)
+}
+
+/// The ids of a session's messages count up from 0, and none is ever deleted alone.
+fn next_message_id(tx: &Transaction<'_>, session_id: &str) -> Result<NodeId> {
+    let stored: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .map_err(query_error("failed to choose the id of a new message"))?;
+    Ok(stored as NodeId)
+}
+
+fn stored_head(tx: &Transaction<'_>, session_id: &str) -> Result<Option<NodeId>> {
+    let head: Option<i64> = tx
+        .query_row(
+            "SELECT head_id FROM sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(query_error("failed to read the session head"))?
+        .ok_or_else(|| DbError::SessionNotFound {
+            id: session_id.to_owned(),
+        })?;
+    Ok(head.map(|head| head as NodeId))
 }
 
 fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
@@ -725,7 +804,7 @@ fn update_preferred_child(
     session_id: &str,
     parent_id: NodeId,
     child_id: NodeId,
-) -> Result<()> {
+) -> Result<usize> {
     let result = conn
         .execute(
             "UPDATE messages SET preferred_child_id = ?1 WHERE session_id = ?2 AND id = ?3",
@@ -750,7 +829,7 @@ fn update_preferred_child(
             "db.session.preferred_child"
         ),
     }
-    result.map(|_| ())
+    result
 }
 
 impl Database {
@@ -1185,84 +1264,59 @@ impl Database {
         )
     }
 
-    /// Stores `nodes` in order, each a child of the node before it (the first a child of a stored
-    /// node), makes each the preferred child of its parent, and makes the last the session head, as
-    /// one transaction so that a failure in any step stores none of them. Errors with
-    /// [`DbError::MessageIdTaken`] when a message is already stored under the id of any of them.
-    pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
+    /// Stores `message` as the session head, below the messages `above` it, of which the first goes
+    /// `under` the message it continues from and each of the others under the one before. Makes
+    /// each the branch its parent follows and applies `change` to the group's action values as
+    /// they are stored at that moment. All or nothing, and nothing else of the session is written,
+    /// so what another writer stored since the caller read it is kept: each takes the next free id.
+    /// Returns the id of `message`. Errors with [`DbError::SessionNotFound`] when no such session
+    /// exists, and with [`DbError::MessageNotFound`] when the message to continue from does not.
+    pub fn append_message(
+        &mut self,
+        session_id: &str,
+        under: Under,
+        above: &[Message],
+        message: &Message,
+        change: Option<&ActionValueChange>,
+    ) -> Result<NodeId> {
         let tx = begin_write(&mut self.conn)?;
-        write_appended(&tx, session_id, nodes)?;
+        let id = write_appended(&tx, session_id, under, above, message)?;
+        if let Some(change) = change {
+            change_action_values(&tx, session_id, change)?;
+        }
         tx.commit()
-            .map_err(query_error("failed to commit append_nodes"))
+            .map_err(query_error("failed to commit append_message"))?;
+        Ok(id)
     }
 
-    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, `changes`. All
-    /// or nothing, and nothing else of the session is written, so what another connection stored
-    /// since the caller read the session is kept. Errors as [`Self::append_nodes`] does, and with
-    /// [`DbError::SessionNotFound`] when no such session exists.
+    /// Stores `reply` and the messages `above` it as [`Self::append_message`] does and, in the
+    /// same transaction, `changes`.
     pub fn append_turn(
         &mut self,
         session_id: &str,
         changes: &SessionChanges,
-        nodes: &[Node],
+        under: Under,
+        above: &[Message],
+        reply: &Message,
     ) -> Result<()> {
-        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.append_turn", session_id = session_id, node_count = nodes.len() ; {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.append_turn", session_id = session_id, node_count = above.len() + 1 ; {
             let tx = begin_write(&mut self.conn)?;
-            let affected = tx
-                .execute(
-                    "UPDATE sessions SET persona_id = COALESCE(?2, persona_id),
-                            scenario = COALESCE(?3, scenario)
-                     WHERE id = ?1",
-                    params![
-                        session_id,
-                        changes.persona.as_ref().map(PersonaId::to_string),
-                        changes.scenario,
-                    ],
-                )
-                .map_err(query_error(format_args!(
-                    "failed to store the changes to session {session_id}"
-                )))?;
-            if affected == 0 {
-                return Err(DbError::SessionNotFound {
-                    id: session_id.to_owned(),
-                });
-            }
-            write_appended(&tx, session_id, nodes)?;
-            tx.commit().map_err(query_error("failed to commit append_turn"))
-        })
-    }
-
-    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change`
-    /// to the group's action values as they are stored at that moment, so a cast edit made since
-    /// the change was decided is kept. All or nothing. Errors as [`Self::append_nodes`] does.
-    pub fn append_nodes_changing_action_values(
-        &mut self,
-        session_id: &str,
-        nodes: &[Node],
-        change: &ActionValueChange,
-    ) -> Result<()> {
-        let tx = begin_write(&mut self.conn)?;
-        write_appended(&tx, session_id, nodes)?;
-        let mut cast = load_session_characters(&tx, session_id)?;
-        change.apply(&mut cast);
-        for member in &cast {
+            write_appended(&tx, session_id, under, above, reply)?;
             tx.execute(
-                "UPDATE session_characters SET action_points = ?3
-                 WHERE session_id = ?1 AND character_id = ?2",
+                "UPDATE sessions SET persona_id = COALESCE(?2, persona_id),
+                        scenario = COALESCE(?3, scenario)
+                 WHERE id = ?1",
                 params![
                     session_id,
-                    member.id.to_string(),
-                    member.action_points as f64
+                    changes.persona.as_ref().map(PersonaId::to_string),
+                    changes.scenario,
                 ],
             )
             .map_err(query_error(format_args!(
-                "failed to store the action value of {}",
-                member.id
+                "failed to store the changes to session {session_id}"
             )))?;
-        }
-        tx.commit().map_err(query_error(
-            "failed to commit append_nodes_changing_action_values",
-        ))
+            tx.commit().map_err(query_error("failed to commit append_turn"))
+        })
     }
 
     /// Stores `message` between `parent` and the parent's children, all or nothing: the children
@@ -1278,44 +1332,24 @@ impl Database {
         message: &Message,
     ) -> Result<NodeId> {
         let tx = begin_write(&mut self.conn)?;
-        let id: i64 = tx
+        let followed: Option<i64> = tx
             .query_row(
-                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
-                params![session_id],
+                "SELECT preferred_child_id FROM messages WHERE session_id = ?1 AND id = ?2",
+                params![session_id, parent as i64],
                 |row| row.get(0),
             )
-            .map_err(query_error("failed to choose the spliced message's id"))?;
-        let inserted = tx
-            .execute(
-                "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
-                 SELECT ?1, ?2, ?3, preferred_child_id, ?4, ?5, ?6, ?7, ?8, ?9
-                 FROM messages WHERE session_id = ?2 AND id = ?3",
-                params![
-                    id,
-                    session_id,
-                    parent as i64,
-                    message.role.to_string(),
-                    message.content,
-                    message.timestamp,
-                    message.thought_seconds.map(i64::from),
-                    message.speaker.as_ref().map(CharacterId::to_string),
-                    message.pre_turn_action_points,
-                ],
-            )
-            .map_err(query_error("failed to insert the spliced message"))?;
-        if inserted == 0 {
-            return Err(DbError::MessageNotFound {
-                session_id: session_id.to_owned(),
-                node_id: parent,
-            });
-        }
+            .optional()
+            .map_err(query_error("failed to read the branch to splice into"))?
+            .flatten();
+        let id = write_message(&tx, session_id, Some(parent), message)?;
         tx.execute(
             "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
-            params![id, session_id, parent as i64],
+            params![id as i64, session_id, parent as i64],
         )
         .map_err(query_error("failed to move children under the spliced message"))?;
-        let id = id as NodeId;
-        update_preferred_child(&tx, session_id, parent, id)?;
+        if let Some(followed) = followed {
+            update_preferred_child(&tx, session_id, id, followed as NodeId)?;
+        }
         tx.commit()
             .map_err(query_error("failed to commit splice_message"))?;
         Ok(id)
@@ -1480,19 +1514,10 @@ mod tests {
         assert_eq!(node1.message.thought_seconds, None);
     }
 
-    fn reply_node(parent: NodeId) -> Node {
-        Node {
-            id: 2,
-            parent: Some(parent),
-            children: Vec::new(),
-            message: Message {
-                role: Role::Assistant,
-                content: "Second answer".to_owned(),
-                timestamp: "2026-01-01T00:00:02Z".to_owned(),
-                thought_seconds: None,
-                speaker: None,
-                pre_turn_action_points: None,
-            },
+    fn reply() -> Message {
+        Message {
+            timestamp: "2026-01-01T00:00:02Z".to_owned(),
+            ..Message::new(Role::Assistant, "Second answer".to_owned())
         }
     }
 
@@ -1744,24 +1769,39 @@ mod tests {
     }
 
     #[test]
-    fn append_nodes_stores_the_node_the_branch_choice_and_the_head_together() {
+    fn each_appended_message_takes_the_next_id_and_goes_where_it_is_told_whatever_was_stored_since()
+    {
         let mut db = setup_db();
         db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
+        let text = |role, text: &str| Message::new(role, text.to_owned());
+        let file = text(Role::System, "a file");
+        let question = text(Role::User, "About the file");
 
-        db.append_nodes("sess-append", &[reply_node(0)]).unwrap();
+        let question = db
+            .append_message("sess-append", Under::Head, &[file], &question, None)
+            .unwrap();
+        // The reader of neither append read what the one before stored.
+        let late_reply = Under::Message(Some(0));
+        let reply = db
+            .append_message("sess-append", late_reply, &[], &reply(), None)
+            .unwrap();
 
-        let loaded = db.load_session("sess-append").unwrap();
-        assert_eq!(loaded.tree.head(), Some(2));
+        assert_eq!((question, reply), (3, 4));
+        let tree = db.load_session("sess-append").unwrap().tree;
         assert_eq!(
-            loaded.tree.node(2).unwrap().message.content,
-            "Second answer"
+            tree.node(1).unwrap().children,
+            [2],
+            "the file follows the head"
         );
-        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1, 2]);
+        assert_eq!(tree.node(2).unwrap().children, [3]);
+        assert_eq!(tree.node(0).unwrap().children, [1, 4]);
+        assert_eq!(tree.node(4).unwrap().message.content, "Second answer");
+        assert_eq!(tree.current_branch_ids(), [0, 4]);
     }
 
     #[test]
-    fn append_nodes_failing_on_the_head_leaves_no_node_and_no_branch_choice() {
+    fn an_append_failing_on_the_head_leaves_no_message_and_no_branch_choice() {
         let mut db = setup_db();
         db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
@@ -1783,7 +1823,7 @@ mod tests {
         let before = preferred_child(&db);
 
         let error = db
-            .append_nodes("sess-append", &[reply_node(0)])
+            .append_message("sess-append", Under::Message(Some(0)), &[], &reply(), None)
             .unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
@@ -1799,92 +1839,11 @@ mod tests {
     }
 
     #[test]
-    fn append_nodes_refuses_an_id_already_taken_and_leaves_its_message() {
-        let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages(), None)
-            .unwrap();
-        let taken = Node {
-            id: 1,
-            ..reply_node(0)
-        };
-
-        let error = db.append_nodes("sess-append", &[taken]).unwrap_err();
-
-        assert!(
-            matches!(
-                &error,
-                DbError::MessageIdTaken { session_id, node_id: 1 } if session_id == "sess-append"
-            ),
-            "{error:?}"
-        );
-        let loaded = db.load_session("sess-append").unwrap();
-        assert_eq!(loaded.tree.node_count(), 2);
-        assert_eq!(loaded.tree.head(), Some(1));
-        assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
-    }
-
-    #[test]
-    fn append_nodes_stores_a_chain_whose_last_node_is_the_head() {
-        let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages(), None)
-            .unwrap();
-        let file = Node {
-            id: 2,
-            parent: Some(1),
-            children: Vec::new(),
-            message: Message::new(Role::System, "a file".to_owned()),
-        };
-        let question = Node {
-            id: 3,
-            parent: Some(2),
-            children: Vec::new(),
-            message: Message::new(Role::User, "About the file".to_owned()),
-        };
-
-        db.append_nodes("sess-append", &[file, question]).unwrap();
-
-        let loaded = db.load_session("sess-append").unwrap();
-        assert_eq!(loaded.tree.head(), Some(3));
-        assert_eq!(loaded.tree.node(1).unwrap().children, vec![2]);
-        assert_eq!(loaded.tree.node(2).unwrap().children, vec![3]);
-        assert_eq!(loaded.tree.current_branch_ids(), vec![0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn append_nodes_refused_part_way_stores_none_of_the_chain() {
-        let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages(), None)
-            .unwrap();
-        let file = Node {
-            id: 2,
-            parent: Some(1),
-            children: Vec::new(),
-            message: Message::new(Role::System, "a file".to_owned()),
-        };
-        let taken = Node {
-            id: 1,
-            parent: Some(2),
-            children: Vec::new(),
-            message: Message::new(Role::User, "About the file".to_owned()),
-        };
-
-        let error = db.append_nodes("sess-append", &[file, taken]).unwrap_err();
-
-        assert!(
-            matches!(error, DbError::MessageIdTaken { node_id: 1, .. }),
-            "{error:?}"
-        );
-        let loaded = db.load_session("sess-append").unwrap();
-        assert_eq!(loaded.tree.node_count(), 2);
-        assert_eq!(loaded.tree.head(), Some(1));
-        assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
-    }
-
-    #[test]
     fn append_turn_adds_rows_and_rewrites_none() {
         let mut db = setup_db();
         stored_group(&mut db);
-        db.append_nodes("group", &[reply_node(0)]).unwrap();
+        db.append_message("group", Under::Message(Some(0)), &[], &reply(), None)
+            .unwrap();
         db.rename_session("group", "Planning").unwrap();
         db.insert_pending_file_summary("group", "hash", "a.md")
             .unwrap();
@@ -1920,14 +1879,10 @@ mod tests {
             persona: None,
             scenario: Some("A cave.".to_owned()),
         };
-        let question = Node {
-            id: 3,
-            parent: None,
-            children: Vec::new(),
-            message: Message::new(Role::User, "Anew".to_owned()),
-        };
+        let question = Message::new(Role::User, "Anew".to_owned());
 
-        db.append_turn("group", &changes, &[question]).unwrap();
+        db.append_turn("group", &changes, Under::Message(None), &[], &question)
+            .unwrap();
 
         let mut after = stored(&db);
         assert_eq!(after[1].len(), 4);
@@ -1995,15 +1950,12 @@ mod tests {
             )
             .unwrap();
 
-        db.append_nodes_changing_action_values(
-            "group",
-            &[reply_node(1)],
-            &ActionValueChange::Turn {
-                speaker: character("alice"),
-                elapsed: 1.5,
-            },
-        )
-        .unwrap();
+        let change = ActionValueChange::Turn {
+            speaker: character("alice"),
+            elapsed: 1.5,
+        };
+        db.append_message("group", Under::Head, &[], &reply(), Some(&change))
+            .unwrap();
 
         assert_eq!(action_values(&db), [2.0, 2.0]);
         let loaded = db.load_session("group").unwrap();
@@ -2011,27 +1963,29 @@ mod tests {
     }
 
     #[test]
-    fn a_change_whose_messages_are_refused_changes_no_action_value() {
+    fn a_reply_to_a_message_that_is_gone_is_refused_and_changes_no_action_value() {
         use adamantine_core::group_chat::ActionValueChange;
         let mut db = setup_db();
         stored_group(&mut db);
-        let taken = Node {
-            id: 1,
-            ..reply_node(1)
-        };
+        let (gone, change) = (Under::Message(Some(9)), ActionValueChange::Renormalise);
 
         let error = db
-            .append_nodes_changing_action_values("group", &[taken], &ActionValueChange::Renormalise)
+            .append_message("group", gone, &[], &reply(), Some(&change))
             .unwrap_err();
 
-        assert!(matches!(error, DbError::MessageIdTaken { .. }), "{error:?}");
+        assert!(
+            matches!(error, DbError::MessageNotFound { node_id: 9, .. }),
+            "{error:?}"
+        );
+        assert_eq!(db.load_session("group").unwrap().tree.node_count(), 2);
         assert_eq!(action_values(&db), [1.5, 2.5]);
     }
 
     fn branching_session(db: &mut Database) {
         db.insert_session("sess-branch", &make_session_with_messages(), None)
             .unwrap();
-        db.append_nodes("sess-branch", &[reply_node(0)]).unwrap();
+        db.append_message("sess-branch", Under::Message(Some(0)), &[], &reply(), None)
+            .unwrap();
     }
 
     #[test]
@@ -2658,7 +2612,8 @@ mod tests {
         let mut db = setup_db();
         db.insert_session("sess-upsert", &make_session_with_messages(), None)
             .unwrap();
-        db.append_nodes("sess-upsert", &[reply_node(0)]).unwrap();
+        db.append_message("sess-upsert", Under::Message(Some(0)), &[], &reply(), None)
+            .unwrap();
         db.select_branch("sess-upsert", &[(0, 1)], 1).unwrap();
         let mut edited = db
             .load_session("sess-upsert")

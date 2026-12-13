@@ -6,6 +6,7 @@ use adamantine_core::group_chat::base_action_value;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{edit_selector, previous_selector, retry_row_selector};
+use adamantine_gui::composer_chips::{PROMPT_CHIP_SELECTOR, PROMPT_NOTE_SELECTOR};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
@@ -181,9 +182,14 @@ async fn a_group_retry_heads_its_reply_row_with_the_speaker_as_soon_as_it_starts
         None,
     );
 
-    // Posting waits for the write lock, so the header is read before the chain announces Bob.
+    // The turn waits for the note to be stored, so the header is read before the chain announces
+    // Bob.
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    visual.simulate_input("It rains");
     let (release, holder) = hold_write_lock();
-    click(&mut visual, leak(retry_row_selector(2)));
+    press_unsettled(&mut visual, "escape");
+    click_unsettled(&mut visual, leak(retry_row_selector(2)));
 
     assert_eq!(
         chat_value(&view, &visual, |chat, _| chat.draft().map(str::to_owned)),

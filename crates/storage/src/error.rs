@@ -70,10 +70,6 @@ pub enum DbError {
     #[error("message {node_id} does not exist in session {session_id}")]
     MessageNotFound { session_id: String, node_id: NodeId },
 
-    /// The session already has a message with this ID, so a new one cannot take it.
-    #[error("message {node_id} already exists in session {session_id}")]
-    MessageIdTaken { session_id: String, node_id: NodeId },
-
     /// No object of the kind has this id. A deleted character can be read by its id, but counts
     /// as not found for a change.
     #[error("{kind} not found: {id}")]

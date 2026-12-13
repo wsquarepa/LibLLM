@@ -20,7 +20,7 @@ use adamantine_core::text::folded_name;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, SessionChanges};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 use adamantine_storage::error::optional;
 use futures_util::TryStreamExt as _;
 use thiserror::Error;
@@ -246,9 +246,9 @@ pub enum OneShotError {
 /// such a failure stays stored. A group keeps what it stored, as below.
 ///
 /// A continued solo turn adds its messages, its `--scenario` and a first persona to the session as
-/// it is stored by then, and writes nothing else of it. When another writer added a message or
-/// deleted the session while the reply arrived, the turn fails with [`DbError::MessageIdTaken`]
-/// or [`DbError::SessionNotFound`] and that writer's change stays.
+/// it is stored by then, below the branch the reply was written for, and writes nothing else of it:
+/// a message another writer added while the reply arrived stays on a branch beside them. When the
+/// session was deleted meanwhile, the turn fails with [`DbError::SessionNotFound`].
 ///
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
@@ -444,9 +444,9 @@ pub async fn send_one_shot(
             .unwrap_or_default()
             .with_overrides(&overrides.sampling),
     };
-    let stored_messages = session.tree.node_count();
-    for message in sent {
-        session.tree.push(session.tree.head(), message);
+    let continued = Under::Message(session.tree.head());
+    for message in &sent {
+        session.tree.push(session.tree.head(), message.clone());
     }
 
     let linked_prompt = match db.as_deref() {
@@ -518,14 +518,16 @@ pub async fn send_one_shot(
         return Err(OneShotError::ReplyRemovedByRules);
     }
     let reply = Message::new(Role::Assistant, received.into_owned());
-    session.tree.push(session.tree.head(), reply);
     if let SaveMode::Database { id } = &save_mode {
         let db = db.ok_or(DbError::DatabaseNotAvailable {
             operation: "saving a session",
         })?;
         let saved = match stored_id {
-            Some(id) => db.append_turn(id, &changes, &session.tree.nodes()[stored_messages..]),
-            None => db.insert_session(id, &session, None),
+            Some(id) => db.append_turn(id, &changes, continued, &sent, &reply),
+            None => {
+                session.tree.push(session.tree.head(), reply);
+                db.insert_session(id, &session, None)
+            }
         };
         if let Err(source) = saved {
             writeln!(writer).map_err(OneShotError::Output)?;
@@ -1266,41 +1268,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_continued_turn_stores_nothing_when_the_app_added_a_message_meanwhile() {
+    async fn a_continued_turn_is_stored_beside_a_message_the_app_added_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
         store_continued(&mut db);
-        let overrides = CliOverrides {
-            scenario: Some("A cave.".to_owned()),
-            ..CliOverrides::default()
-        };
 
-        let error = continue_while(&mut db, overrides, None, |app| {
-            let mut session = app.load_session(CONTINUED).unwrap();
-            let id = session
-                .tree
-                .push(Some(1), Message::new(Role::User, "From the app".to_owned()));
-            let added = session.tree.node(id).unwrap().clone();
-            app.append_nodes(CONTINUED, &[added]).unwrap();
+        continue_while(&mut db, CliOverrides::default(), None, |app| {
+            let added = Message::new(Role::User, "From the app".to_owned());
+            let under = Under::Message(Some(1));
+            app.append_message(CONTINUED, under, &[], &added, None)
+                .unwrap();
         })
         .await
-        .err();
+        .unwrap();
 
         let stored = db.load_session(CONTINUED).unwrap();
-        assert_eq!(stored.tree.node_count(), 4);
-        assert_eq!(contents(&stored, &[3]), ["From the app"]);
-        assert_eq!(stored.tree.head(), Some(3));
-        assert_eq!(stored.scenario, None);
-        assert!(
-            matches!(
-                error,
-                Some(OneShotError::ReplyNotSaved {
-                    source: DbError::MessageIdTaken { node_id: 3, .. },
-                    ..
-                })
-            ),
-            "{error:?}"
+        assert_eq!(
+            contents(&stored, &[3, 4, 5]),
+            ["From the app", "the secret colour", "red"]
         );
+        assert_eq!(stored.tree.current_branch_ids(), [0, 1, 4, 5]);
     }
 
     #[tokio::test]

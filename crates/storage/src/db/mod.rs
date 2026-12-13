@@ -40,7 +40,7 @@ pub use migrations::{
 };
 pub use pictures::StoredPicture;
 pub use presets::PresetRow;
-pub use sessions::{CharacterBinding, LastMessage, SessionChanges, SessionListEntry};
+pub use sessions::{CharacterBinding, LastMessage, SessionChanges, SessionListEntry, Under};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();

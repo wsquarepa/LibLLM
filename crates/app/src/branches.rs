@@ -8,13 +8,10 @@
 
 use adamantine_core::files::{snapshot_basename, snapshot_inner_text};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, Under};
 
 use crate::attachments::Attachment;
-use crate::chat::{
-    ChatContext, ChatError, Direction, open_session, push_node, snapshot_messages,
-    stored_after_condensing,
-};
+use crate::chat::{ChatContext, ChatError, Direction, open_session, snapshot_messages};
 use crate::condensing::is_file_snapshot;
 
 /// Where `node_id` stands among the versions of its message as (zero-based index, how many there
@@ -245,29 +242,24 @@ pub fn edit_reply(
     if new_text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
-    stored_after_condensing(|| {
-        let (mut db, mut session) = open_session(ctx, session_id)?;
-        let original = session
-            .tree
-            .node(node_id)
-            .ok_or(ChatError::NodeNotFound { id: node_id })?;
-        let role = original.message.role;
-        if role != Role::Assistant {
-            return Err(ChatError::NotEditable { node_id, role });
-        }
-        let (parent, message) = (original.parent, edited(&original.message, new_text));
-        let node = push_node(&mut session, parent, message);
-        let id = node.id;
-        db.append_nodes(session_id, &[node])?;
-        Ok(id)
-    })
+    let (mut db, session) = open_session(ctx, session_id)?;
+    let original = session
+        .tree
+        .node(node_id)
+        .ok_or(ChatError::NodeNotFound { id: node_id })?;
+    let role = original.message.role;
+    if role != Role::Assistant {
+        return Err(ChatError::NotEditable { node_id, role });
+    }
+    let edited = edited(&original.message, new_text);
+    let under = Under::Message(original.parent);
+    Ok(db.append_message(session_id, under, &[], &edited, None)?)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use adamantine_core::session::Node;
     use serde_json::Value;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -534,17 +526,10 @@ mod tests {
         let server = replies(&["alpha"]).await;
         let ctx = context(&store, &api_url(&server));
         say(&ctx, &store, "Hello").await;
+        let summary = Message::new(Role::Summary, "earlier events".to_owned());
         store
             .reader
-            .append_nodes(
-                &store.session_id,
-                &[Node {
-                    id: 2,
-                    parent: Some(1),
-                    children: Vec::new(),
-                    message: Message::new(Role::Summary, "earlier events".to_owned()),
-                }],
-            )
+            .append_message(&store.session_id, Under::Head, &[], &summary, None)
             .expect("summary is stored");
 
         let blank = refusal(&ctx, &store.session_id, edit(0, " \n")).await;

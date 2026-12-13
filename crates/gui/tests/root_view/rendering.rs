@@ -4,11 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use adamantine_app::sessions_store::{self};
 use adamantine_core::config::{Config, MessagesConfig};
 use adamantine_core::preset::OFF_REASONING_PRESET_ID;
 use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
-use adamantine_core::session::Role;
+use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
@@ -19,7 +18,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use adamantine_storage::db::Database;
+use adamantine_storage::db::{Database, Under};
 use gpui::{
     Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -796,18 +795,11 @@ async fn with_show_thinking_saved_the_streaming_reasoning_starts_open_and_a_reco
     let dir = adamantine_config::data_dir();
     let (startup, id) = startup_with_roles(&[]);
     let mut db = Database::open(&dir.join("data.db"), None).expect("the database opens");
-    let mut session = sessions_store::open_session(&db, &id).expect("session opens");
-    let question = session.tree.push(
-        None,
-        adamantine_core::session::Message::new(Role::User, "Before".to_owned()),
-    );
-    session.tree.push(
-        Some(question),
-        adamantine_core::session::Message::new(Role::Assistant, THINKING_REPLY.to_owned())
-            .with_thought_seconds(Some(42)),
-    );
-    db.append_nodes(&id, session.tree.nodes())
-        .expect("session is stored");
+    let question = Message::new(Role::User, "Before".to_owned());
+    let reply =
+        Message::new(Role::Assistant, THINKING_REPLY.to_owned()).with_thought_seconds(Some(42));
+    db.append_message(&id, Under::Head, &[question], &reply, None)
+        .expect("the messages are stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 

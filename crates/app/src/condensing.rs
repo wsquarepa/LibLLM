@@ -511,6 +511,8 @@ mod tests {
 
     use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
+    use adamantine_storage::db::Under;
+
     use super::*;
     use crate::chat::lane::SessionLane;
     use crate::chat::tests::{
@@ -536,21 +538,13 @@ mod tests {
 
     /// Stores `messages` as one branch, oldest first, and returns their ids.
     fn store_branch(store: &mut Store, messages: Vec<Message>) -> Vec<NodeId> {
-        let mut session = Session::default();
-        let mut parent = None;
-        let ids = messages
-            .into_iter()
-            .map(|message| {
-                let id = session.tree.push(parent, message);
-                parent = Some(id);
-                id
-            })
-            .collect();
-        store
-            .reader
-            .append_nodes(&store.session_id, session.tree.nodes())
-            .expect("branch is stored");
-        ids
+        let (reader, session_id) = (&mut store.reader, &store.session_id);
+        let stored = messages.iter().map(|message| {
+            reader
+                .append_message(session_id, Under::Head, &[], message, None)
+                .expect("the message is stored")
+        });
+        stored.collect()
     }
 
     async fn summarizing_server(summary: &str) -> MockServer {
@@ -603,13 +597,11 @@ mod tests {
                 long(Role::Assistant, "fig"),
             ],
         );
-        let mut session = stored(&store);
-        let other_branch = session
-            .tree
-            .push(Some(ids[3]), Message::new(Role::User, "grape".to_owned()));
-        store
+        let grape = Message::new(Role::User, "grape".to_owned());
+        let under = Under::Message(Some(ids[3]));
+        let other_branch = store
             .reader
-            .append_nodes(&store.session_id, &session.tree.nodes()[other_branch..])
+            .append_message(&store.session_id, under, &[], &grape, None)
             .expect("second branch is stored");
         store
             .reader

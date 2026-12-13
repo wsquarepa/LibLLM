@@ -22,8 +22,8 @@ use adamantine_core::group_chat::{
 };
 use adamantine_core::preset::ReasoningPreset;
 use adamantine_core::sampling::SamplingParams;
-use adamantine_core::session::{Message, Node, NodeId, Role, Session};
-use adamantine_storage::db::Database;
+use adamantine_core::session::{Message, NodeId, Role, Session};
+use adamantine_storage::db::{Database, Under};
 use futures_util::TryStreamExt as _;
 use tokio::sync::mpsc;
 
@@ -34,8 +34,7 @@ use crate::chat::failure::ReplyFailure;
 use crate::chat::lane::{LaneGuard, SessionLane};
 use crate::chat::{
     ChatContext, ChatError, GroupReply, NextPrompt, Outcome, ReplyStorage, ReplyStream, StopHandle,
-    TurnOverrides, UnsavedReply, append_nodes, load_turn_prompt, open_session, push_nodes,
-    sent_messages, stored_after_condensing,
+    TurnOverrides, UnsavedReply, load_turn_prompt, open_session, sent_messages,
 };
 use crate::condensing::{self, CondenseError, Condensed};
 use crate::prompt::{Activation, TurnPrompt};
@@ -194,7 +193,8 @@ pub fn read_prompt(ctx: &ChatContext, turn: &Turn) -> Result<NextPrompt, ChatErr
 /// then waits for `lane`, which condensing may hold, and holds it to its end. It condenses the
 /// branch above what it posted when that is due, counting the prompt of the reply it is about to
 /// ask for. Condensing that fails or is cancelled holds nothing back: the oldest messages are left
-/// out of the prompt instead.
+/// out of the prompt instead. Each reply goes under the message it answers, wherever another writer
+/// has moved the session's head meanwhile.
 ///
 /// A stop through `stop` acts on what is under way. While the turn waits for a Summary, its own or
 /// that of the condensing that holds `lane`, it cancels the Summary and the turn goes on without
@@ -211,16 +211,21 @@ pub fn run_turn(
     mpsc::Receiver<TurnEvent>,
 ) {
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
-    let mut runner = Runner {
-        source: Arc::new(TurnSource { ctx, turn }),
-        lane,
-        stop,
-        events: events_tx,
-    };
     let work = async move {
-        let end = runner.run().await;
+        let end = match reading(move || TurnSource::post(ctx, turn)).await {
+            Ok(source) => {
+                let runner = Runner {
+                    source: Arc::new(source),
+                    lane,
+                    stop,
+                    events: events_tx.clone(),
+                };
+                runner.run().await
+            }
+            Err(error) => TurnEnd::Refused(error),
+        };
         // A receiver that is gone has nobody left to tell.
-        runner.events.send(TurnEvent::Ended(end)).await.ok();
+        events_tx.send(TurnEvent::Ended(end)).await.ok();
     };
     (work, events)
 }
@@ -230,7 +235,9 @@ pub(crate) struct Asked {
     /// Its branch is the history the reply is written after.
     pub(crate) session: Session,
     /// The messages the ask posts, pushed to `session` and not yet stored.
-    pub(crate) posted: Vec<Node>,
+    pub(crate) posted: Vec<Message>,
+    /// Where they go.
+    under: Under,
     /// The group member who replies: the one the ask names, or who the reply it writes again
     /// records. `None` leaves it to the chat.
     speaker: Option<CharacterId>,
@@ -270,7 +277,8 @@ pub(crate) enum Placement {
 /// Applies `ask` to `session`. Errors as [`read_prompt`] does for an ask that does not fit the
 /// session.
 pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError> {
-    let (parent, messages, speaker, placement) = match ask {
+    let mut under = Under::Head;
+    let (parent, posted, speaker, placement) = match ask {
         Ask::Send {
             text,
             attachments,
@@ -289,6 +297,7 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
             let UserEdit { replaced, messages } =
                 branches::user_edit(&session, *node_id, text, attachments)?;
             let parent = session.tree.node(replaced).and_then(|node| node.parent);
+            under = Under::Message(parent);
             (parent, messages, None, Placement::Next(None))
         }
         Ask::Answer { speaker } => (
@@ -337,10 +346,13 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
         }
     };
     session.tree.set_head(parent);
-    let posted = push_nodes(&mut session, parent, messages);
+    for message in &posted {
+        session.tree.push(session.tree.head(), message.clone());
+    }
     Ok(Asked {
         session,
         posted,
+        under,
         speaker,
         placement,
     })
@@ -419,17 +431,11 @@ struct PreparedReply {
     sampling: SamplingParams,
 }
 
-/// Who answers what is asked.
-enum Start {
-    /// The speaker mode chooses who replies, until it ends the chain.
-    Chain(Database),
-    /// This one reply.
-    One(Box<PreparedReply>),
-}
-
 /// How far a chain has gone.
 #[derive(Clone)]
 struct Progress {
+    /// The message the next reply goes under.
+    head: Option<NodeId>,
     round: Round,
     replies: u32,
     /// What is left of the message's time budget.
@@ -497,57 +503,80 @@ fn next_speaker(
     })
 }
 
-/// What a turn reads and posts. Every method blocks on the database.
+/// Who answers a turn.
+#[derive(Clone, Copy)]
+enum Answers {
+    /// The speaker mode chooses who replies, until it ends the chain.
+    Chain,
+    /// The one member or character that the ask or the chat leaves no choice of.
+    One,
+}
+
+/// A turn whose message is posted. Every method blocks on the database.
 struct TurnSource {
     ctx: ChatContext,
+    /// What is left to ask.
     turn: Turn,
+    /// The end of the turn's branch: what it posted last, or else the session's head.
+    head: Option<NodeId>,
+    answers: Answers,
+    /// How many messages it posted.
+    posted: usize,
 }
 
 impl TurnSource {
     /// Checks what is asked and stores what it posts, all or nothing: an error stores nothing.
     /// The message a chain answers starts a new round, so the action values are renormalised
-    /// with it and the lowest is zero. Returns what is then left to ask, and how many messages
-    /// were stored.
-    fn post(&self) -> Result<(Ask, usize), ChatError> {
-        if let Ask::Send { text, .. } | Ask::Edit { text, .. } = &self.turn.ask
+    /// with it and the lowest is zero.
+    fn post(ctx: ChatContext, turn: Turn) -> Result<Self, ChatError> {
+        if let Ask::Send { text, .. } | Ask::Edit { text, .. } = &turn.ask
             && text.trim().is_empty()
         {
             return Err(ChatError::EmptyMessage);
         }
-        let session_id = &self.turn.session_id;
-        let (db, session) = open_session(&self.ctx, session_id)?;
-        let asked = asked(session, &self.turn.ask)?;
-        let posted = asked.posted.clone();
-        match self.start(db, asked)? {
-            Start::Chain(mut db) if !posted.is_empty() => {
-                let renormalise = Some(&ActionValueChange::Renormalise);
-                append_nodes(&mut db, session_id, &posted, renormalise)?;
-            }
-            Start::Chain(_) => {}
-            Start::One(mut reply) => {
-                append_nodes(&mut reply.storage.db, session_id, &posted, None)?;
-            }
+        let (mut db, session) = open_session(&ctx, &turn.session_id)?;
+        let mut source = Self {
+            head: session.tree.head(),
+            answers: Answers::One,
+            posted: 0,
+            ctx,
+            turn,
+        };
+        let asked = asked(session, &source.turn.ask)?;
+        let (posted, under) = (asked.posted.clone(), asked.under);
+        let mut change = None;
+        if let (true, None, Placement::Next(_)) =
+            (asked.session.is_group(), &asked.speaker, &asked.placement)
+        {
+            source.answers = Answers::Chain;
+            change = Some(&ActionValueChange::Renormalise);
+        } else {
+            db = source.answer(db, asked)?.storage.db;
         }
-        Ok((self.turn.ask.after_failure(None), posted.len()))
+        if let Some((message, files)) = posted.split_last() {
+            let session_id = &source.turn.session_id;
+            source.posted = posted.len();
+            source.head = Some(db.append_message(session_id, under, files, message, change)?);
+        }
+        source.turn.ask = source.turn.ask.after_failure(None);
+        Ok(source)
     }
 
-    /// Reads who answers the session as it is stored now.
-    fn answer(&self) -> Result<Start, ChatError> {
-        let (db, session) = open_session(&self.ctx, &self.turn.session_id)?;
-        self.start(db, asked(session, &self.turn.ask)?)
+    /// Reads the session as it is stored now, on the branch that ends at `head`.
+    fn open(&self, head: Option<NodeId>) -> Result<(Database, Session), ChatError> {
+        let (db, mut session) = open_session(&self.ctx, &self.turn.session_id)?;
+        session.tree.set_head(head);
+        Ok((db, session))
     }
 
-    /// Who answers `asked`, with the one reply read when the chat leaves no choice.
-    fn start(&self, db: Database, asked: Asked) -> Result<Start, ChatError> {
+    /// Reads the one reply that `asked` leaves no choice of.
+    fn answer(&self, db: Database, asked: Asked) -> Result<PreparedReply, ChatError> {
         let Asked {
             session,
             speaker,
             placement,
             ..
         } = asked;
-        if let (true, None, Placement::Next(_)) = (session.is_group(), &speaker, &placement) {
-            return Ok(Start::Chain(db));
-        }
         let session_id = &self.turn.session_id;
         refuse_unavailable(&db, session_id, &session, speaker.as_ref(), &placement)?;
         let answers_user = session
@@ -558,16 +587,14 @@ impl TurnSource {
         if let (None, Placement::Next(_), false) = (&speaker, &placement, answers_user) {
             return Err(ChatError::NothingToRetry);
         }
-        let reply = self.reply(db, &session, speaker, placement)?;
-        Ok(Start::One(Box::new(reply)))
+        self.reply(db, &session, speaker, placement)
     }
 
     /// Reads the session as it is stored now and the turn of the member its speaker mode chooses
     /// after `progress`, with what that takes from the time budget; or why the chain ends.
     fn next(&self, progress: &Progress) -> Result<(PreparedReply, f32), TurnEnd> {
         let cap = self.ctx.group_chat.effective_max_consecutive_turns();
-        let (db, session) =
-            open_session(&self.ctx, &self.turn.session_id).map_err(TurnEnd::Unreadable)?;
+        let (db, session) = self.open(progress.head).map_err(TurnEnd::Unreadable)?;
         let choice = next_speaker(&session, progress, cap, &mut rand::rng())?;
         let placement = Placement::Next(Some(choice.change));
         let reply = self
@@ -584,7 +611,7 @@ impl TurnSource {
         speaker: Option<CharacterId>,
         placement: Placement,
     ) -> Result<PreparedReply, ChatError> {
-        let Self { ctx, turn } = self;
+        let Self { ctx, turn, .. } = self;
         let prompt = reply_prompt(ctx, &db, turn, session, speaker.as_ref(), &placement)?;
         let sampling =
             sampling_presets::resolve(&db, Some(&turn.session_id), &ctx.sampling_overrides)?;
@@ -640,31 +667,22 @@ struct Runner {
 }
 
 impl Runner {
-    async fn run(&mut self) -> TurnEnd {
-        let source = Arc::clone(&self.source);
-        let posting = move || stored_after_condensing(|| source.post());
-        let (ask, posted) = match reading(posting).await {
-            Ok(left) => left,
-            Err(error) => return TurnEnd::Refused(error),
-        };
-        let TurnSource { ctx, turn } = &*self.source;
-        let turn = Turn {
-            ask,
-            ..turn.clone()
-        };
-        self.source = Arc::new(TurnSource {
-            ctx: ctx.clone(),
-            turn,
-        });
-        let _lane = match self.condense(posted).await {
+    async fn run(&self) -> TurnEnd {
+        let _lane = match self.condense().await {
             Ok(lane) => lane,
             Err(end) => return end,
         };
+        if let Answers::Chain = self.source.answers {
+            return self.chain().await;
+        }
         let source = Arc::clone(&self.source);
-        match reading(move || source.answer()).await {
-            Ok(Start::Chain(_)) => self.chain().await,
-            Ok(Start::One(reply)) => match self.reply(*reply).await {
-                Ok(()) => TurnEnd::HandedBack,
+        let read = reading(move || {
+            let (db, session) = source.open(source.head)?;
+            source.answer(db, asked(session, &source.turn.ask)?)
+        });
+        match read.await {
+            Ok(reply) => match self.reply(reply).await {
+                Ok(_) => TurnEnd::HandedBack,
                 Err(end) => end,
             },
             Err(error) => TurnEnd::Unreadable(error),
@@ -672,10 +690,10 @@ impl Runner {
     }
 
     /// Waits for the lane, then condenses the branch when the reply's prompt makes that due,
-    /// leaving the last `posted` messages out of the Summary. A stop while the lane is taken or
+    /// leaving what the turn posted out of the Summary. A stop while the lane is taken or
     /// the Summary is asked for cancels that condensing. Returns the lane, or the end of the turn
     /// for any other stop.
-    async fn condense(&self, posted: usize) -> Result<LaneGuard, TurnEnd> {
+    async fn condense(&self) -> Result<LaneGuard, TurnEnd> {
         const STOPPED: TurnEnd = TurnEnd::Stopped { node_id: None };
         let mut wanted = true;
         let lane = loop {
@@ -694,11 +712,13 @@ impl Runner {
         if !wanted {
             return Ok(lane);
         }
-        let TurnSource { ctx, turn } = &*self.source;
+        let TurnSource {
+            ctx, turn, posted, ..
+        } = &*self.source;
         let planned = tokio::select! {
             biased;
             () = self.stop.stopped() => return Err(STOPPED),
-            planned = condensing::plan_above(ctx, turn, posted) => planned,
+            planned = condensing::plan_above(ctx, turn, *posted) => planned,
         };
         let outcome = match planned {
             Ok(None) => return Ok(lane),
@@ -716,6 +736,7 @@ impl Runner {
     /// Replies chosen by the speaker mode until it ends the chain.
     async fn chain(&self) -> TurnEnd {
         let mut progress = Progress {
+            head: self.source.head,
             round: Round::new(),
             replies: 0,
             budget: DEFAULT_TURN_TIME_BUDGET,
@@ -732,19 +753,20 @@ impl Runner {
                 Err(end) => return end,
             };
             let speaker = reply.speaker.as_ref().map(|(speaker, _)| speaker.clone());
-            if let Err(end) = self.reply(reply).await {
-                return end;
-            }
+            progress.head = match self.reply(reply).await {
+                Ok(node_id) => Some(node_id),
+                Err(end) => return end,
+            };
             progress.round.extend(speaker);
             progress.replies += 1;
             progress.budget -= charged;
         }
     }
 
-    /// Streams `prepared` and stores it, whole or as far as it arrived. Ok once it is stored
-    /// whole; otherwise the end of the turn it caused. A stop asked for while the reply was read
-    /// ends the turn before its speaker is announced.
-    async fn reply(&self, prepared: PreparedReply) -> Result<(), TurnEnd> {
+    /// Streams `prepared` and stores it, whole or as far as it arrived. Returns its node once it is
+    /// stored whole; otherwise the end of the turn it caused. A stop asked for while the reply was
+    /// read ends the turn before its speaker is announced.
+    async fn reply(&self, prepared: PreparedReply) -> Result<NodeId, TurnEnd> {
         if stop_requested(&self.stop).await {
             return Err(TurnEnd::Stopped { node_id: None });
         }
@@ -766,7 +788,7 @@ impl Runner {
             .send(TurnEvent::ReplyStored { node_id })
             .await
             .ok();
-        Ok(())
+        Ok(node_id)
     }
 
     /// Reads the answer to `prompt` into `reply` until the request ends, the turn is stopped, or
@@ -1162,6 +1184,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_reply_goes_under_the_message_it_answers_wherever_the_head_was_moved_to() {
+        let forced = |speaker| Ask::Send {
+            text: "Hello".to_owned(),
+            attachments: Vec::new(),
+            speaker: Some(speaker),
+        };
+        for chain in [false, true] {
+            let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+            let server = replying(&["Hi."]).await;
+            let ask = if chain {
+                say("Hello")
+            } else {
+                forced(group.id("Bob"))
+            };
+            let lane = SessionLane::default();
+            let held = lane.hold_for_turn().await;
+            let ctx = group.ctx(&api_url(&server));
+            let (work, mut events) =
+                run_turn(ctx, turn(SESSION, ask), lane.clone(), StopHandle::default());
+            tokio::spawn(work);
+            while group.stored().tree.node_count() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+
+            let elsewhere = Message::new(Role::User, "Elsewhere".to_owned());
+            let mut other = Database::open(group.db.path(), None).unwrap();
+            other
+                .append_message(SESSION, Under::Message(None), &[], &elsewhere, None)
+                .unwrap();
+            drop(held);
+            let events = all_events(&mut events).await;
+
+            assert!(matches!(end(&events), TurnEnd::HandedBack), "{events:?}");
+            let branch = group.branch().into_iter().map(|(_, _, text)| text);
+            let replies = if chain { 2 } else { 1 };
+            let expected = ["Hello", "Hi.", "Hi."].map(str::to_owned);
+            assert_eq!(branch.collect::<Vec<_>>(), expected[..=replies]);
+        }
+    }
+
+    #[tokio::test]
     async fn every_member_speaks_at_most_once_a_round_and_then_the_chain_hands_back() {
         let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
         let server = replying(&["Hi."]).await;
@@ -1343,18 +1406,15 @@ mod tests {
             ],
         );
         // A newer sibling by Bob exists, but the branch shown is Alice's.
-        let mut session = group.stored();
+        let session = group.stored();
         let reply = session.tree.head().unwrap();
         let parent = session.tree.node(reply).unwrap().parent;
-        let sibling = session.tree.push(
-            parent,
-            Message {
-                speaker: Some(group.id("Bob")),
-                ..Message::new(Role::Assistant, "B".to_owned())
-            },
-        );
+        let by_bob = Message {
+            speaker: Some(group.id("Bob")),
+            ..Message::new(Role::Assistant, "B".to_owned())
+        };
         let mut db = Database::open(group.db.path(), None).unwrap();
-        db.append_nodes(SESSION, &session.tree.nodes()[sibling..])
+        db.append_message(SESSION, Under::Message(parent), &[], &by_bob, None)
             .unwrap();
         db.select_branch(SESSION, &[(parent.unwrap(), reply)], reply)
             .unwrap();
@@ -1572,12 +1632,16 @@ mod tests {
             source: Arc::new(TurnSource {
                 ctx: group.ctx(&api_url(&server)),
                 turn: turn(SESSION, ANSWER),
+                head: None,
+                answers: Answers::Chain,
+                posted: 0,
             }),
             lane: SessionLane::default(),
             stop: stop.clone(),
             events,
         };
         let progress = Progress {
+            head: None,
             round: Round::new(),
             replies: 0,
             budget: DEFAULT_TURN_TIME_BUDGET,
@@ -1587,7 +1651,7 @@ mod tests {
         stop.stop();
         let ended = runner.reply(next).await;
 
-        assert_shown(ended, Err::<(), _>(TurnEnd::Stopped { node_id: None }));
+        assert_shown(ended, Err::<NodeId, _>(TurnEnd::Stopped { node_id: None }));
         assert!(reported.try_recv().is_err(), "no speaker is announced");
         assert_eq!(completions(&server).await, 0);
     }

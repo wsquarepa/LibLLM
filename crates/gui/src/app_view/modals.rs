@@ -127,22 +127,8 @@ impl AppView {
         })
     }
 
-    /// Opens `modal`, which gives the focus to `returns_focus` once it closes, in a dialog. What
-    /// `events` listens to ends with it.
-    pub(super) fn open_modal(
-        &mut self,
-        modal: Modal,
-        returns_focus: FocusHandle,
-        events: Subscription,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = modal.id();
-        self.hold_modal(modal, returns_focus, events);
-        self.show_modal(id, window, cx);
-    }
-
-    /// Opens `modal` as [`Self::open_modal`] does, without a dialog until [`Self::show_modal`].
+    /// Takes `modal` into the slot, to be shown by [`Self::show_modal`]. It gives the focus to
+    /// `returns_focus` once it closes, and `events` ends with it.
     pub(super) fn hold_modal(
         &mut self,
         modal: Modal,
@@ -156,8 +142,8 @@ impl AppView {
         });
     }
 
-    /// Shows the open modal whose view is `id` in a dialog, and returns whether it was still
-    /// waiting for one.
+    /// Shows the modal whose view is `id` in a dialog, and returns whether it was still waiting
+    /// for one.
     pub(super) fn show_modal(
         &mut self,
         id: EntityId,

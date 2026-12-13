@@ -92,7 +92,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) || self.open_session_id() != Some(session_id.as_str()) {
+        let taken = !self.modals.is_empty() || window.has_active_dialog(cx);
+        if taken || self.open_session_id() != Some(session_id.as_str()) {
             return;
         }
         group.pictures = self.cache_pictures(pictures);
@@ -109,9 +110,9 @@ impl AppView {
                 }
             },
         );
-        let focus = dialog.read(cx).initial_focus(cx);
-        self.open_modal(Modal::EditGroup(dialog), returns_focus, events, window, cx);
-        window.focus(&focus, cx);
+        self.hold_modal(Modal::EditGroup(dialog.clone()), returns_focus, events);
+        self.show_modal(dialog.entity_id(), window, cx);
+        window.focus(&dialog.read(cx).initial_focus(cx), cx);
     }
 
     /// Closes the dialog whose view is `id` if it is still open, then goes on to `next`.

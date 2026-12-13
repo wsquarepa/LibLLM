@@ -425,13 +425,8 @@ impl AppView {
                 app.settings_event(event.clone(), window, cx);
             },
         );
-        self.open_modal(
-            Modal::Settings(modal.clone()),
-            returns_focus,
-            events,
-            window,
-            cx,
-        );
+        self.hold_modal(Modal::Settings(modal.clone()), returns_focus, events);
+        self.show_modal(modal.entity_id(), window, cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);

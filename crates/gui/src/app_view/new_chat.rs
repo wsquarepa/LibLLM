@@ -1,17 +1,15 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use adamantine_app::characters::{self, LibraryEntries};
 use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, FocusHandle, Image, Window, prelude::*};
+use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::modals::Modal;
@@ -99,9 +97,19 @@ impl AppView {
             move |view, read, window, cx| match read {
                 Ok((default_persona, offer, pictures)) => {
                     let pictures = view.cache_pictures(pictures);
-                    if !window.has_active_dialog(cx) {
-                        let offered = (default_persona, offer, pictures);
-                        view.show_new_chat(offered, returns_focus, window, cx);
+                    if view.modals.is_empty() && !window.has_active_dialog(cx) {
+                        let operations = view.data_operations.clone();
+                        let wizard = cx.new(|cx| {
+                            NewChatWizard::new(
+                                offer,
+                                pictures,
+                                default_persona,
+                                operations,
+                                window,
+                                cx,
+                            )
+                        });
+                        view.show_new_chat(&wizard, returns_focus, window, cx);
                     }
                 }
                 Err(error) if error.is::<ConfigError>() => {
@@ -125,28 +133,13 @@ impl AppView {
     /// Opens the wizard in a dialog.
     fn show_new_chat(
         &mut self,
-        (default_persona, offer, persona_pictures): (
-            Option<PersonaId>,
-            NewChatOffer,
-            HashMap<PersonaId, Arc<Image>>,
-        ),
+        wizard: &Entity<NewChatWizard>,
         returns_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let operations = self.data_operations.clone();
-        let wizard = cx.new(|cx| {
-            NewChatWizard::new(
-                offer,
-                persona_pictures,
-                default_persona,
-                operations,
-                window,
-                cx,
-            )
-        });
         let events = cx.subscribe_in(
-            &wizard,
+            wizard,
             window,
             |view, wizard, event: &WizardEvent, window, cx| match event {
                 WizardEvent::LoadPictures(requests) => {
@@ -180,9 +173,9 @@ impl AppView {
                 }
             },
         );
-        let focus = wizard.read(cx).step_focus(cx);
-        self.open_modal(Modal::NewChat(wizard), returns_focus, events, window, cx);
-        window.focus(&focus, cx);
+        self.hold_modal(Modal::NewChat(wizard.clone()), returns_focus, events);
+        self.show_modal(wizard.entity_id(), window, cx);
+        window.focus(&wizard.read(cx).step_focus(cx), cx);
     }
 
     /// Reads the cards of `members` off the foreground and tells the wizard whether they can

@@ -1,40 +1,32 @@
 //! Versioned database migration runner.
 //!
-//! Each migration lives in its own file (`v1.rs`, `v2.rs`, ...) and exposes a
-//! migration function. `run_migrations`
+//! A migration that is only a batch of SQL statements is a constant in `sql_steps.rs`; any other
+//! lives in its own file (`v6.rs`, `v7.rs`, ...) and exposes a migration function. `run_migrations`
 //! reads the current schema version, runs every missing step in order, and
 //! stamps each one as it finishes. Adding a new migration takes four edits: a
-//! new file, a `mod vN;` declaration, an entry in the `MIGRATIONS` table below,
-//! and a bump of `CURRENT_VERSION`.
+//! new file (or an SQL constant), a `mod vN;` declaration, an entry in the `MIGRATIONS` table
+//! below, and a bump of `CURRENT_VERSION`.
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod rewind;
-mod v1;
-mod v10;
+mod sql_steps;
 mod v11;
 mod v12;
-mod v13;
 mod v14;
 mod v15;
 mod v16;
 mod v17;
 mod v18;
 mod v19;
-mod v2;
 mod v20;
 mod v21;
 mod v22;
 mod v23;
-mod v24;
 mod v25;
 mod v26;
 mod v27;
-mod v3;
-mod v4;
-mod v5;
 mod v6;
 mod v7;
-mod v8;
 mod v9;
 
 use std::collections::HashMap;
@@ -135,35 +127,123 @@ pub struct MigrationInputs {
 
 type Migration = fn(&Connection, &MigrationInputs) -> Result<()>;
 
-const MIGRATIONS: &[(i64, Migration)] = &[
-    (1, |conn, _| v1::migrate(conn)),
-    (2, |conn, _| v2::migrate(conn)),
-    (3, |conn, _| v3::migrate(conn)),
-    (4, |conn, _| v4::migrate(conn)),
-    (5, |conn, _| v5::migrate(conn)),
-    (6, |conn, _| v6::migrate(conn)),
-    (7, |conn, _| v7::migrate(conn)),
-    (8, |conn, _| v8::migrate(conn)),
-    (9, |conn, _| v9::migrate(conn)),
-    (10, |conn, _| v10::migrate(conn)),
-    (11, |conn, _| v11::migrate(conn)),
-    (12, |conn, _| v12::migrate(conn)),
-    (13, |conn, _| v13::migrate(conn)),
-    (v14::VERSION, v14::migrate),
-    (v15::VERSION, |conn, _| v15::migrate(conn)),
-    (v16::VERSION, v16::migrate),
-    (v17::VERSION, |conn, _| v17::migrate(conn)),
-    (v18::VERSION, |conn, _| v18::migrate(conn)),
-    (v19::VERSION, |conn, _| v19::migrate(conn)),
-    (v20::VERSION, v20::migrate),
-    (v21::VERSION, |conn, _| v21::migrate(conn)),
-    (v22::VERSION, |conn, _| v22::migrate(conn)),
-    (v23::VERSION, |conn, _| v23::migrate(conn)),
-    (v24::VERSION, |conn, _| v24::migrate(conn)),
-    (v25::VERSION, v25::migrate),
-    (v26::VERSION, |conn, _| v26::migrate(conn)),
-    (v27::VERSION, |conn, _| v27::migrate(conn)),
+/// What a migration does.
+enum Step {
+    /// One batch of SQL statements, whose failure is reported as `context`.
+    Sql {
+        sql: &'static str,
+        context: &'static str,
+    },
+    Code(Migration),
+}
+
+const MIGRATIONS: &[(i64, Step)] = &[
+    (
+        1,
+        Step::Sql {
+            sql: sql_steps::V1,
+            context: "failed to run migration v1",
+        },
+    ),
+    (
+        2,
+        Step::Sql {
+            sql: sql_steps::V2,
+            context: "failed to run migration v2",
+        },
+    ),
+    (
+        3,
+        Step::Sql {
+            sql: sql_steps::V3,
+            context: "failed to run migration v3",
+        },
+    ),
+    (
+        4,
+        Step::Sql {
+            sql: sql_steps::V4,
+            context: "failed to create dismissed_template_prompts table",
+        },
+    ),
+    (
+        5,
+        Step::Sql {
+            sql: sql_steps::V5,
+            context: "failed to run migration v5",
+        },
+    ),
+    (6, Step::Code(|conn, _| v6::migrate(conn))),
+    (7, Step::Code(|conn, _| v7::migrate(conn))),
+    (
+        8,
+        Step::Sql {
+            sql: sql_steps::V8,
+            context: "failed to run migration v8",
+        },
+    ),
+    (9, Step::Code(|conn, _| v9::migrate(conn))),
+    (
+        10,
+        Step::Sql {
+            sql: sql_steps::V10,
+            context: "failed to rebuild dismissed_template_prompts with NOT NULL constraint",
+        },
+    ),
+    (11, Step::Code(|conn, _| v11::migrate(conn))),
+    (12, Step::Code(|conn, _| v12::migrate(conn))),
+    (
+        13,
+        Step::Sql {
+            sql: sql_steps::V13,
+            context: "failed to add character and persona picture columns and character creator notes",
+        },
+    ),
+    (v14::VERSION, Step::Code(v14::migrate)),
+    (v15::VERSION, Step::Code(|conn, _| v15::migrate(conn))),
+    (v16::VERSION, Step::Code(v16::migrate)),
+    (v17::VERSION, Step::Code(|conn, _| v17::migrate(conn))),
+    (v18::VERSION, Step::Code(|conn, _| v18::migrate(conn))),
+    (v19::VERSION, Step::Code(|conn, _| v19::migrate(conn))),
+    (v20::VERSION, Step::Code(v20::migrate)),
+    (v21::VERSION, Step::Code(|conn, _| v21::migrate(conn))),
+    (v22::VERSION, Step::Code(|conn, _| v22::migrate(conn))),
+    (v23::VERSION, Step::Code(|conn, _| v23::migrate(conn))),
+    (
+        24,
+        Step::Sql {
+            sql: sql_steps::V24,
+            context: "failed to drop the instruct preset name sessions stored",
+        },
+    ),
+    (v25::VERSION, Step::Code(v25::migrate)),
+    (v26::VERSION, Step::Code(|conn, _| v26::migrate(conn))),
+    (v27::VERSION, Step::Code(|conn, _| v27::migrate(conn))),
 ];
+
+/// Runs the one step stamped `version`, without the runner around it.
+#[cfg(test)]
+fn run_step(conn: &Connection, version: i64) -> Result<()> {
+    let (_, step) = MIGRATIONS
+        .iter()
+        .find(|(target, _)| *target == version)
+        .expect("a migration is stamped with this version");
+    step.run(version, conn, &MigrationInputs::default())
+}
+
+impl Step {
+    fn run(&self, version: i64, conn: &Connection, inputs: &MigrationInputs) -> Result<()> {
+        match self {
+            Self::Sql { sql, context } => {
+                let phase = format!("v{version}");
+                adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = phase.as_str() ; {
+                    conn.execute_batch(sql).map_err(query_error(context))
+                })
+            }
+            Self::Code(migrate) => migrate(conn, inputs),
+        }
+    }
+}
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
     run_migrations_with_inputs(conn, &MigrationInputs::default())
@@ -190,9 +270,10 @@ pub(super) fn run_migrations_with_inputs(
             .map_err(query_error("failed to read schema version"))?;
 
         let mut applied = 0usize;
-        for &(target, migrate) in MIGRATIONS {
+        for (target, step) in MIGRATIONS {
+            let target = *target;
             if version < target {
-                let apply = || apply_migration(conn, target, |conn| migrate(conn, inputs));
+                let apply = || apply_migration(conn, target, |conn| step.run(target, conn, inputs));
                 if FOREIGN_KEYS_OFF_IN.contains(&target) {
                     without_foreign_keys(conn, apply)?;
                 } else {
@@ -357,7 +438,7 @@ mod tests {
              INSERT INTO schema_version (version) VALUES (1);",
         )
         .unwrap();
-        super::v1::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
         conn.execute(
             "INSERT INTO characters (slug, name, created_at, updated_at)
              VALUES ('alice', 'Alice', '2026-01-01', '2026-01-01')",
@@ -381,8 +462,8 @@ mod tests {
              INSERT INTO schema_version (version) VALUES (2);",
         )
         .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
         conn.execute(
             "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
             [],
@@ -450,10 +531,10 @@ mod tests {
              INSERT INTO schema_version (version) VALUES (4);",
         )
         .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
         conn.execute(
             "INSERT INTO sessions (id, character, created_at, updated_at)
              VALUES ('s-pre-v6', 'Aria', 'now', 'now')",
@@ -552,10 +633,10 @@ mod tests {
              INSERT INTO schema_version (version) VALUES (4);",
         )
         .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
         conn.execute(
             "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
             [],
@@ -588,10 +669,10 @@ mod tests {
              INSERT INTO schema_version (version) VALUES (4);",
         )
         .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
 
         conn.execute(
             "INSERT INTO sessions (id, character, created_at, updated_at)
@@ -679,11 +760,11 @@ mod tests {
             .unwrap();
         // Run v1-v5 to get the full base schema including session_characters,
         // which v8 requires when it later runs UPDATE session_characters.
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         // Stamp versions 1-5 as if the old intermediate build ran v5=author_note.
         for v in 1..=5i64 {
             conn.execute(
@@ -752,11 +833,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         for v in 1..=5i64 {
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
@@ -803,11 +884,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         // Stamp through v10 without the real v6 body: only author_note landed.
         for v in 1..=10i64 {
             conn.execute(
@@ -989,8 +1070,9 @@ mod tests {
     pub(super) fn run_migrations_through(conn: &Connection, version: i64) {
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
             .unwrap();
-        for (target, migrate) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
-            migrate(conn, &MigrationInputs::default()).unwrap();
+        for (target, step) in super::MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
+            step.run(*target, conn, &MigrationInputs::default())
+                .unwrap();
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 rusqlite::params![target],
@@ -1035,14 +1117,14 @@ mod tests {
             )
             .unwrap();
         }
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         super::v6::migrate(&conn).unwrap();
         super::v7::migrate(&conn).unwrap();
-        super::v8::migrate(&conn).unwrap();
+        super::run_step(&conn, 8).unwrap();
         super::v9::migrate(&conn).unwrap();
 
         conn.execute(
@@ -1075,14 +1157,14 @@ mod tests {
             )
             .unwrap();
         }
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         super::v6::migrate(&conn).unwrap();
         super::v7::migrate(&conn).unwrap();
-        super::v8::migrate(&conn).unwrap();
+        super::run_step(&conn, 8).unwrap();
         super::v9::migrate(&conn).unwrap();
 
         conn.execute(
@@ -1113,11 +1195,11 @@ mod tests {
             .unwrap();
         // Run v1-v5 to get the full base schema including session_characters,
         // which v8 requires when it later runs UPDATE session_characters.
-        super::v1::migrate(&conn).unwrap();
-        super::v2::migrate(&conn).unwrap();
-        super::v3::migrate(&conn).unwrap();
-        super::v4::migrate(&conn).unwrap();
-        super::v5::migrate(&conn).unwrap();
+        super::run_step(&conn, 1).unwrap();
+        super::run_step(&conn, 2).unwrap();
+        super::run_step(&conn, 3).unwrap();
+        super::run_step(&conn, 4).unwrap();
+        super::run_step(&conn, 5).unwrap();
         // Stamp versions 1-5 as if the old intermediate build ran v5=FTS.
         for v in 1..=5i64 {
             conn.execute(

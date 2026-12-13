@@ -89,14 +89,14 @@ mod tests {
     use rusqlite::{Connection, params};
 
     fn seed_v8(conn: &Connection) -> Result<()> {
-        super::super::v1::migrate(conn)?;
-        super::super::v2::migrate(conn)?;
-        super::super::v3::migrate(conn)?;
-        super::super::v4::migrate(conn)?;
-        super::super::v5::migrate(conn)?;
+        super::super::run_step(conn, 1)?;
+        super::super::run_step(conn, 2)?;
+        super::super::run_step(conn, 3)?;
+        super::super::run_step(conn, 4)?;
+        super::super::run_step(conn, 5)?;
         super::super::v6::migrate(conn)?;
         super::super::v7::migrate(conn)?;
-        super::super::v8::migrate(conn)?;
+        super::super::run_step(conn, 8)?;
         Ok(())
     }
 

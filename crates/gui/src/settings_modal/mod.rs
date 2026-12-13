@@ -1203,17 +1203,18 @@ impl SettingsModal {
         let settings = self.settings.read(cx);
         for name in asked.iter().filter(|name| !settings.is_asked(name)) {
             let refusal = refusals.iter().find(|refusal| refusal.field() == *name);
-            let refusal = refusal.map(|refusal| SharedString::from(refusal.to_string()));
             let mut entries = self.texts.iter_mut();
             if let Some(entry) = entries.find(|entry| entry.setting.name() == *name) {
                 entry.refusal = None;
                 let setting = entry.setting;
                 if setting.is_offered(auth_kind) && entry.text(cx) != setting.saved(settings) {
-                    entry.refusal = refusal;
+                    entry.refusal = refusal.map(|refusal| refusal.to_string().into());
                     continue;
                 }
             }
-            self.error = refusal.or(self.error.take());
+            if let Some(refusal) = refusal {
+                self.error = Some(format!("Not saved: {refusal}").into());
+            }
         }
     }
 

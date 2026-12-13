@@ -2791,3 +2791,32 @@ async fn a_refusal_for_a_row_no_longer_offered_shows_in_the_header(cx: &mut Test
     let error = settings_error(&view, &visual).expect("the header says why");
     assert!(error.contains("auth.basic_username"), "{error}");
 }
+
+#[gpui::test]
+async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    for reopened in [true, false] {
+        open_settings_at(&mut visual, Section::Connection);
+        type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+        let held = HeldConfigWrite::new();
+        press_unsettled(&mut visual, "escape");
+        if reopened {
+            press_unsettled(&mut visual, OPEN_SETTINGS_KEYS);
+        }
+        assert!(held.release());
+        settle_stored_work(&mut visual);
+
+        let (error, says) = if reopened {
+            assert_eq!(refusal(&view, &visual, Row::ApiUrl), None);
+            (settings_error(&view, &visual), "Not saved: api_url")
+        } else {
+            (
+                sidebar_error(&view, &visual),
+                "A change in Settings was not saved: api_url",
+            )
+        };
+        let error = error.expect("the refusal is reported");
+        assert!(error.contains(says), "{error}");
+    }
+}

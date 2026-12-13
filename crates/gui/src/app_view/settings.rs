@@ -363,7 +363,8 @@ impl AppView {
         if let Err(error) = &outcome {
             tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
             if self.settings_modal.is_none() {
-                self.fail_in_sidebar(format!("{error:#}"), cx);
+                let message = format!("A change in Settings was not saved: {error:#}");
+                self.fail_in_sidebar(message, cx);
             }
         }
         outcome

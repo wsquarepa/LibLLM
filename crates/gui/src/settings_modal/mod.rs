@@ -381,7 +381,7 @@ pub struct About {
     pub channel: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum SettingsEvent {
     Change(SettingChange),
     /// A theme picked in the theme select.

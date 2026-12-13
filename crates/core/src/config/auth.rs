@@ -1,5 +1,7 @@
 //! Authentication configuration: [`AuthKind`], [`Auth`], [`AuthOverrides`], and [`resolve_auth`].
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::Config;
@@ -14,8 +16,8 @@ pub enum AuthKind {
     Query,
 }
 
-impl std::fmt::Display for AuthKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for AuthKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             AuthKind::None => "None",
             AuthKind::Basic => "Basic",
@@ -27,8 +29,9 @@ impl std::fmt::Display for AuthKind {
     }
 }
 
-/// Outbound-request authentication configuration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Outbound-request authentication configuration. Its `Debug` text leaves out the password, the
+/// token and the secret value.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 #[derive(Default)]
 pub enum Auth {
@@ -49,6 +52,24 @@ pub enum Auth {
         name: String,
         value: String,
     },
+}
+
+impl fmt::Debug for Auth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind().to_string();
+        let mut shown = f.debug_struct(&kind);
+        match self {
+            Auth::None => return shown.finish(),
+            Auth::Bearer { .. } => {}
+            Auth::Basic { username, .. } => {
+                shown.field("username", username);
+            }
+            Auth::Header { name, .. } | Auth::Query { name, .. } => {
+                shown.field("name", name);
+            }
+        }
+        shown.finish_non_exhaustive()
+    }
 }
 
 impl Auth {
@@ -200,6 +221,30 @@ mod tests {
             let saved = toml::to_string_pretty(&parsed).unwrap();
             let reloaded: Config = toml::from_str(&saved).unwrap();
             assert_eq!(reloaded.auth, expected, "reloading saved config:\n{saved}");
+        }
+    }
+
+    #[test]
+    fn the_debug_text_of_a_login_hides_its_secret() {
+        let secret = || "hunter2".to_owned();
+        for auth in [
+            Auth::Basic {
+                username: "ann".into(),
+                password: secret(),
+            },
+            Auth::Bearer { token: secret() },
+            Auth::Header {
+                name: "X-Api-Key".into(),
+                value: secret(),
+            },
+            Auth::Query {
+                name: "api_key".into(),
+                value: secret(),
+            },
+        ] {
+            let shown = format!("{auth:?}");
+            assert!(shown.contains(&auth.kind().to_string()), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
         }
     }
 

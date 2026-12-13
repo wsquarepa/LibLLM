@@ -535,8 +535,8 @@ impl PromptKind {
 
 /// One edit to a file-backed setting. A change to an auth field applies to the auth mode the file
 /// is in; switch the mode first with [`SettingChange::AuthKind`], which starts the new mode with
-/// empty fields.
-#[derive(Clone, Debug, PartialEq)]
+/// empty fields. It has no `Debug`, since it can hold a password or token.
+#[derive(Clone, PartialEq)]
 pub enum SettingChange {
     /// An empty URL goes back to the default.
     ApiUrl(String),

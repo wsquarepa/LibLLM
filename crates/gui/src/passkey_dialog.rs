@@ -9,12 +9,12 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputState};
 use gpui_component::{Disableable as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
-use crate::feedback_line::{Tone, feedback_line, kept_line};
-use crate::screens::{check_new_passkey, passkey_input, take_text};
+use crate::feedback_line::Tone;
+use crate::screens::{check_new_passkey, said_line, submitting_passkey_input, take_text};
 
 pub const PASSKEY_DIALOG_SELECTOR: &str = "passkey-dialog";
 pub const PASSKEY_DIALOG_ERROR_SELECTOR: &str = "passkey-dialog-error";
@@ -43,21 +43,9 @@ impl EventEmitter<PasskeyDialogEvent> for PasskeyDialog {}
 
 impl PasskeyDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let current = passkey_input("Current passkey", window, cx);
-        let new = passkey_input("New passkey", window, cx);
-        let confirmation = passkey_input("Confirm new passkey", window, cx);
-        for input in [&current, &new, &confirmation] {
-            cx.subscribe_in(
-                input,
-                window,
-                |dialog, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        dialog.submit(window, cx);
-                    }
-                },
-            )
-            .detach();
-        }
+        let [current, new, confirmation] =
+            ["Current passkey", "New passkey", "Confirm new passkey"]
+                .map(|placeholder| submitting_passkey_input(placeholder, Self::submit, window, cx));
         Self {
             current,
             new,
@@ -151,16 +139,6 @@ impl Render for PasskeyDialog {
         } else {
             (self.error.clone(), Tone::Failed)
         };
-        let line = kept_line(said.map(|said| {
-            feedback_line(
-                format!("{PASSKEY_DIALOG_ERROR_SELECTOR}-line"),
-                "Change passkey",
-                said,
-                tone,
-                cx,
-            )
-        }))
-        .debug_selector(|| PASSKEY_DIALOG_ERROR_SELECTOR.to_owned());
         v_flex()
             .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
             .gap_3()
@@ -168,7 +146,7 @@ impl Render for PasskeyDialog {
             .child(Input::new(&self.current).disabled(self.busy))
             .child(Input::new(&self.new).disabled(self.busy))
             .child(Input::new(&self.confirmation).disabled(self.busy))
-            .child(line)
+            .child(said_line(said, tone, "Change passkey", PASSKEY_DIALOG_ERROR_SELECTOR, cx))
             .child(
                 h_flex()
                     .gap_2()

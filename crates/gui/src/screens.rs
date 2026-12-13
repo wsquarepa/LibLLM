@@ -106,6 +106,27 @@ pub(crate) fn passkey_input(
     })
 }
 
+/// A [`passkey_input`] of the form `T`, in which Enter does `submit`.
+pub(crate) fn submitting_passkey_input<T: 'static>(
+    placeholder: &'static str,
+    submit: fn(&mut T, &mut Window, &mut Context<T>),
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<InputState> {
+    let input = passkey_input(placeholder, window, cx);
+    cx.subscribe_in(
+        &input,
+        window,
+        move |form, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                submit(form, window, cx);
+            }
+        },
+    )
+    .detach();
+    input
+}
+
 /// Moves the typed passkey out of `input` into a zeroizing string and clears the field.
 pub(crate) fn take_text(
     input: &Entity<InputState>,
@@ -142,23 +163,16 @@ fn remember_option(
         )
 }
 
-/// The line kept for why the last attempt was refused, named `selector`.
-fn error_line(
-    message: Option<&SharedString>,
+/// The line of a passkey form named `selector`, kept for what it `said` last.
+pub(crate) fn said_line(
+    said: Option<SharedString>,
+    tone: Tone,
     title: &'static str,
     selector: &'static str,
     cx: &gpui::App,
 ) -> gpui::Div {
-    kept_line(message.map(|message| {
-        feedback_line(
-            format!("{selector}-line"),
-            title,
-            message.clone(),
-            Tone::Failed,
-            cx,
-        )
-    }))
-    .debug_selector(|| selector.to_owned())
+    kept_line(said.map(|said| feedback_line(format!("{selector}-line"), title, said, tone, cx)))
+        .debug_selector(|| selector.to_owned())
 }
 
 fn centred_form(selector: &'static str, cx: &gpui::App) -> gpui::Div {
@@ -187,13 +201,7 @@ impl EventEmitter<ScreenEvent> for UnlockScreen {}
 impl UnlockScreen {
     /// `can_remember` is whether a credential store exists to offer "Remember on this device".
     pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let passkey = passkey_input("Passkey", window, cx);
-        cx.subscribe_in(&passkey, window, |screen, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                screen.submit_requested(cx);
-            }
-        })
-        .detach();
+        let passkey = submitting_passkey_input("Passkey", Self::submit_requested, window, cx);
         passkey.update(cx, |state, cx| state.focus(window, cx));
         Self {
             passkey,
@@ -222,7 +230,7 @@ impl UnlockScreen {
         self.passkey.read(cx).focus_handle(cx)
     }
 
-    fn submit_requested(&mut self, cx: &mut Context<Self>) {
+    fn submit_requested(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
             cx.emit(ScreenEvent::Unlock);
         }
@@ -276,57 +284,61 @@ impl UnlockScreen {
 impl Render for UnlockScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        let form =
-            v_flex()
-                .w(FORM_WIDTH)
-                .gap_3()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .child("Unlock Adamantine Chat"),
-                )
-                .child(
-                    Input::new(&self.passkey)
-                        .aria_label("Passkey")
-                        .disabled(self.waiting_on_source),
-                )
-                .children(self.can_remember.then(|| {
-                    remember_option(
-                        self.remember,
-                        move |_, cx| {
-                            this.update(cx, |screen, cx| {
-                                screen.remember = !screen.remember;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                        cx,
-                    )
-                }))
-                .child(error_line(
-                    self.error.as_ref(),
-                    "Unlock",
-                    UNLOCK_ERROR_SELECTOR,
+        let form = v_flex()
+            .w(FORM_WIDTH)
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_semibold()
+                    .child("Unlock Adamantine Chat"),
+            )
+            .child(
+                Input::new(&self.passkey)
+                    .aria_label("Passkey")
+                    .disabled(self.waiting_on_source),
+            )
+            .children(self.can_remember.then(|| {
+                remember_option(
+                    self.remember,
+                    move |_, cx| {
+                        this.update(cx, |screen, cx| {
+                            screen.remember = !screen.remember;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
                     cx,
-                ))
-                .child(
-                    Button::new("unlock")
-                        .accessibility_label("Unlock")
-                        .primary()
-                        .label(if self.busy { "Unlocking..." } else { "Unlock" })
-                        .loading(self.busy)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|screen, _, _, cx| screen.submit_requested(cx))),
                 )
-                .children(self.waiting_on_source.then(|| {
-                    Button::new("type-passkey")
-                        .debug_selector(|| TYPE_PASSKEY_SELECTOR.to_owned())
-                        .label("Type passkey instead")
-                        .on_click(cx.listener(|screen, _, window, cx| {
+            }))
+            .child(said_line(
+                self.error.clone(),
+                Tone::Failed,
+                "Unlock",
+                UNLOCK_ERROR_SELECTOR,
+                cx,
+            ))
+            .child(
+                Button::new("unlock")
+                    .accessibility_label("Unlock")
+                    .primary()
+                    .label(if self.busy { "Unlocking..." } else { "Unlock" })
+                    .loading(self.busy)
+                    .disabled(self.busy)
+                    .on_click(
+                        cx.listener(|screen, _, window, cx| screen.submit_requested(window, cx)),
+                    ),
+            )
+            .children(self.waiting_on_source.then(|| {
+                Button::new("type-passkey")
+                    .debug_selector(|| TYPE_PASSKEY_SELECTOR.to_owned())
+                    .label("Type passkey instead")
+                    .on_click(
+                        cx.listener(|screen, _, window, cx| {
                             screen.type_passkey_instead(window, cx)
-                        }))
-                }));
+                        }),
+                    )
+            }));
         centred_form(UNLOCK_SELECTOR, cx)
             .id("unlock-screen")
             .role(gpui::Role::Form)
@@ -349,16 +361,9 @@ impl EventEmitter<ScreenEvent> for FirstRunScreen {}
 impl FirstRunScreen {
     /// `can_remember` is whether a credential store exists to offer "Remember on this device".
     pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let passkey = passkey_input("Passkey", window, cx);
-        let confirmation = passkey_input("Confirm passkey", window, cx);
-        for input in [&passkey, &confirmation] {
-            cx.subscribe_in(input, window, |screen, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    screen.set_passkey_requested(cx);
-                }
-            })
-            .detach();
-        }
+        let [passkey, confirmation] = ["Passkey", "Confirm passkey"].map(|placeholder| {
+            submitting_passkey_input(placeholder, Self::set_passkey_requested, window, cx)
+        });
         passkey.update(cx, |state, cx| state.focus(window, cx));
         Self {
             passkey,
@@ -391,7 +396,7 @@ impl FirstRunScreen {
         self.confirmation.read(cx).focus_handle(cx)
     }
 
-    fn set_passkey_requested(&mut self, cx: &mut Context<Self>) {
+    fn set_passkey_requested(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
             cx.emit(ScreenEvent::SetPasskey);
         }
@@ -481,8 +486,9 @@ impl Render for FirstRunScreen {
                             cx,
                         )
                     }))
-                    .child(error_line(
-                        self.error.as_ref(),
+                    .child(said_line(
+                        self.error.clone(),
+                        Tone::Failed,
                         "Set a passkey",
                         FIRST_RUN_ERROR_SELECTOR,
                         cx,
@@ -493,9 +499,9 @@ impl Render for FirstRunScreen {
                             .label("Set a passkey")
                             .loading(self.busy)
                             .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|screen, _, _, cx| screen.set_passkey_requested(cx)),
-                            ),
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                screen.set_passkey_requested(window, cx)
+                            })),
                     )
                     .child(
                         v_flex()

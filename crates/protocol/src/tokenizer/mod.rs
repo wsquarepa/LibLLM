@@ -239,15 +239,6 @@ impl TokenCounter {
         self.backend.kind()
     }
 
-    /// When the active backend is a `ServerTokenizer`, returns which endpoint flavor it speaks.
-    /// Returns `None` for the heuristic backend.
-    pub fn server_flavor(&self) -> Option<ServerTokenizeFlavor> {
-        match self.backend.as_ref() {
-            TokenizerBackend::Server(s) => Some(s.flavor()),
-            TokenizerBackend::Heuristic(_) => None,
-        }
-    }
-
     /// Returns a heuristic count for arbitrary text without touching the cache or backend.
     /// Used by the input-box render path.
     pub fn heuristic_count(&self, text: &str, message_count: usize) -> usize {
@@ -287,6 +278,16 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn probed_paths(server: &MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .collect()
+    }
 
     #[test]
     fn heuristic_matches_3_3_formula() {
@@ -328,10 +329,7 @@ mod tests {
 
         let counter = TokenCounter::new(client).await;
         assert_eq!(counter.kind(), TokenizerKind::Server);
-        assert_eq!(
-            counter.server_flavor(),
-            Some(ServerTokenizeFlavor::LlamaCpp)
-        );
+        assert_eq!(probed_paths(&server).await, ["/tokenize"]);
     }
 
     #[tokio::test]
@@ -357,8 +355,8 @@ mod tests {
         let counter = TokenCounter::new(client).await;
         assert_eq!(counter.kind(), TokenizerKind::Server);
         assert_eq!(
-            counter.server_flavor(),
-            Some(ServerTokenizeFlavor::KoboldCpp)
+            probed_paths(&server).await,
+            ["/tokenize", "/api/extra/tokencount"]
         );
     }
 

@@ -213,8 +213,12 @@ pub fn verify_chain_with_index(
     let archived_key = crate::crypto::resolve_backup_key(archived_keys);
 
     for entry in &index.entries {
-        let Ok(chain) = index.chain_to(&entry.id) else {
-            continue;
+        let chain = match index.chain_to(&entry.id) {
+            Ok(chain) => chain,
+            Err(problem) => {
+                result.errors.push(error_chain(&problem));
+                continue;
+            }
         };
 
         let chain_has_missing = chain.iter().any(|e| missing_ids.contains(&e.id));
@@ -335,6 +339,27 @@ mod tests {
         assert!(
             !result.errors.is_empty(),
             "expected errors for missing file"
+        );
+    }
+
+    #[test]
+    fn a_full_check_reports_a_point_whose_base_is_not_in_the_index() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        let backups_dir = dir.path().join("backups");
+        let mut index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
+        index.entries[0].entry_type = crate::index::BackupType::Diff;
+        index.entries[0].base_id = Some("gone".to_owned());
+        let id = &index.entries[0].id;
+
+        let result = verify_chain_with_index(&backups_dir, &index, None, None, true).unwrap();
+
+        assert_eq!(
+            result.errors,
+            [format!(
+                "base_id gone referenced by {id} not found in index"
+            )]
         );
     }
 }

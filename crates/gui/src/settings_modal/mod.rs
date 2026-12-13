@@ -451,20 +451,12 @@ impl PresetSelects {
     }
 }
 
-/// Why something did not happen, shown in the header.
+/// Why something did not happen, shown in the header until a newer error takes its place or a
+/// write ends it: one of any setting in `refused`, so that a click that leaves a refused input and
+/// changes something else does not hide the reason, or any write when nothing was refused.
 struct ShownError {
     message: SharedString,
-    ended_by: EndedBy,
-}
-
-/// The write whose outcome takes the place of an error. A newer error does too.
-enum EndedBy {
-    /// One of any of these settings, which were refused.
-    Settings(Vec<&'static str>),
-    /// Any: `config.toml` could not be read or written.
-    AnySetting,
-    /// None: the error is about something else.
-    Nothing,
+    refused: Vec<&'static str>,
 }
 
 /// The change-passkey form while it is shown in place, redrawn as its state changes.
@@ -1232,7 +1224,7 @@ impl SettingsModal {
     pub(crate) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(ShownError {
             message: message.into(),
-            ended_by: EndedBy::Nothing,
+            refused: Vec::new(),
         });
         cx.notify();
     }
@@ -1245,18 +1237,17 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) {
         self.error = match outcome {
-            Ok(()) => self.error.take().filter(|error| match &error.ended_by {
-                EndedBy::Settings(refused) => !refused.iter().any(|field| asked.contains(field)),
-                EndedBy::AnySetting => false,
-                EndedBy::Nothing => true,
+            Ok(()) => self.error.take().filter(|error| {
+                !error.refused.is_empty()
+                    && !error.refused.iter().any(|field| asked.contains(field))
             }),
             Err(error) => Some(ShownError {
                 message: format!("{error:#}").into(),
-                ended_by: match error.downcast_ref() {
+                refused: match error.downcast_ref() {
                     Some(SettingsWriteError::Refused(refusals)) => {
-                        EndedBy::Settings(refusals.iter().map(SettingRefusal::field).collect())
+                        refusals.iter().map(SettingRefusal::field).collect()
                     }
-                    Some(SettingsWriteError::Config(_)) | None => EndedBy::AnySetting,
+                    Some(SettingsWriteError::Config(_)) | None => Vec::new(),
                 },
             }),
         };

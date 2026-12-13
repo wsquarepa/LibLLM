@@ -421,7 +421,7 @@ fn cached_card<'a>(
 /// Stores a blank session and returns its id. Character and persona are chosen later.
 pub fn create_session(db: &mut Database) -> Result<String, SessionStoreError> {
     let id = generate_session_id();
-    db.insert_session(&id, &Session::default())?;
+    db.insert_session(&id, &Session::default(), None)?;
     Ok(id)
 }
 
@@ -441,7 +441,7 @@ pub fn create_session_with(
         persona: persona.cloned(),
         ..Session::default()
     };
-    db.insert_session(&id, &session)?;
+    db.insert_session(&id, &session, None)?;
     Ok(id)
 }
 
@@ -467,7 +467,7 @@ pub fn create_chat(db: &mut Database, chat: &NewChat<'_>) -> Result<String, Sess
     let card = require_character(db, chat.character)?;
     let session = character_session(chat.character, &card, chat.persona);
     let id = generate_session_id();
-    db.insert_session_linked(&id, &session, &card.name, chat.sampling_preset)?;
+    db.insert_session(&id, &session, Some(chat.sampling_preset))?;
     Ok(id)
 }
 
@@ -518,7 +518,7 @@ pub fn create_group(db: &mut Database, group: &NewGroup<'_>) -> Result<String, S
         ..Session::default()
     };
     let id = generate_session_id();
-    db.insert_session_sampled(&id, &session, group.sampling_preset)?;
+    db.insert_session(&id, &session, Some(group.sampling_preset))?;
     Ok(id)
 }
 
@@ -915,10 +915,13 @@ mod tests {
             },
         )
         .expect("the group is created");
-        let mut session = open_session(db, &id).unwrap();
-        session.characters[0].action_points = 0.75;
-        session.characters[1].action_points = 1.5;
-        db.save_session(&id, &session).unwrap();
+        db.replace_session_cast(&id, ChatMode::ActionValue, None, |cast| {
+            let mut cast = cast.to_vec();
+            cast[0].action_points = 0.75;
+            cast[1].action_points = 1.5;
+            cast
+        })
+        .unwrap();
         (id, [ada, bob], persona)
     }
 
@@ -1063,7 +1066,7 @@ mod tests {
         let hello = group
             .tree
             .push(None, Message::new(Role::User, "Hello".to_owned()));
-        db.insert_session("group", &group).unwrap();
+        db.insert_session("group", &group, None).unwrap();
 
         let fork = fork_session(&mut db, "group", hello).expect("the group forks");
 
@@ -1301,12 +1304,13 @@ mod tests {
     fn a_row_is_as_old_as_its_last_message_and_without_one_as_its_last_activity() {
         let now = two_hours_east("2026-04-22T12:00:00Z");
         let (_dir, mut db) = database();
-        db.insert_session("blank", &Session::default()).unwrap();
+        db.insert_session("blank", &Session::default(), None)
+            .unwrap();
         let mut talked = Session::default();
         let mut message = Message::new(Role::User, "hello".to_owned());
         message.timestamp = "2026-04-20T12:00:00Z".to_owned();
         talked.tree.push(None, message);
-        db.insert_session("talked", &talked).unwrap();
+        db.insert_session("talked", &talked, None).unwrap();
         db.execute_batch("UPDATE sessions SET updated_at = '2026-04-22T09:30:00Z'")
             .unwrap();
 
@@ -1368,7 +1372,7 @@ mod tests {
         );
         let sent_at = reply.timestamp.clone();
         talked.tree.push(Some(asked), reply);
-        db.insert_session("talked", &talked)
+        db.insert_session("talked", &talked, None)
             .expect("the session is stored");
         let reasoning = builtin_reasoning_presets()
             .into_iter()
@@ -1392,8 +1396,9 @@ mod tests {
         silent
             .tree
             .push(None, Message::new(Role::Assistant, String::new()));
-        db.insert_session("a-blank", &Session::default()).unwrap();
-        db.insert_session("b-silent", &silent).unwrap();
+        db.insert_session("a-blank", &Session::default(), None)
+            .unwrap();
+        db.insert_session("b-silent", &silent, None).unwrap();
 
         let mut listed = list_sessions(&db, &plain()).expect("listing works");
         listed.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1429,8 +1434,8 @@ mod tests {
             ..Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned())
         };
         let asked = Message::new(Role::User, "Are you {{char}}, {{user}}?".to_owned());
-        db.insert_session("a-replied", &group(reply)).unwrap();
-        db.insert_session("b-asked", &group(asked)).unwrap();
+        db.insert_session("a-replied", &group(reply), None).unwrap();
+        db.insert_session("b-asked", &group(asked), None).unwrap();
 
         let mut listed = list_sessions(&db, &plain()).expect("listing works");
         listed.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1457,7 +1462,7 @@ mod tests {
             None,
             Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned()),
         );
-        db.insert_session("damaged", &talked)
+        db.insert_session("damaged", &talked, None)
             .expect("the session is stored");
         db.execute_batch("UPDATE characters SET alternate_greetings = 'not json'")
             .expect("the card is corrupted");
@@ -1492,7 +1497,7 @@ mod tests {
             None,
             Message::new(Role::Assistant, "I am {{char}}, {{user}}.".to_owned()),
         );
-        db.insert_session("deleted", &talked)
+        db.insert_session("deleted", &talked, None)
             .expect("the session is stored");
         db.delete_character(&ada).expect("the card is deleted");
 
@@ -1513,7 +1518,7 @@ mod tests {
         blank_reply
             .tree
             .push(None, Message::new(Role::User, " \n\t\n".to_owned()));
-        db.insert_session("spaces", &blank_reply)
+        db.insert_session("spaces", &blank_reply, None)
             .expect("the session is stored");
 
         let listed = list_sessions(&db, &plain()).expect("listing works");
@@ -1544,9 +1549,9 @@ mod tests {
                 "> Then I flip the `table`, [loudly](https://example.com).".to_owned(),
             ),
         );
-        db.insert_session("replied", &replied)
+        db.insert_session("replied", &replied, None)
             .expect("the session is stored");
-        db.insert_session("answered", &answered)
+        db.insert_session("answered", &answered, None)
             .expect("the session is stored");
 
         let mut listed = list_sessions(&db, &plain()).expect("listing works");

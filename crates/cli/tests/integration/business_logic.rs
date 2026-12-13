@@ -37,7 +37,7 @@ fn session_metadata_loads_without_interface_state() {
         persona: Some(me),
         ..common::linear_session(vec![common::user_msg("hello")])
     };
-    db.insert_session("metadata", &session).unwrap();
+    db.insert_session("metadata", &session, None).unwrap();
     let persona = sessions::load_active_persona(&session, Some(&db))
         .unwrap()
         .unwrap();

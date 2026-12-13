@@ -230,8 +230,9 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
     }
 }
 
-fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str) -> Result<()> {
+fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
     let now = now_iso8601();
+    let name = derived_name(conn, session)?;
     let legacy_mirror = compute_legacy_mirror(session);
     let head_id = session.tree.head().map(|h| h as i64);
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
@@ -272,80 +273,18 @@ fn default_system_prompt(session: &Session) -> Uuid {
     built_in_for(session.character_presence())
 }
 
-/// Upsert the `sessions` row without deleting it.
-/// Preserves the existing row id so `ON DELETE CASCADE` dependants
-/// (messages, session_worldbooks, file_summaries) are not wiped.
-fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
-    let now = now_iso8601();
-    let legacy_mirror = compute_legacy_mirror(session);
-    let name = derived_name(conn, session)?;
-    let head_id = session.tree.head().map(|h| h as i64);
-    let (note_text, note_depth, note_at_top) = author_note_columns(session);
-
-    conn.execute(
-        "INSERT INTO sessions (id, display_name, model, system_prompt_id, character_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
-         ON CONFLICT(id) DO UPDATE SET
-            display_name = excluded.display_name,
-            model = excluded.model,
-            character_id = excluded.character_id,
-            persona_id = excluded.persona_id,
-            head_id = excluded.head_id,
-            chat_mode = excluded.chat_mode,
-            scenario = excluded.scenario,
-            updated_at = excluded.updated_at,
-            author_note = excluded.author_note,
-            author_note_depth = excluded.author_note_depth,
-            author_note_at_top = excluded.author_note_at_top",
-        params![
-            id,
-            name,
-            session.model,
-            default_system_prompt(session).to_string(),
-            legacy_mirror.as_ref().map(CharacterId::to_string),
-            session.persona.as_ref().map(PersonaId::to_string),
-            head_id,
-            session.chat_mode.as_db_str(),
-            session.scenario,
-            now,
-            note_text,
-            note_depth,
-            note_at_top,
-        ],
-    )
-    .map_err(query_error("failed to upsert session row"))?;
+fn insert_messages(conn: &Connection, id: &str, tree: &MessageTree) -> Result<()> {
+    for node in tree.nodes() {
+        let preferred_child = tree.preferred_child_map().get(&node.id).copied();
+        insert_message(conn, id, node, preferred_child)?;
+    }
     Ok(())
 }
 
-fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session) -> Result<()> {
-    for node in session.tree.nodes() {
-        let preferred_child_id = session
-            .tree
-            .preferred_child_map()
-            .get(&node.id)
-            .map(|&c| c as i64);
-        conn.execute(
-            "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                node.id as i64,
-                id,
-                node.parent.map(|p| p as i64),
-                preferred_child_id,
-                node.message.role.to_string(),
-                node.message.content,
-                node.message.timestamp,
-                node.message.thought_seconds.map(i64::from),
-                node.message.speaker.as_ref().map(CharacterId::to_string),
-                node.message.pre_turn_action_points,
-            ],
-        )
-        .map_err(query_error("failed to insert message row"))?;
-    }
-
+fn insert_session_worldbooks(conn: &Connection, id: &str, worldbooks: &[Uuid]) -> Result<()> {
     // A book deleted while this copy of the session was open has had its attachment removed
     // with it, so an id with no book is not written back.
-    for worldbook_id in &session.worldbooks {
+    for worldbook_id in worldbooks {
         let inserted = conn
             .execute(
                 "INSERT INTO session_worldbooks (session_id, worldbook_id)
@@ -361,19 +300,11 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
     Ok(())
 }
 
-fn write_session_characters(
+fn insert_session_characters(
     conn: &Connection,
     id: &str,
     characters: &[CharacterAttachment],
 ) -> Result<()> {
-    // Wipe-and-rewrite: callers do not pre-delete (unlike messages/session_worldbooks
-    // which are cleared in save_session before the corresponding writer is called).
-    conn.execute(
-        "DELETE FROM session_characters WHERE session_id = ?1",
-        params![id],
-    )
-    .map_err(query_error("failed to clear session_characters"))?;
-
     for (idx, attachment) in characters.iter().enumerate() {
         conn.execute(
             "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
@@ -401,35 +332,6 @@ fn write_session_characters(
 fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(query_error("failed to begin write transaction"))
-}
-
-fn insert(
-    conn: &mut Connection,
-    id: &str,
-    session: &Session,
-    name: &str,
-    sampling_preset: Option<Uuid>,
-) -> Result<()> {
-    let node_count = session.tree.node_count();
-    let worldbook_count = session.worldbooks.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.session.insert",
-        session_id = id,
-        node_count = node_count,
-        worldbook_count = worldbook_count
-        ; {
-            let tx = begin_write(conn)?;
-            insert_session_row(&tx, id, session, name)?;
-            write_messages_and_worldbooks(&tx, id, session)?;
-            write_session_characters(&tx, id, &session.characters)?;
-            if let Some(preset) = sampling_preset {
-                sampling_presets::link_session(&tx, id, preset)?;
-            }
-            tx.commit().map_err(query_error("failed to commit session insert"))?;
-            Ok(())
-        }
-    )
 }
 
 /// The ids of the branch path that ends in `leaf`, first message first, or nothing when the
@@ -799,12 +701,17 @@ fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<(
             node.id
         )))?;
     if updated == 0 {
-        insert_message(conn, session_id, node)?;
+        insert_message(conn, session_id, node, None)?;
     }
     Ok(())
 }
 
-fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
+fn insert_message(
+    conn: &Connection,
+    session_id: &str,
+    node: &Node,
+    preferred_child: Option<NodeId>,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -812,7 +719,7 @@ fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()
             node.id as i64,
             session_id,
             node.parent.map(|p| p as i64),
-            Option::<i64>::None,
+            preferred_child.map(|child| child as i64),
             node.message.role.to_string(),
             node.message.content,
             node.message.timestamp,
@@ -844,7 +751,7 @@ fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Res
                 node_id: node.id,
             });
         }
-        insert_message(tx, session_id, node)?;
+        insert_message(tx, session_id, node, None)?;
         if let Some(parent) = node.parent {
             update_preferred_child(tx, session_id, parent, node.id)?;
         }
@@ -932,52 +839,34 @@ impl Database {
         session_name(&self.conn, id)
     }
 
-    pub fn update_head(&self, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
-        update_head(&self.conn, session_id, head_id)
-    }
-
-    pub fn update_preferred_child(
-        &self,
-        session_id: &str,
-        parent_id: NodeId,
-        child_id: NodeId,
-    ) -> Result<()> {
-        update_preferred_child(&self.conn, session_id, parent_id, child_id)
-    }
-
-    pub fn insert_session(&mut self, id: &str, session: &Session) -> Result<()> {
-        let name = derived_name(&self.conn, session)?;
-        self.insert_session_as(id, session, &name)
-    }
-
-    /// Stores `session` under `name` instead of the name derived from its characters' names.
-    pub fn insert_session_as(&mut self, id: &str, session: &Session, name: &str) -> Result<()> {
-        insert(&mut self.conn, id, session, name, None)
-    }
-
-    /// Stores `session` under the name derived from its characters' names, linked to the sampling
-    /// preset `sampling_preset`. A missing preset is `SamplingPresetNotFound`, and nothing is
-    /// stored.
-    pub fn insert_session_sampled(
+    /// Stores `session` as the new session `id`, listed under the name derived from its
+    /// characters' names and linked to the sampling preset `sampling_preset`, or to Default. All
+    /// or nothing. Errors with [`DbError::SamplingPresetNotFound`] for a preset that is not stored
+    /// and [`DbError::CharacterNotFound`] for a character that is not.
+    pub fn insert_session(
         &mut self,
         id: &str,
         session: &Session,
-        sampling_preset: Uuid,
+        sampling_preset: Option<Uuid>,
     ) -> Result<()> {
-        let name = derived_name(&self.conn, session)?;
-        insert(&mut self.conn, id, session, &name, Some(sampling_preset))
-    }
-
-    /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
-    /// same transaction. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
-    pub fn insert_session_linked(
-        &mut self,
-        id: &str,
-        session: &Session,
-        name: &str,
-        sampling_preset: Uuid,
-    ) -> Result<()> {
-        insert(&mut self.conn, id, session, name, Some(sampling_preset))
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.session.insert",
+            session_id = id,
+            node_count = session.tree.node_count(),
+            worldbook_count = session.worldbooks.len()
+            ; {
+                let tx = begin_write(&mut self.conn)?;
+                insert_session_row(&tx, id, session)?;
+                insert_messages(&tx, id, &session.tree)?;
+                insert_session_worldbooks(&tx, id, &session.worldbooks)?;
+                insert_session_characters(&tx, id, &session.characters)?;
+                if let Some(preset) = sampling_preset {
+                    sampling_presets::link_session(&tx, id, preset)?;
+                }
+                tx.commit().map_err(query_error("failed to commit session insert"))
+            }
+        )
     }
 
     /// Binds the session to one character, or to none with `None`, in one transaction. The
@@ -1066,7 +955,12 @@ impl Database {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
             let stored = load_session_characters(&tx, id, None)?;
-            write_session_characters(&tx, id, &cast(&stored))?;
+            tx.execute(
+                "DELETE FROM session_characters WHERE session_id = ?1",
+                params![id],
+            )
+            .map_err(query_error("failed to clear session_characters"))?;
+            insert_session_characters(&tx, id, &cast(&stored))?;
             store_derived_name(&tx, id)?;
             tx.commit().map_err(query_error("failed to commit replace_session_cast"))
         })
@@ -1103,33 +997,6 @@ impl Database {
             }
             Ok(())
         })
-    }
-
-    pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
-        let node_count = session.tree.node_count();
-        let worldbook_count = session.worldbooks.len();
-        adamantine_core::timed_result!(
-            tracing::Level::INFO,
-            "db.session.save",
-            session_id = id,
-            node_count = node_count,
-            worldbook_count = worldbook_count
-            ; {
-                let tx = begin_write(&mut self.conn)?;
-                upsert_session_row(&tx, id, session)?;
-                tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
-                    .map_err(query_error("failed to clear messages"))?;
-                tx.execute(
-                    "DELETE FROM session_worldbooks WHERE session_id = ?1",
-                    params![id],
-                )
-                .map_err(query_error("failed to clear session_worldbooks"))?;
-                write_messages_and_worldbooks(&tx, id, session)?;
-                write_session_characters(&tx, id, &session.characters)?;
-                tx.commit().map_err(query_error("failed to commit session save"))?;
-                Ok(())
-            }
-        )
     }
 
     /// Stores the session `fork_id` as a copy of `source_id` that holds only the branch path
@@ -1399,14 +1266,6 @@ impl Database {
                 Ok(())
             }
         )
-    }
-
-    /// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
-    /// one transaction so that a failure in any step leaves the session as it was. Errors with
-    /// [`DbError::MessageIdTaken`] when another writer stored a message under `node.id` since the
-    /// caller read the session, so the message stored there is never overwritten.
-    pub fn append_node(&mut self, session_id: &str, node: &Node) -> Result<()> {
-        self.append_nodes(session_id, std::slice::from_ref(node))
     }
 
     /// Stores `nodes` in order, each a child of the node before it (the first a child of a stored
@@ -1683,7 +1542,7 @@ mod tests {
     fn negative_thought_seconds_in_row_loads_as_none() {
         let mut db = setup_db();
         let session = make_session_with_messages();
-        db.insert_session("sess-neg", &session).unwrap();
+        db.insert_session("sess-neg", &session, None).unwrap();
 
         db.conn()
             .execute(
@@ -1760,7 +1619,7 @@ mod tests {
     #[test]
     fn a_fork_inherits_every_column_that_does_not_describe_the_one_session() {
         let mut db = setup_db();
-        db.insert_session("source", &make_session_with_messages())
+        db.insert_session("source", &make_session_with_messages(), None)
             .unwrap();
         db.conn()
             .execute_batch(
@@ -1842,7 +1701,7 @@ mod tests {
             Message::new(Role::User, "Read these".to_owned()),
         );
         session.tree.push(Some(pending), snapshot("elsewhere.txt"));
-        db.insert_session("source", &session).unwrap();
+        db.insert_session("source", &session, None).unwrap();
         let hash = |name: &str| content_hash_hex(name.as_bytes());
         for name in ["done.txt", "failed.txt", "pending.txt", "elsewhere.txt"] {
             db.insert_pending_file_summary("source", &hash(name), name)
@@ -1885,7 +1744,7 @@ mod tests {
     #[test]
     fn a_fork_keeps_the_world_books_of_the_original_in_their_order() {
         let mut db = setup_db();
-        db.insert_session("source", &make_session_with_messages())
+        db.insert_session("source", &make_session_with_messages(), None)
             .unwrap();
 
         db.fork_session("source", "fork", 1, str::to_owned).unwrap();
@@ -1899,7 +1758,7 @@ mod tests {
     #[test]
     fn a_world_book_is_attached_and_detached_without_touching_the_rest() {
         let mut db = setup_db();
-        db.insert_session("s", &make_session_with_messages())
+        db.insert_session("s", &make_session_with_messages(), None)
             .unwrap();
         assert_eq!(db.session_worldbooks("s").unwrap(), [BOOK_TWO, BOOK_ONE]);
 
@@ -1928,7 +1787,7 @@ mod tests {
     #[test]
     fn a_fork_that_fails_part_way_stores_nothing() {
         let mut db = setup_db();
-        db.insert_session("source", &make_session_with_messages())
+        db.insert_session("source", &make_session_with_messages(), None)
             .unwrap();
         db.conn()
             .execute_batch(
@@ -1961,12 +1820,12 @@ mod tests {
     }
 
     #[test]
-    fn append_node_stores_the_node_the_branch_choice_and_the_head_together() {
+    fn append_nodes_stores_the_node_the_branch_choice_and_the_head_together() {
         let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages())
+        db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
 
-        db.append_node("sess-append", &reply_node(0)).unwrap();
+        db.append_nodes("sess-append", &[reply_node(0)]).unwrap();
 
         let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.head(), Some(2));
@@ -1978,9 +1837,9 @@ mod tests {
     }
 
     #[test]
-    fn append_node_failing_on_the_head_leaves_no_node_and_no_branch_choice() {
+    fn append_nodes_failing_on_the_head_leaves_no_node_and_no_branch_choice() {
         let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages())
+        db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
         db.conn()
             .execute_batch(
@@ -1999,7 +1858,9 @@ mod tests {
         };
         let before = preferred_child(&db);
 
-        let error = db.append_node("sess-append", &reply_node(0)).unwrap_err();
+        let error = db
+            .append_nodes("sess-append", &[reply_node(0)])
+            .unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
         let loaded = db.load_session("sess-append").unwrap();
@@ -2014,16 +1875,16 @@ mod tests {
     }
 
     #[test]
-    fn append_node_refuses_an_id_already_taken_and_leaves_its_message() {
+    fn append_nodes_refuses_an_id_already_taken_and_leaves_its_message() {
         let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages())
+        db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
         let taken = Node {
             id: 1,
             ..reply_node(0)
         };
 
-        let error = db.append_node("sess-append", &taken).unwrap_err();
+        let error = db.append_nodes("sess-append", &[taken]).unwrap_err();
 
         assert!(
             matches!(
@@ -2041,7 +1902,7 @@ mod tests {
     #[test]
     fn append_nodes_stores_a_chain_whose_last_node_is_the_head() {
         let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages())
+        db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
         let file = Node {
             id: 2,
@@ -2068,7 +1929,7 @@ mod tests {
     #[test]
     fn append_nodes_refused_part_way_stores_none_of_the_chain() {
         let mut db = setup_db();
-        db.insert_session("sess-append", &make_session_with_messages())
+        db.insert_session("sess-append", &make_session_with_messages(), None)
             .unwrap();
         let file = Node {
             id: 2,
@@ -2166,7 +2027,7 @@ mod tests {
             characters: vec![member("alice", 0.5, 1.5), member("bob", 0.25, 2.5)],
             ..make_session_with_messages()
         };
-        db.insert_session("group", &session).unwrap();
+        db.insert_session("group", &session, None).unwrap();
     }
 
     #[test]
@@ -2238,9 +2099,9 @@ mod tests {
     }
 
     fn branching_session(db: &mut Database) {
-        db.insert_session("sess-branch", &make_session_with_messages())
+        db.insert_session("sess-branch", &make_session_with_messages(), None)
             .unwrap();
-        db.append_node("sess-branch", &reply_node(0)).unwrap();
+        db.append_nodes("sess-branch", &[reply_node(0)]).unwrap();
     }
 
     #[test]
@@ -2280,7 +2141,7 @@ mod tests {
         let mut db = setup_db();
         let session = make_session_with_messages();
 
-        db.insert_session("sess-1", &session).unwrap();
+        db.insert_session("sess-1", &session, None).unwrap();
         let loaded = db.load_session("sess-1").unwrap();
 
         assert_eq!(loaded.model, session.model);
@@ -2379,7 +2240,7 @@ mod tests {
             author_note: None,
         };
 
-        db.insert_session("branching", &session).unwrap();
+        db.insert_session("branching", &session, None).unwrap();
         let loaded = db.load_session("branching").unwrap();
 
         assert_eq!(loaded.tree.head(), Some(3));
@@ -2402,7 +2263,7 @@ mod tests {
         let mut db = setup_db();
 
         let session1 = make_session_with_messages();
-        db.insert_session("sess-1", &session1).unwrap();
+        db.insert_session("sess-1", &session1, None).unwrap();
 
         let session2 = Session {
             tree: MessageTree::new(),
@@ -2415,7 +2276,7 @@ mod tests {
             chat_mode: adamantine_core::group_chat::ChatMode::default(),
             author_note: None,
         };
-        db.insert_session("sess-2", &session2).unwrap();
+        db.insert_session("sess-2", &session2, None).unwrap();
 
         db.conn()
             .execute(
@@ -2451,9 +2312,9 @@ mod tests {
     #[test]
     fn list_sessions_reports_the_solo_character() {
         let mut db = setup_db();
-        db.insert_session("solo", &make_session_with_messages())
+        db.insert_session("solo", &make_session_with_messages(), None)
             .unwrap();
-        db.insert_session("blank", &blank_session()).unwrap();
+        db.insert_session("blank", &blank_session(), None).unwrap();
 
         let entries = db.list_sessions().unwrap();
 
@@ -2474,10 +2335,10 @@ mod tests {
         let mut db = setup_db();
         let mut session = make_session_with_messages();
         session.persona = Some(persona("charles"));
-        db.insert_session("talked", &session).unwrap();
-        db.insert_session("blank", &blank_session()).unwrap();
+        db.insert_session("talked", &session, None).unwrap();
+        db.insert_session("blank", &blank_session(), None).unwrap();
         // The newest message is not the last one once the session moves back off it.
-        db.update_head("talked", Some(0)).unwrap();
+        db.select_branch("talked", &[], 0).unwrap();
 
         let entries = db.list_sessions().unwrap();
 
@@ -2501,7 +2362,7 @@ mod tests {
     fn list_sessions_puts_the_latest_insert_first_within_one_second() {
         let mut db = setup_db();
         for id in ["first", "second", "third"] {
-            db.insert_session(id, &blank_session()).unwrap();
+            db.insert_session(id, &blank_session(), None).unwrap();
         }
         db.conn()
             .execute(
@@ -2521,36 +2382,24 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_session_keeps_its_name_across_saves() {
+    fn a_renamed_session_keeps_its_name_when_its_character_changes() {
         let mut db = setup_db();
-        let mut session = make_session_with_messages();
-        db.insert_session("sess", &session).unwrap();
+        db.insert_session("sess", &make_session_with_messages(), None)
+            .unwrap();
         db.rename_session("sess", "Planning").unwrap();
 
-        session.character = Some(character("OtherChar"));
-        db.save_session("sess", &session).unwrap();
+        db.set_session_character("sess", Some(&binding("ada", "Ada")))
+            .unwrap();
 
         let entry = db.list_sessions().unwrap().remove(0);
         assert_eq!(entry.name, "Planning");
-        assert_eq!(entry.character.as_ref(), Some(&character("OtherChar")));
-    }
-
-    #[test]
-    fn an_unrenamed_session_still_follows_its_character() {
-        let mut db = setup_db();
-        let mut session = make_session_with_messages();
-        db.insert_session("sess", &session).unwrap();
-
-        session.character = Some(character("OtherChar"));
-        db.save_session("sess", &session).unwrap();
-
-        assert_eq!(db.list_sessions().unwrap()[0].name, "OtherChar");
+        assert_eq!(entry.character.as_ref(), Some(&character("ada")));
     }
 
     #[test]
     fn name_lookup_matches_the_custom_and_the_derived_name() {
         let mut db = setup_db();
-        db.insert_session("sess", &make_session_with_messages())
+        db.insert_session("sess", &make_session_with_messages(), None)
             .unwrap();
         db.rename_session("sess", "Planning").unwrap();
 
@@ -2562,7 +2411,7 @@ mod tests {
     #[test]
     fn rename_session_sets_the_name_and_keeps_the_activity_time() {
         let mut db = setup_db();
-        db.insert_session("sess", &blank_session()).unwrap();
+        db.insert_session("sess", &blank_session(), None).unwrap();
         db.conn()
             .execute(
                 "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
@@ -2594,19 +2443,9 @@ mod tests {
     }
 
     #[test]
-    fn insert_session_as_stores_the_given_name() {
-        let mut db = setup_db();
-
-        db.insert_session_as("sess", &blank_session(), "Ada Lovelace")
-            .unwrap();
-
-        assert_eq!(db.list_sessions().unwrap()[0].name, "Ada Lovelace");
-    }
-
-    #[test]
     fn setting_a_character_binds_it_and_leaves_the_messages_alone() {
         let mut db = setup_db();
-        db.insert_session("sess", &make_session_with_messages())
+        db.insert_session("sess", &make_session_with_messages(), None)
             .unwrap();
 
         db.set_session_character("sess", Some(&binding("ada", "Ada")))
@@ -2624,7 +2463,7 @@ mod tests {
     #[test]
     fn changing_the_character_replaces_the_attachment() {
         let mut db = setup_db();
-        db.insert_session("sess", &blank_session()).unwrap();
+        db.insert_session("sess", &blank_session(), None).unwrap();
         db.set_session_character("sess", Some(&binding("ada", "Ada")))
             .unwrap();
 
@@ -2640,7 +2479,7 @@ mod tests {
     #[test]
     fn clearing_the_character_restores_a_blank_session() {
         let mut db = setup_db();
-        db.insert_session("sess", &blank_session()).unwrap();
+        db.insert_session("sess", &blank_session(), None).unwrap();
         db.set_session_character("sess", Some(&binding("ada", "Ada")))
             .unwrap();
 
@@ -2655,7 +2494,7 @@ mod tests {
     #[test]
     fn a_custom_name_survives_a_character_change() {
         let mut db = setup_db();
-        db.insert_session("sess", &blank_session()).unwrap();
+        db.insert_session("sess", &blank_session(), None).unwrap();
         db.rename_session("sess", "Planning").unwrap();
 
         db.set_session_character("sess", Some(&binding("ada", "Ada")))
@@ -2679,7 +2518,7 @@ mod tests {
     fn delete_session_cascades() {
         let mut db = setup_db();
         let session = make_session_with_messages();
-        db.insert_session("to-delete", &session).unwrap();
+        db.insert_session("to-delete", &session, None).unwrap();
 
         db.delete_session("to-delete").unwrap();
 
@@ -2704,35 +2543,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(wb_count, 0);
-    }
-
-    #[test]
-    fn save_session_preserves_file_summaries() {
-        let mut db = setup_db();
-        let session = make_session_with_messages();
-        db.insert_session("sess-fs", &session).unwrap();
-
-        db.conn()
-            .execute(
-                "INSERT INTO file_summaries
-             (session_id, content_hash, basename, summary, status, created_at, updated_at)
-             VALUES ('sess-fs', 'hash-a', 'a.md', '', 'pending', 'now', 'now')",
-                [],
-            )
-            .unwrap();
-
-        db.save_session("sess-fs", &session).unwrap();
-
-        let count: i64 = db
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM file_summaries
-                 WHERE session_id = 'sess-fs' AND content_hash = 'hash-a'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "autosave must not cascade-delete file_summaries");
     }
 
     #[test]
@@ -2770,7 +2580,7 @@ mod tests {
             author_note: None,
         };
 
-        db.insert_session("g1", &session).unwrap();
+        db.insert_session("g1", &session, None).unwrap();
         let loaded = db.load_session("g1").unwrap();
 
         assert_eq!(loaded.characters.len(), 3);
@@ -2794,7 +2604,7 @@ mod tests {
             characters: vec![CharacterAttachment::new(character("alice"))],
             ..Default::default()
         };
-        db.insert_session("s1", &session).unwrap();
+        db.insert_session("s1", &session, None).unwrap();
 
         let mirror: Option<String> = db
             .conn()
@@ -2826,7 +2636,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        db.insert_session("g2", &session).unwrap();
+        db.insert_session("g2", &session, None).unwrap();
 
         let mirror: Option<String> = db
             .conn()
@@ -2840,41 +2650,6 @@ mod tests {
             mirror.is_none(),
             "character column should be NULL for group sessions"
         );
-    }
-
-    #[test]
-    fn save_session_replaces_attachment_set_on_re_save() {
-        use adamantine_core::group_chat::CharacterAttachment;
-        use adamantine_core::session::{MessageTree, Session};
-
-        let mut db = setup_db();
-
-        let mut session = Session {
-            tree: MessageTree::new(),
-            characters: vec![
-                CharacterAttachment::new(character("alice")),
-                CharacterAttachment::new(character("bob")),
-            ],
-            ..Default::default()
-        };
-        db.insert_session("g3", &session).unwrap();
-
-        session.characters = vec![CharacterAttachment::new(character("alice"))];
-        db.save_session("g3", &session).unwrap();
-
-        let count: i64 = db
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM session_characters WHERE session_id = 'g3'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1);
-
-        let loaded = db.load_session("g3").unwrap();
-        assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].id, character("alice"));
     }
 
     #[test]
@@ -2917,7 +2692,7 @@ mod tests {
             tree,
             ..Default::default()
         };
-        db.insert_session("m1", &session).unwrap();
+        db.insert_session("m1", &session, None).unwrap();
 
         let loaded = db.load_session("m1").unwrap();
         let nodes = loaded.tree.nodes();
@@ -2943,10 +2718,10 @@ mod tests {
     }
 
     #[test]
-    fn upsert_message_and_update_head() {
+    fn upserting_a_message_not_stored_adds_it() {
         let mut db = setup_db();
         let session = make_session_with_messages();
-        db.insert_session("sess-upsert", &session).unwrap();
+        db.insert_session("sess-upsert", &session, None).unwrap();
 
         let new_node = Node {
             id: 2,
@@ -2963,10 +2738,8 @@ mod tests {
         };
 
         db.upsert_message("sess-upsert", &new_node).unwrap();
-        db.update_head("sess-upsert", Some(2)).unwrap();
 
         let loaded = db.load_session("sess-upsert").unwrap();
-        assert_eq!(loaded.tree.head(), Some(2));
         assert_eq!(loaded.tree.node_count(), 3);
 
         let added = loaded.tree.node(2).unwrap();
@@ -3015,7 +2788,7 @@ mod tests {
     #[test]
     fn splicing_under_a_message_not_stored_names_it_and_stores_nothing() {
         let mut db = setup_db();
-        db.insert_session("sess-splice", &make_session_with_messages())
+        db.insert_session("sess-splice", &make_session_with_messages(), None)
             .unwrap();
 
         let error = db
@@ -3037,7 +2810,7 @@ mod tests {
     #[test]
     fn splicing_under_an_id_already_taken_fails_and_leaves_the_session_as_it_was() {
         let mut db = setup_db();
-        db.insert_session("sess-splice", &make_session_with_messages())
+        db.insert_session("sess-splice", &make_session_with_messages(), None)
             .unwrap();
 
         let error = db
@@ -3058,9 +2831,9 @@ mod tests {
     #[test]
     fn upserting_a_message_keeps_the_branch_it_follows() {
         let mut db = setup_db();
-        db.insert_session("sess-upsert", &make_session_with_messages())
+        db.insert_session("sess-upsert", &make_session_with_messages(), None)
             .unwrap();
-        db.append_node("sess-upsert", &reply_node(0)).unwrap();
+        db.append_nodes("sess-upsert", &[reply_node(0)]).unwrap();
         db.select_branch("sess-upsert", &[(0, 1)], 1).unwrap();
         let mut edited = db
             .load_session("sess-upsert")
@@ -3088,7 +2861,7 @@ mod tests {
             at_top: false,
         });
 
-        db.insert_session("sess-an", &session).unwrap();
+        db.insert_session("sess-an", &session, None).unwrap();
         let loaded = db.load_session("sess-an").unwrap();
 
         assert_eq!(loaded.author_note, session.author_note);
@@ -3098,7 +2871,7 @@ mod tests {
     fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
         let mut db = setup_db();
         let session = make_session_with_messages();
-        db.insert_session("sess-note", &session).unwrap();
+        db.insert_session("sess-note", &session, None).unwrap();
         let note = |text: &str, depth, at_top| AuthorNote {
             text: text.to_owned(),
             depth,
@@ -3141,7 +2914,7 @@ mod tests {
     #[test]
     fn a_note_depth_no_depth_can_have_reads_as_the_default_in_both_readers() {
         let mut db = setup_db();
-        db.insert_session("sess-deep", &make_session_with_messages())
+        db.insert_session("sess-deep", &make_session_with_messages(), None)
             .unwrap();
         db.conn().execute(
             "UPDATE sessions SET author_note = 'Steer.', author_note_depth = -1 WHERE id = 'sess-deep'",
@@ -3160,23 +2933,6 @@ mod tests {
                 .map(|note| note.depth),
             Some(DEFAULT_DEPTH)
         );
-    }
-
-    #[test]
-    fn session_author_note_save_round_trip_after_edit() {
-        let mut db = setup_db();
-        let mut session = make_session_with_messages();
-        db.insert_session("sess-edit", &session).unwrap();
-
-        session.author_note = Some(adamantine_core::author_note::AuthorNote {
-            text: "later note".to_owned(),
-            depth: 2,
-            at_top: true,
-        });
-        db.save_session("sess-edit", &session).unwrap();
-
-        let loaded = db.load_session("sess-edit").unwrap();
-        assert_eq!(loaded.author_note, session.author_note);
     }
 
     #[test]
@@ -3295,7 +3051,7 @@ mod tests {
             characters: vec![CharacterAttachment::new(character("alice"))],
             ..Session::default()
         };
-        db.insert_session("solo", &solo).unwrap();
+        db.insert_session("solo", &solo, None).unwrap();
         db.conn()
             .execute("UPDATE sessions SET display_name = 'Listed before'", [])
             .unwrap();
@@ -3320,17 +3076,17 @@ mod tests {
                 .collect(),
             ..Session::default()
         };
-        db.insert_session("solo", &cast(&["alice"])).unwrap();
-        db.insert_session("group", &cast(&["bob", "alice", "charlie"]))
+        db.insert_session("solo", &cast(&["alice"]), None).unwrap();
+        db.insert_session("group", &cast(&["bob", "alice", "charlie"]), None)
             .unwrap();
-        db.insert_session("named", &cast(&["alice"])).unwrap();
+        db.insert_session("named", &cast(&["alice"]), None).unwrap();
         db.rename_session("named", "Planning").unwrap();
-        db.insert_session("other", &cast(&["bob"])).unwrap();
+        db.insert_session("other", &cast(&["bob"]), None).unwrap();
         let legacy = Session {
             character: Some(character("alice")),
             ..Session::default()
         };
-        db.insert_session("legacy", &legacy).unwrap();
+        db.insert_session("legacy", &legacy, None).unwrap();
         db.conn()
             .execute(
                 "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",

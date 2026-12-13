@@ -368,8 +368,12 @@ mod tests {
         let neither = save(&db, None, &book("Neither")).expect("a book is stored");
         set_global(&db, &config_path, global, true).expect("the book is made global");
         let session = adamantine_core::session::generate_session_id();
-        db.insert_session(&session, &adamantine_core::session::Session::default())
-            .expect("the session is stored");
+        db.insert_session(
+            &session,
+            &adamantine_core::session::Session::default(),
+            None,
+        )
+        .expect("the session is stored");
 
         set_attached(&db, &session, own, true).expect("the book is attached");
         set_attached(&db, &session, global, true).expect("the book is attached");

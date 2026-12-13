@@ -52,7 +52,7 @@ fn data_dir(turns: &[&str]) -> DataDir {
                 .push(parent, Message::new(role, (*text).to_owned())),
         );
     }
-    db.insert_session(SESSION_ID, &session).unwrap();
+    db.insert_session(SESSION_ID, &session, None).unwrap();
     let context = ChatContext {
         database_path,
         database_key: None,

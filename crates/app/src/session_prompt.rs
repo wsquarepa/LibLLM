@@ -243,8 +243,10 @@ mod tests {
             at_top: false,
         });
         let ada_id = db.insert_character(&ada).unwrap();
-        db.insert_session("plain", &Session::default()).unwrap();
-        db.insert_session("solo", &Session::default()).unwrap();
+        db.insert_session("plain", &Session::default(), None)
+            .unwrap();
+        db.insert_session("solo", &Session::default(), None)
+            .unwrap();
         bind_character(&mut db, "solo", &ada_id).unwrap();
         let note = AuthorNote {
             text: "Keep it short.".to_owned(),
@@ -280,7 +282,8 @@ mod tests {
     fn a_card_that_cannot_be_read_degrades_only_the_card_line_and_note() {
         let (dir, mut db) = database();
         let ada_id = db.insert_character(&card("Only Ada.")).unwrap();
-        db.insert_session("solo", &Session::default()).unwrap();
+        db.insert_session("solo", &Session::default(), None)
+            .unwrap();
         bind_character(&mut db, "solo", &ada_id).unwrap();
         rusqlite::Connection::open(dir.path().join("data.db"))
             .unwrap()
@@ -304,8 +307,10 @@ mod tests {
         let ada_id = db.insert_character(&card("Only Ada.")).unwrap();
         let muse = Uuid::new_v4();
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
-        db.insert_session("plain", &Session::default()).unwrap();
-        db.insert_session("solo", &Session::default()).unwrap();
+        db.insert_session("plain", &Session::default(), None)
+            .unwrap();
+        db.insert_session("solo", &Session::default(), None)
+            .unwrap();
         bind_character(&mut db, "solo", &ada_id).unwrap();
         set_for_session(&db, "plain", muse).unwrap();
 

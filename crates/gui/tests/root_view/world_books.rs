@@ -102,7 +102,8 @@ fn store_chat(
         );
     }
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(db, &id, name).expect("session is renamed");
     id
 }
@@ -1913,7 +1914,8 @@ async fn a_chat_without_a_card_sends_its_entries_with_char_left_as_written(
         ..Session::default()
     };
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, "No card").expect("session is renamed");
     drop(db);
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);

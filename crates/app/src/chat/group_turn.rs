@@ -230,7 +230,7 @@ mod tests {
                 ..Message::new(Role::Assistant, "Grr.".to_owned())
             },
         );
-        db.insert_session(SESSION, &session).unwrap();
+        db.insert_session(SESSION, &session, None).unwrap();
         Group {
             _dir: dir,
             db,
@@ -350,9 +350,7 @@ mod tests {
                 entries: vec![lore("Alice"), lore("Bob")],
             })
             .unwrap();
-        let mut session = db.load_session(SESSION).unwrap();
-        session.worldbooks = vec![book];
-        db.save_session(SESSION, &session).unwrap();
+        db.set_session_worldbook(SESSION, book, true).unwrap();
         let server = replying(&["Hi."]).await;
 
         force(
@@ -472,8 +470,8 @@ mod tests {
             ..CharacterCard::default()
         })
         .unwrap();
-        let alone = db.insert_session_as("solo", &Session::default(), "solo");
-        alone.unwrap();
+        db.insert_session("solo", &Session::default(), None)
+            .unwrap();
         let server = replying(&["Hi."]).await;
 
         let outsider = force(

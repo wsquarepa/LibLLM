@@ -42,7 +42,7 @@ impl Fixture {
         }
         Database::open(&data.path().join("data.db"), None)
             .unwrap()
-            .insert_session(SESSION, &session)
+            .insert_session(SESSION, &session, None)
             .unwrap();
         Self {
             files: tempfile::tempdir().unwrap(),

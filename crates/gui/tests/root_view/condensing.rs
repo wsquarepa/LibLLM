@@ -1364,6 +1364,7 @@ fn close_window(view: Entity<AppView>, mut visual: VisualTestContext, cx: &mut T
 fn append_stored(id: &str, messages: &[(Role, &str)]) {
     let mut db = stored_database();
     let mut session = sessions_store::open_session(&db, id).expect("session opens");
+    let stored = session.tree.node_count();
     let mut parent = session.tree.head();
     for (role, text) in messages {
         parent = Some(
@@ -1372,7 +1373,8 @@ fn append_stored(id: &str, messages: &[(Role, &str)]) {
                 .push(parent, Message::new(*role, (*text).to_owned())),
         );
     }
-    db.save_session(id, &session).expect("session is stored");
+    db.append_nodes(id, &session.tree.nodes()[stored..])
+        .expect("session is stored");
 }
 
 #[gpui::test]

@@ -83,7 +83,8 @@ fn seeded_with<'a>(
         .into_iter()
         .map(|(name, session)| {
             let id = generate_session_id();
-            db.insert_session(&id, &session).expect("session is stored");
+            db.insert_session(&id, &session, None)
+                .expect("session is stored");
             sessions_store::rename_session(&db, &id, name).expect("session is renamed");
             id
         })
@@ -1055,17 +1056,9 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
     search(&mut visual, "lighthouse");
-    let mut pruned = Session::default();
-    let question = pruned
-        .tree
-        .push(None, Message::new(Role::User, "Which way?".to_owned()));
-    pruned.tree.push(
-        Some(question),
-        Message::new(Role::Assistant, "Go west.".to_owned()),
-    );
     other_connection()
-        .save_session(&ids[0], &pruned)
-        .expect("session is saved without the reply");
+        .execute_batch("DELETE FROM messages WHERE content LIKE '%lighthouse%'")
+        .expect("the reply is deleted");
 
     click(&mut visual, leak(hit_row_selector(0)));
     settle_stored_work(&mut visual);
@@ -1126,23 +1119,9 @@ async fn a_stale_hit_in_the_open_session_keeps_its_open_edit(cx: &mut TestAppCon
     keys(&mut visual, "e");
     assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
     search(&mut visual, "lighthouse");
-    let mut pruned = Session::default();
-    let mut parent = None;
-    for (role, text) in [
-        (Role::User, "Hello"),
-        (Role::Assistant, "Welcome, traveller."),
-        (Role::User, "Which way?"),
-        (Role::Assistant, "Go west."),
-    ] {
-        parent = Some(
-            pruned
-                .tree
-                .push(parent, Message::new(role, text.to_owned())),
-        );
-    }
     other_connection()
-        .save_session(&ids[0], &pruned)
-        .expect("session is saved without the lighthouse reply");
+        .execute_batch("DELETE FROM messages WHERE content LIKE '%lighthouse%'")
+        .expect("the reply is deleted");
 
     keys(&mut visual, "down");
     activate_focused(&mut visual);

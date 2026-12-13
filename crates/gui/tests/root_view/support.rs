@@ -581,7 +581,8 @@ pub(crate) fn seeded_startup(seeds: &[(&str, usize)]) -> (Startup, Vec<String>) 
                 parent = Some(session.tree.push(parent, message));
             }
             let id = adamantine_core::session::generate_session_id();
-            db.insert_session(&id, &session).expect("session is stored");
+            db.insert_session(&id, &session, None)
+                .expect("session is stored");
             sessions_store::rename_session(&db, &id, name).expect("session is renamed");
             id
         })
@@ -1789,7 +1790,8 @@ pub(crate) fn open_chat_configured_with_rules(
         parent = Some(session.tree.push(parent, message));
     }
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     for rule in rules {
         regex_rules::create(&db, rule).expect("the rule is stored");
@@ -2167,7 +2169,7 @@ pub(crate) fn store_cast_session(
     let (startup, id) = startup_with_roles(&[]);
     let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
-    let mut session = sessions_store::open_session(&db, &id).expect("session opens");
+    let mut session = Session::default();
     match characters {
         [solo] => session.character = Some(character_id(solo)),
         group => {
@@ -2187,7 +2189,10 @@ pub(crate) fn store_cast_session(
         message.speaker = speaker.map(character_id);
         parent = Some(session.tree.push(parent, message));
     }
-    db.save_session(&id, &session).expect("session is stored");
+    db.delete_session(&id)
+        .expect("the blank session is deleted");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     (startup, id)
 }
 
@@ -2223,7 +2228,8 @@ pub(crate) fn startup_with_chosen_roles(
         parent = Some(session.tree.push(parent, message));
     }
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id)
@@ -2968,7 +2974,8 @@ pub(crate) fn startup_with_preset() -> (Startup, String, Uuid) {
     let creative = store_preset(&db, "Creative", 1.3);
     let session = adamantine_core::session::Session::default();
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id, creative)
@@ -3379,7 +3386,7 @@ pub(crate) fn plaintext_copy_with_session(id: &str, name: &str) -> (TempDir, Pat
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("copy.db");
     let mut copy = Database::open(&path, None).expect("the copy is created");
-    copy.insert_session(id, &adamantine_core::session::Session::default())
+    copy.insert_session(id, &adamantine_core::session::Session::default(), None)
         .expect("session is stored");
     sessions_store::rename_session(&copy, id, name).expect("session is renamed");
     (dir, path)
@@ -3823,7 +3830,8 @@ pub(crate) fn open_group_with(
         parent = Some(session.tree.push(parent, message));
     }
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     if let Some(theme) = theme {

@@ -1025,7 +1025,8 @@ fn replacing_a_custom_system_prompt_overwrites_its_name_and_keeps_its_id_and_ses
     .unwrap();
     let id: Uuid = muse.key().parse().unwrap();
     let session = generate_session_id();
-    db.insert_session(&session, &Session::default()).unwrap();
+    db.insert_session(&session, &Session::default(), None)
+        .unwrap();
     db.set_session_system_prompt(&session, id).unwrap();
     let found = find_by_name(&db, ImportKind::SystemPrompt, "MUSE")
         .unwrap()
@@ -1094,7 +1095,8 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
         worldbooks: vec![uuid::Uuid::parse_str(lore.key()).unwrap()],
         ..Session::default()
     };
-    db.insert_session(&generate_session_id(), &group).unwrap();
+    db.insert_session(&generate_session_id(), &group, None)
+        .unwrap();
     // A session links Roleplay when it has a character, a group chat included, and Assistant
     // otherwise.
     let solo = Session {
@@ -1102,8 +1104,9 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
         characters: vec![CharacterAttachment::new(bob)],
         ..Session::default()
     };
-    db.insert_session(&generate_session_id(), &solo).unwrap();
-    db.insert_session(&generate_session_id(), &Session::default())
+    db.insert_session(&generate_session_id(), &solo, None)
+        .unwrap();
+    db.insert_session(&generate_session_id(), &Session::default(), None)
         .unwrap();
 
     let count = |kind, name| {

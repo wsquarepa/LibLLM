@@ -895,7 +895,7 @@ mod tests {
                 },
             );
         }
-        db.insert_session(SESSION, &session).unwrap();
+        db.insert_session(SESSION, &session, None).unwrap();
         Group { _dir: dir, db, ids }
     }
 
@@ -1262,10 +1262,11 @@ mod tests {
                 ..Message::new(Role::Assistant, "B".to_owned())
             },
         );
-        session.tree.set_head(Some(reply));
         let mut db = Database::open(group.db.path(), None).unwrap();
-        db.save_session(SESSION, &session).unwrap();
-        assert_ne!(group.stored().tree.head(), Some(sibling));
+        db.append_nodes(SESSION, &session.tree.nodes()[sibling..])
+            .unwrap();
+        db.select_branch(SESSION, &[(parent.unwrap(), reply)], reply)
+            .unwrap();
         let server = replying(&["Hi."]).await;
 
         let events = run(&group.ctx(&api_url(&server)), after("next")).await;
@@ -2157,7 +2158,8 @@ mod tests {
     async fn a_chain_is_refused_outside_a_group_and_a_forced_speaker_outside_the_cast() {
         let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
         let mut db = Database::open(group.db.path(), None).unwrap();
-        db.insert_session("solo", &Session::default()).unwrap();
+        db.insert_session("solo", &Session::default(), None)
+            .unwrap();
         let ctx = group.ctx("http://127.0.0.1:9/v1");
         let start = |session: &str, start: ChainStart<'_>| {
             start_chain(

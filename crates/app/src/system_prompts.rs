@@ -92,7 +92,7 @@ mod tests {
         let muse = create(&db, " Muse ", "Be a muse.").unwrap();
         let unused = create(&db, "Unused", "").unwrap();
         for id in ["a", "b"] {
-            db.save_session(id, &Session::default()).unwrap();
+            db.insert_session(id, &Session::default(), None).unwrap();
         }
         db.set_session_system_prompt("a", muse).unwrap();
 

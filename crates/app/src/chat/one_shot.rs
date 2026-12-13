@@ -376,7 +376,7 @@ pub async fn send_one_shot(
             return Err(OneShotError::GroupWithoutDatabase);
         };
         if stored_id.is_none() {
-            db.insert_session(id, &session)?;
+            db.insert_session(id, &session, None)?;
         }
         let note = overrides.author_note.map(|note| {
             AuthorNote::from_row_parts(
@@ -485,7 +485,7 @@ pub async fn send_one_shot(
         })?;
         match stored_id {
             Some(id) => db.append_turn(id, &changes, &session.tree.nodes()[stored_messages..])?,
-            None => db.insert_session(id, &session)?,
+            None => db.insert_session(id, &session, None)?,
         }
     }
     writeln!(writer).map_err(OneShotError::Output)?;
@@ -1183,7 +1183,7 @@ mod tests {
             Message::new(Role::Assistant, "West.".to_owned()),
         );
         session.tree.set_head(Some(shown));
-        db.insert_session(CONTINUED, &session).unwrap();
+        db.insert_session(CONTINUED, &session, None).unwrap();
     }
 
     #[tokio::test]
@@ -1319,7 +1319,8 @@ mod tests {
                 persona: "A traveler.".to_owned(),
             })
             .unwrap();
-        db.insert_session(CONTINUED, &Session::default()).unwrap();
+        db.insert_session(CONTINUED, &Session::default(), None)
+            .unwrap();
         let overrides = CliOverrides {
             scenario: Some("A cave.".to_owned()),
             ..CliOverrides::default()

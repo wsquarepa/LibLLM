@@ -49,7 +49,7 @@ fn store_session(db: &mut Database, mut session: Session, greeting: &str) {
     session
         .tree
         .push(None, Message::new(Role::Assistant, greeting.to_owned()));
-    db.insert_session(SESSION, &session).unwrap();
+    db.insert_session(SESSION, &session, None).unwrap();
 }
 
 fn middle_earth() -> WorldBook {

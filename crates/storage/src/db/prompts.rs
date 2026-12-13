@@ -244,7 +244,7 @@ mod tests {
             ..Session::default()
         };
         for (key, session) in [("plain", &plain), ("solo", &solo), ("cast", &cast)] {
-            db.insert_session(key, session).unwrap();
+            db.insert_session(key, session, None).unwrap();
             db.conn
                 .execute(
                     "UPDATE sessions SET system_prompt_id = ?1 WHERE id = ?2",
@@ -252,7 +252,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        db.insert_session("unrelated", &plain).unwrap();
+        db.insert_session("unrelated", &plain, None).unwrap();
 
         assert_eq!(db.count_sessions_with_system_prompt(id).unwrap(), 3);
         db.conn
@@ -302,8 +302,10 @@ mod tests {
         let (_dir, mut db) = database();
         let muse = Uuid::new_v4();
         db.insert_system_prompt(muse, "Muse", "Be poetic.").unwrap();
-        db.insert_session("chat", &Session::default()).unwrap();
-        db.insert_session("other", &Session::default()).unwrap();
+        db.insert_session("chat", &Session::default(), None)
+            .unwrap();
+        db.insert_session("other", &Session::default(), None)
+            .unwrap();
 
         db.set_session_system_prompt("chat", muse).unwrap();
 
@@ -334,7 +336,7 @@ mod tests {
             name: "Ada".to_owned(),
         };
         for key in ["built-in", "custom"] {
-            db.insert_session(key, &Session::default()).unwrap();
+            db.insert_session(key, &Session::default(), None).unwrap();
         }
         db.set_session_system_prompt("custom", muse).unwrap();
 
@@ -507,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_links_its_types_built_in_and_keeps_the_link_when_saved_or_forked() {
+    fn a_new_session_links_its_types_built_in_and_a_fork_keeps_the_link() {
         let (_dir, mut db) = database();
         let mut plain = Session::default();
         plain
@@ -524,10 +526,9 @@ mod tests {
             ],
             ..Session::default()
         };
-        db.insert_session("plain", &plain).unwrap();
-        db.insert_session("solo", &solo).unwrap();
-        db.insert_session("cast", &cast).unwrap();
-        db.save_session("saved-new", &solo).unwrap();
+        db.insert_session("plain", &plain, None).unwrap();
+        db.insert_session("solo", &solo, None).unwrap();
+        db.insert_session("cast", &cast, None).unwrap();
         assert_eq!(
             db.session_system_prompt("plain").unwrap().id,
             ASSISTANT_SYSTEM_PROMPT_ID
@@ -537,14 +538,12 @@ mod tests {
         db.set_session_system_prompt("plain", muse).unwrap();
         db.fork_session("plain", "fork", 0, |name| format!("{name} (fork)"))
             .unwrap();
-        db.save_session("plain", &solo).unwrap();
 
         let linked = |id: &str| db.session_system_prompt(id).unwrap().id;
         assert_eq!(
-            ["plain", "solo", "cast", "saved-new", "fork"].map(linked),
+            ["plain", "solo", "cast", "fork"].map(linked),
             [
                 muse,
-                ROLEPLAY_SYSTEM_PROMPT_ID,
                 ROLEPLAY_SYSTEM_PROMPT_ID,
                 ROLEPLAY_SYSTEM_PROMPT_ID,
                 muse,

@@ -806,7 +806,8 @@ async fn with_show_thinking_saved_the_streaming_reasoning_starts_open_and_a_reco
         adamantine_core::session::Message::new(Role::Assistant, THINKING_REPLY.to_owned())
             .with_thought_seconds(Some(42)),
     );
-    db.save_session(&id, &session).expect("session is stored");
+    db.append_nodes(&id, session.tree.nodes())
+        .expect("session is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 

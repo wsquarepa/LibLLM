@@ -1196,7 +1196,8 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     assert_eq!(created.content, "**Speak plainly.**");
 
     let mut db = stored_database();
-    db.insert_session("plain", &Session::default()).unwrap();
+    db.insert_session("plain", &Session::default(), None)
+        .unwrap();
     link_prompt_for_fixture(created.id);
     let row = system_prompt_row(created.id);
     click(&mut visual, row);
@@ -1255,12 +1256,13 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     db.insert_system_prompt(other, "Zeta", "").unwrap();
     let ada = import_card(&db, ADA_CARD);
     let bob = import_card(&db, BOB_CARD);
-    db.insert_session("plain", &Session::default()).unwrap();
+    db.insert_session("plain", &Session::default(), None)
+        .unwrap();
     let group = Session {
         characters: vec![CharacterAttachment::new(ada), CharacterAttachment::new(bob)],
         ..Session::default()
     };
-    db.insert_session("group", &group).unwrap();
+    db.insert_session("group", &group, None).unwrap();
     link_prompt_for_fixture(id);
     drop(db);
     let startup = launch::acquire(&Target::explicit(&dir));

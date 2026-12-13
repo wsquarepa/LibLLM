@@ -520,7 +520,7 @@ async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &m
     let (_window, view, mut visual) = {
         let mut db = stored_database();
         let second = adamantine_core::session::generate_session_id();
-        db.insert_session(&second, &adamantine_core::session::Session::default())
+        db.insert_session(&second, &adamantine_core::session::Session::default(), None)
             .expect("session is stored");
         for session in [&first, &second] {
             sampling_presets::set_for_session(&db, session, creative)

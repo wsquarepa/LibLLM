@@ -1065,7 +1065,8 @@ async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
     let data = tempfile::tempdir().unwrap();
     let db_path = data.path().join("data.db");
     let mut db = Database::open(&db_path, None).unwrap();
-    db.insert_session("existing", &Session::default()).unwrap();
+    db.insert_session("existing", &Session::default(), None)
+        .unwrap();
     let preset = sampling_presets::create(
         &db,
         "For this session",
@@ -1838,7 +1839,7 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
     session
         .tree
         .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
-    db.insert_session("existing", &session).unwrap();
+    db.insert_session("existing", &session, None).unwrap();
     drop(db);
 
     let mut command = plaintext_run(data.path());
@@ -1865,7 +1866,7 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
     let head = session
         .tree
         .push(None, Message::new(Role::User, "Already here.".to_owned()));
-    db.insert_session("existing", &session).unwrap();
+    db.insert_session("existing", &session, None).unwrap();
     drop(db);
 
     let server = MockServer::start().await;
@@ -2244,7 +2245,7 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
     session
         .tree
         .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
-    db.insert_session("existing", &session).unwrap();
+    db.insert_session("existing", &session, None).unwrap();
     drop(db);
 
     let (prompt, _) = sent_prompt(
@@ -2302,7 +2303,7 @@ async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
     session
         .tree
         .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
-    db.insert_session("existing", &session).unwrap();
+    db.insert_session("existing", &session, None).unwrap();
     drop(db);
 
     let (prompt, _) = sent_prompt(data.path(), &["--continue", "existing", "-t", "ChatML"]).await;
@@ -2329,7 +2330,7 @@ async fn note_top_pins_the_run_note_below_the_system_prompt_without_saving_it() 
     existing
         .tree
         .push(None, Message::new(Role::Assistant, "Welcome.".to_owned()));
-    db.insert_session("existing", &existing).unwrap();
+    db.insert_session("existing", &existing, None).unwrap();
     drop(db);
 
     let (prompt, session) = sent_prompt(
@@ -2376,7 +2377,7 @@ async fn empty_and_whitespace_only_run_notes_clear_the_note_for_one_turn() {
         ..Session::default()
     };
     for id in ["empty", "whitespace"] {
-        db.insert_session(id, &session).unwrap();
+        db.insert_session(id, &session, None).unwrap();
     }
     drop(db);
 
@@ -2403,7 +2404,7 @@ async fn a_run_system_prompt_wins_over_the_card_and_preserves_the_linked_prompt(
         character: Some(ada_id.clone()),
         ..Session::default()
     };
-    db.insert_session("existing", &session).unwrap();
+    db.insert_session("existing", &session, None).unwrap();
     let linked = uuid::Uuid::new_v4();
     db.insert_system_prompt(linked, "Instructions", "Linked prompt.")
         .unwrap();

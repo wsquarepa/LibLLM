@@ -369,7 +369,7 @@ mod tests {
         db.insert_sampling_preset(id, "Used", &SamplingParams::default())
             .unwrap();
         for session in ["one", "two", "three"] {
-            db.insert_session(session, &adamantine_core::session::Session::default())
+            db.insert_session(session, &adamantine_core::session::Session::default(), None)
                 .unwrap();
         }
         db.set_session_sampling_preset("one", id).unwrap();

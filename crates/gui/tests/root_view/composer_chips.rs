@@ -1070,7 +1070,8 @@ fn startup_with_prompts_for(character: Option<&str>) -> (Startup, String, Uuid) 
         }),
         ..adamantine_core::session::Session::default()
     };
-    db.insert_session(&id, &session).expect("session is stored");
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
     drop(db);
     (launch::acquire(&Target::explicit(&dir)), id, muse)
@@ -1407,7 +1408,8 @@ async fn a_group_chat_says_each_speakers_card_may_override_the_prompt(cx: &mut T
         ..adamantine_core::session::Session::default()
     };
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &group).expect("the group is stored");
+    db.insert_session(&id, &group, None)
+        .expect("the group is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
@@ -1699,7 +1701,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
         import_card(&db, card);
     }
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &adamantine_core::session::Session::default())
+    db.insert_session(&id, &adamantine_core::session::Session::default(), None)
         .expect("session is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
@@ -1749,7 +1751,8 @@ async fn a_group_chat_says_each_speakers_card_note_is_added_on_their_turn(cx: &m
         ..adamantine_core::session::Session::default()
     };
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &group).expect("the group is stored");
+    db.insert_session(&id, &group, None)
+        .expect("the group is stored");
     drop(db);
     let (_view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 

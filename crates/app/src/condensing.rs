@@ -585,7 +585,7 @@ mod tests {
             .collect();
         store
             .reader
-            .save_session(&store.session_id, &session)
+            .append_nodes(&store.session_id, session.tree.nodes())
             .expect("branch is stored");
         ids
     }
@@ -644,11 +644,14 @@ mod tests {
         let other_branch = session
             .tree
             .push(Some(ids[3]), Message::new(Role::User, "grape".to_owned()));
-        session.tree.set_head(Some(ids[5]));
         store
             .reader
-            .save_session(&store.session_id, &session)
+            .append_nodes(&store.session_id, &session.tree.nodes()[other_branch..])
             .expect("second branch is stored");
+        store
+            .reader
+            .select_branch(&store.session_id, &[(ids[3], ids[4])], ids[5])
+            .expect("the first branch is shown");
         let server = summarizing_server(" They traded fruit. ").await;
         let ctx = condensing_context(&store, &server);
 

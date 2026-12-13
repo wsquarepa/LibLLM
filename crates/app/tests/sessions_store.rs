@@ -112,7 +112,7 @@ fn the_list_is_newest_first() {
 fn the_list_names_the_character_by_its_card_name() {
     let (_dir, mut db) = database();
     let alice = db.insert_character(&card("Alice the Brave")).unwrap();
-    db.insert_session("with-card", &session_with(Some(&alice), &["hi"]))
+    db.insert_session("with-card", &session_with(Some(&alice), &["hi"]), None)
         .unwrap();
 
     let listed = list_sessions(&db, &plain()).unwrap();
@@ -131,18 +131,6 @@ fn renaming_trims_and_persists() {
         list_sessions(&db, &plain()).unwrap()[0].name,
         "Dragon plans"
     );
-}
-
-#[test]
-fn a_rename_survives_the_session_being_saved_again() {
-    let (_dir, mut db) = database();
-    let id = create_session(&mut db).unwrap();
-    rename_session(&db, &id, "Kept").unwrap();
-
-    let session = open_session(&db, &id).unwrap();
-    db.save_session(&id, &session).unwrap();
-
-    assert_eq!(list_sessions(&db, &plain()).unwrap()[0].name, "Kept");
 }
 
 #[test]
@@ -175,7 +163,7 @@ fn renaming_a_missing_session_names_the_id() {
 #[test]
 fn deleting_removes_the_session_and_its_messages() {
     let (_dir, mut db) = database();
-    db.insert_session("gone", &session_with(None, &["a", "b"]))
+    db.insert_session("gone", &session_with(None, &["a", "b"]), None)
         .unwrap();
     let kept = create_session(&mut db).unwrap();
 
@@ -206,7 +194,7 @@ fn deleting_a_missing_session_names_the_id() {
 fn opening_returns_the_stored_session() {
     let (_dir, mut db) = database();
     let alice = db.insert_character(&card("Alice")).unwrap();
-    db.insert_session("chat", &session_with(Some(&alice), &["one", "two"]))
+    db.insert_session("chat", &session_with(Some(&alice), &["one", "two"]), None)
         .unwrap();
 
     let session = open_session(&db, "chat").unwrap();
@@ -285,7 +273,7 @@ fn store_branched_session(db: &mut Database) {
     session
         .tree
         .push(Some(first), said(Role::User, "other branch", 5));
-    db.insert_session("branched", &session).unwrap();
+    db.insert_session("branched", &session, None).unwrap();
 }
 
 #[test]
@@ -342,7 +330,7 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     session
         .tree
         .push(None, Message::new(Role::User, "hello".to_owned()));
-    db.insert_session("configured", &session).unwrap();
+    db.insert_session("configured", &session, None).unwrap();
     rename_session(db, "configured", "Dragon plans").unwrap();
     let preset = sampling_presets::create(db, "Terse", &SamplingParams::default()).unwrap();
     sampling_presets::set_for_session(db, "configured", preset).unwrap();
@@ -404,7 +392,7 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
 fn a_fork_of_a_solo_chat_keeps_its_character() {
     let (_dir, mut db) = database();
     let alice = db.insert_character(&card("Alice")).unwrap();
-    db.insert_session("solo", &session_with(Some(&alice), &["hi"]))
+    db.insert_session("solo", &session_with(Some(&alice), &["hi"]), None)
         .unwrap();
 
     let fork = fork_session(&mut db, "solo", 0).unwrap();
@@ -416,13 +404,11 @@ fn a_fork_of_a_solo_chat_keeps_its_character() {
 }
 
 #[test]
-fn a_fork_is_named_after_the_original_and_keeps_that_name_when_saved() {
+fn a_fork_is_named_after_the_original() {
     let (_dir, mut db) = database();
     store_configured_session(&mut db);
 
     let fork = fork_session(&mut db, "configured", 0).unwrap();
-    let saved = open_session(&db, &fork).unwrap();
-    db.save_session(&fork, &saved).unwrap();
     let fork_of_fork = fork_session(&mut db, &fork, 0).unwrap();
 
     let names: HashMap<String, String> = list_sessions(&db, &plain())
@@ -437,7 +423,7 @@ fn a_fork_is_named_after_the_original_and_keeps_that_name_when_saved() {
 #[test]
 fn a_fork_of_a_session_the_user_never_named_is_named_after_its_listed_name() {
     let (_dir, mut db) = database();
-    db.insert_session("unnamed", &session_with(None, &["hi"]))
+    db.insert_session("unnamed", &session_with(None, &["hi"]), None)
         .unwrap();
 
     let fork = fork_session(&mut db, "unnamed", 0).unwrap();
@@ -1225,7 +1211,7 @@ fn an_upgrade_drops_the_instruct_preset_name_sessions_stored_and_keeps_the_sessi
     let stored = session_with(None, &["hello", "again"]);
     Database::open(&database, None)
         .unwrap()
-        .insert_session("kept", &stored)
+        .insert_session("kept", &stored, None)
         .unwrap();
     let connection = rusqlite::Connection::open(&database).unwrap();
     rewind_schema(&connection, 23).unwrap();

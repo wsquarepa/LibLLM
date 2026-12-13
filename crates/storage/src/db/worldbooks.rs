@@ -300,7 +300,7 @@ mod tests {
                 worldbooks: vec![lore],
                 ..Session::default()
             };
-            db.insert_session(id, &session).unwrap();
+            db.insert_session(id, &session, None).unwrap();
         }
 
         let counts = |id, name: &str, entries, enabled, sessions| WorldBookCounts {
@@ -405,7 +405,7 @@ mod tests {
             worldbooks: vec![gone, kept],
             ..Session::default()
         };
-        db.insert_session("s", &session).unwrap();
+        db.insert_session("s", &session, None).unwrap();
 
         db.delete_worldbook(gone).unwrap();
 

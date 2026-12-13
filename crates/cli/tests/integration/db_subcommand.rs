@@ -966,6 +966,7 @@ fn db_dump_import_round_trips_group_session() {
                 chat_mode: ChatMode::WeightedRandom,
                 ..Default::default()
             },
+            None,
         )
         .expect("insert group session");
     }

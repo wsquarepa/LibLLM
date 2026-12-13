@@ -110,7 +110,7 @@ fn store_session(name: &str) -> String {
     let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let id = adamantine_core::session::generate_session_id();
-    db.insert_session(&id, &adamantine_core::session::Session::default())
+    db.insert_session(&id, &adamantine_core::session::Session::default(), None)
         .expect("session is stored");
     sessions_store::rename_session(&db, &id, name).expect("session is renamed");
     id
@@ -354,7 +354,7 @@ fn archived_session_chain() -> (Startup, String) {
     let mut old = Database::open(&earlier.path().join("data.db"), Some(archived.db_key()))
         .expect("the old database is created");
     let id = adamantine_core::session::generate_session_id();
-    old.insert_session(&id, &adamantine_core::session::Session::default())
+    old.insert_session(&id, &adamantine_core::session::Session::default(), None)
         .expect("session is stored");
     sessions_store::rename_session(&old, &id, "From the old passkey").expect("renamed");
     drop(old);
@@ -972,7 +972,7 @@ async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the
     let mut database = database.database;
     let id = adamantine_core::session::generate_session_id();
     database
-        .insert_session(&id, &adamantine_core::session::Session::default())
+        .insert_session(&id, &adamantine_core::session::Session::default(), None)
         .expect("session is stored");
     sessions_store::rename_session(&database, &id, "Before").expect("session is renamed");
     drop(database);

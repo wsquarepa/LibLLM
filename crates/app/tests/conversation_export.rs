@@ -44,6 +44,14 @@ fn message(role: Role, content: &str, timestamp: &str) -> Message {
     }
 }
 
+/// Stores `session` as one the user named `name`, and returns its id.
+fn insert_named(db: &mut Database, session: &Session, name: &str) -> String {
+    let id = generate_session_id();
+    db.insert_session(&id, session, None).unwrap();
+    db.rename_session(&id, name).unwrap();
+    id
+}
+
 /// Stores `messages` one under the other as a session named `name`, and returns its id.
 fn store(db: &mut Database, name: &str, model: Option<&str>, messages: &[Message]) -> String {
     store_nodes(db, name, model, messages).0
@@ -64,8 +72,7 @@ fn store_nodes(
     for message in messages {
         nodes.push(session.tree.push(nodes.last().copied(), message.clone()));
     }
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, name).unwrap();
+    let id = insert_named(db, &session, name);
     (id, nodes)
 }
 
@@ -83,9 +90,7 @@ fn greeting(db: &mut Database) -> String {
         Some(hello),
         message(Role::Assistant, "Hi there", ANSWERED_AT),
     );
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, "Greeting").unwrap();
-    id
+    insert_named(db, &session, "Greeting")
 }
 
 fn export(
@@ -348,8 +353,7 @@ fn two_answers(db: &mut Database) -> (String, NodeId, NodeId) {
     session
         .tree
         .push(Some(answer), message(Role::User, "Thanks", ANSWERED_AT));
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, "Two answers").unwrap();
+    let id = insert_named(db, &session, "Two answers");
     (id, abandoned, answer)
 }
 
@@ -443,9 +447,7 @@ fn store_session(db: &mut Database, mut session: Session, messages: &[Message]) 
     for message in messages {
         parent = Some(session.tree.push(parent, message.clone()));
     }
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, "Named").unwrap();
-    id
+    insert_named(db, &session, "Named")
 }
 
 /// The `name` of each message line of a JSONL export, after its header line.
@@ -944,9 +946,7 @@ fn store_group(
         reply.speaker = speaker.cloned();
         parent = Some(session.tree.push(parent, reply));
     }
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, "Group").unwrap();
-    id
+    insert_named(db, &session, "Group")
 }
 
 #[test]
@@ -1172,8 +1172,7 @@ fn a_range_ending_off_the_head_path_is_condensed_by_its_own_last_summary() {
         Some(question),
         message(Role::Assistant, "head answer", ANSWERED_AT),
     );
-    let id = generate_session_id();
-    db.insert_session_as(&id, &session, "Off the head").unwrap();
+    let id = insert_named(&mut db, &session, "Off the head");
 
     let markdown = text(
         &export_conversation(

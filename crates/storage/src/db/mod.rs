@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::error::{DbError, Result, query_error};
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::session::{SaveMode, Session};
 use adamantine_core::text::error_chain;
 
 mod characters;
@@ -412,24 +411,6 @@ impl Database {
     }
 }
 
-/// Persists `session` according to `mode`, writing to `db` only when the mode is
-/// [`SaveMode::Database`]. Non-persisting modes succeed without touching storage.
-pub fn save_session_for_mode(
-    mode: &SaveMode,
-    session: &Session,
-    db: Option<&mut Database>,
-) -> Result<()> {
-    match mode {
-        SaveMode::None | SaveMode::PendingPasskey { .. } => Ok(()),
-        SaveMode::Database { id } => {
-            let db = db.ok_or(DbError::DatabaseNotAvailable {
-                operation: "saving a session",
-            })?;
-            db.save_session(id, session)
-        }
-    }
-}
-
 /// Characters and personas stored by name for tests whose sessions refer to them, which the
 /// foreign keys on those references require.
 #[cfg(test)]
@@ -550,7 +531,8 @@ mod tests {
 
         let (session, ids) = build_branching_session();
         let mut db = Database::open(&db_path, Some(&key)).unwrap();
-        db.insert_session("enc-branch-test", &session).unwrap();
+        db.insert_session("enc-branch-test", &session, None)
+            .unwrap();
         drop(db);
 
         let db = Database::open(&db_path, Some(&key)).unwrap();
@@ -735,7 +717,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("plain.db");
         let mut setup = Database::open(&db_path, None).unwrap();
-        setup.insert_session("sess", &Session::default()).unwrap();
+        setup
+            .insert_session("sess", &Session::default(), None)
+            .unwrap();
         let (held_tx, held_rx) = std::sync::mpsc::channel();
         let holder_path = db_path.clone();
         let holder = std::thread::spawn(move || {

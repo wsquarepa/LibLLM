@@ -804,8 +804,9 @@ pub(crate) fn start_with_greetings(tree: &mut MessageTree, card: &CharacterCard)
 pub(crate) mod tests {
     use std::io::Cursor;
 
-    use adamantine_core::group_chat::CharacterAttachment;
+    use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+    use adamantine_core::session::generate_session_id;
     use image::ImageFormat;
     use tempfile::TempDir;
 
@@ -896,9 +897,8 @@ pub(crate) mod tests {
             },
         )
         .expect("a solo session is created");
-        let group = sessions_store::create_session(&mut db).expect("session is created");
-        db.save_session(
-            &group,
+        db.insert_session(
+            "group",
             &Session {
                 characters: vec![
                     CharacterAttachment::new(ada.clone()),
@@ -906,6 +906,7 @@ pub(crate) mod tests {
                 ],
                 ..Session::default()
             },
+            None,
         )
         .expect("group is stored");
         let legacy = sessions_store::create_session(&mut db).expect("session is created");
@@ -918,7 +919,7 @@ pub(crate) mod tests {
         .expect("a session without attachment rows is stored");
         raw.execute(
             "UPDATE sessions SET character_id = ?1 WHERE id = ?2",
-            [stale.to_string(), group],
+            [stale.to_string(), "group".to_owned()],
         )
         .expect("a group keeps a legacy column its attachments override");
 
@@ -1082,11 +1083,9 @@ pub(crate) mod tests {
             },
         )
         .expect("session is created");
-        let mut with_message = open_session(db, &id).expect("session opens");
-        with_message
-            .tree
-            .push(None, Message::new(Role::User, "Hi".to_owned()));
-        db.save_session(&id, &with_message)
+        let mut tree = MessageTree::new();
+        tree.push(None, Message::new(Role::User, "Hi".to_owned()));
+        db.append_nodes(&id, tree.nodes())
             .expect("message is stored");
         delete_character(db, lost).expect("card is deleted");
         id
@@ -1185,7 +1184,6 @@ pub(crate) mod tests {
     fn a_group_with_a_live_member_is_not_replaced_by_one_character() {
         let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "", "");
-        let id = sessions_store::create_session(&mut db).expect("session is created");
         let group = Session {
             characters: vec![
                 CharacterAttachment::new(import_card(&db, "A", "", "")),
@@ -1193,12 +1191,17 @@ pub(crate) mod tests {
             ],
             ..Session::default()
         };
-        db.save_session(&id, &group).expect("group is stored");
+        db.insert_session("group", &group, None)
+            .expect("group is stored");
 
-        let error = replace_deleted_character(&mut db, &id, &ada).expect_err("a group is refused");
+        let error =
+            replace_deleted_character(&mut db, "group", &ada).expect_err("a group is refused");
 
         assert!(matches!(error, SessionStoreError::RoleLocked { .. }));
-        assert_eq!(open_session(&db, &id).expect("opens").characters.len(), 2);
+        assert_eq!(
+            open_session(&db, "group").expect("opens").characters.len(),
+            2
+        );
     }
 
     #[test]
@@ -1326,7 +1329,7 @@ pub(crate) mod tests {
 
     /// Stores a group of `cast`, with one reply spoken by each member, and returns its id.
     fn store_group(db: &mut Database, cast: &[&CharacterId]) -> String {
-        let id = sessions_store::create_session(db).expect("session is created");
+        let id = generate_session_id();
         let mut session = Session {
             characters: cast
                 .iter()
@@ -1340,7 +1343,8 @@ pub(crate) mod tests {
             let head = session.tree.head();
             session.tree.push(head, reply);
         }
-        db.save_session(&id, &session).expect("group is stored");
+        db.insert_session(&id, &session, None)
+            .expect("group is stored");
         id
     }
 
@@ -1368,12 +1372,15 @@ pub(crate) mod tests {
         let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
         let trio = store_group(&mut db, &[&ada, &bob, &cy]);
         let pair = store_group(&mut db, &[&ada, &bob]);
-        let mut tuned = open_session(&db, &pair).expect("opens");
-        for member in &mut tuned.characters {
-            member.talkativeness = 0.0;
-            member.action_points = 7.0;
-        }
-        db.save_session(&pair, &tuned).expect("the pair is tuned");
+        db.replace_session_cast(&pair, ChatMode::default(), None, |cast| {
+            let mut cast = cast.to_vec();
+            for member in &mut cast {
+                member.talkativeness = 0.0;
+                member.action_points = 7.0;
+            }
+            cast
+        })
+        .expect("the pair is tuned");
         let solo = sessions_store::create_chat(
             &mut db,
             &sessions_store::NewChat {

@@ -362,7 +362,7 @@ fn deleting_a_sampling_preset_moves_its_sessions_to_default_and_says_how_many() 
         .into_iter()
         .find(|preset| preset.name == "Default copy")
         .unwrap();
-    db.insert_session("linked", &common::linear_session(Vec::new()))
+    db.insert_session("linked", &common::linear_session(Vec::new()), None)
         .unwrap();
     db.set_session_sampling_preset("linked", copy.id).unwrap();
     drop(db);

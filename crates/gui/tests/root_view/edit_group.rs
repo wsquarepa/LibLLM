@@ -558,7 +558,7 @@ async fn a_deleted_member_of_an_older_group_is_left_out_of_the_cast_menu_and_edi
             .into(),
         ..Session::default()
     };
-    db.insert_session(&generate_session_id(), &session)
+    db.insert_session(&generate_session_id(), &session, None)
         .expect("the group is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));

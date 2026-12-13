@@ -632,14 +632,14 @@ mod tests {
         say(&ctx, &store, "Hello").await;
         store
             .reader
-            .append_node(
+            .append_nodes(
                 &store.session_id,
-                &Node {
+                &[Node {
                     id: 2,
                     parent: Some(1),
                     children: Vec::new(),
                     message: Message::new(Role::Summary, "earlier events".to_owned()),
-                },
+                }],
             )
             .expect("summary is stored");
         let edit = |node_id: NodeId, text: &str| {

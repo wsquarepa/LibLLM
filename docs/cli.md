@@ -142,7 +142,7 @@ admc edit worldbook <name>
 
 Opens the item as JSON in `$EDITOR`, `vi` when unset, and saves what the editor leaves. `$EDITOR` is a shell command, so it may have arguments, as in `EDITOR="code --wait"`; quote a program whose path has a space.
 
-The JSON is a decrypted copy in a folder of its own in the data directory that only you can open. `admc` removes it when the edit ends, also when you stop `admc` or the editor fails. If what you typed cannot be saved, such as JSON with a typo or a name that is taken, nothing stored changes, the copy stays, and the error prints its path. Delete it once you have what you need from it.
+The JSON is a decrypted copy in a folder of its own in the data directory. On Linux and macOS only you can open that folder; on Windows it has the data directory's permissions. `admc` removes it when the edit ends, also when you stop `admc` or the editor fails. If what you typed cannot be saved, such as JSON with a typo or a name that is taken, nothing stored changes, the copy stays, and the error prints its path. Delete it once you have what you need from it.
 
 ### `import`
 

@@ -86,11 +86,12 @@ async fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
 
 /// Hands `json` to `$EDITOR` (default `vi`) as a file named after `stem`, then passes what the
 /// editor left to `save`. The file is in a directory of its own in the data directory, readable
-/// only by its owner.
+/// only by its owner on Unix and by whoever may read the data directory on Windows.
 ///
 /// Text the user typed that cannot be read back or that `save` refuses stays there, and the error
 /// names the file. In every other case the directory is removed, with whatever the editor wrote
-/// beside the file, before this returns.
+/// beside the file, before this returns. An editor still open when `admc` is told to stop is left
+/// running, so one that recreates missing directories can write the text out again.
 ///
 /// Errors when the file cannot be written or read, when the editor fails to run or exits
 /// unsuccessfully, when `save` fails, and when `admc` is told to stop while the editor is open.
@@ -99,8 +100,7 @@ pub(crate) async fn edit_in_editor(
     json: &str,
     save: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
-    // Listening starts before the copy exists and ends after it is gone, so no signal can end the
-    // process in between.
+    // Listening starts before the copy exists, so no signal can end the process and leave it.
     let mut stopped = pin!(stop_signal()?);
     let copy = private_dir()?;
     let file_name = format!("{stem}.json");
@@ -167,9 +167,12 @@ fn remove(copy: TempDir) {
     }
 }
 
-/// Runs `$EDITOR` on `path` until it exits. Errors when it does not start or exits unsuccessfully.
+/// Runs `$EDITOR`, or `vi` when that is unset or blank, on `path` until it exits. Errors when it does not start or exits unsuccessfully.
 async fn run_editor(path: &Path) -> Result<()> {
-    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
+    let editor = std::env::var("EDITOR")
+        .ok()
+        .filter(|editor| !editor.trim().is_empty())
+        .unwrap_or_else(|| "vi".to_owned());
     let status = shell_command(&editor, path)
         .status()
         .instrument(tracing::info_span!("edit.editor", editor = editor.as_str()))
@@ -204,8 +207,8 @@ fn shell_command(editor: &str, path: &Path) -> Command {
     command
 }
 
-/// Resolves when `admc` is told to terminate or its terminal closes. Until the future is dropped,
-/// no signal that a terminal or a supervisor sends ends the process.
+/// Resolves when `admc` is told to terminate or its terminal closes. From this call until the
+/// process exits, no signal that a terminal or a supervisor sends ends it.
 ///
 /// Ctrl+C and Ctrl+\ never resolve it. They reach the editor too, where they may only stop a
 /// command it runs, so whether the edit goes on is left to how the editor exits.
@@ -228,25 +231,19 @@ fn stop_signal() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
-/// Resolves when the console closes, the user logs off or the system shuts down. Until the future
-/// is dropped, no console event ends the process.
+/// Resolves when the console closes, which a logoff or a shutdown also does. Until the future is
+/// dropped, no console event ends the process.
 ///
 /// Ctrl+C and Ctrl+Break never resolve it. They reach the editor too, where they may only stop a
 /// command it runs, so whether the edit goes on is left to how the editor exits.
 #[cfg(windows)]
 fn stop_signal() -> io::Result<impl Future<Output = ()>> {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
 
     let left_to_the_editor = (ctrl_c()?, ctrl_break()?);
     let mut close = ctrl_close()?;
-    let mut logoff = ctrl_logoff()?;
-    let mut shutdown = ctrl_shutdown()?;
     Ok(async move {
         let _listening = left_to_the_editor;
-        tokio::select! {
-            _ = close.recv() => {}
-            _ = logoff.recv() => {}
-            _ = shutdown.recv() => {}
-        }
+        close.recv().await;
     })
 }

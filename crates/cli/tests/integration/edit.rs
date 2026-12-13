@@ -5,6 +5,8 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -129,20 +131,22 @@ fn finish(mut admc: Child) -> Output {
 #[test]
 fn text_that_cannot_be_saved_is_kept_privately_and_its_path_printed() {
     let (_dir, data) = data_dir();
-    let unfinished = r#"{"name": "half a"#;
-    let taken_name = r#"{"name": "Bob", "description": "typed for an hour"}"#;
+    let unfinished: &[u8] = br#"{"name": "half a"#;
+    let taken_name: &[u8] = br#"{"name": "Bob", "description": "typed for an hour"}"#;
+    let not_utf8: &[u8] = b"caf\xe9";
 
     for (item, typed) in [
         (CHARACTER, unfinished),
         (WORLD_BOOK, unfinished),
         (PRESET, unfinished),
         (CHARACTER, taken_name),
+        (CHARACTER, not_utf8),
     ] {
         let before = stored(&data, item);
         let earlier = copies(&data);
 
         let output = edit(&data, item, r#"printf '%s' "$TYPED" > "$1""#)
-            .env("TYPED", typed)
+            .env("TYPED", OsStr::from_bytes(typed))
             .output()
             .unwrap();
 
@@ -166,7 +170,7 @@ fn text_that_cannot_be_saved_is_kept_privately_and_its_path_printed() {
             stderr.contains(file.to_str().unwrap()),
             "{item:?}: {stderr}"
         );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
+        assert_eq!(std::fs::read(&file).unwrap(), typed);
         assert_eq!(stored(&data, item), before);
     }
 }
@@ -187,6 +191,31 @@ fn the_editor_may_be_a_command_with_arguments() {
         assert_eq!((count, flag), ("2", "--wait"));
         assert!(Path::new(file).starts_with(&data), "{file}");
     }
+}
+
+#[test]
+fn a_blank_editor_is_vi() {
+    let (_dir, data) = data_dir();
+    let mut command = edit(
+        &data,
+        CHARACTER,
+        r#"sed -i s/mathematician/programmer/ "$1""#,
+    );
+    let programs = data.parent().unwrap();
+    std::fs::rename(programs.join("editor"), programs.join("vi")).unwrap();
+    let mut path = programs.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+
+    assert_saved(
+        &command
+            .env("EDITOR", " ")
+            .env("PATH", path)
+            .output()
+            .unwrap(),
+    );
+
+    assert!(stored(&data, CHARACTER).contains("A programmer."));
 }
 
 #[test]

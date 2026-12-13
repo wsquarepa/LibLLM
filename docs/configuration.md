@@ -158,9 +158,10 @@ admc preset restore --kind instruct ChatML    # an edited built-in back to its b
 admc preset restore --kind instruct --deleted # every deleted built-in at its original identity
 ```
 
-- `edit` saves what the editor leaves, name and content together, or nothing. The editor is
-  `$EDITOR`, `vi` when unset. A story string with an error, such as an `{{#if}}` with no
-  `{{/if}}`, is refused as the desktop app refuses it; a warning does not stop a save.
+- `edit` saves what the editor leaves, name and content together, or nothing. The editor and what
+  happens to text that cannot be saved are as for [`admc edit`](cli.md#edit). A story string with
+  an error, such as an `{{#if}}` with no `{{/if}}`, is refused as the desktop app refuses it; a
+  warning does not stop a save.
 - `default` sets `instruct_preset`, `template_preset` or `reasoning_preset`. Sampling has no
   Settings default, since each session links to its own sampling preset, so `--kind sampling` is
   refused. Deleting the preset a setting names points the setting at the kind's default.

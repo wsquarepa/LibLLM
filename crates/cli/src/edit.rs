@@ -170,16 +170,38 @@ fn remove(copy: TempDir) {
 /// Runs `$EDITOR` on `path` until it exits. Errors when it does not start or exits unsuccessfully.
 async fn run_editor(path: &Path) -> Result<()> {
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
-    let status = Command::new(&editor)
-        .arg(path)
+    let status = shell_command(&editor, path)
         .status()
         .instrument(tracing::info_span!("edit.editor", editor = editor.as_str()))
         .await?;
     if !status.success() {
         tracing::warn!(phase = "exit", result = "error", %status, "edit.editor");
-        anyhow::bail!("Editor exited with non-zero status");
+        anyhow::bail!("the editor {editor:?} failed: {status}");
     }
     Ok(())
+}
+
+/// The shell running `editor`, a command that may have arguments and quoting of its own, with
+/// `path` as its last argument, as Git runs it.
+#[cfg(unix)]
+fn shell_command(editor: &str, path: &Path) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("{editor} \"$@\""))
+        .arg(editor)
+        .arg(path);
+    command
+}
+
+/// The shell running `editor`, a command that may have arguments and quoting of its own, with
+/// `path` as its last argument.
+#[cfg(windows)]
+fn shell_command(editor: &str, path: &Path) -> Command {
+    let mut command = Command::new("cmd");
+    // `/S` makes cmd drop the outer quotes and keep the rest as written.
+    command.raw_arg(format!("/S /C \"{editor} \"{}\"\"", path.display()));
+    command
 }
 
 /// Resolves when `admc` is told to terminate or its terminal closes. Until the future is dropped,

@@ -172,6 +172,24 @@ fn text_that_cannot_be_saved_is_kept_privately_and_its_path_printed() {
 }
 
 #[test]
+fn the_editor_may_be_a_command_with_arguments() {
+    let (_dir, data) = data_dir();
+
+    for item in ITEMS {
+        let mut command = edit(&data, item, r#"printf '%s\n' "$#" "$@" > "$OUT/arguments""#);
+        let editor = data.with_file_name("editor");
+        command.env("EDITOR", format!("'{}' --wait", editor.display()));
+
+        assert_saved(&command.output().unwrap());
+
+        let arguments = std::fs::read_to_string(data.with_file_name("arguments")).unwrap();
+        let [count, flag, file] = arguments.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!((count, flag), ("2", "--wait"));
+        assert!(Path::new(file).starts_with(&data), "{file}");
+    }
+}
+
+#[test]
 fn the_decrypted_copy_is_private_and_goes_with_what_the_editor_left_beside_it() {
     let (_dir, data) = data_dir();
 

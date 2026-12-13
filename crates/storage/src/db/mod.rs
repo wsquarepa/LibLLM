@@ -127,9 +127,18 @@ fn require_current_schema(found: i64, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Opens the connection at `path` with the key, WAL journaling, owner-only file permissions and
-/// foreign keys that every database handle uses, and returns it with the schema version found,
-/// which is left as it is. Errors with [`DbError::SchemaNewer`] before anything is written.
+/// Selects SQLite's in-memory file system in a database's URI.
+const IN_MEMORY: &str = "?vfs=memdb";
+
+/// Whether `path` is the URI [`Database::open_in_memory`] gave a database, not a file.
+fn is_in_memory(path: &Path) -> bool {
+    path.to_str().is_some_and(|path| path.ends_with(IN_MEMORY))
+}
+
+/// Opens the connection at `path` with the key and foreign keys that every database handle uses,
+/// and WAL journaling and owner-only permissions for a file, and returns it with the schema
+/// version found, which is left as it is. Errors with [`DbError::SchemaNewer`] before anything is
+/// written.
 fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<(Connection, i64)> {
     let conn = Connection::open(path).map_err(query_error(format_args!(
         "failed to open database: {}",
@@ -147,6 +156,17 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<(Connection, i64)> {
         return Err(newer);
     }
 
+    if !is_in_memory(path) {
+        protect_file(&conn, path)?;
+    }
+    enable_foreign_keys(&conn)?;
+
+    Ok((conn, version))
+}
+
+/// Gives the database file at `path`, open as `conn`, WAL journaling, and it and its write-ahead
+/// log owner-only permissions.
+fn protect_file(conn: &Connection, path: &Path) -> Result<()> {
     adamantine_core::crypto::chmod_0600(path).map_err(|source| DbError::Io {
         context: format!("failed to restrict permissions: {}", path.display()),
         source,
@@ -177,10 +197,7 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<(Connection, i64)> {
             source,
         })?;
     }
-
-    enable_foreign_keys(&conn)?;
-
-    Ok((conn, version))
+    Ok(())
 }
 
 fn enable_foreign_keys(conn: &Connection) -> Result<()> {
@@ -232,6 +249,17 @@ impl Database {
                 migrations::run_migrations_with_inputs(&conn, inputs)?;
                 Ok(Self { conn, path: path.to_path_buf() })
             }
+        )
+    }
+
+    /// Creates an empty database of the current schema that is never written to disk. Opening its
+    /// [`Self::path`] gives another connection to it, and it is gone once the last one is closed.
+    /// Errors when the schema cannot be created.
+    pub fn open_in_memory() -> Result<Self> {
+        // The leading slash makes SQLite share the database between the connections that name it.
+        Self::open(
+            Path::new(&format!("file:/{}{IN_MEMORY}", Uuid::new_v4())),
+            None,
         )
     }
 
@@ -327,13 +355,10 @@ impl Database {
         &self.conn
     }
 
-    /// A migrated database in memory, with foreign keys enforced, for tests that need no file.
+    /// [`Self::open_in_memory`], for tests that need no file.
     #[cfg(test)]
     pub(crate) fn in_memory() -> Self {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        migrations::run_migrations(&conn).unwrap();
-        Self::from_connection(conn)
+        Self::open_in_memory().unwrap()
     }
 
     /// Wraps `conn` as it is, for tests that built the schema themselves.
@@ -345,7 +370,7 @@ impl Database {
         }
     }
 
-    /// The file this database was opened from.
+    /// What this database was opened from: its file, or the URI of one in memory.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -599,6 +624,27 @@ mod tests {
             check.rows,
             [[rusqlite::types::Value::Text("ok".to_owned())]]
         );
+    }
+
+    #[test]
+    fn a_database_in_memory_is_shared_by_the_connections_opened_by_its_path_alone() {
+        let first = Database::open_in_memory().unwrap();
+        let other = Database::open_in_memory().unwrap();
+        let second = Database::open_current(first.path(), None).unwrap();
+        let persona = |name: &str| adamantine_core::persona::PersonaFile {
+            name: name.to_owned(),
+            persona: String::new(),
+        };
+
+        let written = [
+            first.insert_persona(&persona("Ada")).unwrap(),
+            second.insert_persona(&persona("Bob")).unwrap(),
+        ];
+
+        for id in &written {
+            assert!(first.load_persona(id).is_ok() && second.load_persona(id).is_ok());
+            assert!(other.load_persona(id).is_err());
+        }
     }
 
     #[test]

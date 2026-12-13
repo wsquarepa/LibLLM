@@ -1,0 +1,5 @@
+# These tests start real windows or hold a lock across several writes. Start them
+# early so other tests can use the remaining workers while they wait.
+[[profile.default.overrides]]
+filter = 'binary(signal_quit) | (binary(root_view) & test(=background_work::closing_waits_for_a_write_of_every_kind))'
+priority = 100

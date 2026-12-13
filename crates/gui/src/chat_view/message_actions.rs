@@ -123,8 +123,10 @@ struct ActionState {
     /// No request runs.
     idle: bool,
     connected: bool,
-    /// A request runs that may still be refused, and then puts its message back in the composer.
-    posting: bool,
+    /// What an edit would start from may still change: a request runs that may be refused, and
+    /// then puts its message back in the composer, a write moves the Branch path, or an edit is
+    /// being saved.
+    unsettled: bool,
     /// Condensing could start now.
     can_condense: bool,
     /// The row is a Summary being regenerated.
@@ -170,7 +172,7 @@ fn offered_actions(row: RowKind<'_>, state: ActionState) -> Vec<Offered> {
     if stored && message.role == Role::Summary {
         actions.push(offer(
             MessageAction::Edit,
-            !state.posting && !state.regenerating,
+            !state.unsettled && !state.regenerating,
         ));
         actions.push(offer(
             MessageAction::Regenerate,
@@ -178,7 +180,7 @@ fn offered_actions(row: RowKind<'_>, state: ActionState) -> Vec<Offered> {
         ));
     } else if stored {
         // The edit of a user message asks for a reply.
-        let editable = !state.posting && (connected || message.role != Role::User);
+        let editable = !state.unsettled && (connected || message.role != Role::User);
         actions.push(offer(MessageAction::Edit, editable));
         actions.push(offer(MessageAction::Fork, true));
         actions.push(offer(MessageAction::Raw, true));
@@ -210,10 +212,12 @@ impl ChatView {
         let state = ActionState {
             idle: self.generation.is_none(),
             connected: self.connection.is_some(),
-            posting: self
-                .generation
-                .as_ref()
-                .is_some_and(|generation| !generation.posted),
+            unsettled: self.path_writes > 0
+                || self.editing.as_ref().is_some_and(Editing::is_saving)
+                || self
+                    .generation
+                    .as_ref()
+                    .is_some_and(|generation| !generation.posted),
             can_condense: self.can_condense(),
             regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
             editing: self.is_editing_row(index),

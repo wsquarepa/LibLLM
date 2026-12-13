@@ -154,6 +154,53 @@ async fn a_retry_right_after_an_edit_is_saved_does_not_take_its_place(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_retry_that_waits_for_the_reply_it_stopped_does_not_take_the_place_of_an_edit(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    visual.simulate_resize(size(px(1200.), px(1200.)));
+    send(&mut visual, "Go on");
+    wait_for_draft(&view, &mut visual, "Half a");
+    let (release, holder) = hold_write_lock();
+
+    click_unsettled(&mut visual, leak(retry_row_selector(1)));
+    edit_row(&mut visual, 1, ", edited");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_idle_chat(&view, &mut visual);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(editor(&view, &visual).as_deref(), Some("Answer, edited"));
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_IS_OPEN));
+}
+
+#[gpui::test]
+async fn edit_is_not_offered_while_the_branch_moves(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = two_chats();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    visual.simulate_resize(size(px(1200.), px(1200.)));
+    let (release, holder) = hold_write_lock();
+
+    click_unsettled(&mut visual, leak(previous_selector(1)));
+    for row in [0, 3] {
+        click_unsettled(&mut visual, leak(edit_selector(row)));
+        assert_eq!(Place::Row.text(&view, &visual), None);
+        assert_eq!(Place::Composer.text(&view, &visual), None);
+    }
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert_eq!(shown_texts(&view, &visual), ["Question", "Another answer"]);
+}
+
+#[gpui::test]
 async fn an_edit_that_is_being_stored_or_fails_keeps_its_editor_and_nothing_moves(
     cx: &mut TestAppContext,
 ) {

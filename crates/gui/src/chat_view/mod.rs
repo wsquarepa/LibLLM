@@ -1359,7 +1359,7 @@ impl ChatView {
         self.recount_prompt(cx);
         cx.notify();
         if reloaded && let Some(request) = self.queued.take() {
-            self.start(request, window, cx);
+            self.begin(request, window, cx);
         }
     }
 
@@ -1382,7 +1382,7 @@ impl ChatView {
         if self.end_awaited_reload(window, cx)
             && let Some(request) = self.queued.take()
         {
-            self.start(request, window, cx);
+            self.begin(request, window, cx);
         }
         cx.notify();
     }

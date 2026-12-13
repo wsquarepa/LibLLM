@@ -26,6 +26,8 @@ const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
 /// Two of these lines fit in the height of a control.
 const ERROR_LINE_HEIGHT: Pixels = px(15.);
+/// How far the letters of the last line reach below it, where the clamp would cut them.
+const ERROR_DESCENT: Pixels = px(1.);
 const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
@@ -245,6 +247,7 @@ impl RenderOnce for ErrorLine {
                     .line_clamp(2)
                     .text_ellipsis()
                     .line_height(ERROR_LINE_HEIGHT)
+                    .pb(ERROR_DESCENT)
                     .child(shown),
             )
             .child(watch)

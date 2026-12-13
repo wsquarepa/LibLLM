@@ -54,7 +54,7 @@ const STATUS_DOT_SIZE: Pixels = px(6.);
 /// How far the failure line reaches over the messages. The last message keeps more than this
 /// empty under its text.
 const FAILURE_OVERHANG: Pixels = px(12.);
-const FAILURE_PADDING_BOTTOM: Pixels = px(6.);
+const FAILURE_PADDING_BOTTOM: Pixels = px(5.);
 const STRIP_PADDING_X: Pixels = px(8.);
 const STRIP_GAP: Pixels = px(8.);
 const STRIP_LINE_HEIGHT: Pixels = px(15.);

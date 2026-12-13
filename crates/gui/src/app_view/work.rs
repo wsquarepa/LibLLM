@@ -200,6 +200,26 @@ impl AppView {
         !self.work.reads.is_empty() || self.work.is_writing() || !self.work.after_writes.is_empty()
     }
 
+    /// Queues a write that panics and gives `done` why it failed, as no change the user can make
+    /// is meant to panic.
+    #[doc(hidden)]
+    pub fn queue_panicking_write(
+        &mut self,
+        done: impl FnOnce(String) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_files(
+            EveryTime,
+            || -> anyhow::Result<()> { panic!("a write panicked") },
+            move |_, outcome, _, _| {
+                if let Err(error) = outcome {
+                    done(format!("{error:#}"));
+                }
+            },
+            cx,
+        );
+    }
+
     /// Where a worker opens the database the session has open, if it has one open.
     pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
         let directory = self.session.directory()?;

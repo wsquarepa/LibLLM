@@ -1,6 +1,8 @@
 //! The one queue every write joins: closing, restoring, replacing the database and changing the
 //! passkey wait for it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adamantine_app::data_dir::set_up_passkey;
@@ -24,8 +26,8 @@ use adamantine_gui::library::{Kind, card_selector, rail_selector, regex_rule_row
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
-    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, restore_selector,
-    section_selector,
+    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, TLS_SELECTOR,
+    restore_selector, section_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -492,6 +494,51 @@ async fn the_end_of_a_loan_closes_its_own_dialog_and_not_one_opened_over_it(
 
     assert!(rendered(&mut visual, "opened-since").is_some());
     assert_eq!(rendered(&mut visual, LOAN_PROGRESS_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_change_to_the_configuration_waits_for_the_database_write_before_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    Write::Fork.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::Fork.ask(&mut visual);
+
+    press_unsettled(&mut visual, OPEN_SETTINGS_KEYS);
+    click_unsettled(&mut visual, section_selector(Section::Connection));
+    click_unsettled(&mut visual, TLS_SELECTOR);
+    run_while_held(&mut visual);
+    let overtook = adamantine_config::load()
+        .expect("the configuration loads")
+        .tls_skip_verify;
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert!(!overtook, "the configuration was written first");
+    assert!(saved_config().tls_skip_verify);
+    assert!(Write::Fork.is_stored_in(&stored_database()));
+}
+
+#[gpui::test]
+async fn a_write_that_panics_reports_it_and_the_next_write_still_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    Write::Fork.prepare(&view, &mut visual);
+    let failure = Rc::new(RefCell::new(None));
+    let reported = failure.clone();
+
+    view.update(&mut visual, |view, cx| {
+        view.queue_panicking_write(move |error| *reported.borrow_mut() = Some(error), cx);
+    });
+    Write::Fork.ask(&mut visual);
+    settle_stored_work(&mut visual);
+
+    let failure = failure.take().expect("the panic is reported");
+    assert!(failure.contains("a write panicked"), "{failure}");
+    assert!(Write::Fork.is_stored_in(&stored_database()));
 }
 
 fn encrypted_database() -> Database {

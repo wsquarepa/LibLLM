@@ -140,7 +140,8 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     // Setting the picture re-encodes the imported PNG without the card metadata.
     let replacement = view.read_with(&visual, |view, _| {
         let db = view.database().unwrap();
-        adamantine_app::characters::set_character_picture(db, &slug, png).unwrap();
+        let chosen = adamantine_app::characters::encode_picture(png).unwrap();
+        adamantine_app::characters::set_character_picture(db, &slug, &chosen).unwrap();
         db.load_character_picture(&slug).unwrap().unwrap()
     });
     assert_ne!(replacement, png);
@@ -1219,7 +1220,7 @@ async fn the_last_open_session_is_reopened_after_a_restart(cx: &mut TestAppConte
     let (startup, ids) = seeded_startup(&[("Alpha", 3), ("Beta", 0)]);
     let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     click_row(&mut visual, &ids[0]);
     assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
     close_app(window, view, visual, cx);
@@ -1260,7 +1261,7 @@ async fn a_remembered_session_that_is_gone_falls_back_to_the_most_recent(cx: &mu
     let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
     let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    settle_stored_work(&mut visual);
     click_row(&mut visual, &ids[0]);
     close_app(window, view, visual, cx);
     {

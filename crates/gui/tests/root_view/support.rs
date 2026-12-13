@@ -2685,6 +2685,7 @@ pub(crate) fn unlock_with_typed_passkey(
     visual.simulate_input(typed);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| is_idle(view, visual));
+    settle_stored_work(visual);
 }
 
 pub(crate) fn type_into_focus(visual: &mut VisualTestContext, text: &str) {

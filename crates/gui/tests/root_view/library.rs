@@ -823,7 +823,7 @@ fn choose_picture(visual: &mut VisualTestContext, choice: Option<&std::path::Pat
         assert!(options.files && !options.directories && !options.multiple);
         choice
     });
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 fn library_picture(
@@ -1002,6 +1002,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     wait_until(&mut visual, |visual| {
         library_picture(&view, visual, Kind::Persona, CHARLES_NAME).is_some()
     });
+    settle_stored_work(&mut visual);
     let stored = view.read_with(&visual, |view, _| {
         adamantine_app::characters::persona_picture(
             view.database().expect("the database is open"),

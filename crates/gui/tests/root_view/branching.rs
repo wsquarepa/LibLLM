@@ -531,6 +531,7 @@ fn refuse_an_edit_while_another_is_open(
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(visual, |visual| chat_error(view, visual).is_some());
+    settle_stored_work(visual);
     assert!(editing_in_composer(view, visual));
     assert_eq!(composer_text(view, visual), "Tell me");
 }

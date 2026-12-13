@@ -549,6 +549,7 @@ async fn an_empty_reply_shows_a_retry_and_keeps_only_the_user_message(cx: &mut T
 
     submit(&mut visual, "Are you there?");
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    settle_stored_work(&mut visual);
     assert_eq!(
         chat_error(&view, &visual).as_deref(),
         Some("The model returned an empty reply")
@@ -621,6 +622,7 @@ async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_a
     type_message(&mut visual, "Are you up?");
     press_enter(&mut visual);
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+    settle_stored_work(&mut visual);
     assert!(chat_value(&view, &visual, |chat, _| chat.can_retry()));
 
     click(&mut visual, RETRY_SELECTOR);

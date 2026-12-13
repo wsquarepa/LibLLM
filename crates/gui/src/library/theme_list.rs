@@ -18,7 +18,7 @@ use super::editing::{Arrival, OpenEditor};
 use super::editor::{EditorId, Refusal};
 use super::row_list::{Row, RowList, RowListView, row_frame};
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
-use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem};
+use super::{Kind, Layout, Library, LibraryEvent};
 use crate::theme::{InvalidTheme, ThemePreview, ThemeSource, built_in_names, mode_label};
 
 const ROW_HEIGHT: Pixels = px(60.);
@@ -389,20 +389,6 @@ impl Library {
             state: |library| &library.themes,
         }
         .render(self, width, layout, cx)
-        .on_action(cx.listener(|library, _: &NewItem, window, cx| {
-            library.new_theme(window, cx);
-        }))
-        .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-            let name = library
-                .themes
-                .selected()
-                .and_then(ListedTheme::preview)
-                .map(|preview| preview.name.clone());
-            match name {
-                Some(name) if library.duplicate_theme(&name, Arrival::List, window, cx) => {}
-                _ => cx.propagate(),
-            }
-        }))
     }
 
     /// The names every theme of the list has, but the one called `except`, ignoring case.
@@ -468,6 +454,14 @@ impl Library {
             taken: self.taken_theme_names(Some(&preview.name)),
         };
         self.open_theme_draft(start, arrival, window, cx)
+    }
+
+    /// Duplicates the theme at the cursor, if its file holds one.
+    pub(super) fn duplicate_selected_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preview = self.themes.selected().and_then(ListedTheme::preview);
+        if let Some(name) = preview.map(|preview| preview.name.clone()) {
+            self.duplicate_theme(&name, Arrival::List, window, cx);
+        }
     }
 
     /// Opens an editor on a copy of the valid theme called `name`, built-ins included, under the

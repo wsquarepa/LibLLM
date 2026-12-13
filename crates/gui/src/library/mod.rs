@@ -885,12 +885,6 @@ impl Library {
         }
     }
 
-    /// Whether New and Duplicate answer their keys from anywhere in the Library: not over an
-    /// editor or the Import view, and not for Themes, whose list answers them itself.
-    fn answers_item_keys(&self) -> bool {
-        !self.holds_editor_or_import() && self.kind != Kind::Theme
-    }
-
     /// Duplicates the object at the cursor of the list on show.
     fn duplicate_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.kind {
@@ -919,7 +913,7 @@ impl Library {
                 }
             }
             Kind::Macro => self.duplicate_selected_macro(window, cx),
-            Kind::Theme => {}
+            Kind::Theme => self.duplicate_selected_theme(window, cx),
         }
     }
 
@@ -1345,17 +1339,17 @@ impl Render for Library {
                 library.focus_filter(window, cx);
             }))
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
-                if library.answers_item_keys() {
-                    library.new_item(window, cx);
-                } else {
+                if library.holds_editor_or_import() {
                     cx.propagate();
+                } else {
+                    library.new_item(window, cx);
                 }
             }))
             .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-                if library.answers_item_keys() {
-                    library.duplicate_item(window, cx);
-                } else {
+                if library.holds_editor_or_import() {
                     cx.propagate();
+                } else {
+                    library.duplicate_item(window, cx);
                 }
             }))
             .on_drag_move(

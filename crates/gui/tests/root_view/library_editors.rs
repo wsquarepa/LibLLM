@@ -9,7 +9,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
-use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 #[cfg(unix)]
 use adamantine_gui::library::{
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, PERSONA_EDITOR_PICTURE_SELECTOR,
@@ -365,6 +365,56 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
         press(&mut visual, "escape");
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     }
+}
+
+/// How many stored objects of `kind` have "Kept" in their name.
+fn kept_count(kind: Kind) -> usize {
+    match STORED_KINDS.iter().find(|(stored, _)| *stored == kind) {
+        Some((_, table)) => stored_drafts(table).expect("the names are read").len(),
+        None => std::fs::read_dir(adamantine_config::data_dir().join("themes"))
+            .expect("the themes folder is read")
+            .count(),
+    }
+}
+
+#[gpui::test]
+async fn new_and_duplicate_answer_their_keys_from_the_filter_of_every_section(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let kinds = STORED_KINDS.map(|(kind, _)| kind).into_iter();
+
+    let answered: Vec<_> = kinds
+        .chain([Kind::Theme])
+        .map(|kind| {
+            show_section(&mut visual, kind);
+            press(&mut visual, filter_shortcut());
+            press(&mut visual, NEW_ITEM_KEYS);
+            let new = editor_breadcrumb(&view, &visual).is_some();
+            if !new {
+                click(&mut visual, NEW_SELECTOR);
+            }
+            press(&mut visual, SELECT_ALL_KEYS);
+            type_into_focus(&mut visual, "Kept");
+            press(&mut visual, SAVE_DRAFT_KEYS);
+            press(&mut visual, filter_shortcut());
+            type_into_focus(&mut visual, "Kept");
+            press(&mut visual, DUPLICATE_ITEM_KEYS);
+            // Some kinds store the copy at once and others open an editor on it.
+            if editor_breadcrumb(&view, &visual).is_some() {
+                press(&mut visual, SAVE_DRAFT_KEYS);
+            }
+            (kind, new, kept_count(kind))
+        })
+        .collect();
+
+    let unanswered: Vec<_> = answered
+        .iter()
+        .filter(|(_, new, kept)| (*new, *kept) != (true, 2))
+        .collect();
+    assert!(unanswered.is_empty(), "{unanswered:?}");
 }
 
 #[gpui::test]

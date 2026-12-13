@@ -17,10 +17,9 @@ use crate::cli::Args;
 use crate::validation::{self, KeyUse, UnlockSources};
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
-/// says on stderr what the open left out. Errors as [`require_not_lost`] does and with what
-/// [`head_with_the_way_back`] makes of the open's error.
+/// says on stderr what the open left out. Call [`require_not_lost`] first, before a passkey is
+/// asked for. Errors with what [`head_with_the_way_back`] makes of the open's error.
 pub(crate) fn open_database(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Database> {
-    require_not_lost(data_dir)?;
     let opened = adamantine_app::data_dir::open_database(data_dir, key)
         .map_err(|error| head_with_the_way_back(data_dir, error.into()))?;
     warn_skipped_imports(&opened);
@@ -36,7 +35,7 @@ pub(crate) fn open_for_reading(data_dir: &Path, key: Option<&DerivedKey>) -> Res
 
 /// Errors with [`DatabaseLost`] when only backups of the database remain in `data_dir`, where a
 /// writing open would start an empty one.
-fn require_not_lost(data_dir: &Path) -> Result<()> {
+pub(crate) fn require_not_lost(data_dir: &Path) -> Result<()> {
     let lost = DatabaseLost::find(data_dir)
         .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
     lost.map_or(Ok(()), |lost| Err(lost.into()))

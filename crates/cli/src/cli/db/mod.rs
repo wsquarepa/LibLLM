@@ -69,6 +69,8 @@ fn resolve_context(
 
     if is_read_only(command) {
         crate::data_dir::require_database(&data_dir)?;
+    } else if !matches!(command, DbSubcommand::Import { .. }) {
+        crate::data_dir::require_not_lost(&data_dir)?;
     }
 
     if args.no_encrypt {

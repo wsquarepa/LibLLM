@@ -229,6 +229,25 @@ fn every_command_that_reads_a_lost_index_names_the_rebuild() {
 }
 
 #[test]
+fn a_command_that_would_start_an_empty_database_over_a_lost_one_names_the_restore() {
+    let dir = directory_with_a_pending_passkey_change(false);
+    Damage::Missing.inflict(dir.path());
+    for passkey in [None, Some("old")] {
+        for arguments in [
+            &["-m", "hi"][..],
+            &["edit", "character", "alice"],
+            &["import", "card.json"],
+            &["db", "sql", "--write", "SELECT 1;"],
+        ] {
+            let output = admc(dir.path(), passkey, arguments);
+
+            assert_names(&output, dir.path(), "recover list`");
+            assert!(!dir.path().join("data.db").exists(), "{arguments:?}");
+        }
+    }
+}
+
+#[test]
 fn a_database_import_that_cannot_back_up_a_damaged_database_names_the_restore() {
     let dir = directory_with_a_pending_passkey_change(false);
     finish_the_passkey_change(dir.path(), "old");

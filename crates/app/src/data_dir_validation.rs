@@ -4,8 +4,8 @@
 //! The marker rules depend on `no_encrypt`. Encrypted mode (`false`) needs both `.salt` and
 //! `data.db`, so a lone marker cannot bless a random directory. Plaintext mode (`true`) takes
 //! `data.db` alone. Populated legacy file-storage directories always qualify, so the migration
-//! path stays reachable. An encrypted directory that lost its database and still has backups is
-//! refused as [`DatabaseLost`] in either mode. `.lock`, `.lock.pid` and `.gui.sock` never make a
+//! path stays reachable, and so do encrypted ones that lost their database and still have backups
+//! ([`DatabaseLost`]), in either mode, so that opening them can name the way back. `.lock`, `.lock.pid` and `.gui.sock` never make a
 //! directory non-empty.
 
 use std::io;
@@ -50,8 +50,6 @@ pub enum DataDirCheckError {
         .path.display()
     )]
     SaltWithoutDatabase { path: PathBuf },
-    #[error(transparent)]
-    DatabaseLost(#[from] DatabaseLost),
     #[error(
         "--data directory is not empty and does not appear to be an Adamantine Chat data directory: {}",
         .path.display()
@@ -171,13 +169,10 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDi
                 })
             })
             .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?;
-        let lost = DatabaseLost::find(data_path)
-            .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?;
-        if let Some(lost) = lost {
-            tracing::warn!(phase = "summary", result = "error", reason = "database_lost", path = %data_path.display(), "validation.data_dir");
-            return Err(lost.into());
-        }
-        let is_adamantine = is_adamantine_data_dir(data_path, no_encrypt);
+        let is_adamantine = is_adamantine_data_dir(data_path, no_encrypt)
+            || DatabaseLost::find(data_path)
+                .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?
+                .is_some();
         if !is_empty && !is_adamantine {
             let has_db = data_path.join(DATABASE_FILE).exists();
             let has_salt = data_path.join(SALT_FILE).exists();

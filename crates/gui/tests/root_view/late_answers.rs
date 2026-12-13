@@ -25,6 +25,7 @@ use adamantine_gui::edit_group::{
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
     rail_selector,
 };
@@ -428,7 +429,7 @@ async fn the_last_row_an_editor_is_asked_for_is_the_one_it_opens_on(cx: &mut Tes
 async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
-    let ada = import_card(&mut stored_database(), ADA_CARD);
+    let ada = import_card(&stored_database(), ADA_CARD);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let character = leak(card_selector(Kind::Character, ada.uuid()));
     for (kind, row, edit) in [
@@ -451,4 +452,39 @@ async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut Test
         });
         assert_eq!(shown, (Kind::Macro, None), "from {kind:?}");
     }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_picture_being_converted_holds_up_a_close_and_no_write(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let picture = data_dir.path().join("ada.png");
+    std::fs::write(&picture, ADA_PICTURE).expect("the picture file is written");
+    let mut held = HeldFile::new(picture.clone());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+    click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(vec![picture]));
+    wait_until(&mut visual, |_| held.has_reader());
+
+    click_unsettled(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
+    press_unsettled(&mut visual, "delete");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    let bob_is_stored = || {
+        stored_database()
+            .find_character(BOB_NAME)
+            .unwrap()
+            .is_some()
+    };
+    wait_until(&mut visual, |_| !bob_is_stored());
+
+    assert!(!visual.simulate_close(), "the picture is not stored yet");
+    held.release();
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    let stored = stored_database().load_character_picture(&character_id(ADA_NAME));
+    assert!(stored.unwrap().is_some());
 }

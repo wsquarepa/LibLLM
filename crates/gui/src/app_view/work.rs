@@ -16,7 +16,8 @@
 //!   A prompt the chat sends reads the database only once every write asked for before it is over.
 //! - [`AppView::after_writes`] runs work that must see, or must not overtake, everything the user
 //!   changed: closing, backing up, lending the database, changing the passkey. It needs no list of
-//!   the kinds of write, so a new kind is waited for as soon as it is queued.
+//!   the kinds of write, so a new kind is waited for as soon as it is queued. It also waits for a
+//!   read whose outcome is stored next: [`Read::is_stored_next`].
 //!
 //! A read under way when the database is lent shows nothing: [`Work::forget_stored_reads`].
 //!
@@ -43,6 +44,7 @@ use gpui::{AnyWindowHandle, App, AppContext, Context, EntityId, Task, WeakEntity
 use super::AppView;
 use crate::chat_view::PendingWrite;
 use crate::library::PictureRequest;
+use crate::portrait::PortraitId;
 use crate::tokio_bridge;
 
 pub(super) const DATABASE_CLOSED: &str = "The data directory is not open.";
@@ -92,6 +94,8 @@ pub(super) enum Read {
     Pictures(EntityId, Vec<PictureRequest>),
     /// The picture file chosen for the draft of an editor form.
     DraftPicture(EntityId),
+    /// The picture file chosen for this stored character or persona, which is stored next.
+    CardPicture(PortraitId),
     MacroExpansion,
     MacroDrawer,
     /// The personas Settings offers as the default.
@@ -125,10 +129,16 @@ impl Read {
     }
 
     /// Whether what a read of this key shows still holds once another database took the place of
-    /// the one open now: themes are files, and an export holds what was stored when it was asked
-    /// for.
+    /// the one open now: themes and a chosen picture are files, and an export holds what was
+    /// stored when it was asked for.
     fn outlives_the_database(&self) -> bool {
-        matches!(self, Self::Themes | Self::Export(_))
+        matches!(self, Self::Themes | Self::Export(_) | Self::CardPicture(_))
+    }
+
+    /// Whether what a read of this key finds is stored without asking the user again, so that
+    /// closing while it runs would drop a change.
+    fn is_stored_next(&self) -> bool {
+        matches!(self, Self::CardPicture(_))
     }
 }
 
@@ -181,8 +191,9 @@ pub(super) struct Work {
 }
 
 impl Work {
+    /// Whether a write is under way, or a read whose outcome is stored next.
     pub(super) fn is_writing(&self) -> bool {
-        !self.writes.is_empty()
+        !self.writes.is_empty() || self.reads.keys().any(Read::is_stored_next)
     }
 
     /// What the last write asked for as a `W` that is still under way was asked for.
@@ -302,6 +313,7 @@ impl AppView {
             in_window(&this, window, cx, |view, window, cx| {
                 view.work.reads.remove(&under_way);
                 show(view, outcome, window, cx);
+                view.run_after_writes(window, cx);
             });
         });
         self.work.reads.insert(key, task);

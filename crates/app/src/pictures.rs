@@ -4,8 +4,6 @@ use std::io::Cursor;
 
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 
-use crate::sessions_store::SessionStoreError;
-
 #[derive(Debug, thiserror::Error)]
 pub enum PictureError {
     #[error("this is not a PNG, JPEG, or WebP picture")]
@@ -18,11 +16,12 @@ pub enum PictureError {
     },
     #[error("failed to encode PNG picture")]
     Encode(#[source] ImageError),
-    #[error(transparent)]
-    Storage(#[from] SessionStoreError),
 }
 
-pub(crate) fn encode_png(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
+/// Re-encodes PNG, JPEG, or WebP bytes as the uncropped PNG a picture is stored as.
+///
+/// Errors when the bytes are not such a picture or cannot be converted.
+pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
     let format = match image::guess_format(bytes).ok() {
         Some(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
         format => return Err(PictureError::UnsupportedFormat { format }),

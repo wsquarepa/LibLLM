@@ -195,41 +195,35 @@ fn picture_refused(name: &str, error: PictureError) -> anyhow::Error {
     }
 }
 
-/// The picture in `file` as the PNG a picture is stored as, for a draft that a save stores.
-/// Every error names the file, as the editor shows it.
-pub(super) fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
+/// The picture in `file` as the PNG a picture is stored as. Every error names the file, as the
+/// editor or the detail panel shows it.
+fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
     let name = file_name(file);
     let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
     characters::encode_picture(&bytes).map_err(|error| {
-        tracing::warn!(error = ?error, "app_view.draft_picture_rejected");
+        tracing::warn!(error = ?error, "app_view.picture_rejected");
         picture_refused(&name, error)
     })
 }
 
-/// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
-/// the detail panel shows it.
+/// Stores `png` as the picture of `target` and reads it back with its content key.
 fn replace_picture(
     db: &Database,
     target: &PortraitId,
-    file: &Path,
+    png: &[u8],
 ) -> anyhow::Result<StoredPicture> {
-    let name = file_name(file);
-    let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
     match target {
-        PortraitId::Character(id) => characters::set_character_picture(db, id, &bytes),
-        PortraitId::Persona(id) => characters::set_persona_picture(db, id, &bytes),
+        PortraitId::Character(id) => characters::set_character_picture(db, id, png),
+        PortraitId::Persona(id) => characters::set_persona_picture(db, id, png),
     }
-    .map_err(|error| {
-        tracing::warn!(id = %target.uuid(), error = ?error, "app_view.picture_rejected");
-        picture_refused(&name, error)
-    })?;
-    read_stored(db, target).with_context(|| format!("{name} was stored but could not be shown"))
+    .context("Could not store the picture")?;
+    read_stored(db, target).context("The picture was stored but could not be shown")
 }
 
 /// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
 /// application crate decides which files it accepts. Resolves to `None` when the user chose
 /// none.
-pub(super) fn prompt_for_picture(
+fn prompt_for_picture(
     cx: &mut App,
 ) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<> {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
@@ -706,30 +700,50 @@ impl AppView {
         );
     }
 
-    /// Asks for a picture file and stores it for `target` at once.
-    fn change_picture(&mut self, target: PortraitId, cx: &mut Context<Self>) {
-        let chosen = prompt_for_picture(cx);
-        let window = self.window;
+    /// Asks for a picture file and gives `show` the PNG it is stored as, converted off the
+    /// foreground and out of the queue: a large picture takes most of a second. `show` hears
+    /// `None` when the user chose no file.
+    pub(super) fn choose_picture(
+        &mut self,
+        key: Read,
+        show: impl FnOnce(&mut Self, anyhow::Result<Option<Vec<u8>>>, &mut Window, &mut Context<Self>)
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let choosing = prompt_for_picture(cx);
         cx.spawn(async move |this, cx| {
-            let chosen = chosen.await;
-            cx.update_window(window, |_, window, cx| {
-                this.update(cx, |view, cx| match chosen {
-                    Ok(Some(file)) => view.store_picture(target, file, cx),
-                    Ok(None) => view.finish_picture_change(target, Ok(None), window, cx),
-                    Err(error) => view.finish_picture_change(target, Err(error), window, cx),
-                })
-                .ok();
+            let chosen = choosing.await;
+            this.update(cx, |view, cx| {
+                view.read_files(
+                    key,
+                    move || chosen?.map(|file| read_picture_file(&file)).transpose(),
+                    show,
+                    cx,
+                );
             })
             .ok();
         })
         .detach();
     }
 
-    fn store_picture(&mut self, target: PortraitId, file: PathBuf, cx: &mut Context<Self>) {
+    /// Asks for a picture file and stores it for `target` at once.
+    fn change_picture(&mut self, target: PortraitId, cx: &mut Context<Self>) {
+        self.choose_picture(
+            Read::CardPicture(target.clone()),
+            move |view, chosen, window, cx| match chosen {
+                Ok(Some(png)) => view.store_picture(target, png, cx),
+                Ok(None) => view.finish_picture_change(target, Ok(None), window, cx),
+                Err(error) => view.finish_picture_change(target, Err(error), window, cx),
+            },
+            cx,
+        );
+    }
+
+    fn store_picture(&mut self, target: PortraitId, png: Vec<u8>, cx: &mut Context<Self>) {
         let stored = target.clone();
         self.write(
-            CardWrite::ChangePicture(target.clone(), file.clone()),
-            move |db| replace_picture(db, &target, &file),
+            CardWrite::ChangePicture(target.clone(), png.clone()),
+            move |db| replace_picture(db, &target, &png),
             move |view, outcome, window, cx| {
                 view.finish_picture_change(stored, outcome.map(Some), window, cx);
             },

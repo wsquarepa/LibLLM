@@ -2,8 +2,6 @@
 //! editor, duplicating one, the picture chosen for its draft, storing the draft as a new or
 //! changed card, and deleting a card.
 
-use std::path::PathBuf;
-
 use adamantine_app::characters::{
     self, CharacterDuplicate, CharacterUsage, LibraryEntries, PersonaUsage, RoleId, RoleSaveError,
 };
@@ -12,7 +10,6 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, EntityId, Window};
 
-use super::library::{prompt_for_picture, read_picture_file};
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
@@ -24,8 +21,8 @@ use crate::portrait::PortraitId;
 pub(super) enum CardWrite {
     SaveCharacter(EditorId, Box<CharacterSave>),
     SavePersona(EditorId, PersonaSave),
-    /// Store the picture in this file.
-    ChangePicture(PortraitId, PathBuf),
+    /// Store this PNG.
+    ChangePicture(PortraitId, Vec<u8>),
     Delete(PortraitId),
 }
 
@@ -210,31 +207,22 @@ impl AppView {
         requester: EntityId,
         cx: &mut Context<Self>,
     ) {
-        let choosing = prompt_for_picture(cx);
         let library = library.downgrade();
-        cx.spawn(async move |this, cx| {
-            let chosen = choosing.await;
-            this.update(cx, |view, cx| {
-                view.read_files(
-                    Read::DraftPicture(requester),
-                    move || chosen?.map(|file| read_picture_file(&file)).transpose(),
-                    move |_, chosen, _, cx| {
-                        let chosen = chosen.map_err(|error| {
-                            tracing::warn!(error = %error_chain(error.as_ref()), "app_view.draft_picture");
-                            format!("{error:#}")
-                        });
-                        library
-                            .update(cx, |library, cx| {
-                                library.draft_picture_chosen(requester, chosen, cx);
-                            })
-                            .ok();
-                    },
-                    cx,
-                );
-            })
-            .ok();
-        })
-        .detach();
+        self.choose_picture(
+            Read::DraftPicture(requester),
+            move |_, chosen, _, cx| {
+                let chosen = chosen.map_err(|error| {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.draft_picture");
+                    format!("{error:#}")
+                });
+                library
+                    .update(cx, |library, cx| {
+                        library.draft_picture_chosen(requester, chosen, cx);
+                    })
+                    .ok();
+            },
+            cx,
+        );
     }
 
     /// Stores the draft: over its stored card, or as a new one when it has none. The Library then

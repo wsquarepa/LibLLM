@@ -16,8 +16,7 @@ use uuid::Uuid;
 pub use adamantine_storage::db::LibraryEntry;
 
 use crate::import::{ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, read_file};
-pub use crate::pictures::PictureError;
-use crate::pictures::encode_png;
+pub use crate::pictures::{PictureError, encode_picture};
 use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]
@@ -130,40 +129,26 @@ pub fn persona_picture_for_key(
     Ok(db.load_persona_picture_for_key(id, key)?)
 }
 
-/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the character `id`.
+/// Stores `png`, from [`encode_picture`], as the picture of the character `id`.
 ///
-/// Returns an error if the image cannot be converted or the character cannot be updated.
+/// Errors for an unknown id or storage failure.
 pub fn set_character_picture(
     db: &Database,
     id: &CharacterId,
-    bytes: &[u8],
-) -> Result<(), PictureError> {
-    let png = encode_png(bytes)?;
-    db.set_character_picture(id, &png)
-        .map_err(SessionStoreError::from)?;
-    Ok(())
+    png: &[u8],
+) -> Result<(), SessionStoreError> {
+    Ok(db.set_character_picture(id, png)?)
 }
 
-/// Stores PNG, JPEG, or WebP bytes as uncropped PNG for the persona `id`.
+/// Stores `png`, from [`encode_picture`], as the picture of the persona `id`.
 ///
-/// Returns an error if the image cannot be converted or the persona cannot be updated.
+/// Errors for an unknown id or storage failure.
 pub fn set_persona_picture(
     db: &Database,
     id: &PersonaId,
-    bytes: &[u8],
-) -> Result<(), PictureError> {
-    let png = encode_png(bytes)?;
-    db.set_persona_picture(id, &png)
-        .map_err(SessionStoreError::from)?;
-    Ok(())
-}
-
-/// Re-encodes PNG, JPEG, or WebP bytes as the uncropped PNG a picture is stored as, for a
-/// picture chosen into a draft that a later save stores.
-///
-/// Errors when the bytes are not such a picture or cannot be converted.
-pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
-    encode_png(bytes)
+    png: &[u8],
+) -> Result<(), SessionStoreError> {
+    Ok(db.set_persona_picture(id, png)?)
 }
 
 /// The id of a character or persona, which a save of either refuses alike.
@@ -845,13 +830,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn chosen_pictures_are_reencoded_as_uncropped_png_for_characters_and_personas() {
-        let (_dir, db) = database();
-        let character = import_card(&db, "Ada", "", "");
-        let persona = import_persona(&db, "Charles", "");
-        assert_eq!(character_picture(&db, &character).unwrap(), None);
-        assert_eq!(persona_picture(&db, &persona).unwrap(), None);
-
+    fn chosen_pictures_are_reencoded_as_uncropped_png() {
         let original = image::RgbImage::from_fn(4, 2, |x, y| {
             image::Rgb([(x * 60) as u8, (y * 200) as u8, 20])
         });
@@ -863,23 +842,14 @@ pub(crate) mod tests {
                 .unwrap()
                 .into_rgb8();
 
-            set_character_picture(&db, &character, &input).unwrap();
-            set_persona_picture(&db, &persona, &input).unwrap();
-            for stored in [
-                character_picture(&db, &character).unwrap().unwrap(),
-                persona_picture(&db, &persona).unwrap().unwrap(),
-            ] {
-                assert_eq!(image::guess_format(&stored).unwrap(), ImageFormat::Png);
-                let decoded = image::load_from_memory(&stored).unwrap().into_rgb8();
-                assert_eq!(decoded.dimensions(), (4, 2));
-                assert_eq!(decoded, expected);
-            }
+            let png = encode_picture(&input).unwrap();
+
+            assert_eq!(image::guess_format(&png).unwrap(), ImageFormat::Png);
+            assert_eq!(image::load_from_memory(&png).unwrap().into_rgb8(), expected);
         }
 
-        let previous = persona_picture(&db, &persona).unwrap();
-        assert!(set_persona_picture(&db, &persona, b"GIF89a").is_err());
-        assert!(set_persona_picture(&db, &persona, b"\x89PNG\r\n\x1a\n").is_err());
-        assert_eq!(persona_picture(&db, &persona).unwrap(), previous);
+        assert!(encode_picture(b"GIF89a").is_err());
+        assert!(encode_picture(b"\x89PNG\r\n\x1a\n").is_err());
     }
 
     #[test]

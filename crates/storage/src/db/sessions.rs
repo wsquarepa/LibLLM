@@ -919,8 +919,8 @@ impl Database {
             if let Some(character) = character {
                 tx.execute(
                     "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-                     VALUES (?1, ?2, 0, 1.0, 0.0)",
-                    params![id, character],
+                     VALUES (?1, ?2, 0, ?3, 0.0)",
+                    params![id, character, f64::from(DEFAULT_TALKATIVENESS)],
                 )
                 .map_err(query_error("failed to insert session_characters row"))?;
             }
@@ -2461,6 +2461,7 @@ mod tests {
         assert_eq!(loaded.character.as_ref(), Some(&character("ada")));
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].id, character("ada"));
+        assert_eq!(loaded.characters[0].talkativeness, DEFAULT_TALKATIVENESS);
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
         assert_eq!(db.list_sessions().unwrap()[0].name, "Ada");

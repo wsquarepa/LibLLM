@@ -43,9 +43,8 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Size, Styled, Subscription, Window, actions, div, prelude::*, px, size,
 };
-use gpui_component::button::ButtonVariant;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{WindowExt as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
 use self::backups::Backups;
@@ -66,6 +65,7 @@ pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 use self::text::{TextEntry, TextSetting};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
+use crate::confirm;
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
 use crate::feedback_line::{self, Tone};
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
@@ -85,7 +85,6 @@ pub const THEME_SELECTOR: &str = "settings-theme";
 pub const AUTH_SELECTOR: &str = "settings-auth";
 pub const TLS_SELECTOR: &str = "settings-tls-skip-verify";
 pub const TEST_CONNECTION_SELECTOR: &str = "settings-test-connection";
-pub const SWITCH_AUTH_DIALOG_SELECTOR: &str = "settings-switch-auth-dialog";
 pub const OPEN_PASSKEY_DIALOG_SELECTOR: &str = "settings-change-passkey";
 pub const FORGET_DEVICE_SELECTOR: &str = "settings-forget-device";
 pub const OS_SIGN_IN_SELECTOR: &str = "settings-os-sign-in";
@@ -532,7 +531,6 @@ pub struct SettingsModal {
     dismissed_templates: Option<u64>,
     about: About,
     test: ConnectionTest,
-    pending_auth_switch: Option<String>,
     os_sign_in: OsSignIn,
     /// Why there is no passkey to change, if there is none.
     passkey_locked: Option<&'static str>,
@@ -674,7 +672,6 @@ impl SettingsModal {
             dismissed_templates: None,
             about,
             test: ConnectionTest::Idle,
-            pending_auth_switch: None,
             os_sign_in: OsSignIn::default(),
             passkey_locked,
             passkey_form: None,
@@ -798,11 +795,6 @@ impl SettingsModal {
 
     pub fn connection_test(&self) -> &ConnectionTest {
         &self.test
-    }
-
-    /// The warning the mode-switch confirmation currently shows.
-    pub fn pending_auth_switch(&self) -> Option<&str> {
-        self.pending_auth_switch.as_deref()
     }
 
     /// What the header says, when it is why something did not happen.
@@ -1277,42 +1269,32 @@ impl SettingsModal {
             auth_label(current),
             auth_label(kind)
         );
-        let this = cx.entity().downgrade();
-        let confirmed = this.clone();
-        self.pending_auth_switch = Some(message.clone());
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let confirmed = confirmed.clone();
-            let closed = this.clone();
-            alert
-                .title("Delete saved credentials")
-                .description(
-                    div()
-                        .debug_selector(|| SWITCH_AUTH_DIALOG_SELECTOR.to_owned())
-                        .child(message.clone()),
-                )
-                .confirm()
-                .ok_text("Switch and delete")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    confirmed
-                        .update(cx, |_, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
-                        })
-                        .ok();
-                    true
-                })
-                .on_close(move |_, window, cx| {
-                    closed
-                        .update(cx, |view, cx| view.end_auth_switch(window, cx))
-                        .ok();
-                })
-        });
-        cx.notify();
+        let confirmed = cx.weak_entity();
+        let cancelled = confirmed.clone();
+        confirm::destructive_or_cancelled(
+            "Delete saved credentials",
+            message,
+            "Switch and delete",
+            window,
+            cx,
+            move |window, cx| {
+                confirmed
+                    .update(cx, |view, cx| {
+                        cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
+                        view.show_saved_auth_kind(window, cx);
+                    })
+                    .ok();
+            },
+            move |window, cx| {
+                cancelled
+                    .update(cx, |view, cx| view.show_saved_auth_kind(window, cx))
+                    .ok();
+            },
+        );
     }
 
     /// The select goes back to the saved mode; a confirmed switch moves it again once saved.
-    fn end_auth_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_auth_switch = None;
+    fn show_saved_auth_kind(&self, window: &mut Window, cx: &mut Context<Self>) {
         show_choice(&self.auth_select, &self.auth_kind(cx), window, cx);
         cx.notify();
     }

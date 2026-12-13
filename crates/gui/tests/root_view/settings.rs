@@ -13,8 +13,9 @@ use adamantine_core::preset::{
     InstructPreset, OFF_REASONING_PRESET_ID, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, OPEN_SETTINGS_KEYS};
+use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FeedbackText, OPEN_SETTINGS_KEYS};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::{
     ContextEditor, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
@@ -26,12 +27,12 @@ use adamantine_gui::settings_modal::{
     ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
     DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
     Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
-    number_selector, option_title_selector, preset_edit_selector, preset_option_selector,
-    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
-    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
-    settings_status_details_selector, settings_status_selector, theme_option_selector,
+    Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    chat_width_option_selector, default_persona_option_selector, number_selector,
+    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
+    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
+    section_selector, settings_row_selector, settings_status_details_selector,
+    settings_status_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -44,10 +45,6 @@ use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
-
-fn confirm_dialog(visual: &mut VisualTestContext) {
-    press(visual, "enter");
-}
 
 fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
     view.read_with(visual, |view, cx| {
@@ -1404,7 +1401,7 @@ async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppCo
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
-    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(saved_config_text(), before);
     assert_eq!(saved_config().auth, bearer);
     assert!(rendered(&mut visual, Field::BearerToken.selector()).is_some());
@@ -1420,25 +1417,43 @@ async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn enter_on_the_question_about_the_saved_credentials_keeps_them(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let bearer = Auth::Bearer {
+        token: BEARER_TOKEN.to_owned(),
+    };
+    let (_view, mut visual) = open_with_saved_auth(cx, bearer.clone());
+
+    choose_auth(&mut visual, AuthKind::None);
+    assert!(dialog_open(&mut visual), "the switch asks first");
+    activate_focused(&mut visual);
+
+    assert_eq!(saved_config().auth, bearer, "Enter pressed Cancel");
+}
+
+#[gpui::test]
 async fn confirming_a_mode_switch_deletes_the_saved_credentials(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_with_saved_auth(
+    let shown = capture_feedback(cx);
+    let (_view, mut visual) = open_with_saved_auth(
         cx,
         Auth::Bearer {
             token: BEARER_TOKEN.to_owned(),
         },
     );
-    let settings = settings_modal(&view, &visual);
 
     choose_auth(&mut visual, AuthKind::None);
-    assert!(dialog_open(&mut visual));
-    let warning = settings
-        .read_with(&visual, |s, _| s.pending_auth_switch().map(str::to_owned))
-        .expect("the dialog names what is lost");
-    assert!(warning.contains("Bearer"), "{warning}");
-    confirm_dialog(&mut visual);
+    assert!(
+        matches!(
+            shown.borrow().last(),
+            Some(FeedbackText::Question { body, .. }) if body.contains("Bearer")
+        ),
+        "the question names what is lost: {:?}",
+        shown.borrow()
+    );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
-    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(saved_config().auth, Auth::None);
     assert_eq!(rendered(&mut visual, Field::BearerToken.selector()), None);
 }
@@ -1455,7 +1470,7 @@ async fn switching_away_from_a_mode_without_secrets_is_immediate(cx: &mut TestAp
 
     choose_auth(&mut visual, AuthKind::Basic);
 
-    assert_eq!(rendered(&mut visual, SWITCH_AUTH_DIALOG_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(saved_config().auth.kind(), AuthKind::Basic);
 }
 

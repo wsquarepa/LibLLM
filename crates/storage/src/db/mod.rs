@@ -36,10 +36,6 @@ mod sessions;
 mod worldbooks;
 
 pub use characters::ResolvedCharacter;
-pub use dismissed_templates::{
-    clear_all as clear_dismissed_templates, is_dismissed as is_template_dismissed,
-    record_dismissal as record_template_dismissal,
-};
 pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
 pub use migrations::{
@@ -318,6 +314,24 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// A migrated database in memory, with foreign keys enforced, for tests that need no file.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrations::run_migrations(&conn).unwrap();
+        Self::from_connection(conn)
+    }
+
+    /// Wraps `conn` as it is, for tests that built the schema themselves.
+    #[cfg(test)]
+    pub(crate) fn from_connection(conn: Connection) -> Self {
+        Self {
+            conn,
+            path: PathBuf::new(),
+        }
     }
 
     pub fn insert_session(&mut self, id: &str, session: &Session) -> Result<()> {
@@ -941,22 +955,6 @@ impl Database {
                 context: "failed to execute batch".to_owned(),
                 source,
             })
-    }
-
-    pub fn is_template_dismissed(&self, template_hash: &str) -> Result<bool> {
-        dismissed_templates::is_dismissed(&self.conn, template_hash)
-    }
-
-    pub fn record_template_dismissal(&self, template_hash: &str) -> Result<()> {
-        dismissed_templates::record_dismissal(&self.conn, template_hash)
-    }
-
-    pub fn clear_dismissed_templates(&self) -> Result<u64> {
-        dismissed_templates::clear_all(&self.conn)
-    }
-
-    pub fn count_dismissed_templates(&self) -> Result<u64> {
-        dismissed_templates::count(&self.conn)
     }
 
     fn purge_table_in_txn(&self, table_name: &'static str, sql: &'static str) -> Result<u64> {

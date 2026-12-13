@@ -18,7 +18,7 @@ use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 
 use super::DbContext;
-use super::format::{Format, RowFormatter};
+use super::format::Format;
 use super::parser::{is_statement_complete, touches_query_only_pragma};
 
 const PROMPT_PRIMARY: &str = "admc> ";
@@ -31,12 +31,6 @@ struct ShellState {
     show_headers: bool,
     timer: bool,
     history_path: Option<PathBuf>,
-}
-
-impl ShellState {
-    fn formatter(&self) -> Box<dyn RowFormatter> {
-        self.format.formatter()
-    }
 }
 
 enum DotCommandOutcome {
@@ -268,8 +262,9 @@ fn run_statement(state: &ShellState, sql: &str) -> Result<()> {
 }
 
 fn print_rows(state: &ShellState, rows: &QueryRows) -> Result<()> {
-    let formatter = state.formatter();
-    let output = formatter.format(&rows.headers, &rows.rows, state.show_headers);
+    let output = state
+        .format
+        .render(&rows.headers, &rows.rows, state.show_headers);
     io::stdout()
         .write_all(output.as_bytes())
         .context("failed to write query output")

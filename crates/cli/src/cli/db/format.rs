@@ -1,9 +1,9 @@
 //! Row formatters for the `db sql` and `db shell` output paths.
 //!
-//! Four formats share a single trait so `--format <name>` and the in-shell
-//! `.mode <name>` command pick from the same set.
+//! `--format <name>` and the in-shell `.mode <name>` pick from the same four formats.
 
 use rusqlite::types::Value;
+use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -24,18 +24,16 @@ impl Format {
         }
     }
 
-    pub fn formatter(self) -> Box<dyn RowFormatter> {
+    /// The rows as text ending in a newline. `show_headers` adds the header line, or makes the
+    /// JSON rows objects keyed by column name instead of arrays.
+    pub fn render(self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
         match self {
-            Self::Table => Box::new(TableFormatter),
-            Self::Pipe => Box::new(PipeFormatter),
-            Self::Csv => Box::new(CsvFormatter),
-            Self::Json => Box::new(JsonFormatter),
+            Self::Table => table(headers, rows, show_headers),
+            Self::Pipe => pipe(headers, rows, show_headers),
+            Self::Csv => csv(headers, rows, show_headers),
+            Self::Json => json(headers, rows, show_headers),
         }
     }
-}
-
-pub trait RowFormatter {
-    fn format(&self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String;
 }
 
 fn cell_to_display(value: &Value) -> String {
@@ -48,81 +46,75 @@ fn cell_to_display(value: &Value) -> String {
     }
 }
 
-pub struct TableFormatter;
-impl RowFormatter for TableFormatter {
-    fn format(&self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
-        let column_count = headers.len();
-        let mut widths = vec![0usize; column_count];
-        if show_headers {
-            for (idx, header) in headers.iter().enumerate() {
-                widths[idx] = widths[idx].max(header.chars().count());
-            }
+fn table(headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
+    let column_count = headers.len();
+    let mut widths = vec![0usize; column_count];
+    if show_headers {
+        for (idx, header) in headers.iter().enumerate() {
+            widths[idx] = widths[idx].max(header.chars().count());
         }
-        let display: Vec<Vec<String>> = rows
-            .iter()
-            .map(|row| row.iter().map(cell_to_display).collect())
-            .collect();
-        for row in &display {
-            for (idx, cell) in row.iter().enumerate() {
-                widths[idx] = widths[idx].max(cell.chars().count());
-            }
-        }
-
-        let mut out = String::new();
-        if show_headers {
-            for (idx, header) in headers.iter().enumerate() {
-                if idx > 0 {
-                    out.push_str("  ");
-                }
-                let pad = widths[idx] - header.chars().count();
-                out.push_str(header);
-                for _ in 0..pad {
-                    out.push(' ');
-                }
-            }
-            out.push('\n');
-            for (idx, width) in widths.iter().enumerate() {
-                if idx > 0 {
-                    out.push_str("  ");
-                }
-                for _ in 0..*width {
-                    out.push('-');
-                }
-            }
-            out.push('\n');
-        }
-        for row in &display {
-            for (idx, cell) in row.iter().enumerate() {
-                if idx > 0 {
-                    out.push_str("  ");
-                }
-                let pad = widths[idx] - cell.chars().count();
-                out.push_str(cell);
-                for _ in 0..pad {
-                    out.push(' ');
-                }
-            }
-            out.push('\n');
-        }
-        out
     }
+    let display: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(cell_to_display).collect())
+        .collect();
+    for row in &display {
+        for (idx, cell) in row.iter().enumerate() {
+            widths[idx] = widths[idx].max(cell.chars().count());
+        }
+    }
+
+    let mut out = String::new();
+    if show_headers {
+        for (idx, header) in headers.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("  ");
+            }
+            let pad = widths[idx] - header.chars().count();
+            out.push_str(header);
+            for _ in 0..pad {
+                out.push(' ');
+            }
+        }
+        out.push('\n');
+        for (idx, width) in widths.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("  ");
+            }
+            for _ in 0..*width {
+                out.push('-');
+            }
+        }
+        out.push('\n');
+    }
+    for row in &display {
+        for (idx, cell) in row.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("  ");
+            }
+            let pad = widths[idx] - cell.chars().count();
+            out.push_str(cell);
+            for _ in 0..pad {
+                out.push(' ');
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
-pub struct PipeFormatter;
-impl RowFormatter for PipeFormatter {
-    fn format(&self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
-        let mut out = String::new();
-        if show_headers {
-            out.push_str(&headers.join("|"));
-            out.push('\n');
-        }
-        for row in rows {
-            let cells: Vec<String> = row.iter().map(cell_to_display).collect();
-            out.push_str(&cells.join("|"));
-            out.push('\n');
-        }
-        out
+fn pipe(headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
+    let mut out = String::new();
+    if show_headers {
+        out.push_str(&headers.join("|"));
+        out.push('\n');
     }
+    for row in rows {
+        let cells: Vec<String> = row.iter().map(cell_to_display).collect();
+        out.push_str(&cells.join("|"));
+        out.push('\n');
+    }
+    out
 }
 
 fn csv_escape(field: &str) -> String {
@@ -134,99 +126,83 @@ fn csv_escape(field: &str) -> String {
     }
 }
 
-pub struct CsvFormatter;
-impl RowFormatter for CsvFormatter {
-    fn format(&self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
-        let mut out = String::new();
-        if show_headers {
-            let escaped: Vec<String> = headers.iter().map(|h| csv_escape(h)).collect();
-            out.push_str(&escaped.join(","));
-            out.push('\n');
-        }
-        for row in rows {
-            let cells: Vec<String> = row
-                .iter()
-                .map(|value| csv_escape(&cell_to_display(value)))
-                .collect();
-            out.push_str(&cells.join(","));
-            out.push('\n');
-        }
-        out
+fn csv(headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
+    let mut out = String::new();
+    if show_headers {
+        let escaped: Vec<String> = headers.iter().map(|h| csv_escape(h)).collect();
+        out.push_str(&escaped.join(","));
+        out.push('\n');
     }
-}
-
-fn json_value(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Integer(i) => i.to_string(),
-        Value::Real(f) => f.to_string(),
-        Value::Text(s) => json_string(s),
-        Value::Blob(b) => json_string(&format!("<blob:{} bytes>", b.len())),
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .map(|value| csv_escape(&cell_to_display(value)))
+            .collect();
+        out.push_str(&cells.join(","));
+        out.push('\n');
     }
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
     out
 }
 
-pub struct JsonFormatter;
-impl RowFormatter for JsonFormatter {
-    fn format(&self, headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
-        let mut out = String::from("[");
-        for (row_idx, row) in rows.iter().enumerate() {
-            if row_idx > 0 {
-                out.push(',');
-            }
-            if show_headers {
-                out.push('{');
-                for (col_idx, value) in row.iter().enumerate() {
-                    if col_idx > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&json_string(&headers[col_idx]));
-                    out.push(':');
-                    out.push_str(&json_value(value));
-                }
-                out.push('}');
-            } else {
-                out.push('[');
-                for (col_idx, value) in row.iter().enumerate() {
-                    if col_idx > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&json_value(value));
-                }
-                out.push(']');
-            }
+struct JsonCell<'a>(&'a Value);
+
+impl Serialize for JsonCell<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Null => serializer.serialize_none(),
+            Value::Integer(i) => serializer.serialize_i64(*i),
+            // JSON has no infinity; serde_json writes it as `null`.
+            Value::Real(f) => serializer.serialize_f64(*f),
+            Value::Text(text) => serializer.serialize_str(text),
+            Value::Blob(_) => serializer.serialize_str(&cell_to_display(self.0)),
         }
-        out.push_str("]\n");
-        out
     }
+}
+
+/// One result row: an object in column order (a repeated column name stays repeated) when
+/// `headers` is given, an array otherwise.
+struct JsonRow<'a> {
+    headers: Option<&'a [String]>,
+    cells: &'a [Value],
+}
+
+impl Serialize for JsonRow<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.headers {
+            Some(headers) => serializer.collect_map(
+                headers
+                    .iter()
+                    .zip(self.cells)
+                    .map(|(header, cell)| (header, JsonCell(cell))),
+            ),
+            None => serializer.collect_seq(self.cells.iter().map(JsonCell)),
+        }
+    }
+}
+
+fn json(headers: &[String], rows: &[Vec<Value>], show_headers: bool) -> String {
+    let rows: Vec<JsonRow<'_>> = rows
+        .iter()
+        .map(|cells| JsonRow {
+            headers: show_headers.then_some(headers),
+            cells,
+        })
+        .collect();
+    #[expect(
+        clippy::expect_used,
+        reason = "keys are strings and no cell fails to serialize, so serde_json cannot error"
+    )]
+    let mut out = serde_json::to_string(&rows).expect("rows of strings and scalars serialize");
+    out.push('\n');
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::types::Value;
 
     fn fixture() -> (Vec<String>, Vec<Vec<Value>>) {
-        let headers = vec!["id".to_owned(), "name".to_owned(), "note".to_owned()];
+        let headers = ["id", "name", "note"].map(str::to_owned).to_vec();
         let rows = vec![
             vec![
                 Value::Integer(1),
@@ -243,87 +219,96 @@ mod tests {
     }
 
     #[test]
-    fn table_with_headers() {
+    fn each_format_renders_rows_with_and_without_headers() {
         let (headers, rows) = fixture();
-        let out = TableFormatter.format(&headers, &rows, true);
-        let expected = "id  name   note\n--  -----  ----\n1   Alice  NULL\n2   Bo,b   hi\n \n";
-        assert_eq!(out, expected);
-    }
-
-    #[test]
-    fn pipe_with_headers() {
-        let (headers, rows) = fixture();
-        let out = PipeFormatter.format(&headers, &rows, true);
-        assert_eq!(out, "id|name|note\n1|Alice|NULL\n2|Bo,b|hi\n\n");
-    }
-
-    #[test]
-    fn csv_quotes_when_needed() {
-        let (headers, rows) = fixture();
-        let out = CsvFormatter.format(&headers, &rows, true);
-        assert_eq!(out, "id,name,note\n1,Alice,NULL\n2,\"Bo,b\",\"hi\n\"\n");
+        let cases = [
+            (
+                Format::Table,
+                true,
+                "id  name   note\n--  -----  ----\n1   Alice  NULL\n2   Bo,b   hi\n \n",
+            ),
+            (Format::Table, false, "1  Alice  NULL\n2  Bo,b   hi\n \n"),
+            (
+                Format::Pipe,
+                true,
+                "id|name|note\n1|Alice|NULL\n2|Bo,b|hi\n\n",
+            ),
+            (Format::Pipe, false, "1|Alice|NULL\n2|Bo,b|hi\n\n"),
+            (
+                Format::Csv,
+                true,
+                "id,name,note\n1,Alice,NULL\n2,\"Bo,b\",\"hi\n\"\n",
+            ),
+            (Format::Csv, false, "1,Alice,NULL\n2,\"Bo,b\",\"hi\n\"\n"),
+            (
+                Format::Json,
+                true,
+                "[{\"id\":1,\"name\":\"Alice\",\"note\":null},{\"id\":2,\"name\":\"Bo,b\",\"note\":\"hi\\n\"}]\n",
+            ),
+            (
+                Format::Json,
+                false,
+                "[[1,\"Alice\",null],[2,\"Bo,b\",\"hi\\n\"]]\n",
+            ),
+        ];
+        for (format, show_headers, expected) in cases {
+            assert_eq!(
+                format.render(&headers, &rows, show_headers),
+                expected,
+                "{format:?} with show_headers={show_headers}"
+            );
+        }
     }
 
     #[test]
     fn csv_doubles_embedded_quotes() {
         let headers = vec!["v".to_owned()];
         let rows = vec![vec![Value::Text("say \"hi\"".to_owned())]];
-        let out = CsvFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "\"say \"\"hi\"\"\"\n");
-    }
-
-    #[test]
-    fn pipe_handles_real_and_blob() {
-        let headers = vec!["r".to_owned(), "b".to_owned()];
-        let rows = vec![vec![Value::Real(2.5), Value::Blob(vec![0x00, 0x01, 0x02])]];
-        let out = PipeFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "2.5|<blob:3 bytes>\n");
-    }
-
-    #[test]
-    fn json_handles_real_and_blob() {
-        let headers = vec!["r".to_owned(), "b".to_owned()];
-        let rows = vec![vec![Value::Real(2.5), Value::Blob(vec![0x00, 0x01, 0x02])]];
-        let out = JsonFormatter.format(&headers, &rows, true);
-        assert_eq!(out, "[{\"r\":2.5,\"b\":\"<blob:3 bytes>\"}]\n");
-    }
-
-    #[test]
-    fn json_objects_with_headers() {
-        let (headers, rows) = fixture();
-        let out = JsonFormatter.format(&headers, &rows, true);
         assert_eq!(
-            out,
-            "[{\"id\":1,\"name\":\"Alice\",\"note\":null},{\"id\":2,\"name\":\"Bo,b\",\"note\":\"hi\\n\"}]\n"
+            Format::Csv.render(&headers, &rows, false),
+            "\"say \"\"hi\"\"\"\n"
         );
     }
 
     #[test]
-    fn json_arrays_without_headers() {
-        let (headers, rows) = fixture();
-        let out = JsonFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "[[1,\"Alice\",null],[2,\"Bo,b\",\"hi\\n\"]]\n");
+    fn reals_and_blobs_are_written_as_numbers_and_sizes() {
+        let headers = ["r", "b"].map(str::to_owned).to_vec();
+        let rows = vec![vec![Value::Real(2.5), Value::Blob(vec![0x00, 0x01, 0x02])]];
+        assert_eq!(
+            Format::Pipe.render(&headers, &rows, false),
+            "2.5|<blob:3 bytes>\n"
+        );
+        assert_eq!(
+            Format::Json.render(&headers, &rows, true),
+            "[{\"r\":2.5,\"b\":\"<blob:3 bytes>\"}]\n"
+        );
     }
 
     #[test]
-    fn table_without_headers() {
-        let (headers, rows) = fixture();
-        let out = TableFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "1  Alice  NULL\n2  Bo,b   hi\n \n");
+    fn json_round_trips_text_that_needs_escaping() {
+        let text = "quote \" slash \\ newline \n tab \t bell \u{7} nul \u{0} unit \u{1f} é 🦀";
+        let rows = vec![vec![
+            Value::Text(text.to_owned()),
+            Value::Real(f64::INFINITY),
+        ]];
+        let out = Format::Json.render(&["t".to_owned(), "r".to_owned()], &rows, true);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed[0]["t"], text);
+        assert_eq!(parsed[0]["r"], serde_json::Value::Null);
     }
 
     #[test]
-    fn pipe_without_headers() {
-        let (headers, rows) = fixture();
-        let out = PipeFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "1|Alice|NULL\n2|Bo,b|hi\n\n");
-    }
-
-    #[test]
-    fn csv_without_headers() {
-        let (headers, rows) = fixture();
-        let out = CsvFormatter.format(&headers, &rows, false);
-        assert_eq!(out, "1,Alice,NULL\n2,\"Bo,b\",\"hi\n\"\n");
+    fn json_keeps_the_column_order_of_the_query() {
+        let rows = vec![vec![
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(3),
+        ]];
+        let headers = ["z", "a", "a"].map(str::to_owned);
+        assert_eq!(
+            Format::Json.render(&headers, &rows, true),
+            "[{\"z\":1,\"a\":2,\"a\":3}]\n"
+        );
     }
 
     #[test]

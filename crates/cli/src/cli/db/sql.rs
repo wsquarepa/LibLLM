@@ -35,8 +35,7 @@ pub fn run(ctx: &mut DbContext, write: bool, format: &str, query: &str) -> Resul
         let affected = db.changes();
         eprintln!("{affected} row(s) affected");
     } else {
-        let formatter = format.formatter();
-        let output = formatter.format(&rows.headers, &rows.rows, true);
+        let output = format.render(&rows.headers, &rows.rows, true);
         io::stdout()
             .write_all(output.as_bytes())
             .context("failed to write output")?;

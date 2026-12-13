@@ -32,6 +32,13 @@ pub enum RebuildError {
     ReadOldIndex { path: PathBuf, source: io::Error },
     #[error("The backup index could not be copied aside to {path}")]
     CopyAside { path: PathBuf, source: CryptoError },
+    /// Every file was skipped, so the rebuilt index would list nothing while there are files that
+    /// may be backups. Holds one line for each, without terminal control sequences.
+    #[error(
+        "None of the backup files could be used, so the backup index was not replaced.\n{}",
+        skipped.join("\n")
+    )]
+    NothingUsable { skipped: Vec<String> },
     #[error(transparent)]
     Backup(#[from] BackupError),
 }
@@ -211,7 +218,7 @@ pub enum Rebuild {
 ///
 /// An old index that cannot be parsed, the case a rebuild is for, is still copied aside when
 /// the rebuild saves; its points are then not counted. Errors with [`RebuildError`] when the old
-/// index cannot be read or the backup files cannot be listed.
+/// index cannot be read, the backup files cannot be listed, or none of them could be used.
 pub fn rebuild_backup_index(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -227,6 +234,14 @@ pub fn rebuild_backup_index(
             ControlFlow::Continue(())
         }
     })?;
+    if let ControlFlow::Continue((index, skipped)) = &rebuilt
+        && index.entries.is_empty()
+        && !skipped.is_empty()
+    {
+        return Err(RebuildError::NothingUsable {
+            skipped: skipped.clone(),
+        });
+    }
     let old = read_old_index(&index_path)?;
     let previous = load_index(&index_path)
         .map(|index| index.entries.len())
@@ -371,6 +386,31 @@ mod tests {
             Some(FingerprintField::Known(compute_kek_fingerprint(
                 new_keys.backup_key()
             )))
+        );
+    }
+
+    #[test]
+    fn a_rebuild_that_can_use_no_file_leaves_the_index_and_names_the_files() {
+        let dir = plaintext_points(1);
+        let backups_dir = dir.path().join("backups");
+        let index = std::fs::read(backups_dir.join("index.json")).expect("the index reads");
+        let name = load_index(&backups_dir.join("index.json"))
+            .expect("the index loads")
+            .entries[0]
+            .filename
+            .clone();
+        std::fs::write(backups_dir.join(&name), b"damaged").expect("damaged");
+
+        let error = rebuild_backup_index(dir.path(), None, &OperationProgress::default())
+            .expect_err("there is nothing to save");
+
+        assert!(
+            error.to_string().contains(&format!("skipping {name}: ")),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read(backups_dir.join("index.json")).expect("the index reads"),
+            index
         );
     }
 

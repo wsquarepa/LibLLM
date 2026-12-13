@@ -843,7 +843,6 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
 
-    // Build an encrypted backup so the index has one base entry.
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
     let key = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
@@ -857,20 +856,16 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
         })
         .expect("insert bob");
     }
-    create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
+    for _ in 0..2 {
+        create_snapshot(data_dir, Some(&key), &BackupConfig::default()).expect("snapshot");
+    }
 
     let backups_dir = data_dir.join("backups");
     let index_before = load_index(&backups_dir.join("index.json")).expect("load index");
-    assert_eq!(index_before.entries.len(), 1, "snapshot produced one entry");
-
-    // Corrupt the base file so a rebuild can recover nothing: random bytes have no
-    // header and fail KEK decryption -> rebuild yields zero entries.
-    let base = index_before
-        .entries
-        .iter()
-        .find(|e| e.entry_type == adamantine_backup::index::BackupType::Base)
-        .unwrap();
-    std::fs::write(backups_dir.join(&base.filename), [0u8; 256]).unwrap();
+    let [_, newer] = index_before.entries.as_slice() else {
+        panic!("two points were taken: {index_before:?}");
+    };
+    std::fs::write(backups_dir.join(&newer.filename), [0u8; 256]).unwrap();
 
     let output = Command::new(client_bin())
         .args(["-d", data_dir.to_str().unwrap(), "recover", "rebuild-index"])
@@ -880,7 +875,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
 
     assert!(
         !output.status.success(),
-        "rebuild must refuse to replace a non-empty index with zero entries; stderr: {}",
+        "rebuild must refuse to replace the index with a smaller one; stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -891,7 +886,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
 
     // The live index is untouched, and a timestamped backup copy was written.
     let index_after = load_index(&backups_dir.join("index.json")).expect("reload index");
-    assert_eq!(index_after.entries.len(), 1, "live index must be preserved");
+    assert_eq!(index_after.entries.len(), 2, "live index must be preserved");
     let has_backup = std::fs::read_dir(&backups_dir)
         .unwrap()
         .filter_map(|e| e.ok())

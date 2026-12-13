@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::Database;
 use crate::error::{DbError, Result};
 use adamantine_core::files::{content_hash_hex, is_snapshot, snapshot_inner_text};
 use adamantine_core::session::now_iso8601;
@@ -22,6 +23,9 @@ pub struct FileSummaryRow {
 /// Insert a new `pending` row. If a row already exists for
 /// `(session_id, content_hash)`, leaves it untouched and returns `Ok(false)`.
 /// Returns `Ok(true)` when a new row was created.
+///
+/// A free function, as is [`lookup`], because the CLI integration tests call both on a bare
+/// connection.
 pub fn insert_pending(
     conn: &Connection,
     session_id: &str,
@@ -50,182 +54,6 @@ pub fn insert_pending(
         );
     }
     Ok(inserted)
-}
-
-/// Transition a row to `done` with the given summary text. Returns the number
-/// of rows affected (0 if the row was deleted by a cascading session delete).
-pub fn set_done(
-    conn: &Connection,
-    session_id: &str,
-    content_hash: &str,
-    summary: &str,
-) -> Result<usize> {
-    let now = now_iso8601();
-    let n = conn
-        .execute(
-            "UPDATE file_summaries
-             SET summary = ?1, status = 'done', updated_at = ?2
-             WHERE session_id = ?3 AND content_hash = ?4",
-            params![summary, now, session_id, content_hash],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to set file_summaries done".to_owned(),
-            source,
-        })?;
-    if n == 1 {
-        tracing::debug!(
-            session_id = %session_id,
-            content_hash = %content_hash,
-            summary_bytes = summary.len(),
-            "db.file_summaries.set_done"
-        );
-    } else if n == 0 {
-        tracing::warn!(
-            session_id = %session_id,
-            content_hash = %content_hash,
-            "db.file_summaries.set_done.row_missing"
-        );
-    }
-    Ok(n)
-}
-
-/// Transition a row to `failed`, keeping `reason` in its `summary` column, which holds the
-/// summary only while the row is `done`. Returns the number of rows affected.
-pub fn set_failed(
-    conn: &Connection,
-    session_id: &str,
-    content_hash: &str,
-    reason: &str,
-) -> Result<usize> {
-    let now = now_iso8601();
-    let n = conn
-        .execute(
-            "UPDATE file_summaries
-             SET summary = ?1, status = 'failed', updated_at = ?2
-             WHERE session_id = ?3 AND content_hash = ?4",
-            params![reason, now, session_id, content_hash],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to set file_summaries failed".to_owned(),
-            source,
-        })?;
-    if n == 1 {
-        tracing::debug!(
-            session_id = %session_id,
-            content_hash = %content_hash,
-            "db.file_summaries.set_failed"
-        );
-    } else if n == 0 {
-        tracing::warn!(
-            session_id = %session_id,
-            content_hash = %content_hash,
-            "db.file_summaries.set_failed.row_missing"
-        );
-    }
-    Ok(n)
-}
-
-/// Transition a row to `failed` with `reason`, but only while it is still `pending`, for a
-/// waiter that gives up on a summary somebody else is making and must not overwrite the result
-/// that lands meanwhile. Returns the number of rows affected.
-pub fn fail_pending(
-    conn: &Connection,
-    session_id: &str,
-    content_hash: &str,
-    reason: &str,
-) -> Result<usize> {
-    let now = now_iso8601();
-    let n = conn
-        .execute(
-            "UPDATE file_summaries
-             SET summary = ?1, status = 'failed', updated_at = ?2
-             WHERE session_id = ?3 AND content_hash = ?4 AND status = 'pending'",
-            params![reason, now, session_id, content_hash],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to fail pending file_summaries row".to_owned(),
-            source,
-        })?;
-    tracing::debug!(
-        session_id = %session_id,
-        content_hash = %content_hash,
-        failed = n,
-        "db.file_summaries.fail_pending"
-    );
-    Ok(n)
-}
-
-/// Deletes the row when it is still `pending`, as a cancelled summary leaves nothing behind.
-/// Returns the number of rows deleted.
-pub fn delete_pending(conn: &Connection, session_id: &str, content_hash: &str) -> Result<usize> {
-    let n = conn
-        .execute(
-            "DELETE FROM file_summaries
-             WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'",
-            params![session_id, content_hash],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to delete pending file_summaries row".to_owned(),
-            source,
-        })?;
-    tracing::debug!(
-        session_id = %session_id,
-        content_hash = %content_hash,
-        deleted = n,
-        "db.file_summaries.delete_pending"
-    );
-    Ok(n)
-}
-
-/// Deletes the row when it is still `pending` and last changed at `updated_at`, as the summarizer
-/// taking over an abandoned row read it, so that of two summarizers taking over the same row only
-/// the first deletes it. Returns the number of rows deleted.
-pub fn delete_abandoned(
-    conn: &Connection,
-    session_id: &str,
-    content_hash: &str,
-    updated_at: &str,
-) -> Result<usize> {
-    let n = conn
-        .execute(
-            "DELETE FROM file_summaries
-             WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'
-               AND updated_at = ?3",
-            params![session_id, content_hash, updated_at],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to delete abandoned file_summaries row".to_owned(),
-            source,
-        })?;
-    tracing::debug!(
-        session_id = %session_id,
-        content_hash = %content_hash,
-        deleted = n,
-        "db.file_summaries.delete_abandoned"
-    );
-    Ok(n)
-}
-
-/// Deletes the row when it is `done` or `failed`, so that a new summary can be asked for. A
-/// `pending` row is left to whoever is making it. Returns the number of rows deleted.
-pub fn delete_settled(conn: &Connection, session_id: &str, content_hash: &str) -> Result<usize> {
-    let n = conn
-        .execute(
-            "DELETE FROM file_summaries
-             WHERE session_id = ?1 AND content_hash = ?2 AND status != 'pending'",
-            params![session_id, content_hash],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to delete settled file_summaries row".to_owned(),
-            source,
-        })?;
-    tracing::debug!(
-        session_id = %session_id,
-        content_hash = %content_hash,
-        deleted = n,
-        "db.file_summaries.delete_settled"
-    );
-    Ok(n)
 }
 
 /// Copies into `fork_id` the `done` and `failed` rows of `source_id` for the file snapshots
@@ -309,30 +137,242 @@ pub fn lookup(
     }
 }
 
+impl Database {
+    /// The stored summary of the file whose text hashes to `content_hash` in session
+    /// `session_id`, or `None` when it has none. See [`lookup`].
+    pub fn file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<Option<FileSummaryRow>> {
+        lookup(&self.conn, session_id, content_hash)
+    }
+
+    /// As [`insert_pending`].
+    pub fn insert_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        basename: &str,
+    ) -> Result<bool> {
+        insert_pending(&self.conn, session_id, content_hash, basename)
+    }
+
+    /// Transition a row to `done` with the given summary text. Returns the number
+    /// of rows affected (0 if the row was deleted by a cascading session delete).
+    pub fn set_file_summary_done(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        summary: &str,
+    ) -> Result<usize> {
+        let now = now_iso8601();
+        let n = self
+            .conn
+            .execute(
+                "UPDATE file_summaries
+                 SET summary = ?1, status = 'done', updated_at = ?2
+                 WHERE session_id = ?3 AND content_hash = ?4",
+                params![summary, now, session_id, content_hash],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to set file_summaries done".to_owned(),
+                source,
+            })?;
+        if n == 1 {
+            tracing::debug!(
+                session_id = %session_id,
+                content_hash = %content_hash,
+                summary_bytes = summary.len(),
+                "db.file_summaries.set_done"
+            );
+        } else if n == 0 {
+            tracing::warn!(
+                session_id = %session_id,
+                content_hash = %content_hash,
+                "db.file_summaries.set_done.row_missing"
+            );
+        }
+        Ok(n)
+    }
+
+    /// Transition a row to `failed`, keeping `reason` in its `summary` column, which holds the
+    /// summary only while the row is `done`. Returns the number of rows affected.
+    pub fn set_file_summary_failed(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        let now = now_iso8601();
+        let n = self
+            .conn
+            .execute(
+                "UPDATE file_summaries
+                 SET summary = ?1, status = 'failed', updated_at = ?2
+                 WHERE session_id = ?3 AND content_hash = ?4",
+                params![reason, now, session_id, content_hash],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to set file_summaries failed".to_owned(),
+                source,
+            })?;
+        if n == 1 {
+            tracing::debug!(
+                session_id = %session_id,
+                content_hash = %content_hash,
+                "db.file_summaries.set_failed"
+            );
+        } else if n == 0 {
+            tracing::warn!(
+                session_id = %session_id,
+                content_hash = %content_hash,
+                "db.file_summaries.set_failed.row_missing"
+            );
+        }
+        Ok(n)
+    }
+
+    /// Transition a row to `failed` with `reason`, but only while it is still `pending`, for a
+    /// waiter that gives up on a summary somebody else is making and must not overwrite the result
+    /// that lands meanwhile. Returns the number of rows affected.
+    pub fn fail_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        let now = now_iso8601();
+        let n = self
+            .conn
+            .execute(
+                "UPDATE file_summaries
+                 SET summary = ?1, status = 'failed', updated_at = ?2
+                 WHERE session_id = ?3 AND content_hash = ?4 AND status = 'pending'",
+                params![reason, now, session_id, content_hash],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to fail pending file_summaries row".to_owned(),
+                source,
+            })?;
+        tracing::debug!(
+            session_id = %session_id,
+            content_hash = %content_hash,
+            failed = n,
+            "db.file_summaries.fail_pending"
+        );
+        Ok(n)
+    }
+
+    /// Deletes the row when it is still `pending`, as a cancelled summary leaves nothing behind.
+    /// Returns the number of rows deleted.
+    pub fn delete_pending_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<usize> {
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM file_summaries
+                 WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'",
+                params![session_id, content_hash],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to delete pending file_summaries row".to_owned(),
+                source,
+            })?;
+        tracing::debug!(
+            session_id = %session_id,
+            content_hash = %content_hash,
+            deleted = n,
+            "db.file_summaries.delete_pending"
+        );
+        Ok(n)
+    }
+
+    /// Deletes the row when it is still `pending` and last changed at `updated_at`, as the summarizer
+    /// taking over an abandoned row read it, so that of two summarizers taking over the same row only
+    /// the first deletes it. Returns the number of rows deleted.
+    pub fn delete_abandoned_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+        updated_at: &str,
+    ) -> Result<usize> {
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM file_summaries
+                 WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'
+                   AND updated_at = ?3",
+                params![session_id, content_hash, updated_at],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to delete abandoned file_summaries row".to_owned(),
+                source,
+            })?;
+        tracing::debug!(
+            session_id = %session_id,
+            content_hash = %content_hash,
+            deleted = n,
+            "db.file_summaries.delete_abandoned"
+        );
+        Ok(n)
+    }
+
+    /// Deletes the row when it is `done` or `failed`, so that a new summary can be asked for. A
+    /// `pending` row is left to whoever is making it. Returns the number of rows deleted.
+    pub fn delete_settled_file_summary(
+        &self,
+        session_id: &str,
+        content_hash: &str,
+    ) -> Result<usize> {
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM file_summaries
+                 WHERE session_id = ?1 AND content_hash = ?2 AND status != 'pending'",
+                params![session_id, content_hash],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to delete settled file_summaries row".to_owned(),
+                source,
+            })?;
+        tracing::debug!(
+            session_id = %session_id,
+            content_hash = %content_hash,
+            deleted = n,
+            "db.file_summaries.delete_settled"
+        );
+        Ok(n)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
 
-    fn setup() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        crate::db::migrations::run_migrations(&conn).unwrap();
-        conn.execute(
-            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
-            [],
-        )
-        .unwrap();
-        conn
+    fn setup() -> Database {
+        let db = Database::in_memory();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
+                [],
+            )
+            .unwrap();
+        db
     }
 
     #[test]
     fn insert_pending_creates_row() {
-        let conn = setup();
-        let inserted = insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
+        let db = setup();
+        let inserted = db
+            .insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
         assert!(inserted);
 
-        let row = lookup(&conn, "s1", "hash1").unwrap().unwrap();
+        let row = db.file_summary("s1", "hash1").unwrap().unwrap();
         assert_eq!(row.basename, "a.md");
         assert_eq!(row.summary, "");
         assert_eq!(row.status, FileSummaryStatus::Pending);
@@ -340,19 +380,27 @@ mod tests {
 
     #[test]
     fn fail_pending_fails_only_a_pending_row() {
-        let conn = setup();
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
-        assert_eq!(fail_pending(&conn, "s1", "hash1", "why").unwrap(), 1);
-        let row = lookup(&conn, "s1", "hash1").unwrap().unwrap();
+        let db = setup();
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
+        assert_eq!(
+            db.fail_pending_file_summary("s1", "hash1", "why").unwrap(),
+            1
+        );
+        let row = db.file_summary("s1", "hash1").unwrap().unwrap();
         assert_eq!(
             (row.status, row.summary),
             (FileSummaryStatus::Failed, "why".to_owned())
         );
 
-        insert_pending(&conn, "s1", "hash2", "b.md").unwrap();
-        set_done(&conn, "s1", "hash2", "text").unwrap();
-        assert_eq!(fail_pending(&conn, "s1", "hash2", "why").unwrap(), 0);
-        let row = lookup(&conn, "s1", "hash2").unwrap().unwrap();
+        db.insert_pending_file_summary("s1", "hash2", "b.md")
+            .unwrap();
+        db.set_file_summary_done("s1", "hash2", "text").unwrap();
+        assert_eq!(
+            db.fail_pending_file_summary("s1", "hash2", "why").unwrap(),
+            0
+        );
+        let row = db.file_summary("s1", "hash2").unwrap().unwrap();
         assert_eq!(
             (row.status, row.summary),
             (FileSummaryStatus::Done, "text".to_owned())
@@ -361,11 +409,18 @@ mod tests {
 
     #[test]
     fn insert_pending_is_idempotent() {
-        let conn = setup();
-        assert!(insert_pending(&conn, "s1", "hash1", "a.md").unwrap());
-        assert!(!insert_pending(&conn, "s1", "hash1", "a.md").unwrap());
+        let db = setup();
+        assert!(
+            db.insert_pending_file_summary("s1", "hash1", "a.md")
+                .unwrap()
+        );
+        assert!(
+            !db.insert_pending_file_summary("s1", "hash1", "a.md")
+                .unwrap()
+        );
 
-        let count: i64 = conn
+        let count: i64 = db
+            .conn()
             .query_row("SELECT COUNT(*) FROM file_summaries", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
@@ -373,82 +428,109 @@ mod tests {
 
     #[test]
     fn set_done_transitions_pending_row() {
-        let conn = setup();
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
-        let n = set_done(&conn, "s1", "hash1", "summary text").unwrap();
+        let db = setup();
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
+        let n = db
+            .set_file_summary_done("s1", "hash1", "summary text")
+            .unwrap();
         assert_eq!(n, 1);
 
-        let row = lookup(&conn, "s1", "hash1").unwrap().unwrap();
+        let row = db.file_summary("s1", "hash1").unwrap().unwrap();
         assert_eq!(row.status, FileSummaryStatus::Done);
         assert_eq!(row.summary, "summary text");
     }
 
     #[test]
     fn set_failed_keeps_the_reason_in_place_of_the_summary() {
-        let conn = setup();
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
-        set_done(&conn, "s1", "hash1", "old summary").unwrap();
-        let n = set_failed(&conn, "s1", "hash1", "Too large to summarize").unwrap();
+        let db = setup();
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
+        db.set_file_summary_done("s1", "hash1", "old summary")
+            .unwrap();
+        let n = db
+            .set_file_summary_failed("s1", "hash1", "Too large to summarize")
+            .unwrap();
         assert_eq!(n, 1);
 
-        let row = lookup(&conn, "s1", "hash1").unwrap().unwrap();
+        let row = db.file_summary("s1", "hash1").unwrap().unwrap();
         assert_eq!(row.status, FileSummaryStatus::Failed);
         assert_eq!(row.summary, "Too large to summarize");
     }
 
     #[test]
     fn delete_pending_leaves_resolved_rows() {
-        let conn = setup();
-        insert_pending(&conn, "s1", "pending", "a.md").unwrap();
-        insert_pending(&conn, "s1", "done", "b.md").unwrap();
-        set_done(&conn, "s1", "done", "summary").unwrap();
+        let db = setup();
+        db.insert_pending_file_summary("s1", "pending", "a.md")
+            .unwrap();
+        db.insert_pending_file_summary("s1", "done", "b.md")
+            .unwrap();
+        db.set_file_summary_done("s1", "done", "summary").unwrap();
 
-        assert_eq!(delete_pending(&conn, "s1", "pending").unwrap(), 1);
-        assert_eq!(delete_pending(&conn, "s1", "done").unwrap(), 0);
+        assert_eq!(db.delete_pending_file_summary("s1", "pending").unwrap(), 1);
+        assert_eq!(db.delete_pending_file_summary("s1", "done").unwrap(), 0);
 
-        assert!(lookup(&conn, "s1", "pending").unwrap().is_none());
-        assert!(lookup(&conn, "s1", "done").unwrap().is_some());
+        assert!(db.file_summary("s1", "pending").unwrap().is_none());
+        assert!(db.file_summary("s1", "done").unwrap().is_some());
     }
 
     #[test]
     fn delete_abandoned_deletes_only_the_pending_row_as_it_was_read() {
-        let conn = setup();
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
-        conn.execute(
-            "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z'",
-            [],
-        )
-        .unwrap();
-        let seen = lookup(&conn, "s1", "hash1").unwrap().unwrap().updated_at;
-        assert_eq!(delete_abandoned(&conn, "s1", "hash1", &seen).unwrap(), 1);
+        let db = setup();
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        let seen = db.file_summary("s1", "hash1").unwrap().unwrap().updated_at;
+        assert_eq!(
+            db.delete_abandoned_file_summary("s1", "hash1", &seen)
+                .unwrap(),
+            1
+        );
 
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
-        assert_eq!(delete_abandoned(&conn, "s1", "hash1", &seen).unwrap(), 0);
-        assert!(lookup(&conn, "s1", "hash1").unwrap().is_some());
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
+        assert_eq!(
+            db.delete_abandoned_file_summary("s1", "hash1", &seen)
+                .unwrap(),
+            0
+        );
+        assert!(db.file_summary("s1", "hash1").unwrap().is_some());
 
-        insert_pending(&conn, "s1", "hash2", "b.md").unwrap();
-        set_done(&conn, "s1", "hash2", "text").unwrap();
-        let done = lookup(&conn, "s1", "hash2").unwrap().unwrap().updated_at;
-        assert_eq!(delete_abandoned(&conn, "s1", "hash2", &done).unwrap(), 0);
+        db.insert_pending_file_summary("s1", "hash2", "b.md")
+            .unwrap();
+        db.set_file_summary_done("s1", "hash2", "text").unwrap();
+        let done = db.file_summary("s1", "hash2").unwrap().unwrap().updated_at;
+        assert_eq!(
+            db.delete_abandoned_file_summary("s1", "hash2", &done)
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
     fn lookup_returns_none_for_missing_row() {
-        let conn = setup();
-        assert!(lookup(&conn, "s1", "nope").unwrap().is_none());
+        let db = setup();
+        assert!(db.file_summary("s1", "nope").unwrap().is_none());
     }
 
     #[test]
     fn lookup_scoped_to_session_id() {
-        let conn = setup();
-        conn.execute(
-            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s2', 'now', 'now')",
-            [],
-        )
-        .unwrap();
-        insert_pending(&conn, "s1", "hash1", "a.md").unwrap();
+        let db = setup();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s2', 'now', 'now')",
+                [],
+            )
+            .unwrap();
+        db.insert_pending_file_summary("s1", "hash1", "a.md")
+            .unwrap();
 
-        assert!(lookup(&conn, "s2", "hash1").unwrap().is_none());
-        assert!(lookup(&conn, "s1", "hash1").unwrap().is_some());
+        assert!(db.file_summary("s2", "hash1").unwrap().is_none());
+        assert!(db.file_summary("s1", "hash1").unwrap().is_some());
     }
 }

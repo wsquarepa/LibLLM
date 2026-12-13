@@ -1894,10 +1894,9 @@ mod tests {
 
     #[test]
     fn a_fork_gets_the_resolved_file_summaries_of_the_file_snapshots_it_copies() {
-        use crate::db::file_summaries::{insert_pending, lookup, set_done, set_failed};
         use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
-        let mut conn = setup_db();
+        let mut db = crate::db::Database::from_connection(setup_db());
         let mut session = Session::default();
         let snapshot = |name: &str| Message::new(Role::System, build_snapshot_body(name, name));
         let done = session.tree.push(None, snapshot("done.txt"));
@@ -1908,25 +1907,23 @@ mod tests {
             Message::new(Role::User, "Read these".to_owned()),
         );
         session.tree.push(Some(pending), snapshot("elsewhere.txt"));
-        insert_session(&mut conn, "source", &session).unwrap();
+        insert_session(&mut db.conn, "source", &session).unwrap();
         let hash = |name: &str| content_hash_hex(name.as_bytes());
         for name in ["done.txt", "failed.txt", "pending.txt", "elsewhere.txt"] {
-            insert_pending(&conn, "source", &hash(name), name).unwrap();
+            db.insert_pending_file_summary("source", &hash(name), name)
+                .unwrap();
         }
-        set_done(&conn, "source", &hash("done.txt"), "A summary").unwrap();
-        set_done(&conn, "source", &hash("elsewhere.txt"), "Another").unwrap();
-        set_failed(
-            &conn,
-            "source",
-            &hash("failed.txt"),
-            "Too large to summarize",
-        )
-        .unwrap();
+        db.set_file_summary_done("source", &hash("done.txt"), "A summary")
+            .unwrap();
+        db.set_file_summary_done("source", &hash("elsewhere.txt"), "Another")
+            .unwrap();
+        db.set_file_summary_failed("source", &hash("failed.txt"), "Too large to summarize")
+            .unwrap();
 
-        fork_session(&mut conn, "source", "fork", leaf, str::to_owned).unwrap();
+        fork_session(&mut db.conn, "source", "fork", leaf, str::to_owned).unwrap();
 
         let copied = |name: &str| {
-            lookup(&conn, "fork", &hash(name))
+            db.file_summary("fork", &hash(name))
                 .unwrap()
                 .map(|row| (row.status, row.summary))
         };

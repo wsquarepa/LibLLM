@@ -1,6 +1,5 @@
 //! SQLite/SQLCipher database layer with CRUD operations for all persistent entities.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -428,84 +427,6 @@ impl Database {
         fork_name: impl FnOnce(&str) -> String,
     ) -> Result<()> {
         sessions::fork_session(&mut self.conn, source_id, fork_id, leaf, fork_name)
-    }
-
-    /// The stored summary of the file whose text hashes to `content_hash` in session
-    /// `session_id`, or `None` when it has none. See [`file_summaries::lookup`].
-    pub fn file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-    ) -> Result<Option<FileSummaryRow>> {
-        file_summaries::lookup(&self.conn, session_id, content_hash)
-    }
-
-    /// As [`file_summaries::insert_pending`].
-    pub fn insert_pending_file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-        basename: &str,
-    ) -> Result<bool> {
-        file_summaries::insert_pending(&self.conn, session_id, content_hash, basename)
-    }
-
-    /// As [`file_summaries::set_done`].
-    pub fn set_file_summary_done(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-        summary: &str,
-    ) -> Result<usize> {
-        file_summaries::set_done(&self.conn, session_id, content_hash, summary)
-    }
-
-    /// As [`file_summaries::set_failed`].
-    pub fn set_file_summary_failed(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-        reason: &str,
-    ) -> Result<usize> {
-        file_summaries::set_failed(&self.conn, session_id, content_hash, reason)
-    }
-
-    /// As [`file_summaries::fail_pending`].
-    pub fn fail_pending_file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-        reason: &str,
-    ) -> Result<usize> {
-        file_summaries::fail_pending(&self.conn, session_id, content_hash, reason)
-    }
-
-    /// As [`file_summaries::delete_pending`].
-    pub fn delete_pending_file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-    ) -> Result<usize> {
-        file_summaries::delete_pending(&self.conn, session_id, content_hash)
-    }
-
-    /// As [`file_summaries::delete_abandoned`].
-    pub fn delete_abandoned_file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-        updated_at: &str,
-    ) -> Result<usize> {
-        file_summaries::delete_abandoned(&self.conn, session_id, content_hash, updated_at)
-    }
-
-    /// As [`file_summaries::delete_settled`].
-    pub fn delete_settled_file_summary(
-        &self,
-        session_id: &str,
-        content_hash: &str,
-    ) -> Result<usize> {
-        file_summaries::delete_settled(&self.conn, session_id, content_hash)
     }
 
     pub fn load_session(&self, id: &str) -> Result<Session> {

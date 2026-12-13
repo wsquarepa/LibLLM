@@ -8,7 +8,6 @@ use gpui::{
     prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Escape;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
@@ -18,16 +17,17 @@ use super::regex_editor::{RegexDraft, RegexEditor};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
-use crate::app_view::{Quit, feedback};
+use crate::app_view::feedback;
 use crate::confirm::{self, UnsavedChoice};
-use crate::keyboard::{LIBRARY_EDITOR_CONTEXT, LIBRARY_FORM_CONTEXT};
+use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
 use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
 pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 
-/// The title of the toast about a draft that was not stored once its editor is gone.
+/// The title of the toast about a draft that was not stored after its editor is gone, which it only
+/// is when the Library was closed under a running save: every way out of an editor waits for one.
 const DRAFT_NOT_SAVED: &str = "Could not save the draft";
 
 /// Opens an editor with `open`, which fills it from the rows, once they show every change asked
@@ -96,14 +96,14 @@ enum Progress {
     Editing,
     /// The unsaved-changes guard, which asks what to do with the changed draft.
     Asking,
-    /// The answer to a save, until which the form takes no input and the editor stays open.
+    /// The answer to a save, until which the editor stays open. The form goes on taking input:
+    /// what it holds beyond what was sent is an unsaved change once the save ends.
     Saving {
         /// Where to go once the draft is stored.
         then: Leave,
-        /// The last way out asked for meanwhile, taken in place of `then` when the save succeeds
-        /// and through the unsaved-changes guard when it fails.
+        /// The last way out asked for meanwhile, taken in place of `then`, and through the
+        /// unsaved-changes guard when the form still holds something to lose.
         leaving: Option<Leave>,
-        _keys_kept_out: Subscription,
     },
 }
 
@@ -123,25 +123,6 @@ impl OpenEditor {
     fn finished(&self) -> Leave {
         self.arrival.finished()
     }
-}
-
-/// Keeps every key out of the form of the open editor until the subscription ends, but those that
-/// leave it: Escape, and Quit where a key asks for it. The focus and the caret stay where they are.
-fn keep_keys_out_of_form(cx: &mut App) -> Subscription {
-    cx.intercept_keystrokes(|event, _, cx| {
-        let in_form = event
-            .context_stack
-            .iter()
-            .any(|context| context.contains(LIBRARY_FORM_CONTEXT));
-        let leaves = || {
-            cx.all_bindings_for_input(std::slice::from_ref(&event.keystroke))
-                .iter()
-                .any(|key| key.action().partial_eq(&Escape) || key.action().partial_eq(&Quit))
-        };
-        if in_form && !leaves() {
-            cx.stop_propagation();
-        }
-    })
 }
 
 impl Library {
@@ -497,12 +478,9 @@ impl Library {
         }
         match editor.form.save(window, cx) {
             Ok(request) => {
-                // A row of the form's lists may be in the middle of a drag, which would move it.
-                cx.stop_active_drag(window);
                 editor.progress = Progress::Saving {
                     then,
                     leaving: None,
-                    _keys_kept_out: keep_keys_out_of_form(cx),
                 };
                 cx.emit(request);
             }
@@ -513,25 +491,37 @@ impl Library {
         }
     }
 
-    /// Records that the draft of `editor` was stored, and leaves it for where the save was headed
-    /// or the way out asked for while it ran, with the cursor on what `select` selects. Once that
-    /// editor is gone it changes nothing.
-    pub(crate) fn saved(
+    /// Records that the draft of `editor` was stored as `stored`, and leaves it for where the save
+    /// was headed or the way out asked for while it ran, with the cursor on what `select` selects.
+    /// A form that holds more than was sent, or still waits for a picture, stays open on the stored
+    /// object, with the rest as an unsaved change. Once that editor is gone it changes nothing.
+    pub(crate) fn saved<E: LibraryEditor>(
         &mut self,
         editor: EditorId,
+        stored: E::Stored,
         select: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((then, leaving)) = self.end_save(editor) {
+        let Some((form, (then, leaving))) = self.editor::<E>().zip(self.end_save(editor)) else {
+            return;
+        };
+        form.update(cx, |form, cx| {
+            form.continue_on(stored);
+            cx.notify();
+        });
+        if form.read(cx).is_dirty(cx) {
+            let finished = self.editor.as_ref().map(OpenEditor::finished);
+            let left_by_saving = Some(then).filter(|then| Some(*then) != finished);
+            self.keep_editing(leaving.or(left_by_saving), window, cx);
+        } else {
             select(self, window, cx);
             self.leave(leaving.unwrap_or(then), window, cx);
         }
     }
 
     /// Says inside `editor` why its draft was not stored, and keeps it open without the import the
-    /// save held back. A way out asked for while the save ran is asked for again. Once that editor
-    /// is gone, a toast says why.
+    /// save held back. Once that editor is gone, a toast says why.
     pub(crate) fn refused(
         &mut self,
         editor: EditorId,
@@ -543,10 +533,21 @@ impl Library {
             feedback::failure(DRAFT_NOT_SAVED, refusal.into_reason(), window, cx);
             return;
         };
-        self.show_editor_its_file(cx);
         if let Some(open) = &self.editor {
             open.form.refuse(refusal, window, cx);
         }
+        self.keep_editing(leaving, window, cx);
+    }
+
+    /// Goes on with the open editor after a save that left something to save. The way out
+    /// `leaving` asked for while the save ran is asked for again.
+    fn keep_editing(
+        &mut self,
+        leaving: Option<Leave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_editor_its_file(cx);
         if leaving != Some(Leave::Import) {
             self.forget_held_import();
         }
@@ -555,7 +556,7 @@ impl Library {
         }
     }
 
-    /// Gives `editor`'s form back to the user as its save ends. Returns where the save was headed
+    /// Ends the save of `editor`, which can then be left or saved again. Returns where the save was headed
     /// and the way out asked for while it ran, or `None` once that editor is gone.
     fn end_save(&mut self, editor: EditorId) -> Option<(Leave, Option<Leave>)> {
         let open = self
@@ -569,9 +570,12 @@ impl Library {
     }
 
     /// Drops the open editor and its draft without leaving it, for a form opened again in its
-    /// place, and returns where the editor was reached from.
+    /// place, and returns where the editor was reached from. One that waits for the answer to a
+    /// save stays.
     pub(super) fn drop_editor_to_reopen(&mut self) -> Option<Arrival> {
-        self.editor.take().map(|editor| editor.arrival)
+        self.editor
+            .take_if(|editor| !editor.saving())
+            .map(|editor| editor.arrival)
     }
 
     /// Whether `editor` is still open.
@@ -581,8 +585,9 @@ impl Library {
             .is_some_and(|open| open.form.id() == editor)
     }
 
-    /// Lets go of the open editor and of the row being renamed as the Library closes, so that an
-    /// answer still to come is said in a toast and not where nobody sees it.
+    /// Lets go of the open editor and of the row being renamed as the Library closes. An editor is
+    /// only open then when the Library was closed without leaving it, and the answer to a save it
+    /// was still waiting for is said in a toast and not where nobody sees it.
     pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
         self.settle_lists(cx);
@@ -672,17 +677,6 @@ impl Library {
             .size_full()
             .gap(super::GAP)
             .child(header)
-            .child(
-                div()
-                    .key_context(LIBRARY_FORM_CONTEXT)
-                    .flex_1()
-                    .min_h_0()
-                    .capture_any_mouse_down(cx.listener(|library, _, _, cx| {
-                        if library.editor.as_ref().is_some_and(OpenEditor::saving) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(editor.form.view()),
-            )
+            .child(div().flex_1().min_h_0().child(editor.form.view()))
     }
 }

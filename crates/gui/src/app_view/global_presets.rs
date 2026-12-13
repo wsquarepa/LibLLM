@@ -264,7 +264,7 @@ impl AppView {
     ) {
         let library = library.clone();
         let asked = GlobalPresetChange::Save(editor, draft.clone());
-        let GlobalDraft { id, preset } = draft;
+        let GlobalDraft { id, preset } = draft.clone();
         self.write(
             asked,
             move |db| {
@@ -282,8 +282,12 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
-                        library.saved(
+                        library.saved::<T::Editor>(
                             editor,
+                            GlobalDraft {
+                                id: Some(id),
+                                ..draft
+                            },
                             |library, _, cx| library.select_global_preset::<T>(id, cx),
                             window,
                             cx,

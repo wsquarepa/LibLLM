@@ -37,8 +37,6 @@ pub(crate) const LIBRARY_DETAIL_VIEW_CONTEXT: &str = "LibraryDetailView";
 pub(crate) const LIBRARY_LIST_CONTEXT: &str = "LibraryList";
 pub(crate) const LONG_TEXT_CONTEXT: &str = "LongText";
 pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
-/// The form of a Library editor, without the header that leaves it.
-pub(crate) const LIBRARY_FORM_CONTEXT: &str = "LibraryEditorForm";
 pub(crate) const CHIP_CONTEXT: &str = "Chip";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";

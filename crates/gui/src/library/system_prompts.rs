@@ -14,7 +14,7 @@ use super::editing::open_once_stored;
 use super::editor::EditorId;
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::system_prompt_editor::{
-    Draft, EditorDraft, SystemPromptEditor, SystemPromptEditorStart,
+    EditorDraft, SystemPromptDraft, SystemPromptEditor, SystemPromptEditorStart,
 };
 use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
 use crate::confirm;
@@ -29,12 +29,7 @@ const ROW_HEIGHT: Pixels = px(36.);
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum SystemPromptRequest {
-    Save {
-        editor: EditorId,
-        id: Option<Uuid>,
-        name: String,
-        content: String,
-    },
+    Save(EditorId, SystemPromptDraft),
     Delete(Uuid),
 }
 
@@ -96,7 +91,9 @@ impl SystemPromptList {
 
     pub(super) fn editor_draft(&self, start: SystemPromptEditorStart) -> Option<EditorDraft> {
         match start {
-            SystemPromptEditorStart::New => Some(EditorDraft::unsaved(Draft::default())),
+            SystemPromptEditorStart::New => {
+                Some(EditorDraft::unsaved(SystemPromptDraft::default()))
+            }
             SystemPromptEditorStart::Stored(id) => {
                 let entry = self.find(id)?;
                 Some(EditorDraft {
@@ -111,7 +108,7 @@ impl SystemPromptList {
                     &entry.prompt.name,
                     self.entries().iter().map(|entry| &entry.prompt),
                 );
-                Some(EditorDraft::unsaved(Draft {
+                Some(EditorDraft::unsaved(SystemPromptDraft {
                     id: None,
                     name,
                     content: entry.prompt.content.clone(),
@@ -179,21 +176,26 @@ impl Library {
         cx.notify();
     }
 
-    /// Leaves `editor` once its draft is stored as prompt `id`, then tells whoever asked for the
-    /// prompt from outside the Library.
+    /// Answers `editor`, whose draft was stored as prompt `id` and reads `stored`, as
+    /// [`Self::saved`] does, then tells whoever asked for the prompt from outside the Library.
     pub(crate) fn system_prompt_saved(
         &mut self,
         editor: EditorId,
         id: Uuid,
+        stored: SystemPromptDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let on_saved = self
             .editor::<SystemPromptEditor>()
             .filter(|_| self.holds_editor(editor))
-            .and_then(|form| form.update(cx, |form, _| form.on_saved.take()));
-        self.saved(
+            .and_then(|form| form.read(cx).on_saved.clone());
+        self.saved::<SystemPromptEditor>(
             editor,
+            SystemPromptDraft {
+                id: Some(id),
+                ..stored
+            },
             |library, _, cx| library.select_system_prompt(id, cx),
             window,
             cx,

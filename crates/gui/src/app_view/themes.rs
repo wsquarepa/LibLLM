@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::export_file::{ExportFile, WriteMode};
 use adamantine_app::theme_store::{
-    LeftoverThemeFile, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError, ThemeWatchError,
-    ThemeWriteError, same_theme_name,
+    LeftoverThemeFile, SavedTheme, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError,
+    ThemeWatchError, ThemeWriteError, same_theme_name,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
@@ -22,8 +22,8 @@ use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, EditorId, Library, Refusal, ThemeDraft, ThemeDraftRequest, ThemeEditorStart,
-    ThemeRequest,
+    Arrival, EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
+    ThemeEditor, ThemeEditorStart, ThemeRequest,
 };
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
@@ -42,8 +42,14 @@ struct SavingTheme {
     library: Entity<Library>,
     /// The editor of `library` that asked.
     editor: EditorId,
+    draft: ThemeDraft,
+}
+
+impl SavingTheme {
     /// The name the save stores it under.
-    name: String,
+    fn name(&self) -> &str {
+        &self.draft.edit.name
+    }
 }
 
 /// The themes folder as read, or why it could not be.
@@ -319,8 +325,9 @@ impl AppView {
     }
 
     /// Stores `draft`, a new theme or an edit of a stored one, off the foreground, and shows the
-    /// themes folder as it leaves it. A rename takes the theme choice along. The editor stays open,
-    /// its notice held back, until the folder read after the save is shown, and then closes.
+    /// themes folder as it leaves it. A rename takes the theme choice along. The editor
+    /// waits for its answer, with its notice held back, until the folder read after the save is
+    /// shown.
     fn save_theme(
         &mut self,
         library: &Entity<Library>,
@@ -331,7 +338,7 @@ impl AppView {
         let saving = SavingTheme {
             library: library.clone(),
             editor,
-            name: draft.edit.name.clone(),
+            draft: draft.clone(),
         };
         let draft = draft.clone();
         self.write_themes(
@@ -339,42 +346,45 @@ impl AppView {
             renamed_choice(&draft),
             move |store| write_theme(store, draft),
             move |view, outcome, written, window, cx| match outcome {
-                Ok(leftover) => view.theme_written(&saving, leftover, written, window, cx),
+                Ok(saved) => view.theme_written(saving, saved, written, window, cx),
                 Err(error) => view.theme_not_written(&saving, &error, written, window, cx),
             },
             cx,
         );
     }
 
-    /// Shows the themes as `written`, with the draft `saving` stored, and closes its editor.
-    /// `leftover` is the old file of a renamed theme that could not be removed.
+    /// Shows the themes as `written`, with the draft `saving` stored as `saved`, and answers its
+    /// editor.
     fn theme_written(
         &mut self,
-        saving: &SavingTheme,
-        leftover: Option<LeftoverThemeFile>,
+        saving: SavingTheme,
+        SavedTheme { path, leftover }: SavedTheme,
         written: Option<WrittenThemes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_written_themes(written, window, cx);
-        // The preview ends with the editor; the window shows the configured theme, which now
-        // reads the saved file.
+        let name = saving.name().to_owned();
         let SavingTheme {
             library,
             editor,
-            name,
+            draft,
         } = saving;
-        if library.read(cx).holds_editor(*editor) {
-            self.theme_preview = None;
-        }
+        let previewed = library.read(cx).holds_editor(editor);
         library.update(cx, |library, cx| {
-            library.saved(
-                *editor,
-                |library, _, _| library.select_theme(name),
+            library.saved::<ThemeEditor>(
+                editor,
+                StoredThemeDraft { path, draft },
+                |library, _, _| library.select_theme(&name),
                 window,
                 cx,
             );
         });
+        // The preview ends with the editor; the window shows the configured theme, which now
+        // reads the saved file.
+        if previewed && !library.read(cx).holds_editor(editor) {
+            self.theme_preview = None;
+        }
         self.apply_theme(window, cx);
         if let Some(LeftoverThemeFile { path, error }) = leftover {
             tracing::warn!(
@@ -402,7 +412,7 @@ impl AppView {
             ThemeChangeError::Write(cause)
                 if matches!(cause.downcast_ref(), Some(ThemeWriteError::Changed { .. })) =>
             {
-                tracing::info!(name = %saving.name, error = %error_chain(error), "theme.save");
+                tracing::info!(name = %saving.name(), error = %error_chain(error), "theme.save");
                 self.show_written_themes(written, window, cx);
                 let reason = error_chain(error);
                 saving.library.update(cx, |library, cx| {
@@ -413,7 +423,7 @@ impl AppView {
             ThemeChangeError::Rollback { .. } => self.show_written_themes(written, window, cx),
             ThemeChangeError::Write(_) | ThemeChangeError::Config(_) => {}
         }
-        tracing::warn!(name = %saving.name, error = %error_chain(error), "theme.save");
+        tracing::warn!(name = %saving.name(), error = %error_chain(error), "theme.save");
         saving.library.update(cx, |library, cx| {
             library.refused(saving.editor, Refusal::Form(error_chain(error)), window, cx);
         });
@@ -594,19 +604,18 @@ fn choose_theme(config_path: &Path, choice: ThemeChoice) -> Result<(), ConfigErr
 /// Writes `draft` to the themes folder of `store`: as a new theme, or into the file of the stored
 /// theme it edits, which must still hold what the editor last saw. Returns the old file of a
 /// renamed theme that could not be removed: the rename is done, so the choice keeps the new name.
-fn write_theme(
-    store: &ThemeStore,
-    draft: ThemeDraft,
-) -> Result<Option<LeftoverThemeFile>, ThemeWriteError> {
+fn write_theme(store: &ThemeStore, draft: ThemeDraft) -> Result<SavedTheme, ThemeWriteError> {
     let Some(stored) = &draft.stored else {
-        return store.insert(&draft.edit.name, draft.theme).map(|_| None);
+        let path = store.insert(&draft.edit.name, draft.theme)?;
+        return Ok(SavedTheme {
+            path,
+            leftover: None,
+        });
     };
-    store
-        .save(
-            &stored.path,
-            &stored.baseline,
-            &draft.edit,
-            draft.theme.clone(),
-        )
-        .map(|saved| saved.leftover)
+    store.save(
+        &stored.path,
+        &stored.baseline,
+        &draft.edit,
+        draft.theme.clone(),
+    )
 }

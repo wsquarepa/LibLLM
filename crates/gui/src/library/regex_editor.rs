@@ -104,7 +104,7 @@ enum Preview {
 }
 
 pub struct RegexEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
     original: RegexDraft,
     head: DraftHead,
     pattern: Entity<InputState>,
@@ -122,7 +122,12 @@ impl EventEmitter<EditorEvent> for RegexEditor {}
 
 impl RegexEditor {
     /// A form that starts as `original` and is unchanged until the user changes it.
-    pub(super) fn new(original: RegexDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        mut original: RegexDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        original.rule.name = original.rule.name.trim().to_owned();
         let rule = &original.rule;
         let head = DraftHead::new(&rule.name, NEW_RULE_TITLE, "Rule name", window, cx);
         let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("Pattern"));
@@ -220,10 +225,10 @@ impl RegexEditor {
         }
     }
 
-    /// The rule the form spells, with the name as typed.
+    /// The rule the form spells, with the name trimmed.
     fn rule(&self, cx: &App) -> RegexRule {
         RegexRule {
-            name: self.head.name(cx),
+            name: self.head.name(cx).trim().to_owned(),
             pattern: self.pattern(cx),
             replacement: self.replacement(cx),
             scopes: self.scopes.clone(),
@@ -232,10 +237,9 @@ impl RegexEditor {
         }
     }
 
-    /// What the form spells, with the name trimmed, or why it cannot be saved.
+    /// What the form spells, or why it cannot be saved.
     fn draft(&self, cx: &App) -> Result<RegexDraft, RuleError> {
-        let mut rule = self.rule(cx);
-        rule.name = rule.name.trim().to_owned();
+        let rule = self.rule(cx);
         rule.validate()?;
         Ok(RegexDraft {
             id: self.original.id,
@@ -413,6 +417,8 @@ fn option_row(label: &'static str, boxes: [impl IntoElement; 4]) -> impl IntoEle
 impl LibraryEditor for RegexEditor {
     const KIND: Kind = Kind::RegexRule;
 
+    type Stored = RegexDraft;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -439,6 +445,11 @@ impl LibraryEditor for RegexEditor {
                     Refusal::Form(error.to_string())
                 }
             })
+    }
+
+    fn continue_on(&mut self, stored: RegexDraft) {
+        self.head.stored_as(&stored.rule.name);
+        self.original = stored;
     }
 }
 

@@ -94,7 +94,7 @@ pub(crate) trait LibraryPreset: GlobalPreset + Default + Send + 'static {
     fn shelf(library: &Library) -> &PresetShelf<Self>;
     fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self>;
     fn request(change: GlobalPresetChange<Self>) -> LibraryEvent;
-    type Editor: LibraryEditor;
+    type Editor: LibraryEditor<Stored = GlobalDraft<Self>>;
 
     /// The kind's editor, starting as `draft`.
     fn editor(

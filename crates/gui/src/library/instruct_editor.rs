@@ -459,6 +459,8 @@ impl InstructEditor {
 impl LibraryEditor for InstructEditor {
     const KIND: Kind = InstructPreset::LIBRARY_KIND;
 
+    type Stored = GlobalDraft<InstructPreset>;
+
     fn head(&self) -> &DraftHead {
         &self.form.head
     }
@@ -478,6 +480,10 @@ impl LibraryEditor for InstructEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn continue_on(&mut self, stored: GlobalDraft<InstructPreset>) {
+        self.form.continue_on(stored);
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {

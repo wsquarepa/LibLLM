@@ -19,12 +19,12 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR,
-    EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, SystemPromptEditorStart,
+    EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, Kind, NEW_SELECTOR, SystemPromptEditorStart,
     THEME_COLOUR_FILTER_SELECTOR, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
     THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
     ThemeEditor, colour_derived_selector, colour_error_selector, colour_field_selector,
-    theme_mode_selector,
+    rail_selector, theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
@@ -1263,7 +1263,7 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Box::new(|_, _, _| panic!("the draft was not saved")),
+                Rc::new(|_, _, _| panic!("the draft was not saved")),
                 window,
                 cx,
             );
@@ -2072,6 +2072,51 @@ async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_wri
     );
     assert_eq!(config_text(), written);
     assert!(rendered(&mut visual, "library-theme-row-Fresh").is_some());
+}
+
+#[gpui::test]
+async fn what_changes_in_a_theme_while_it_is_saved_is_an_unsaved_change_of_its_new_file(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_with_theme_files(cx, dark_mode(), &[]);
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    press(&mut visual, "down");
+    // The theme is stored after the write asked for before it, which waits for the lock.
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    click_unsettled(&mut visual, leak(rail_selector(Kind::Theme)));
+    click_unsettled(&mut visual, NEW_SELECTOR);
+    type_into_focus(&mut visual, "Fresh");
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(theme_files(), Vec::<String>::new(), "the save waits");
+    type_into_focus(&mut visual, "er");
+    click_unsettled(&mut visual, colour_field("background"));
+    type_into_focus(&mut visual, "#123456");
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(
+        stored_theme("fresh.json"),
+        json!({ "name": "Fresh", "mode": "dark" })
+    );
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Fresh")
+    );
+    assert_eq!(file_notice(&view, &visual), None);
+    let background = |visual: &mut VisualTestContext| active_look(visual).colors.background;
+    assert_eq!(background(&mut visual), rgb(0x123456).into(), "previewed");
+
+    save_draft(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(theme_files(), ["fresher.json"]);
+    assert_eq!(
+        stored_theme("fresher.json"),
+        json!({ "name": "Fresher", "mode": "dark", "colors": { "background": "#123456" } })
+    );
 }
 
 #[gpui::test]

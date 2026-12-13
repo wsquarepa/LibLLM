@@ -1,5 +1,7 @@
 //! The in-place system prompt draft.
 
+use std::rc::Rc;
+
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window,
@@ -29,27 +31,28 @@ pub enum SystemPromptEditorStart {
     Duplicate(Uuid),
 }
 
-/// The in-place editor calls this after it has stored the prompt and left the editor.
-pub type SystemPromptSaved = Box<dyn FnOnce(Uuid, &mut Window, &mut App)>;
+/// The in-place editor calls this each time it has stored the prompt.
+pub type SystemPromptSaved = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
 
-#[derive(Clone, Default)]
-pub(super) struct Draft {
-    pub(super) id: Option<Uuid>,
-    pub(super) name: String,
-    pub(super) content: String,
+/// What a save stores. `id` is `None` for a prompt that does not exist yet.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct SystemPromptDraft {
+    pub(crate) id: Option<Uuid>,
+    pub(crate) name: String,
+    pub(crate) content: String,
 }
 
 /// What an editor opens on: the draft, whether it is a built-in, and how many sessions link the
 /// stored prompt, `None` for a draft that is not stored yet.
 pub(super) struct EditorDraft {
-    pub(super) draft: Draft,
+    pub(super) draft: SystemPromptDraft,
     pub(super) builtin: bool,
     pub(super) usage: Option<usize>,
 }
 
 impl EditorDraft {
     /// A draft of a prompt that is not stored yet.
-    pub(super) fn unsaved(draft: Draft) -> Self {
+    pub(super) fn unsaved(draft: SystemPromptDraft) -> Self {
         Self {
             draft,
             builtin: false,
@@ -59,12 +62,12 @@ impl EditorDraft {
 }
 
 pub(crate) struct SystemPromptEditor {
-    original: Draft,
+    original: SystemPromptDraft,
     head: DraftHead,
     body: Entity<LongTextField>,
     builtin: bool,
     usage: Option<usize>,
-    /// Called once the draft is stored.
+    /// Called each time the draft is stored.
     pub(super) on_saved: Option<SystemPromptSaved>,
     _body_events: Subscription,
 }
@@ -105,7 +108,7 @@ impl SystemPromptEditor {
     }
 }
 
-impl From<SystemPrompt> for Draft {
+impl From<SystemPrompt> for SystemPromptDraft {
     fn from(prompt: SystemPrompt) -> Self {
         Self {
             id: Some(prompt.id),
@@ -117,6 +120,8 @@ impl From<SystemPrompt> for Draft {
 
 impl LibraryEditor for SystemPromptEditor {
     const KIND: Kind = Kind::SystemPrompt;
+
+    type Stored = SystemPromptDraft;
 
     fn head(&self) -> &DraftHead {
         &self.head
@@ -137,12 +142,19 @@ impl LibraryEditor for SystemPromptEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
-            editor,
+        let draft = SystemPromptDraft {
             id: self.original.id,
             name: self.head.name(cx),
             content: self.body.read(cx).value(cx),
-        }))
+        };
+        Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save(
+            editor, draft,
+        )))
+    }
+
+    fn continue_on(&mut self, stored: SystemPromptDraft) {
+        self.head.stored_as(&stored.name);
+        self.original = stored;
     }
 
     fn initial_focus(&self, cx: &App) -> FocusHandle {

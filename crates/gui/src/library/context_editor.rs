@@ -107,6 +107,8 @@ impl ContextEditor {
 impl LibraryEditor for ContextEditor {
     const KIND: Kind = ContextPreset::LIBRARY_KIND;
 
+    type Stored = GlobalDraft<ContextPreset>;
+
     fn head(&self) -> &DraftHead {
         &self.form.head
     }
@@ -126,6 +128,10 @@ impl LibraryEditor for ContextEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn continue_on(&mut self, stored: GlobalDraft<ContextPreset>) {
+        self.form.continue_on(stored);
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {

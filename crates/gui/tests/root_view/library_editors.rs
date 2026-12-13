@@ -1,14 +1,33 @@
 //! What every editor of the Library does alike: it opens, saves, is refused and is left the same
 //! way, whatever kind of object it holds.
 
-use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::Arc;
+
+use adamantine_gui::app_view::AppView;
+use adamantine_gui::confirm::{
+    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
+};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+#[cfg(unix)]
+use adamantine_gui::library::{
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, PERSONA_EDITOR_PICTURE_SELECTOR,
+    PersonaEditor,
+};
 use adamantine_gui::library::{
     CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
-    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR, rail_selector,
+    EDITOR_SAVE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR,
+    rail_selector,
 };
-use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
+#[cfg(unix)]
+use gpui::Image;
+use gpui::{
+    ClipboardItem, Entity, EntityInputHandler as _, FileDropEvent, TestAppContext,
+    VisualTestContext,
+};
+use gpui_component::WindowExt as _;
+use gpui_component::input::AnyInputState;
 
 use crate::support::*;
 
@@ -46,9 +65,13 @@ fn allow_new_objects() {
         .expect("the triggers are dropped");
 }
 
+fn open_tables() -> rusqlite::Result<rusqlite::Connection> {
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+}
+
 /// The names in `table` that hold "Kept", which no built-in has.
 fn stored_drafts(table: &str) -> rusqlite::Result<Vec<String>> {
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))?
+    open_tables()?
         .prepare(&format!(
             "SELECT name FROM {table} WHERE name LIKE '%Kept%'"
         ))?
@@ -77,21 +100,26 @@ fn copied(visual: &mut VisualTestContext) -> Option<String> {
     visual.read_from_clipboard()?.text()
 }
 
-/// Puts everything a user can into the form while its save runs: text, a deletion, a paste, a
-/// click in the Name field with more text, and another save.
-fn work_on(visual: &mut VisualTestContext) {
-    type_into_focus(visual, " more");
-    press_unsettled(visual, "backspace");
-    visual.write_to_clipboard(ClipboardItem::new_string(" pasted".to_owned()));
-    press_unsettled(visual, PASTE_KEYS);
-    click_unsettled(visual, EDITOR_NAME_SELECTOR);
-    type_into_focus(visual, " again");
-    press_unsettled(visual, SAVE_DRAFT_KEYS);
-    click_unsettled(visual, EDITOR_SAVE_SELECTOR);
+/// Commits `text` at the caret of the focused field as an input method does, which sends no key.
+fn commit_composed(visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| match window.focused_input(cx) {
+        Some(AnyInputState::Input(field)) => field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, text, window, cx);
+        }),
+        other => panic!("a one-line field has the focus, not {other:?}"),
+    });
+    visual.run_until_parked();
+}
+
+/// The text in the Name field of the open editor, if one is open.
+fn open_name(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, cx| Some(library.draft_head(cx)?.name(cx)))
 }
 
 #[gpui::test]
-async fn no_editor_takes_input_or_a_second_save_while_its_save_runs(cx: &mut TestAppContext) {
+async fn what_reaches_a_form_while_its_save_runs_stays_as_an_unsaved_change_of_the_stored_object(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -100,20 +128,120 @@ async fn no_editor_takes_input_or_a_second_save_while_its_save_runs(cx: &mut Tes
         name_a_new_one(&mut visual, kind);
         let held = hold_write_lock();
         press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
-        work_on(&mut visual);
+        commit_composed(&mut visual, "Later");
+        press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+        click_unsettled(&mut visual, EDITOR_SAVE_SELECTOR);
         store_what_waits(held, &mut visual);
-        let open = editor_breadcrumb(&view, &visual).is_some();
-        (kind, stored_drafts(table), open)
+        let first = (stored_drafts(table), open_name(&view, &visual));
+        press(&mut visual, SAVE_DRAFT_KEYS);
+        let second = (stored_drafts(table), open_name(&view, &visual));
+        (kind, first, second)
     });
 
+    let names = |name: &str| Ok(vec![name.to_owned()]);
     assert_eq!(
         outcomes,
-        STORED_KINDS.map(|(kind, _)| (kind, Ok(vec!["Kept".to_owned()]), false))
+        STORED_KINDS.map(|(kind, _)| (
+            kind,
+            (names("Kept"), Some("KeptLater".to_owned())),
+            (names("KeptLater"), None)
+        ))
     );
 }
 
+/// The picture the open editor of `kind` shows.
+#[cfg(unix)]
+fn draft_picture(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    kind: Kind,
+) -> Option<Arc<Image>> {
+    library(view, visual).read_with(visual, |library, cx| match kind {
+        Kind::Persona => library
+            .editor::<PersonaEditor>()?
+            .read(cx)
+            .picture()
+            .cloned(),
+        _ => library
+            .editor::<CharacterEditor>()?
+            .read(cx)
+            .picture()
+            .cloned(),
+    })
+}
+
+/// Whether the character or persona called "Kept" is stored with a picture.
+#[cfg(unix)]
+fn kept_has_picture(table: &str) -> rusqlite::Result<bool> {
+    open_tables()?.query_row(
+        &format!("SELECT picture_png IS NOT NULL FROM {table} WHERE name = 'Kept'"),
+        [],
+        |row| row.get(0),
+    )
+}
+
+#[cfg(unix)]
 #[gpui::test]
-async fn a_failed_save_gives_every_form_back_with_its_text_caret_and_footer_in_place(
+async fn a_picture_that_arrives_around_a_save_stays_in_the_draft(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let kinds = [
+        (
+            Kind::Character,
+            "characters",
+            CHARACTER_EDITOR_PICTURE_SELECTOR,
+        ),
+        (Kind::Persona, "personas", PERSONA_EDITOR_PICTURE_SELECTOR),
+    ];
+
+    for (kind, table, change_picture) in kinds {
+        for arrives_first in [true, false] {
+            let case = format!("{kind:?}, the picture first: {arrives_first}");
+            let path = data_dir.path().join(format!("{table}-{arrives_first}.png"));
+            std::fs::write(&path, ADA_PICTURE).expect("the picture file is written");
+            let mut picture = HeldFile::new(path.clone());
+            name_a_new_one(&mut visual, kind);
+            click_unsettled(&mut visual, change_picture);
+            visual.simulate_path_prompt_response(|_| Some(vec![path]));
+            wait_until(&mut visual, |_| picture.has_reader());
+            let held = hold_write_lock();
+            let has_picture =
+                |visual: &mut VisualTestContext| draft_picture(&view, visual, kind).is_some();
+
+            if arrives_first {
+                press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+                picture.release();
+                wait_until(&mut visual, has_picture);
+                store_what_waits(held, &mut visual);
+            } else {
+                click_unsettled(&mut visual, CLOSE_SELECTOR);
+                click_unsettled(&mut visual, UNSAVED_SAVE_SELECTOR);
+                assert!(!guard_open(&mut visual), "{case}");
+                let (release, holder) = held;
+                release.send(()).expect("the lock holder is waiting");
+                holder.join().expect("the lock holder ends");
+                // The way out that the save was to take asks again about what is still missing.
+                wait_until(&mut visual, guard_open);
+                click_unsettled(&mut visual, UNSAVED_CANCEL_SELECTOR);
+                picture.release();
+                settle_stored_work(&mut visual);
+            }
+
+            assert_eq!(kept_has_picture(table), Ok(false), "{case}");
+            assert!(has_picture(&mut visual), "{case}");
+            press(&mut visual, SAVE_DRAFT_KEYS);
+            assert_eq!(open_name(&view, &visual), None, "{case}");
+            assert_eq!(kept_has_picture(table), Ok(true), "{case}");
+            stored_database()
+                .execute_batch(&format!("DELETE FROM {table} WHERE name = 'Kept';"))
+                .expect("the object is deleted");
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_failed_save_leaves_the_text_caret_and_footer_of_every_form_in_place(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -126,11 +254,11 @@ async fn a_failed_save_gives_every_form_back_with_its_text_caret_and_footer_in_p
         let footer = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
         let held = hold_write_lock_then(refuse_every_new_object());
         press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
-        work_on(&mut visual);
+        commit_composed(&mut visual, "!");
         store_what_waits(held, &mut visual);
         let said = rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some();
         let kept = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR) == footer;
-        type_into_focus(&mut visual, "!");
+        type_into_focus(&mut visual, "?");
         let text = copied(&mut visual);
         allow_new_objects();
         press(&mut visual, "escape");
@@ -141,7 +269,7 @@ async fn a_failed_save_gives_every_form_back_with_its_text_caret_and_footer_in_p
 
     assert_eq!(
         outcomes,
-        STORED_KINDS.map(|(kind, _)| (kind, Some("Kep!t".to_owned()), true, true))
+        STORED_KINDS.map(|(kind, _)| (kind, Some("Kep!?t".to_owned()), true, true))
     );
 }
 
@@ -230,74 +358,108 @@ async fn new_is_refused_over_an_import_view_in_every_section(cx: &mut TestAppCon
     assert_eq!(opened, STORED_KINDS.map(|(kind, _)| (kind, None, true)));
 }
 
-/// Opens a new object of `kind`, saves it over a held write lock that runs `sql` as it ends, and
-/// asks to leave by `way`.
-fn leave_a_running_save(
-    visual: &mut VisualTestContext,
-    kind: Kind,
-    sql: String,
-    way: &'static str,
-) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    name_a_new_one(visual, kind);
-    let held = hold_write_lock_then(sql);
-    press_unsettled(visual, SAVE_DRAFT_KEYS);
-    match way {
-        "escape" => press_unsettled(visual, way),
-        button => click_unsettled(visual, button),
+/// A way out of an open editor.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Escape,
+    Back,
+    CloseButton,
+    DroppedFile,
+    WindowClose,
+}
+
+impl Way {
+    /// One for each of [`STORED_KINDS`]. The window closes once.
+    const PER_KIND: [Self; STORED_KINDS.len()] = [
+        Self::Escape,
+        Self::Back,
+        Self::CloseButton,
+        Self::DroppedFile,
+        Self::Escape,
+        Self::Back,
+        Self::CloseButton,
+        Self::DroppedFile,
+        Self::Escape,
+        Self::WindowClose,
+    ];
+
+    fn take(self, visual: &mut VisualTestContext, files: &[PathBuf]) {
+        match self {
+            Self::Escape => press_unsettled(visual, "escape"),
+            Self::Back => click_unsettled(visual, EDITOR_BACK_SELECTOR),
+            Self::CloseButton => click_unsettled(visual, CLOSE_SELECTOR),
+            Self::DroppedFile => {
+                let position = bounds_of(visual, LIBRARY_SELECTOR).center();
+                drag_files_over(visual, position, files);
+                visual.simulate_event(FileDropEvent::Submit { position });
+                visual.run_until_parked();
+            }
+            Self::WindowClose => assert!(!visual.simulate_close(), "the save is under way"),
+        }
     }
-    held
+
+    /// Asserts that the way out was taken, and shows the Library's list again.
+    fn assert_taken(self, view: &Entity<AppView>, visual: &mut VisualTestContext, case: &str) {
+        match self {
+            Self::Escape | Self::Back => {}
+            Self::CloseButton => {
+                assert!(library_closed(view, visual), "{case}");
+                press_library_button(visual);
+            }
+            Self::DroppedFile => {
+                assert!(import_view(view, visual).is_some(), "{case}");
+                click(visual, IMPORT_BACK_SELECTOR);
+            }
+            Self::WindowClose => {
+                wait_until(visual, |visual| visual.windows().is_empty());
+                return;
+            }
+        }
+        assert_eq!(editor_breadcrumb(view, visual), None, "{case}");
+    }
+}
+
+/// Saves a new object of every kind over a held write lock that runs `sql` as it ends, asks to
+/// leave meanwhile, and asserts that the way out is taken once `answered` has handled the answer.
+fn leave_while_saving(
+    cx: &mut TestAppContext,
+    sql: &str,
+    answered: impl Fn(&mut VisualTestContext, &str, &str),
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+
+    for ((kind, table), way) in STORED_KINDS.into_iter().zip(Way::PER_KIND) {
+        let case = format!("{kind:?} by {way:?}");
+        name_a_new_one(&mut visual, kind);
+        let held = hold_write_lock_then(sql.to_owned());
+        press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+        way.take(&mut visual, &paths);
+        assert!(!guard_open(&mut visual), "{case}");
+        assert!(editor_breadcrumb(&view, &visual).is_some(), "{case}");
+        store_what_waits(held, &mut visual);
+        answered(&mut visual, table, &case);
+        way.assert_taken(&view, &mut visual, &case);
+    }
 }
 
 #[gpui::test]
 async fn a_way_out_asked_for_while_a_save_runs_is_taken_once_it_is_stored(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let ways = ["escape", EDITOR_BACK_SELECTOR, CLOSE_SELECTOR];
-
-    for ((kind, table), way) in STORED_KINDS.into_iter().zip(ways.into_iter().cycle()) {
-        let held = leave_a_running_save(&mut visual, kind, String::new(), way);
-        assert!(!guard_open(&mut visual), "{kind:?} by {way}");
-        assert!(
-            editor_breadcrumb(&view, &visual).is_some(),
-            "{kind:?} by {way}"
-        );
-        store_what_waits(held, &mut visual);
-
-        assert!(!guard_open(&mut visual), "{kind:?} by {way}");
-        assert_eq!(
-            stored_drafts(table),
-            Ok(vec!["Kept".to_owned()]),
-            "{kind:?} by {way}"
-        );
-        let closed = library_closed(&view, &visual);
-        assert_eq!(closed, way == CLOSE_SELECTOR, "{kind:?} by {way}");
-        if closed {
-            press_library_button(&mut visual);
-            settle_stored_work(&mut visual);
-        }
-        assert_eq!(editor_breadcrumb(&view, &visual), None, "{kind:?} by {way}");
-    }
+    leave_while_saving(cx, "", |_, table, case| {
+        assert_eq!(stored_drafts(table), Ok(vec!["Kept".to_owned()]), "{case}");
+    });
 }
 
 #[gpui::test]
 async fn a_way_out_asked_for_while_a_save_runs_asks_about_the_draft_once_it_fails(
     cx: &mut TestAppContext,
 ) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-
-    let held = leave_a_running_save(
-        &mut visual,
-        Kind::Character,
-        refuse_every_new_object(),
-        CLOSE_SELECTOR,
-    );
-    store_what_waits(held, &mut visual);
-
-    assert!(guard_open(&mut visual));
-    assert!(editor_breadcrumb(&view, &visual).is_some());
-    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
-    assert!(library_closed(&view, &visual));
+    leave_while_saving(cx, &refuse_every_new_object(), |visual, table, case| {
+        assert!(guard_open(visual), "{case}");
+        assert_eq!(stored_drafts(table), Ok(Vec::new()), "{case}");
+        allow_new_objects();
+        click(visual, UNSAVED_DISCARD_SELECTOR);
+    });
 }

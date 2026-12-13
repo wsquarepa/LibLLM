@@ -42,7 +42,7 @@ impl StartingPicture {
     }
 }
 
-/// The picture of a draft: the one it started with, the one chosen in the editor, which a save
+/// The picture of a draft: the one it started with or was last stored with, the one chosen in the editor, which a save
 /// stores, and what the choosing is doing.
 pub(super) struct DraftPicture {
     starting: Option<StartingPicture>,
@@ -74,9 +74,18 @@ impl DraftPicture {
         self.error.as_ref()
     }
 
-    /// Whether the user chose a picture, which makes the draft differ from what it started as.
+    /// Whether the user chose a picture, or is choosing one, which only a save stores.
     pub(super) fn is_changed(&self) -> bool {
-        self.chosen.is_some()
+        self.choosing || self.chosen.is_some()
+    }
+
+    /// Takes `png`, which a save stored, for the stored picture. `None` left that as it was.
+    pub(super) fn continue_on(&mut self, png: Option<Vec<u8>>) {
+        let Some(png) = png else {
+            return;
+        };
+        self.chosen.take_if(|chosen| chosen.bytes == png);
+        self.starting = Some(StartingPicture::Stored(shown_picture(png)));
     }
 
     /// Notes that the file dialog is about to open.

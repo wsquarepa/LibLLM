@@ -16,7 +16,7 @@ use super::library::refusal;
 use super::work::{Exported, Read};
 use super::{AppView, Screen};
 use crate::confirm::{self, Reported};
-use crate::library::{EditorId, Library, MacroDraft, MacroRequest};
+use crate::library::{EditorId, Library, MacroDraft, MacroEditor, MacroRequest};
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.
@@ -111,13 +111,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let name = draft.stored.name.clone();
+        let asked = MacroRequest::Save(editor, draft.clone());
+        let MacroDraft {
+            original_name,
+            stored,
+        } = draft;
+        let written = stored.clone();
         self.write(
-            MacroRequest::Save(editor, draft.clone()),
+            asked,
             move |db| {
-                match draft.original_name {
-                    Some(original) => db.update_macro(&original, &draft.stored)?,
-                    None => db.insert_macro(&draft.stored)?,
+                match original_name {
+                    Some(original) => db.update_macro(&original, &written)?,
+                    None => db.insert_macro(&written)?,
                 }
                 Ok::<_, DbError>(db.list_macros())
             },
@@ -126,9 +131,11 @@ impl AppView {
                     tracing::info!("app_view.macro_save");
                     view.macros_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.saved(
+                        let name = folded_name(&stored.name);
+                        library.saved::<MacroEditor>(
                             editor,
-                            |library, _, cx| library.select_macro(folded_name(&name), cx),
+                            stored,
+                            |library, _, cx| library.select_macro(name, cx),
                             window,
                             cx,
                         );

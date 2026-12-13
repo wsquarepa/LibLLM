@@ -119,7 +119,7 @@ struct EntryForm {
 }
 
 pub struct WorldBookEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
     original: WorldBookDraft,
     head: DraftHead,
     filter: Entity<InputState>,
@@ -501,6 +501,8 @@ impl WorldBookEditor {
 impl LibraryEditor for WorldBookEditor {
     const KIND: Kind = Kind::WorldBook;
 
+    type Stored = WorldBookDraft;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -534,6 +536,11 @@ impl LibraryEditor for WorldBookEditor {
         self.draft(window, cx)
             .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(editor, draft)))
             .map_err(|error| Refusal::Form(error.to_string()))
+    }
+
+    fn continue_on(&mut self, stored: WorldBookDraft) {
+        self.head.stored_as(&stored.name);
+        self.original = stored;
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

@@ -71,7 +71,7 @@ struct ParameterRow {
 }
 
 pub struct SamplingEditor {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
     original: PresetDraft,
     head: DraftHead,
     rows: [ParameterRow; Parameter::COUNT],
@@ -239,6 +239,8 @@ impl SamplingEditor {
 impl LibraryEditor for SamplingEditor {
     const KIND: Kind = Kind::SamplingPreset;
 
+    type Stored = PresetDraft;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -261,6 +263,11 @@ impl LibraryEditor for SamplingEditor {
         self.draft(cx)
             .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(editor, draft)))
             .map_err(|error| Refusal::Form(error_chain(&error)))
+    }
+
+    fn continue_on(&mut self, stored: PresetDraft) {
+        self.head.stored_as(&stored.name);
+        self.original = stored;
     }
 }
 

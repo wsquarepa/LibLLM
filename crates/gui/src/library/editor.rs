@@ -101,9 +101,15 @@ impl DraftHead {
         }
     }
 
-    /// The name the draft started with, or what stands for it while it has none.
+    /// The name the draft started with or was last stored under, or what stands for it while it has
+    /// none.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// Titles the editor `name`, which its draft is now stored under.
+    pub(super) fn stored_as(&mut self, name: &str) {
+        self.title = name.to_owned().into();
     }
 
     /// The text the Name field holds.
@@ -174,11 +180,15 @@ impl DraftHead {
 pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
     const KIND: Kind;
 
+    /// What a save stored: the draft it was sent, under the identity it is stored by.
+    type Stored;
+
     fn head(&self) -> &DraftHead;
 
     fn head_mut(&mut self) -> &mut DraftHead;
 
-    /// Whether the form differs from the draft it opened on.
+    /// Whether the form holds something that only a save stores: it differs from the draft it
+    /// opened on or was last stored as, or waits for a picture being chosen.
     fn is_dirty(&self, cx: &App) -> bool;
 
     /// The request that stores what the form spells for `editor`, which is this one, or why that
@@ -189,6 +199,10 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal>;
+
+    /// Takes `stored` for the draft the form is compared with and the next save overwrites. What
+    /// the form shows stays as it is.
+    fn continue_on(&mut self, stored: Self::Stored);
 
     /// What takes the focus as the form opens.
     fn initial_focus(&self, cx: &App) -> FocusHandle {

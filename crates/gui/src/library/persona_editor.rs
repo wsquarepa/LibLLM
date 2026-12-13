@@ -47,7 +47,7 @@ pub(crate) type PersonaSave = RoleSave<PersonaId>;
 
 pub struct PersonaEditor {
     id: Option<PersonaId>,
-    /// The persona as it started, which the form is compared with to tell whether it changed.
+    /// The persona as it started or was last stored, which the form is compared with to tell whether it changed.
     original: PersonaFile,
     picture: DraftPicture,
     head: DraftHead,
@@ -156,6 +156,8 @@ impl PersonaEditor {
 impl LibraryEditor for PersonaEditor {
     const KIND: Kind = Kind::Persona;
 
+    type Stored = PersonaSave;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -178,6 +180,13 @@ impl LibraryEditor for PersonaEditor {
     ) -> Result<LibraryEvent, Refusal> {
         let request = PersonaRequest::Save(editor, Box::new(self.draft(cx)));
         Ok(LibraryEvent::Persona(request))
+    }
+
+    fn continue_on(&mut self, stored: PersonaSave) {
+        self.head.stored_as(&stored.document.name);
+        self.id = stored.id;
+        self.original = stored.document;
+        self.picture.continue_on(stored.picture_png);
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

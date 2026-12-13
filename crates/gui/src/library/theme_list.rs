@@ -292,7 +292,7 @@ impl Library {
 
     /// Tells the theme editor, when one is open on a stored theme, what the list now says its
     /// file holds. Waits while a save runs, so that the app's own write never shows as a change
-    /// on disk: a save that succeeds closes the editor, and one that fails tells it then.
+    /// on disk: an editor that is still open once the save ends is told then.
     pub(super) fn show_editor_its_file(&self, cx: &mut Context<Self>) {
         if self.editor.as_ref().is_some_and(OpenEditor::saving) {
             return;

@@ -9,7 +9,7 @@ use gpui::{Context, Entity};
 use super::characters::CardWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, EditorId, Library, PersonaRequest, PersonaSave};
+use crate::library::{Arrival, EditorId, Library, PersonaEditor, PersonaRequest, PersonaSave};
 
 impl AppView {
     pub(super) fn library_persona_request(
@@ -111,6 +111,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let asked = CardWrite::SavePersona(editor, draft.clone());
-        self.save_role(library, editor, asked, draft, cx);
+        self.save_role::<PersonaEditor, _>(library, editor, asked, draft, cx);
     }
 }

@@ -1406,7 +1406,7 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Box::new(|_, _, _| panic!("nothing is saved")),
+                Rc::new(|_, _, _| panic!("nothing is saved")),
                 window,
                 cx,
             );
@@ -1436,7 +1436,7 @@ async fn a_stored_system_prompt_editor_asked_from_outside_is_shown_only_with_the
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Stored(ROLEPLAY_SYSTEM_PROMPT_ID),
-                Box::new(|_, _, _| panic!("nothing is saved")),
+                Rc::new(|_, _, _| panic!("nothing is saved")),
                 window,
                 cx,
             );
@@ -1488,7 +1488,7 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
             view.update(cx, |view, cx| {
                 view.open_system_prompt_editor(
                     SystemPromptEditorStart::Stored(Uuid::new_v4()),
-                    Box::new(|_, _, _| panic!("nothing is saved")),
+                    Rc::new(|_, _, _| panic!("nothing is saved")),
                     window,
                     cx,
                 );
@@ -1505,34 +1505,6 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
     assert_toast_text(&shown, "The system prompt no longer exists");
     assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
-}
-
-#[gpui::test]
-async fn a_window_close_asked_for_while_a_system_prompt_saves_closes_once_it_is_stored(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
-    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
-    click(&mut visual, LIBRARY_NEW_SELECTOR);
-    visual.simulate_input("Brief");
-    let (release, holder) = hold_write_lock();
-
-    visual.simulate_keystrokes(SAVE_DRAFT_KEYS);
-    visual.run_until_parked();
-    assert!(!visual.simulate_close(), "the save is under way");
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-
-    assert!(
-        stored_database()
-            .list_system_prompts()
-            .unwrap()
-            .iter()
-            .any(|prompt| prompt.name == "Brief")
-    );
 }
 
 #[gpui::test]
@@ -1555,7 +1527,7 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Box::new(move |id, _, cx| {
+                Rc::new(move |id, _, cx| {
                     assert!(caller.read(cx).library().is_none());
                     result.set(Some(id));
                 }),

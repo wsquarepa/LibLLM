@@ -126,6 +126,8 @@ impl MacroEditor {
 impl LibraryEditor for MacroEditor {
     const KIND: Kind = Kind::Macro;
 
+    type Stored = Macro;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -154,6 +156,14 @@ impl LibraryEditor for MacroEditor {
             stored: Macro { name, template },
         };
         Ok(LibraryEvent::Macro(MacroRequest::Save(editor, draft)))
+    }
+
+    fn continue_on(&mut self, stored: Macro) {
+        self.head.stored_as(&stored.name);
+        self.original = MacroDraft {
+            original_name: Some(stored.name.clone()),
+            stored,
+        };
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

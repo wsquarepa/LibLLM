@@ -95,7 +95,7 @@ pub use self::editor::{
     DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
 };
-pub(crate) use self::editor::{EditorId, Refusal};
+pub(crate) use self::editor::{EditorId, LibraryEditor, Refusal};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
     GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
@@ -153,12 +153,13 @@ pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
     EDITOR_RESET_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
+pub(crate) use self::system_prompt_editor::SystemPromptDraft;
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
 pub(crate) use self::system_prompts::SystemPromptRequest;
 pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
-pub(crate) use self::theme_editor::ThemeDraft;
+pub(crate) use self::theme_editor::{StoredThemeDraft, ThemeDraft};
 pub use self::theme_editor::{
     THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,

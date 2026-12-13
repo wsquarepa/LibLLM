@@ -497,7 +497,8 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     click(&mut visual, PERSONA_EDITOR_PICTURE_SELECTOR);
     assert!(visual.did_prompt_for_paths(), "the file dialog opens");
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
-    assert!(!editor_open(&view, &visual), "a clean draft closes at once");
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert!(!editor_open(&view, &visual));
     click(&mut visual, leak(library_card(Kind::Persona, DANA_NAME)));
     click(&mut visual, PERSONA_EDIT_SELECTOR);
     assert!(editor_open(&view, &visual));

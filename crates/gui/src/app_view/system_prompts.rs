@@ -1,5 +1,7 @@
 //! Database work behind the System prompts Library view.
 
+use std::rc::Rc;
+
 use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::{session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
@@ -14,7 +16,8 @@ use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{
-    EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
+    EditorRefused, Library, SystemPromptDraft, SystemPromptEditorStart, SystemPromptRequest,
+    SystemPromptSaved,
 };
 
 impl AppView {
@@ -117,7 +120,7 @@ impl AppView {
         let session_id = session_id.to_owned();
         self.open_system_prompt_editor(
             start,
-            Box::new(move |prompt, _, cx| {
+            Rc::new(move |prompt, _, cx| {
                 this.update(cx, |view, cx| {
                     if link {
                         view.set_session_system_prompt(&session_id, prompt, cx);
@@ -176,20 +179,18 @@ impl AppView {
         let asked = request.clone();
         let library = library.clone();
         match request {
-            SystemPromptRequest::Save {
-                editor,
-                id,
-                name,
-                content,
-            } => self.write_system_prompts(
+            SystemPromptRequest::Save(editor, draft) => self.write_system_prompts(
                 asked,
-                move |db| match id {
-                    Some(id) => db.update_system_prompt(id, &name, &content).map(|()| id),
-                    None => system_prompts::create(db, &name, &content),
+                {
+                    let SystemPromptDraft { id, name, content } = draft.clone();
+                    move |db| match id {
+                        Some(id) => db.update_system_prompt(id, &name, &content).map(|()| id),
+                        None => system_prompts::create(db, &name, &content),
+                    }
                 },
                 move |saved, window, cx| {
                     library.update(cx, |library, cx| match saved {
-                        Ok(id) => library.system_prompt_saved(editor, id, window, cx),
+                        Ok(id) => library.system_prompt_saved(editor, id, draft, window, cx),
                         Err(error) => library.refused(editor, refusal(&error), window, cx),
                     });
                 },

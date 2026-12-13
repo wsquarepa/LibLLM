@@ -15,7 +15,8 @@ use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, CharacterRequest, CharacterSave, EditorId, Library, PersonaSave, Refusal, RoleSave,
+    Arrival, CharacterEditor, CharacterRequest, CharacterSave, EditorId, Library, LibraryEditor,
+    PersonaSave, Refusal, RoleSave,
 };
 use crate::portrait::PortraitId;
 
@@ -235,13 +236,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let asked = CardWrite::SaveCharacter(editor, Box::new(draft.clone()));
-        self.save_role(library, editor, asked, draft, cx);
+        self.save_role::<CharacterEditor, _>(library, editor, asked, draft, cx);
     }
 
-    /// Stores `document` over the stored `id`, or as a new one when it is `None`, and answers the
-    /// `editor` that asked for it as [`Self::role_saved`] says. `asked` is the write as the queue
-    /// compares it.
-    pub(super) fn save_role<Id>(
+    /// Stores `save` and answers the `editor` that asked for it. The Library shows the picture the
+    /// save stored and lists the cards as it left them, with the cursor on the card. `asked` is the
+    /// write as the queue compares it.
+    pub(super) fn save_role<E, Id>(
         &mut self,
         library: &Entity<Library>,
         editor: EditorId,
@@ -249,16 +250,16 @@ impl AppView {
         save: RoleSave<Id>,
         cx: &mut Context<Self>,
     ) where
+        E: LibraryEditor<Stored = RoleSave<Id>>,
         Id: RoleId + Into<PortraitId> + Send + Sync + 'static,
-        Id::Document: Send + 'static,
+        Id::Document: Clone + Send + 'static,
     {
         let library = library.clone();
         let RoleSave {
             id,
             document,
             picture_png,
-        } = save;
-        let saving = id.clone();
+        } = save.clone();
         if let (Some(id), Some(_)) = (&id, &picture_png) {
             self.drop_picture_change(&library, id.clone().into(), cx);
         }
@@ -270,53 +271,54 @@ impl AppView {
                 Ok((saved, entries))
             },
             move |view, saved, window, cx| match saved {
-                Ok((saved, entries)) => {
-                    view.role_saved(&library, editor, saved, entries, window, cx)
+                Ok((SavedRole { id, picture }, entries)) => {
+                    let card = id.clone().into();
+                    view.show_saved_role(&library, &card, picture, entries, window, cx);
+                    let stored = RoleSave {
+                        id: Some(id),
+                        ..save
+                    };
+                    library.update(cx, |library, cx| {
+                        library.saved::<E>(
+                            editor,
+                            stored,
+                            |library, _, cx| library.select_card(&card, cx),
+                            window,
+                            cx,
+                        );
+                    });
                 }
                 Err(error) => {
-                    role_save_refused(&library, editor, saving.as_ref(), &error, window, cx)
+                    role_save_refused(&library, editor, save.id.as_ref(), &error, window, cx)
                 }
             },
             cx,
         );
     }
 
-    /// Shows the committed `saved` character or persona that `editor` asked for: the Library shows
-    /// the picture it stored and lists the cards as the save left them, with the cursor on the
-    /// card, and the sidebar its sessions, which a rename names anew. `entries` is the Library read
-    /// again once the save had committed; when that read failed it is logged, and the list says why
-    /// it is missing.
-    pub(super) fn role_saved<Id: Into<PortraitId>>(
+    /// Shows the cards as the save of `card` left them: the `picture` it stored, and the sidebar's
+    /// sessions, which a rename names anew. `entries` is the Library read again once the save had
+    /// committed; when that read failed it is logged, and the list says why it is missing.
+    fn show_saved_role(
         &mut self,
         library: &Entity<Library>,
-        editor: EditorId,
-        saved: SavedRole<Id>,
+        card: &PortraitId,
+        picture: Option<StoredPicture>,
         entries: anyhow::Result<LibraryEntries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SavedRole { id, picture } = saved;
-        let card = id.into();
         if let Err(error) = &entries {
             tracing::warn!(?card, error = %error_chain(error.as_ref()), "app_view.role_relist");
         }
         if let Some(StoredPicture { key, png }) = picture {
             let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
-            let target = card.clone();
             library.update(cx, |library, cx| {
-                library.show_changed_picture(target, picture, cx);
+                library.show_changed_picture(card.clone(), picture, cx);
             });
         }
         self.relist_new_chat(&entries, window, cx);
-        library.update(cx, |library, cx| {
-            library.load(entries, cx);
-            library.saved(
-                editor,
-                |library, _, cx| library.select_card(&card, cx),
-                window,
-                cx,
-            );
-        });
+        library.update(cx, |library, cx| library.load(entries, cx));
         self.relist_sessions(cx);
     }
 

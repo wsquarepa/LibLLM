@@ -14,7 +14,7 @@ use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
-use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest};
+use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest, SamplingEditor};
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -186,7 +186,7 @@ impl AppView {
     ) {
         match request {
             PresetRequest::Save(editor, draft) => {
-                self.save_preset(library, *editor, draft, cx);
+                self.save_preset(library, *editor, draft.clone(), cx);
             }
             PresetRequest::Rename { id, name } => {
                 self.rename_preset(library, *id, name.clone(), cx);
@@ -200,7 +200,7 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         editor: EditorId,
-        draft: &PresetDraft,
+        draft: PresetDraft,
         cx: &mut Context<Self>,
     ) {
         let PresetDraft { id, name, params } = draft.clone();
@@ -221,8 +221,12 @@ impl AppView {
                     }
                     view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.saved(
+                        library.saved::<SamplingEditor>(
                             editor,
+                            PresetDraft {
+                                id: Some(id),
+                                ..draft
+                            },
                             |library, _, cx| library.select_preset(id, cx),
                             window,
                             cx,

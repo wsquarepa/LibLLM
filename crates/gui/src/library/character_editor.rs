@@ -247,7 +247,8 @@ impl GreetingRow {
 
 pub struct CharacterEditor {
     id: Option<CharacterId>,
-    /// The card as it started, which the form is compared with to tell whether it changed.
+    /// The card as it started or was last stored, as the form spells it, which the form is compared
+    /// with to tell whether it changed.
     original: CharacterCard,
     picture: DraftPicture,
     head: DraftHead,
@@ -317,7 +318,7 @@ impl CharacterEditor {
         subscriptions.push(cx.subscribe(&greeting_order, |editor, _, moved, cx| {
             editor.move_greeting(*moved, cx);
         }));
-        Self {
+        let mut editor = Self {
             id,
             pinned: note.is_some_and(|note| note.at_top),
             original: card,
@@ -330,7 +331,11 @@ impl CharacterEditor {
             add_greeting_focus: cx.focus_handle().tab_stop(true),
             depth,
             _subscriptions: subscriptions,
+        };
+        if let Ok(spelled) = editor.card(cx) {
+            editor.original = spelled;
         }
+        editor
     }
 
     /// The text `field` holds.
@@ -418,12 +423,12 @@ impl CharacterEditor {
             .map_or(DEFAULT_DEPTH, |note| note.depth)
     }
 
-    /// What the form spells, or why its depth cannot be saved. An author's note with blank text
-    /// is no note, and a blank alternate greeting is left out.
-    fn draft(&self, cx: &App) -> Result<CharacterSave, InvalidNoteDepth> {
+    /// The card the form spells, or why its depth cannot be saved. An author's note with blank
+    /// text is no note, and a blank alternate greeting is left out.
+    fn card(&self, cx: &App) -> Result<CharacterCard, InvalidNoteDepth> {
         let depth = self.typed_depth(cx)?;
         let about = self.value(CharacterField::About, cx);
-        let card = CharacterCard {
+        Ok(CharacterCard {
             name: self.head.name(cx),
             description: self.value(CharacterField::Description, cx),
             creator_notes: (!about.trim().is_empty()).then_some(about),
@@ -443,11 +448,6 @@ impl CharacterEditor {
                 depth,
                 self.pinned,
             ),
-        };
-        Ok(CharacterSave {
-            id: self.id.clone(),
-            document: card,
-            picture_png: self.picture.png_to_store(),
         })
     }
 
@@ -705,6 +705,8 @@ impl CharacterEditor {
 impl LibraryEditor for CharacterEditor {
     const KIND: Kind = Kind::Character;
 
+    type Stored = CharacterSave;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -714,19 +716,7 @@ impl LibraryEditor for CharacterEditor {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.head.name(cx) != self.original.name
-            || CharacterField::ALL
-                .into_iter()
-                .any(|field| self.value(field, cx) != field.of(&self.original))
-            || self.depth(cx) != self.original_depth().to_string()
-            || self.pinned
-                != self
-                    .original
-                    .author_note
-                    .as_ref()
-                    .is_some_and(|note| note.at_top)
-            || self.alternate_greetings(cx) != self.original.alternate_greetings
-            || self.picture.is_changed()
+        self.picture.is_changed() || self.card(cx).map_or(true, |card| card != self.original)
     }
 
     fn save(
@@ -735,13 +725,25 @@ impl LibraryEditor for CharacterEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        let save = self
-            .draft(cx)
+        let card = self
+            .card(cx)
             .map_err(|error| Refusal::Form(error.to_string()))?;
+        let save = CharacterSave {
+            id: self.id.clone(),
+            document: card,
+            picture_png: self.picture.png_to_store(),
+        };
         Ok(LibraryEvent::Character(CharacterRequest::Save(
             editor,
             Box::new(save),
         )))
+    }
+
+    fn continue_on(&mut self, stored: CharacterSave) {
+        self.head.stored_as(&stored.document.name);
+        self.id = stored.id;
+        self.original = stored.document;
+        self.picture.continue_on(stored.picture_png);
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

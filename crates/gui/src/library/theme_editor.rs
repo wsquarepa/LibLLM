@@ -211,6 +211,12 @@ pub(crate) struct ThemeDraft {
     pub(crate) edit: ThemeEdit,
 }
 
+/// A draft as a save stored it in the file `path`.
+pub(crate) struct StoredThemeDraft {
+    pub(crate) path: PathBuf,
+    pub(crate) draft: ThemeDraft,
+}
+
 /// Where a draft of a stored theme is saved.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StoredDraft {
@@ -600,6 +606,8 @@ fn file_change_reason(on_disk: &ThemeFile) -> Option<SharedString> {
 impl LibraryEditor for ThemeEditor {
     const KIND: Kind = Kind::Theme;
 
+    type Stored = StoredThemeDraft;
+
     fn head(&self) -> &DraftHead {
         &self.head
     }
@@ -647,6 +655,24 @@ impl LibraryEditor for ThemeEditor {
                 "{count} colours cannot be read; fix them to save"
             ))),
         }
+    }
+
+    fn continue_on(&mut self, StoredThemeDraft { path, draft }: StoredThemeDraft) {
+        let name = draft.edit.name;
+        self.head.stored_as(&name);
+        self.start = ThemeStart {
+            stored: Some(StoredFile {
+                name: name.clone(),
+                path,
+            }),
+            name,
+            mode: draft.edit.mode,
+            theme: Rc::new(draft.theme),
+            taken: std::mem::take(&mut self.start.taken),
+        };
+        self.on_disk = None;
+        self.notice = false;
+        self.accepted = None;
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {

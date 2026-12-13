@@ -102,6 +102,8 @@ impl ReasoningEditor {
 impl LibraryEditor for ReasoningEditor {
     const KIND: Kind = ReasoningPreset::LIBRARY_KIND;
 
+    type Stored = GlobalDraft<ReasoningPreset>;
+
     fn head(&self) -> &DraftHead {
         &self.form.head
     }
@@ -121,6 +123,10 @@ impl LibraryEditor for ReasoningEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn continue_on(&mut self, stored: GlobalDraft<ReasoningPreset>) {
+        self.form.continue_on(stored);
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {

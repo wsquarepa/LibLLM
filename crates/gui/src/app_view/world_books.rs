@@ -13,7 +13,9 @@ use super::library::refusal;
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Arrival, EditorId, Library, WorldBookDraft, WorldBookRequest};
+use crate::library::{
+    Arrival, EditorId, Library, WorldBookDraft, WorldBookEditor, WorldBookRequest,
+};
 
 const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
 
@@ -102,7 +104,7 @@ impl AppView {
                 self.edit_world_book(library, *id, None, Arrival::List, cx);
             }
             WorldBookRequest::Save(editor, draft) => {
-                self.save_world_book(library, *editor, draft, cx);
+                self.save_world_book(library, *editor, draft.clone(), cx);
             }
             WorldBookRequest::Rename { id, name } => {
                 self.rename_world_book(library, *id, name.clone(), cx);
@@ -209,7 +211,7 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         editor: EditorId,
-        draft: &WorldBookDraft,
+        draft: WorldBookDraft,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
@@ -239,8 +241,12 @@ impl AppView {
                     }
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.saved(
+                        library.saved::<WorldBookEditor>(
                             editor,
+                            WorldBookDraft {
+                                id: Some(id),
+                                ..draft
+                            },
                             |library, _, cx| library.select_world_book(id, cx),
                             window,
                             cx,

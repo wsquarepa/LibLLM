@@ -16,7 +16,7 @@ const NEW_PRESET_TITLE: &str = "New preset";
 const FIELD_LINES: (usize, usize) = (1, 4);
 
 pub struct PresetForm<T> {
-    /// The draft as it started, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
     original: GlobalDraft<T>,
     pub(super) head: DraftHead,
     preview: Entity<TurnPromptPreviewPane>,
@@ -54,7 +54,7 @@ impl<T: GlobalPreset + Into<PresetDraft>> PresetForm<T> {
         }
     }
 
-    /// The preset the editor started from.
+    /// The preset the editor started from or last stored.
     pub(super) fn original(&self) -> &T {
         &self.original.preset
     }
@@ -72,6 +72,12 @@ impl<T: GlobalPreset + Into<PresetDraft>> PresetForm<T> {
                 preset,
             },
         ))
+    }
+
+    /// Takes `stored` for the draft the form is compared with and the next save overwrites.
+    pub(super) fn continue_on(&mut self, stored: GlobalDraft<T>) {
+        self.head.stored_as(stored.preset.name());
+        self.original = stored;
     }
 
     /// Clears the refusal of the last save and previews `preset`, the changed draft.

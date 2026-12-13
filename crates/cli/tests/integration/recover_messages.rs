@@ -1,0 +1,160 @@
+//! The way back to the chats when the database is gone or damaged: a person who does only what the
+//! last message of `admc` says gets there. A POSIX shell runs the commands the messages name.
+
+use std::path::Path;
+use std::process::Command;
+
+use adamantine_backup::rekey::settle_rekey;
+
+use crate::common::{self, client_bin};
+use crate::recover_subcommand::{self, PAGE, directory_with_a_pending_passkey_change};
+
+/// What can have happened to the database of a directory.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    Missing,
+    Emptied,
+    CutShort,
+    FirstPage,
+}
+
+impl Damage {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the fixture's database must be writable"
+    )]
+    fn inflict(self, data_dir: &Path) {
+        let database = data_dir.join("data.db");
+        match self {
+            Self::Missing => std::fs::remove_file(database).unwrap(),
+            Self::Emptied => std::fs::write(database, "").unwrap(),
+            Self::CutShort => recover_subcommand::cut_database_short(data_dir),
+            Self::FirstPage => {
+                let mut bytes = std::fs::read(&database).unwrap();
+                bytes[..PAGE].fill(1);
+                std::fs::write(database, bytes).unwrap();
+            }
+        }
+    }
+}
+
+/// Searches for the chat in `data_dir` and then does what the last message says, command by
+/// command, until the search finds it. Returns every message on the way.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a command that cannot run or names no id fails the test"
+)]
+fn follow_the_messages(search: &str, data_dir: &Path, passkey: &str) -> String {
+    const MOST_STEPS: usize = 12;
+    let home = common::temp_dir();
+    let askpass = common::askpass_script(home.path(), &format!("printf '%s' '{passkey}'"));
+    let binaries = client_bin().parent().unwrap().to_owned();
+    let mut steps = vec![search.to_owned()];
+    let mut transcript = String::new();
+    let mut newest_point = String::new();
+    for _ in 0..MOST_STEPS {
+        let Some(step) = steps.pop() else {
+            return transcript;
+        };
+        let output = Command::new("sh")
+            .args([
+                "-c",
+                &format!("echo y | {}", step.replace("<id>", &newest_point)),
+            ])
+            .env("PATH", format!("{}:/usr/bin:/bin", binaries.display()))
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", data_dir.parent().unwrap())
+            .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+            .env("ADAMANTINE_ASKPASS", &askpass)
+            .env_remove("ADAMANTINE_PASSKEY")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        transcript.push_str(&format!("$ {step}\n{stdout}{stderr}"));
+        if output.status.success() {
+            if step.ends_with("recover list") {
+                let first_row = stdout.lines().nth(2).unwrap();
+                newest_point = first_row.split_whitespace().next().unwrap().to_owned();
+            }
+            if step == search {
+                assert!(stdout.contains("lighthouse"), "{transcript}");
+            }
+            continue;
+        }
+        steps.push(step);
+        if stderr.contains("move it and its -wal file out of the data directory") {
+            std::fs::remove_file(data_dir.join("data.db")).unwrap();
+            continue;
+        }
+        let named: Vec<&str> = stderr.split('`').skip(1).step_by(2).collect();
+        assert!(!named.is_empty(), "no way on is named:\n{transcript}");
+        steps.extend(named.into_iter().rev().map(str::to_owned));
+    }
+    panic!("the messages go round in circles:\n{transcript}");
+}
+
+fn assert_the_messages_lead_back_to_the_chat(damage: Damage) {
+    for (pending, rekeyed, passkey) in [
+        (false, false, "old"),
+        (true, false, "old"),
+        (true, true, "new"),
+    ] {
+        let dir = directory_with_a_pending_passkey_change(rekeyed);
+        if !pending {
+            finish_the_passkey_change(dir.path(), passkey);
+        }
+        damage.inflict(dir.path());
+        let search = format!("admc --data '{}' search lighthouse", dir.path().display());
+
+        let transcript = follow_the_messages(&search, dir.path(), passkey);
+
+        assert!(!transcript.contains("remove"), "{transcript}");
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "the fixture's passkey is right")]
+fn finish_the_passkey_change(data_dir: &Path, passkey: &str) {
+    let salt = adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
+    let keys =
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new(passkey.into()), &salt)
+            .unwrap();
+    settle_rekey(data_dir, Some(&keys)).unwrap();
+}
+
+#[test]
+fn the_messages_lead_back_from_a_missing_database() {
+    assert_the_messages_lead_back_to_the_chat(Damage::Missing);
+}
+
+#[test]
+fn the_messages_lead_back_from_an_emptied_database() {
+    assert_the_messages_lead_back_to_the_chat(Damage::Emptied);
+}
+
+#[test]
+fn the_messages_lead_back_from_a_database_cut_short() {
+    assert_the_messages_lead_back_to_the_chat(Damage::CutShort);
+}
+
+#[test]
+fn the_messages_lead_back_from_a_damaged_first_page() {
+    assert_the_messages_lead_back_to_the_chat(Damage::FirstPage);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_messages_lead_back_in_the_default_directory() {
+    let base = common::temp_dir();
+    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
+    for damage in [Damage::Missing, Damage::FirstPage] {
+        std::fs::create_dir(&data_dir).unwrap();
+        recover_subcommand::set_up_interrupted_passkey_change(&data_dir, true);
+        damage.inflict(&data_dir);
+
+        let transcript = follow_the_messages("admc search lighthouse", &data_dir, "new");
+
+        assert!(!transcript.contains("--data"), "{transcript}");
+        std::fs::remove_dir_all(&data_dir).unwrap();
+    }
+}

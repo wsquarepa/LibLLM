@@ -9,7 +9,7 @@ use adamantine_app::characters::deleted_cast;
 use adamantine_app::data_dir::cli_command;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_backup::index::{load_index, save_index};
-use adamantine_backup::rekey::{journal_path, prepare_rekey, settle_rekey, sidecar_path};
+use adamantine_backup::rekey::{journal_path, prepare_rekey, sidecar_path};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::ChatMode;
@@ -138,7 +138,7 @@ fn read_only_recover_refuses_old_index_without_writing() {
 
 /// An encrypted directory with one chat and one backup point, whose passkey change from "old" to
 /// "new" was killed before the database changed, or right after it when `rekeyed`.
-fn directory_with_a_pending_passkey_change(rekeyed: bool) -> tempfile::TempDir {
+pub(crate) fn directory_with_a_pending_passkey_change(rekeyed: bool) -> tempfile::TempDir {
     let dir = common::temp_dir();
     set_up_interrupted_passkey_change(dir.path(), rekeyed);
     dir
@@ -148,7 +148,7 @@ fn directory_with_a_pending_passkey_change(rekeyed: bool) -> tempfile::TempDir {
     clippy::expect_used,
     reason = "a test fixture that cannot be built fails the test"
 )]
-fn set_up_interrupted_passkey_change(data_dir: &Path, rekeyed: bool) {
+pub(crate) fn set_up_interrupted_passkey_change(data_dir: &Path, rekeyed: bool) {
     let salt =
         adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
     let old_keys =
@@ -177,163 +177,21 @@ fn set_up_interrupted_passkey_change(data_dir: &Path, rekeyed: bool) {
     }
 }
 
+pub(crate) const PAGE: usize = 4096;
 const CHAT: &str = "The lighthouse keeper waits for the boat.";
 
-/// What can have happened to the database of a directory.
-#[derive(Clone, Copy, Debug)]
-enum Damage {
-    Missing,
-    Emptied,
-    /// Cut short after its second page, so that its first page still shows its passkey.
-    CutShort,
-    FirstPage,
-}
-
-impl Damage {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "the fixture's database must be writable"
-    )]
-    fn inflict(self, data_dir: &Path) {
-        const PAGE: usize = 4096;
-        let database = data_dir.join("data.db");
-        let mut bytes = std::fs::read(&database).unwrap();
-        match self {
-            Self::Missing => return std::fs::remove_file(database).unwrap(),
-            Self::Emptied => bytes.clear(),
-            Self::CutShort => bytes.truncate(2 * PAGE),
-            Self::FirstPage => bytes[..PAGE].fill(1),
-        }
-        std::fs::write(database, bytes).unwrap();
-    }
-}
-
-/// Searches for the chat in `data_dir` and then does what the last message says, command by
-/// command, until the search finds it. Returns every message on the way.
-#[cfg(unix)]
+/// Cuts the database short after its second page, so that its first page still shows its passkey.
 #[expect(
     clippy::unwrap_used,
-    reason = "a command that cannot run or names no id fails the test"
+    reason = "the fixture's database must be writable"
 )]
-fn follow_the_messages(search: &str, data_dir: &Path, passkey: &str) -> String {
-    const MOST_STEPS: usize = 12;
-    let home = common::temp_dir();
-    let askpass = common::askpass_script(home.path(), &format!("printf '%s' '{passkey}'"));
-    let binaries = client_bin().parent().unwrap().to_owned();
-    let mut steps = vec![search.to_owned()];
-    let mut transcript = String::new();
-    let mut newest_point = String::new();
-    for _ in 0..MOST_STEPS {
-        let Some(step) = steps.pop() else {
-            return transcript;
-        };
-        let output = Command::new("sh")
-            .args([
-                "-c",
-                &format!("echo y | {}", step.replace("<id>", &newest_point)),
-            ])
-            .env("PATH", format!("{}:/usr/bin:/bin", binaries.display()))
-            .env("HOME", home.path())
-            .env("XDG_DATA_HOME", data_dir.parent().unwrap())
-            .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
-            .env("ADAMANTINE_ASKPASS", &askpass)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        transcript.push_str(&format!("$ {step}\n{stdout}{stderr}"));
-        if output.status.success() {
-            if step.ends_with("recover list") {
-                let first_row = stdout.lines().nth(2).unwrap();
-                newest_point = first_row.split_whitespace().next().unwrap().to_owned();
-            }
-            if step == search {
-                assert!(stdout.contains("lighthouse"), "{transcript}");
-            }
-            continue;
-        }
-        steps.push(step);
-        if stderr.contains("move it and its -wal file out of the data directory") {
-            std::fs::remove_file(data_dir.join("data.db")).unwrap();
-            continue;
-        }
-        let named: Vec<&str> = stderr.split('`').skip(1).step_by(2).collect();
-        assert!(!named.is_empty(), "no way on is named:\n{transcript}");
-        steps.extend(named.into_iter().rev().map(str::to_owned));
-    }
-    panic!("the messages go round in circles:\n{transcript}");
-}
-
-#[cfg(unix)]
-fn assert_the_messages_lead_back_to_the_chat(damage: Damage) {
-    // "new" never reached the backups of a directory without a pending change.
-    for (pending, rekeyed, passkey) in [
-        (false, false, "old"),
-        (true, false, "old"),
-        (true, true, "new"),
-    ] {
-        let dir = directory_with_a_pending_passkey_change(rekeyed);
-        if !pending {
-            finish_the_passkey_change(dir.path(), passkey);
-        }
-        damage.inflict(dir.path());
-        let search = format!("admc --data '{}' search lighthouse", dir.path().display());
-
-        let transcript = follow_the_messages(&search, dir.path(), passkey);
-
-        assert!(!transcript.contains("remove"), "{transcript}");
-    }
-}
-
-#[cfg(unix)]
-#[expect(clippy::unwrap_used, reason = "the fixture's passkey is right")]
-fn finish_the_passkey_change(data_dir: &Path, passkey: &str) {
-    let salt = adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).unwrap();
-    let keys =
-        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new(passkey.into()), &salt)
-            .unwrap();
-    settle_rekey(data_dir, Some(&keys)).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn the_messages_lead_back_from_a_missing_database() {
-    assert_the_messages_lead_back_to_the_chat(Damage::Missing);
-}
-
-#[cfg(unix)]
-#[test]
-fn the_messages_lead_back_from_an_emptied_database() {
-    assert_the_messages_lead_back_to_the_chat(Damage::Emptied);
-}
-
-#[cfg(unix)]
-#[test]
-fn the_messages_lead_back_from_a_database_cut_short() {
-    assert_the_messages_lead_back_to_the_chat(Damage::CutShort);
-}
-
-#[cfg(unix)]
-#[test]
-fn the_messages_lead_back_from_a_damaged_first_page() {
-    assert_the_messages_lead_back_to_the_chat(Damage::FirstPage);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_messages_lead_back_in_the_default_directory() {
-    let base = common::temp_dir();
-    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
-    for damage in [Damage::Missing, Damage::FirstPage] {
-        std::fs::create_dir(&data_dir).unwrap();
-        set_up_interrupted_passkey_change(&data_dir, true);
-        damage.inflict(&data_dir);
-
-        let transcript = follow_the_messages("admc search lighthouse", &data_dir, "new");
-
-        assert!(!transcript.contains("--data"), "{transcript}");
-        std::fs::remove_dir_all(&data_dir).unwrap();
-    }
+pub(crate) fn cut_database_short(data_dir: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(data_dir.join("data.db"))
+        .unwrap()
+        .set_len(2 * PAGE as u64)
+        .unwrap();
 }
 
 #[test]
@@ -345,15 +203,15 @@ fn read_only_recover_refuses_pending_rekey_without_writing() {
 
 #[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
-    for (rekeyed, opening, other, damage) in [
-        (false, "old", "new", None),
-        (true, "new", "old", None),
-        (false, "old", "new", Some(Damage::CutShort)),
-        (true, "new", "old", Some(Damage::CutShort)),
+    for (rekeyed, opening, other, cut_short) in [
+        (false, "old", "new", false),
+        (true, "new", "old", false),
+        (false, "old", "new", true),
+        (true, "new", "old", true),
     ] {
         let dir = directory_with_a_pending_passkey_change(rekeyed);
-        if let Some(damage) = damage {
-            damage.inflict(dir.path());
+        if cut_short {
+            cut_database_short(dir.path());
         }
         let backups_dir = dir.path().join("backups");
         let point = load_index(&backups_dir.join("index.json"))
@@ -397,7 +255,7 @@ fn an_older_builds_index_copy_does_not_block_a_restore_over_a_database_cut_short
     let backups_dir = dir.path().join("backups");
     std::fs::copy(backups_dir.join("index.json"), sidecar_path(&backups_dir)).unwrap();
     std::fs::remove_file(journal_path(&backups_dir)).unwrap();
-    Damage::CutShort.inflict(dir.path());
+    cut_database_short(dir.path());
     let point = load_index(&backups_dir.join("index.json")).unwrap().entries[0]
         .id
         .clone();

@@ -19,6 +19,8 @@ mod group_chats;
 mod import_subcommand;
 mod persistence;
 mod preset_subcommand;
+#[cfg(unix)]
+mod recover_messages;
 mod recover_subcommand;
 mod tokenization;
 mod world_books;

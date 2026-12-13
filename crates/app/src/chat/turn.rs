@@ -235,7 +235,7 @@ pub(crate) struct Asked {
     /// Its branch is the history the reply is written after.
     pub(crate) session: Session,
     /// The messages the ask posts, pushed to `session` and not yet stored.
-    pub(crate) posted: Vec<Message>,
+    posted: Vec<Message>,
     /// Where they go.
     under: Under,
     /// The group member who replies: the one the ask names, or who the reply it writes again
@@ -520,8 +520,6 @@ struct TurnSource {
     /// The end of the turn's branch: what it posted last, or else the session's head.
     head: Option<NodeId>,
     answers: Answers,
-    /// How many messages it posted.
-    posted: usize,
 }
 
 impl TurnSource {
@@ -538,7 +536,6 @@ impl TurnSource {
         let mut source = Self {
             head: session.tree.head(),
             answers: Answers::One,
-            posted: 0,
             ctx,
             turn,
         };
@@ -555,7 +552,6 @@ impl TurnSource {
         }
         if let Some((message, files)) = posted.split_last() {
             let session_id = &source.turn.session_id;
-            source.posted = posted.len();
             source.head = Some(db.append_message(session_id, under, files, message, change)?);
         }
         source.turn.ask = source.turn.ask.after_failure(None);
@@ -690,8 +686,7 @@ impl Runner {
     }
 
     /// Waits for the lane, then condenses the branch when the reply's prompt makes that due,
-    /// leaving what the turn posted out of the Summary. A stop while the lane is taken or
-    /// the Summary is asked for cancels that condensing. Returns the lane, or the end of the turn
+    /// A stop while the lane is taken or the Summary is asked for cancels that condensing. Returns the lane, or the end of the turn
     /// for any other stop.
     async fn condense(&self) -> Result<LaneGuard, TurnEnd> {
         const STOPPED: TurnEnd = TurnEnd::Stopped { node_id: None };
@@ -712,13 +707,12 @@ impl Runner {
         if !wanted {
             return Ok(lane);
         }
-        let TurnSource {
-            ctx, turn, posted, ..
-        } = &*self.source;
+        let source = Arc::clone(&self.source);
+        let TurnSource { ctx, turn, .. } = &*self.source;
         let planned = tokio::select! {
             biased;
             () = self.stop.stopped() => return Err(STOPPED),
-            planned = condensing::plan_above(ctx, turn, *posted) => planned,
+            planned = condensing::plan_read(ctx, turn, move || source.open(source.head)) => planned,
         };
         let outcome = match planned {
             Ok(None) => return Ok(lane),
@@ -1634,7 +1628,6 @@ mod tests {
                 turn: turn(SESSION, ANSWER),
                 head: None,
                 answers: Answers::Chain,
-                posted: 0,
             }),
             lane: SessionLane::default(),
             stop: stop.clone(),

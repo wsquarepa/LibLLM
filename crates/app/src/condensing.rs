@@ -186,14 +186,13 @@ pub async fn condense(
 }
 
 /// Whether the branch `turn` is answered from is due for condensing, and what condensing it
-/// covers. That is the branch its first reply is written after, without the messages the turn
-/// posts: those count toward the trigger but are never condensed. The prompt counted is the one
+/// covers. That is the branch its first reply is written after. The prompt counted is the one
 /// [`crate::chat::turn::read_prompt`] reads, of the member asked for where the turn names or
 /// implies one.
 ///
 /// `None` when condensing is off, when that prompt is within `trigger_percent` of the context
-/// limit, or when every message after the last Summary belongs to the `keep_last` units kept
-/// verbatim.
+/// limit, or when every message after the last Summary is kept verbatim: the `keep_last` newest
+/// units, and besides them the user message the reply is to answer, when one ends the branch.
 ///
 /// The range runs from the last Summary up to the oldest kept unit. A unit is a user message with
 /// the file snapshots directly above it, or any other single message, so the splice point never
@@ -204,23 +203,26 @@ pub async fn condense(
 /// or the ask does not fit the session, [`CondenseError::Count`] when the prompt cannot be
 /// counted, and [`CondenseError::Interrupted`] when the blocking read does not finish.
 pub async fn plan(ctx: &ChatContext, turn: &Turn) -> Result<Option<CondensePlan>, CondenseError> {
-    plan_above(ctx, turn, 0).await
+    let (read_ctx, session_id) = (ctx.clone(), turn.session_id.clone());
+    plan_read(ctx, turn, move || open_session(&read_ctx, &session_id)).await
 }
 
-/// [`plan`] for a turn whose messages are stored already: they are the last `posted` ones of its
-/// branch.
-pub(crate) async fn plan_above(
+/// [`plan`] for the session that `open` reads, on the branch the turn goes on from.
+pub(crate) async fn plan_read(
     ctx: &ChatContext,
     turn: &Turn,
-    posted: usize,
+    open: impl FnOnce() -> Result<(Database, Session), ChatError> + Send + 'static,
 ) -> Result<Option<CondensePlan>, CondenseError> {
     if !ctx.summarization.enabled {
         return Ok(None);
     }
     let (read_ctx, read_turn) = (ctx.clone(), turn.clone());
-    let read = tokio::task::spawn_blocking(move || read_branch(&read_ctx, &read_turn, posted))
-        .await
-        .map_err(CondenseError::Interrupted)??;
+    let read = tokio::task::spawn_blocking(move || {
+        let (db, session) = open().map_err(CondenseError::Read)?;
+        read_branch(&read_ctx, &db, session, &read_turn)
+    })
+    .await
+    .map_err(CondenseError::Interrupted)??;
     let Some((prompt, plan)) = read else {
         return Ok(None);
     };
@@ -277,19 +279,18 @@ async fn plan_regeneration(
     .map_err(CondenseError::Interrupted)?
 }
 
-/// The prompt [`plan_above`] counts and the plan for condensing the branch it is written after, or
+/// The prompt [`plan`] counts and the plan for condensing the branch it is written after, or
 /// `None` when none of that branch can be condensed.
 fn read_branch(
     ctx: &ChatContext,
+    db: &Database,
+    session: Session,
     turn: &Turn,
-    posted: usize,
 ) -> Result<Option<(TurnPrompt, CondensePlan)>, CondenseError> {
-    let (db, session) = open_session(ctx, &turn.session_id).map_err(CondenseError::Read)?;
     let asked = asked(session, &turn.ask).map_err(CondenseError::Read)?;
     let session = &asked.session;
     let branch = session.tree.branch_path();
-    let above = branch.len().saturating_sub(posted + asked.posted.len());
-    let span = condensed_span(&branch[..above], ctx.summarization.keep_last);
+    let span = condensed_span(&branch, ctx.summarization.keep_last);
     let last = session.tree.current_branch_ids()[..span.end]
         .last()
         .copied();
@@ -300,7 +301,7 @@ fn read_branch(
         .tree
         .node(parent)
         .ok_or(CondenseError::Read(ChatError::NodeNotFound { id: parent }))?;
-    let names = RoleNames::of(session, &db)?;
+    let names = RoleNames::of(session, db)?;
     let plan = CondensePlan {
         session_id: turn.session_id.clone(),
         destination: SummaryDestination::SpliceAfter(parent.clone()),
@@ -308,7 +309,7 @@ fn read_branch(
         request: summary_request(&branch, span.clone(), names.as_ref()),
         condensed: span.len(),
     };
-    let prompt = asked.prompt(ctx, &db, turn).map_err(CondenseError::Read)?;
+    let prompt = asked.prompt(ctx, db, turn).map_err(CondenseError::Read)?;
     Ok(Some((prompt, plan)))
 }
 
@@ -341,11 +342,16 @@ fn after_last_summary(branch: &[&Message]) -> usize {
 }
 
 /// The part of `branch` a Summary would stand in for: from just after its last Summary up to the
-/// first message of its last `keep_last` units (at least one), empty when nothing is older.
+/// first message of its last `keep_last` units (at least one), empty when nothing is older. A user
+/// message at the end, which no reply answers yet, is kept besides those units, so the range is the
+/// same whether the branch is read before or after that message is stored.
 fn condensed_span(branch: &[&Message], keep_last: usize) -> Range<usize> {
     let start = after_last_summary(branch);
+    let unanswered = branch
+        .last()
+        .is_some_and(|message| message.role == Role::User);
     let mut kept_from = branch.len();
-    for _ in 0..keep_last.max(1) {
+    for _ in 0..keep_last.max(1) + usize::from(unanswered) {
         if kept_from <= start {
             break;
         }
@@ -745,9 +751,33 @@ mod tests {
         assert!(prompts(&server).await.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_message_posted_before_the_branch_is_read_leaves_what_is_condensed_the_same() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let server = summarizing_server("unused").await;
+        let ctx = condensing_context(&store, &server);
+        let mut condensed = Vec::new();
+
+        for _ in 0..2 {
+            let plan = plan(&ctx, &turn(&store.session_id, ANSWER)).await;
+            condensed.push(plan.expect("planned").expect("due").condensed);
+            store_branch(
+                &mut store,
+                vec![
+                    Message::new(Role::System, build_snapshot_body("a.txt", "a file")),
+                    Message::new(Role::User, "Another".to_owned()),
+                ],
+            );
+        }
+
+        assert_eq!(condensed, [4, 4]);
+    }
+
     /// The tokens of the prompt that [`plan`] counts for `ask`.
     fn counted(ctx: &ChatContext, store: &Store, ask: Ask) -> usize {
-        let (prompt, _) = read_branch(ctx, &turn(&store.session_id, ask), 0)
+        let (db, session) = open_session(ctx, &store.session_id).expect("the session is read");
+        let (prompt, _) = read_branch(ctx, &db, session, &turn(&store.session_id, ask))
             .expect("the branch is read")
             .expect("part of the branch can be condensed");
         ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
@@ -1179,15 +1209,18 @@ mod tests {
         let Condensed::Stored { summary, condensed } = outcome.expect("condensing succeeds") else {
             panic!("a summary is stored");
         };
-        assert_eq!(condensed, 3);
+        assert_eq!(
+            condensed, 2,
+            "the message the reply answers is kept besides two units"
+        );
         let session = stored(&store);
         let node = session.tree.node(summary).expect("the summary is stored");
-        assert_eq!(node.parent, Some(ids[2]));
-        assert_eq!(node.children, [ids[3]]);
+        assert_eq!(node.parent, Some(ids[1]));
+        assert_eq!(node.children, [ids[2]]);
         assert_eq!(session.tree.head(), Some(ids[5]));
         let prompt = &prompts(&server).await[0];
-        assert!(prompt.contains("User: apple") && prompt.contains("User: cherry"));
-        assert!(!prompt.contains("date") && !prompt.contains("fig"));
+        assert!(prompt.contains("User: apple") && prompt.contains("Assistant: banana"));
+        assert!(!prompt.contains("cherry") && !prompt.contains("fig"));
     }
 
     #[tokio::test]

@@ -698,9 +698,11 @@ async fn retrying_a_reply_over_the_trigger_condenses_the_branch_above_it_first(
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
+    let mut config = condensing();
+    config.summarization.keep_last = 1;
     let (view, mut visual, id) = open_chat_configured(
         cx,
-        condensing(),
+        config,
         &mock_backend_url(&server),
         &[
             (Role::User, &texts[0]),

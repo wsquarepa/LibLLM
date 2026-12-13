@@ -47,7 +47,7 @@ impl ImportView {
         row: &ImportRow,
         first: bool,
     ) -> AnyElement {
-        let choosing = self.phase == super::Phase::Choosing;
+        let choosing = self.phase == Phase::Choosing;
         match (&file.kind_select, first && choosing) {
             (Some(select), true) => select_box(
                 kind_select_selector(index),
@@ -170,7 +170,7 @@ impl ImportView {
                     .text_color(cx.theme().muted_foreground)
                     .children(self.status()),
             )
-            .when(self.phase == super::Phase::Choosing, |footer| {
+            .when(self.phase == Phase::Choosing, |footer| {
                 footer.child(
                     div()
                         .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())

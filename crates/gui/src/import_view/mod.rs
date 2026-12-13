@@ -208,7 +208,7 @@ impl Pending {
             .is_some_and(Resolution::offers_replace)
     }
 
-    /// What committing does with the item. Errors only if called before the stored names arrived,
+    /// What committing does with the item. Panics when called before the stored names arrived,
     /// which `ImportView::ready_to_commit` rules out.
     #[expect(
         clippy::expect_used,

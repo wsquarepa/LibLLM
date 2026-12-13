@@ -10,7 +10,8 @@ use adamantine_app::message_header::sent_label;
 use adamantine_core::character::CharacterId;
 use adamantine_core::session::{NodeId, Role, now_iso8601};
 use adamantine_core::text::error_chain;
-use gpui::{Context, SharedString, Window};
+use gpui::{AsyncWindowContext, Context, SharedString, WeakEntity, Window};
+use tokio::sync::mpsc;
 
 use super::{Answerer, ChatMessage, ChatView, DraftReasoning, DraftSpeaker, Failure};
 use crate::composer_chips::ChainTurn;
@@ -57,14 +58,27 @@ impl ChatView {
         Some(DraftSpeaker { id, name })
     }
 
-    /// Follows the turn of the generation in progress.
+    /// Applies the events of a turn or of condensing until there are no more, or the view is gone.
+    pub(super) async fn follow(
+        this: &WeakEntity<Self>,
+        events: &mut mpsc::Receiver<TurnEvent>,
+        cx: &mut AsyncWindowContext,
+    ) {
+        while let Some(event) = events.recv().await {
+            let applied = this.update_in(cx, |view, window, cx| view.apply(event, window, cx));
+            if applied.is_err() {
+                return;
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, event: TurnEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            TurnEvent::Condensing => self.turn_condenses(true, cx),
-            TurnEvent::Condensed(outcome) => {
-                self.turn_condenses(false, cx);
-                self.condensed(Wanted::IfDue, outcome.map_err(Into::into), cx);
+            TurnEvent::Condensing => {
+                self.summarizing = true;
+                cx.notify();
             }
+            TurnEvent::Condensed(outcome) => self.condensed(outcome, cx),
             TurnEvent::SpeakerStarted { speaker, name } => self.speaker_started(speaker, name, cx),
             TurnEvent::PromptSent { activations } => {
                 if let Some(shown) = &self.shown {
@@ -86,13 +100,6 @@ impl ChatView {
             }
             TurnEvent::ReplyStored { node_id } => self.reply_stored(node_id, cx),
             TurnEvent::Ended(end) => self.turn_ended(end, window, cx),
-        }
-    }
-
-    fn turn_condenses(&mut self, condensing: bool, cx: &mut Context<Self>) {
-        if let Some(generation) = self.generation.as_mut() {
-            generation.condensing = condensing;
-            cx.notify();
         }
     }
 
@@ -180,7 +187,7 @@ impl ChatView {
             | TurnEnd::TurnCap
             | TurnEnd::TimeBudgetSpent => {
                 self.finish_generation(cx);
-                self.start_condensing(Wanted::IfDue, cx);
+                self.start_condensing(Wanted::IfDue, window, cx);
             }
             TurnEnd::Stopped { .. } => self.finish_generation(cx),
             TurnEnd::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
@@ -198,6 +205,7 @@ impl ChatView {
     /// The task running the turn ended without reporting why, which only a panic in it does.
     pub(super) fn ended_without_result(&mut self, cx: &mut Context<Self>) {
         if self.generation.is_some() {
+            self.summarizing = false;
             self.generation_failed("The reply ended without a result.", cx);
         }
     }

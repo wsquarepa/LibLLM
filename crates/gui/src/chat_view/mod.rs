@@ -15,10 +15,9 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
-use adamantine_app::chat::lane::SessionLane;
 use adamantine_app::chat::turn::{Ask, Turn, TurnEvent, read_prompt, run_turn};
 use adamantine_app::chat::{
-    self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, StopHandle,
+    self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, SessionLane, StopHandle,
     TokenizerState, TurnOverrides, UnsavedReply,
 };
 use adamantine_app::conversation_export::ExportFormat;
@@ -673,8 +672,6 @@ struct ActiveGeneration {
     before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
-    /// Whether its turn is asking for a Summary, which Stop then cancels instead.
-    condensing: bool,
     /// How many replies it has stored so far.
     replies: usize,
     /// Held until the view has followed the request to its end.
@@ -686,7 +683,7 @@ struct ActiveGeneration {
 
 impl Drop for ActiveGeneration {
     fn drop(&mut self) {
-        self.stop.end();
+        self.stop.stop();
     }
 }
 
@@ -788,6 +785,9 @@ pub struct ChatView {
     lane: SessionLane,
     /// Condensing the shown session on its own, while it runs.
     condensing: Option<ActiveCondensing>,
+    /// Whether a Summary is being asked for, by that condensing or by the turn: the line over the
+    /// composer then says so to a request that waits for it, and Stop cancels it instead.
+    summarizing: bool,
     /// Why the last condensing failed, which the docked banner reports until a later one
     /// succeeds or another session is shown.
     condense_failure: Option<SharedString>,
@@ -970,6 +970,7 @@ impl ChatView {
             generation: None,
             lane: SessionLane::default(),
             condensing: None,
+            summarizing: false,
             condense_failure: None,
             draft: None,
             draft_speaker: None,
@@ -1848,12 +1849,7 @@ impl ChatView {
             let Ok(Some(mut events)) = events else {
                 return;
             };
-            while let Some(event) = events.recv().await {
-                let applied = this.update_in(cx, |view, window, cx| view.apply(event, window, cx));
-                if applied.is_err() {
-                    return;
-                }
-            }
+            Self::follow(&this, &mut events, cx).await;
             this.update(cx, |view, cx| view.ended_without_result(cx))
                 .ok();
         });
@@ -1863,7 +1859,6 @@ impl ChatView {
             request,
             before,
             started_at: cx.background_executor().now(),
-            condensing: false,
             replies: 0,
             _in_flight: self.in_flight.guard(),
             _events: events,
@@ -1884,10 +1879,19 @@ impl ChatView {
         })
     }
 
-    /// Ends the generation in progress; the partial reply is kept as a branch. A request still
-    /// waiting for condensing cancels the condensing instead, and then goes out.
+    /// Acts on what the line over the composer says is under way: a Summary that is being asked
+    /// for is cancelled and the request goes on without one; otherwise the generation ends, and the
+    /// partial reply is kept as a branch.
     pub fn stop_generation(&self) {
-        if let Some(generation) = &self.generation {
+        let Some(generation) = &self.generation else {
+            return;
+        };
+        if self.summarizing {
+            generation.stop.cancel_summary();
+            if let Some(condensing) = &self.condensing {
+                condensing.stop.stop();
+            }
+        } else {
             generation.stop.stop();
         }
     }
@@ -1906,7 +1910,7 @@ impl ChatView {
     /// database.
     pub(crate) fn end_generation(&self) {
         if let Some(generation) = &self.generation {
-            generation.stop.end();
+            generation.stop.stop();
         }
     }
 

@@ -6,7 +6,6 @@
 
 pub mod failure;
 mod group_turn;
-pub mod lane;
 pub mod one_shot;
 pub mod turn;
 
@@ -40,7 +39,7 @@ use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, Tokenizer
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, Under};
 use thiserror::Error;
-use tokio::sync::Semaphore;
+use tokio::sync::watch;
 
 use crate::attachments::Attachment;
 use crate::characters::DeletedCast;
@@ -280,42 +279,61 @@ impl From<DbError> for ChatError {
     }
 }
 
-/// Stops a running turn, or condensing. Cloning shares the same handle.
-///
-/// Each stop is a permit, taken by what is under way then, or else by what comes next; ending
-/// closes the semaphore, which stops everything from then on.
-#[derive(Clone, Debug)]
-pub struct StopHandle(Arc<Semaphore>);
+/// Taken by a turn, and by condensing on its own, for as long as it runs in a session: both ask the
+/// server, which may answer one request at a time, and a turn that follows condensing carries its
+/// Summary. One per session shown; cloning shares it.
+pub type SessionLane = Arc<tokio::sync::Mutex<()>>;
 
-impl Default for StopHandle {
-    fn default() -> Self {
-        Self(Arc::new(Semaphore::new(0)))
-    }
+/// Stops a running turn, or condensing. Cloning shares the same handle.
+#[derive(Clone, Debug, Default)]
+pub struct StopHandle(Arc<watch::Sender<Stopped>>);
+
+/// What a [`StopHandle`] has stopped, each including the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Stopped {
+    #[default]
+    Nothing,
+    Summary,
+    Everything,
 }
 
 impl StopHandle {
-    /// Stops what is under way: a turn that waits for a Summary goes on without it, and any other
-    /// turn ends.
+    /// Ends the turn or the condensing whatever it is doing. From then on it waits for nothing but
+    /// the database, to store what it has.
     pub fn stop(&self) {
-        self.0.add_permits(1);
+        self.0.send_replace(Stopped::Everything);
     }
 
-    /// Ends the turn whatever it is doing. From then on it waits for nothing but the database, to
-    /// store what it has.
-    pub fn end(&self) {
-        self.0.close();
+    /// Has the turn go on without a Summary: it cancels the one the turn asks for, and the turn
+    /// asks for none after this. The condensing the turn waits for has a handle of its own.
+    pub fn cancel_summary(&self) {
+        self.0
+            .send_modify(|stopped| *stopped = (*stopped).max(Stopped::Summary));
     }
 
-    /// Resolves once [`Self::stop`] or [`Self::end`] is called, or at once when it already was.
-    /// It answers each stop once, and an end every time.
+    pub(crate) fn is_stopped(&self) -> bool {
+        *self.0.borrow() == Stopped::Everything
+    }
+
+    pub(crate) fn is_summary_cancelled(&self) -> bool {
+        *self.0.borrow() >= Stopped::Summary
+    }
+
+    /// Resolves once [`Self::stop`] is called, or at once when it already was.
     pub(crate) async fn stopped(&self) {
-        if let Ok(permit) = self.0.acquire().await {
-            permit.forget();
-        }
+        self.reached(Stopped::Everything).await;
     }
 
-    pub(crate) fn has_ended(&self) -> bool {
-        self.0.is_closed()
+    /// Resolves once [`Self::cancel_summary`] or [`Self::stop`] is called, or at once when either
+    /// already was.
+    pub(crate) async fn summary_cancelled(&self) {
+        self.reached(Stopped::Summary).await;
+    }
+
+    async fn reached(&self, stopped: Stopped) {
+        let mut changes = self.0.subscribe();
+        // It fails only once no sender is left, and this handle holds one.
+        changes.wait_for(|current| *current >= stopped).await.ok();
     }
 }
 
@@ -800,7 +818,6 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::chat::lane::SessionLane;
     use crate::chat::turn::{Ask, Turn, read_prompt, run_turn};
     use crate::prompt::Activation;
     use crate::sessions_store::{self, NewChat};

@@ -2,8 +2,8 @@
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
 //! [`plan`] decides whether a Summary is due before a turn, and [`CondensePlan::run`] splices it
-//! in. A turn does both itself (see [`crate::chat::turn::run_turn`]); [`condense`] does them on
-//! their own, and makes the text of a stored Summary again.
+//! in. A turn does both itself (see [`crate::chat::turn::run_turn`]); [`run_condensing`] does them
+//! on their own, and makes the text of a stored Summary again.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -15,9 +15,9 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
 use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 
-use crate::chat::turn::{Ask, Turn, asked};
+use crate::chat::turn::{Ask, Turn, TurnEvent, asked};
 use crate::chat::{ChatContext, ChatError, StopHandle, TurnOverrides, open_session};
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
@@ -139,7 +139,7 @@ pub struct CondensePlan {
     condensed: usize,
 }
 
-/// What [`condense`] makes.
+/// What [`run_condensing`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
     /// A Summary of the older part of the branch, if its next reply makes that due.
@@ -148,41 +148,64 @@ pub enum Wanted {
     Again(NodeId),
 }
 
-/// Makes the Summary `wanted` in `session_id`, outside a turn. `summarizing` is sent on once the
-/// Summary is asked for. Stopping it through `stop` before the Summary arrives stores nothing.
-/// Errors as [`plan`] and [`CondensePlan::run`] do, and when the Summary to make again or its range
-/// cannot be read.
-pub async fn condense(
-    ctx: &ChatContext,
-    session_id: &str,
+/// Makes the Summary `wanted` in `session_id`, outside a turn, with the context `read_context`
+/// reads, which may block. Returns the work, to be spawned on a tokio runtime, and what it reports:
+/// [`TurnEvent::Condensing`] once the Summary is asked for, if it is, and then
+/// [`TurnEvent::Condensed`], with the errors of [`plan`] and [`CondensePlan::run`] or why the Summary
+/// to make again or its range cannot be read. A stop before the Summary arrives stores nothing.
+pub fn run_condensing(
+    read_context: impl FnOnce() -> Result<ChatContext, ChatError> + Send + 'static,
+    session_id: String,
+    wanted: Wanted,
+    stop: StopHandle,
+) -> (
+    impl Future<Output = ()> + Send + 'static,
+    mpsc::Receiver<TurnEvent>,
+) {
+    let (events_tx, events) = mpsc::channel(2);
+    let work = async move {
+        let outcome = condense(read_context, session_id, wanted, &stop, &events_tx).await;
+        // A receiver that is gone has nobody left to tell.
+        events_tx.send(TurnEvent::Condensed(outcome)).await.ok();
+    };
+    (work, events)
+}
+
+async fn condense(
+    read_context: impl FnOnce() -> Result<ChatContext, ChatError> + Send + 'static,
+    session_id: String,
     wanted: Wanted,
     stop: &StopHandle,
-    summarizing: oneshot::Sender<()>,
+    events: &mpsc::Sender<TurnEvent>,
 ) -> Result<Condensed, CondenseError> {
     let planning = async {
-        match wanted {
+        let ctx = tokio::task::spawn_blocking(read_context)
+            .await
+            .map_err(CondenseError::Interrupted)?
+            .map_err(CondenseError::Read)?;
+        let plan = match wanted {
             Wanted::IfDue => {
                 let next = Turn {
-                    session_id: session_id.to_owned(),
+                    session_id,
                     ask: Ask::Answer { speaker: None },
                     overrides: TurnOverrides::default(),
                 };
-                plan(ctx, &next).await
+                plan(&ctx, &next).await?
             }
-            Wanted::Again(summary) => plan_regeneration(ctx, session_id, summary).await.map(Some),
-        }
+            Wanted::Again(summary) => Some(plan_regeneration(&ctx, &session_id, summary).await?),
+        };
+        Ok::<_, CondenseError>(plan.map(|plan| (ctx, plan)))
     };
     let planned = tokio::select! {
         biased;
         () = stop.stopped() => return Ok(Condensed::Cancelled),
         planned = planning => planned?,
     };
-    let Some(plan) = planned else {
+    let Some((ctx, plan)) = planned else {
         return Ok(Condensed::NotNeeded);
     };
-    // Nobody may be left to show it.
-    summarizing.send(()).ok();
-    plan.run(ctx, stop).await
+    events.send(TurnEvent::Condensing).await.ok();
+    plan.run(&ctx, stop).await
 }
 
 /// Whether the branch `turn` is answered from is due for condensing, and what condensing it
@@ -380,7 +403,7 @@ impl CondensePlan {
     /// is unavailable when that failed. Messages are left out oldest first until the request
     /// fits the context.
     ///
-    /// Returns [`Condensed::Cancelled`] when `stop` is called before the Summary arrives, and
+    /// Returns [`Condensed::Cancelled`] when `stop` cancels the Summary before it arrives, and
     /// then nothing is stored. Whenever it does not store the Summary, the file summaries it
     /// started and left `pending` are deleted, not failed, so they are made again next time. Errors
     /// with [`CondenseError::Request`] when the request fails, [`CondenseError::EmptySummary`]
@@ -438,7 +461,7 @@ impl CondensePlan {
             .saturating_sub(MAX_CONVERSATION_SUMMARY_TOKENS + SAFETY_PAD);
         let summarized = tokio::select! {
             biased;
-            () = stop.stopped() => None,
+            () = stop.summary_cancelled() => None,
             summarized = async {
                 let file_summaries = match files {
                     Some((file_summarizer, files)) => {
@@ -520,7 +543,7 @@ mod tests {
     use adamantine_storage::db::Under;
 
     use super::*;
-    use crate::chat::lane::SessionLane;
+    use crate::chat::SessionLane;
     use crate::chat::tests::{
         ANSWER, Store, all_events, api_url, context, next_event, request_received, say, sse_body,
         stalled_stream, start, store, stored, turn,
@@ -533,8 +556,9 @@ mod tests {
         ctx: &ChatContext,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
-        let (summarizing, _) = oneshot::channel();
-        condense(ctx, &store.session_id, Wanted::IfDue, stop, summarizing).await
+        let (ctx, session_id) = (ctx.clone(), store.session_id.clone());
+        let (events, _) = mpsc::channel(1);
+        condense(move || Ok(ctx), session_id, Wanted::IfDue, stop, &events).await
     }
 
     /// A message long enough that a handful of them cross the trigger of [`condensing_context`].
@@ -927,59 +951,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_while_a_turn_waits_cancels_the_condensing_it_waits_for_and_the_next_the_reply()
+    async fn a_turn_whose_summary_is_cancelled_replies_without_one_and_a_stop_then_ends_the_reply()
     {
-        let (lane, condensing) = (SessionLane::default(), StopHandle::default());
-        let held = lane
-            .hold_to_condense(&condensing)
-            .expect("the lane is free");
-        let running = Running::start(&lane).await;
-
-        running.stop.stop();
-        condensing.stopped().await;
-        drop(held);
-
-        running.stop_the_reply().await;
-    }
-
-    #[tokio::test]
-    async fn a_stop_while_a_turn_condenses_cancels_its_summary_and_the_next_the_reply() {
-        let mut running = Running::start(&SessionLane::default()).await;
-        assert!(matches!(running.next().await, TurnEvent::Condensing));
-
-        running.stop.stop();
-
-        let condensed = running.next().await;
-        assert!(
-            matches!(condensed, TurnEvent::Condensed(Ok(Condensed::Cancelled))),
-            "{condensed:?}"
-        );
-        running.stop_the_reply().await;
-    }
-
-    #[tokio::test]
-    async fn a_stop_just_after_the_condensing_a_turn_waits_for_ends_the_turn() {
         let lane = SessionLane::default();
-        let held = lane.hold_to_condense(&StopHandle::default());
-        let running = Running::start(&lane).await;
-
-        // Nothing runs between the two, so the turn finds the lane free and the stop asked for.
-        drop(held);
-        running.stop.stop();
-
-        running.assert_ends_unanswered().await;
-    }
-
-    #[tokio::test]
-    async fn a_turn_that_is_ended_waits_for_neither_the_lane_nor_its_summary() {
-        let lane = SessionLane::default();
-        let held = lane.hold_to_condense(&StopHandle::default());
+        let held = lane.lock().await;
         let waiting = Running::start(&lane).await;
         let mut condensing = Running::start(&SessionLane::default()).await;
         assert!(matches!(condensing.next().await, TurnEvent::Condensing));
 
-        waiting.stop.end();
-        condensing.stop.end();
+        waiting.stop.cancel_summary();
+        condensing.stop.cancel_summary();
+        drop(held);
+
+        waiting.stop_the_reply().await;
+        let condensed = condensing.next().await;
+        assert!(
+            matches!(condensed, TurnEvent::Condensed(Ok(Condensed::Cancelled))),
+            "{condensed:?}"
+        );
+        condensing.stop_the_reply().await;
+    }
+
+    #[tokio::test]
+    async fn a_stopped_turn_waits_for_neither_the_lane_nor_its_summary_nor_goes_on_to_reply() {
+        let lane = SessionLane::default();
+        let held = lane.lock().await;
+        let waiting = Running::start(&lane).await;
+        let mut condensing = Running::start(&SessionLane::default()).await;
+        assert!(matches!(condensing.next().await, TurnEvent::Condensing));
+
+        waiting.stop.stop();
+        condensing.stop.stop();
 
         waiting.assert_ends_unanswered().await;
         let condensed = condensing.next().await;
@@ -989,6 +991,19 @@ mod tests {
         );
         condensing.assert_ends_unanswered().await;
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_stop_between_the_stages_ends_the_turn() {
+        let lane = SessionLane::default();
+        let held = lane.lock().await;
+        let running = Running::start(&lane).await;
+
+        // Nothing runs between the two, so the turn finds the lane free and the stop asked for.
+        drop(held);
+        running.stop.stop();
+
+        running.assert_ends_unanswered().await;
     }
 
     #[tokio::test]

@@ -11,9 +11,10 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use adamantine_app::attachments::{Attachment, stored_attachment};
-use adamantine_app::chat::lane::SessionLane;
 use adamantine_app::chat::turn::{Ask, Turn, read_prompt, run_turn};
-use adamantine_app::chat::{ChatContext, StopHandle, TokenizerState, TurnOverrides, system_clock};
+use adamantine_app::chat::{
+    ChatContext, SessionLane, StopHandle, TokenizerState, TurnOverrides, system_clock,
+};
 use adamantine_app::turn_prompt_preview::{PresetDraft, PreviewSource, read_preview};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};

@@ -356,6 +356,86 @@ async fn closing_the_window_just_after_condensing_ends_stores_the_waiting_messag
 }
 
 #[gpui::test]
+async fn a_stop_while_it_is_counted_whether_condensing_is_due_ends_the_waiting_send(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "tokens": [0] })))
+            .mount(&server),
+    );
+    let counts = HeldReplies::start(&runtime, &server, |request| {
+        request.starts_with("POST /tokenize ") && request.contains("Fine.")
+    });
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing(),
+        &counts.api_url,
+        &[(Role::User, &texts[0]), (Role::Assistant, &texts[1])],
+    );
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        stored_messages(&id).len() == 4 && status(&view, visual).is_none()
+    });
+    send(&mut visual, "Another");
+    wait_until(&mut visual, |visual| {
+        status(&view, visual).is_some_and(|line| line != CONDENSING_STATUS)
+    });
+
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    counts.release();
+
+    let stored = stored_messages(&id);
+    assert_eq!(stored.last(), Some(&(Role::User, "Another".to_owned())));
+    assert_eq!(prompts(&runtime, &server, true).len(), 1);
+}
+
+#[gpui::test]
+async fn a_stop_while_the_finished_summary_is_stored_lets_the_send_go_on(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldSummaries::start(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let (view, mut visual, id) = open_chat_configured(
+        cx,
+        condensing_at(&held),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    );
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        held.prompts().len() == 1 && status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
+    });
+
+    let (release, holder) = hold_write_lock();
+    held.release();
+    // The summary arrives meanwhile, and then waits for the write lock.
+    std::thread::sleep(Duration::from_millis(200));
+    keys(&mut visual, "escape");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(stored_summaries(&id).len(), 1);
+    let stored = stored_messages(&id);
+    assert_eq!(stored.last(), Some(&(Role::Assistant, "Fine.".to_owned())));
+}
+
+#[gpui::test]
 async fn opening_another_session_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
     let mut waiting = WaitingSend::start(cx);
 

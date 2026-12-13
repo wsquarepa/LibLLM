@@ -241,7 +241,7 @@ impl ChatView {
             MessageAction::Edit => self.open_editor(index, window, cx),
             MessageAction::Regenerate => {
                 if let Some(node_id) = self.message_node(index) {
-                    self.start_condensing(Wanted::Again(node_id), cx);
+                    self.start_condensing(Wanted::Again(node_id), window, cx);
                 }
             }
             MessageAction::Fork => self.fork_message(index, cx),

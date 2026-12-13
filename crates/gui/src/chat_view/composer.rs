@@ -157,7 +157,7 @@ impl ChatView {
             .generation
             .as_ref()
             .filter(|generation| generation.request.ask().is_some())?;
-        if self.waits_for_summary() {
+        if self.summarizing {
             return Some(CONDENSING_STATUS.to_owned());
         }
         let seconds = cx

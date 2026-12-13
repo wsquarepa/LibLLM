@@ -25,16 +25,16 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, NodeId, Role, Session};
 use adamantine_storage::db::{Database, Under};
 use futures_util::TryStreamExt as _;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedMutexGuard, mpsc};
 
 use crate::attachments::Attachment;
 use crate::branches::{self, UserEdit};
 use crate::characters::deleted_cast;
 use crate::chat::failure::ReplyFailure;
-use crate::chat::lane::{LaneGuard, SessionLane};
 use crate::chat::{
-    ChatContext, ChatError, GroupReply, NextPrompt, Outcome, ReplyStorage, ReplyStream, StopHandle,
-    TurnOverrides, UnsavedReply, load_turn_prompt, open_session, sent_messages,
+    ChatContext, ChatError, GroupReply, NextPrompt, Outcome, ReplyStorage, ReplyStream,
+    SessionLane, StopHandle, TurnOverrides, UnsavedReply, load_turn_prompt, open_session,
+    sent_messages,
 };
 use crate::condensing::{self, CondenseError, Condensed};
 use crate::prompt::{Activation, TurnPrompt};
@@ -101,10 +101,10 @@ pub struct Turn {
 #[derive(Debug)]
 pub enum TurnEvent {
     /// The older part of the branch is being condensed, and the Summary is asked for. What the
-    /// turn posts is stored already, and a stop now cancels only the Summary.
+    /// turn posts is stored already.
     Condensing,
     /// That ended, with the Summary stored or not; or condensing failed before one was asked for.
-    /// The turn goes on either way.
+    /// A turn goes on either way, and condensing on its own is over.
     Condensed(Result<Condensed, CondenseError>),
     /// Group member `speaker`, named `name`, is about to reply. Never reported for a reply that
     /// records no speaker.
@@ -196,11 +196,10 @@ pub fn read_prompt(ctx: &ChatContext, turn: &Turn) -> Result<NextPrompt, ChatErr
 /// out of the prompt instead. Each reply goes under the message it answers, wherever another writer
 /// has moved the session's head meanwhile.
 ///
-/// A stop through `stop` acts on what is under way. While the turn waits for a Summary, its own or
-/// that of the condensing that holds `lane`, it cancels the Summary and the turn goes on without
-/// one. At any other time it ends the turn: what arrived of the reply that streams is kept and no
-/// other starts, and a turn that has not asked for a reply yet still posts its message.
-/// [`StopHandle::end`] ends the turn at any time. Dropping the events does so at the next event.
+/// [`StopHandle::stop`] ends the turn: what arrived of the reply that streams is kept and no other
+/// starts, and a turn that has not asked for a reply yet still posts its message.
+/// [`StopHandle::cancel_summary`] has it go on without a Summary. Dropping the events ends it at the
+/// next event.
 pub fn run_turn(
     ctx: ChatContext,
     turn: Turn,
@@ -664,9 +663,8 @@ struct Runner {
 
 impl Runner {
     async fn run(&self) -> TurnEnd {
-        let _lane = match self.condense().await {
-            Ok(lane) => lane,
-            Err(end) => return end,
+        let Some(_lane) = self.condense().await else {
+            return TurnEnd::Stopped { node_id: None };
         };
         if let Answers::Chain = self.source.answers {
             return self.chain().await;
@@ -686,36 +684,26 @@ impl Runner {
     }
 
     /// Waits for the lane, then condenses the branch when the reply's prompt makes that due,
-    /// A stop while the lane is taken or the Summary is asked for cancels that condensing. Returns the lane, or the end of the turn
-    /// for any other stop.
-    async fn condense(&self) -> Result<LaneGuard, TurnEnd> {
-        const STOPPED: TurnEnd = TurnEnd::Stopped { node_id: None };
-        let mut wanted = true;
-        let lane = loop {
-            tokio::select! {
-                biased;
-                lane = self.lane.hold_for_turn() => break lane,
-                () = self.stop.stopped() => {
-                    if !wanted || self.stop.has_ended() {
-                        return Err(STOPPED);
-                    }
-                    wanted = false;
-                    self.lane.cancel_condensing();
-                }
-            }
+    /// unless the Summary is cancelled. Returns the lane, or `None` when the turn was stopped
+    /// before it asked for a Summary.
+    async fn condense(&self) -> Option<OwnedMutexGuard<()>> {
+        let lane = tokio::select! {
+            biased;
+            () = self.stop.stopped() => return None,
+            lane = Arc::clone(&self.lane).lock_owned() => lane,
         };
-        if !wanted {
-            return Ok(lane);
+        if self.stop.is_summary_cancelled() {
+            return Some(lane);
         }
         let source = Arc::clone(&self.source);
         let TurnSource { ctx, turn, .. } = &*self.source;
         let planned = tokio::select! {
             biased;
-            () = self.stop.stopped() => return Err(STOPPED),
+            () = self.stop.stopped() => return None,
             planned = condensing::plan_read(ctx, turn, move || source.open(source.head)) => planned,
         };
         let outcome = match planned {
-            Ok(None) => return Ok(lane),
+            Ok(None) => return Some(lane),
             Ok(Some(plan)) => {
                 // That nobody follows the turn any more is noticed as the reply starts.
                 self.events.send(TurnEvent::Condensing).await.ok();
@@ -724,7 +712,7 @@ impl Runner {
             Err(error) => Err(error),
         };
         self.events.send(TurnEvent::Condensed(outcome)).await.ok();
-        Ok(lane)
+        Some(lane)
     }
 
     /// Replies chosen by the speaker mode until it ends the chain.
@@ -736,7 +724,7 @@ impl Runner {
             budget: DEFAULT_TURN_TIME_BUDGET,
         };
         loop {
-            if stop_requested(&self.stop).await {
+            if self.stop.is_stopped() {
                 return TurnEnd::Stopped { node_id: None };
             }
             let (source, seen) = (Arc::clone(&self.source), progress.clone());
@@ -761,7 +749,7 @@ impl Runner {
     /// stored whole; otherwise the end of the turn it caused. A stop asked for while the reply was
     /// read ends the turn before its speaker is announced.
     async fn reply(&self, prepared: PreparedReply) -> Result<NodeId, TurnEnd> {
-        if stop_requested(&self.stop).await {
+        if self.stop.is_stopped() {
             return Err(TurnEnd::Stopped { node_id: None });
         }
         if let Some((speaker, name)) = prepared.speaker {
@@ -842,15 +830,6 @@ async fn reading<T: Send + 'static>(
 ) -> Result<T, ChatError> {
     let read = tokio::task::spawn_blocking(read).await;
     read.unwrap_or_else(|error| Err(ChatError::Interrupted(error)))
-}
-
-/// Whether a stop was asked for, taking the request when it was.
-async fn stop_requested(stop: &StopHandle) -> bool {
-    tokio::select! {
-        biased;
-        () = stop.stopped() => true,
-        () = std::future::ready(()) => false,
-    }
 }
 
 #[cfg(test)]
@@ -1193,7 +1172,7 @@ mod tests {
                 forced(group.id("Bob"))
             };
             let lane = SessionLane::default();
-            let held = lane.hold_for_turn().await;
+            let held = lane.lock().await;
             let ctx = group.ctx(&api_url(&server));
             let (work, mut events) =
                 run_turn(ctx, turn(SESSION, ask), lane.clone(), StopHandle::default());

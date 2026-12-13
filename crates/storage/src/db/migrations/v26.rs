@@ -93,7 +93,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 ),
                 params![name, folded_name(name), id],
             )
-            .map_err(query_error(&format!("failed to copy sampling preset {id}")))?;
+            .map_err(query_error(format_args!(
+                "failed to copy sampling preset {id}"
+            )))?;
         }
         Ok(())
     })?;
@@ -105,7 +107,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 columns = table.content_columns,
                 kind = table.kind
             ))
-            .map_err(query_error(&format!(
+            .map_err(query_error(format_args!(
                 "failed to copy the {} presets",
                 table.kind
             )))
@@ -154,7 +156,7 @@ fn rebuild(
                 .query_map([&old_table], |row| row.get(0))?
                 .collect()
         })
-        .map_err(query_error(&format!(
+        .map_err(query_error(format_args!(
             "failed to read the triggers of the {kind} presets"
         )))?;
     conn.execute_batch(&format!(
@@ -166,7 +168,7 @@ fn rebuild(
         );",
         definitions = table.content_definitions
     ))
-    .map_err(query_error(&format!(
+    .map_err(query_error(format_args!(
         "failed to create the new {kind} preset table"
     )))?;
     copy(conn, &new_table)?;
@@ -175,13 +177,14 @@ fn rebuild(
          ALTER TABLE {new_table} RENAME TO {old_table};
          CREATE UNIQUE INDEX idx_{old_table}_name_key ON {old_table}(name_key);"
     ))
-    .map_err(query_error(&format!(
+    .map_err(query_error(format_args!(
         "failed to replace the {kind} preset table"
     )))?;
     for trigger in triggers {
-        conn.execute_batch(&trigger).map_err(query_error(&format!(
-            "failed to restore a trigger of the {kind} presets"
-        )))?;
+        conn.execute_batch(&trigger)
+            .map_err(query_error(format_args!(
+                "failed to restore a trigger of the {kind} presets"
+            )))?;
     }
     Ok(())
 }

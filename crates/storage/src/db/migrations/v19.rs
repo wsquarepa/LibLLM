@@ -198,9 +198,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             ],
         )
         .map_err(query_error(format_args!(
-                "failed to store the system prompt {} named {:?} made from session text",
-                prompt.id, prompt.name
-            )))?;
+            "failed to store the system prompt {} named {:?} made from session text",
+            prompt.id, prompt.name
+        )))?;
     }
     conn.execute_batch(&format!(
         "ALTER TABLE sessions ADD COLUMN system_prompt_id TEXT NOT NULL

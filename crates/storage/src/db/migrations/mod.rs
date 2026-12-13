@@ -3,9 +3,9 @@
 //! A migration that is only a batch of SQL statements is a constant in `sql_steps.rs`; any other
 //! lives in its own file (`v6.rs`, `v7.rs`, ...) and exposes a migration function. `run_migrations`
 //! reads the current schema version, runs every missing step in order, and
-//! stamps each one as it finishes. Adding a new migration takes four edits: a
-//! new file (or an SQL constant), a `mod vN;` declaration, an entry in the `MIGRATIONS` table
-//! below, and a bump of `CURRENT_VERSION`.
+//! stamps each one as it finishes. A new migration is its constant, or its file and
+//! `mod vN;` declaration, with an entry in the `MIGRATIONS` table below and a bump of
+//! `CURRENT_VERSION`.
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod rewind;
@@ -137,67 +137,41 @@ enum Step {
     Code(Migration),
 }
 
+const fn sql(sql: &'static str, context: &'static str) -> Step {
+    Step::Sql { sql, context }
+}
+
 const MIGRATIONS: &[(i64, Step)] = &[
-    (
-        1,
-        Step::Sql {
-            sql: sql_steps::V1,
-            context: "failed to run migration v1",
-        },
-    ),
-    (
-        2,
-        Step::Sql {
-            sql: sql_steps::V2,
-            context: "failed to run migration v2",
-        },
-    ),
-    (
-        3,
-        Step::Sql {
-            sql: sql_steps::V3,
-            context: "failed to run migration v3",
-        },
-    ),
+    (1, sql(sql_steps::V1, "failed to run migration v1")),
+    (2, sql(sql_steps::V2, "failed to run migration v2")),
+    (3, sql(sql_steps::V3, "failed to run migration v3")),
     (
         4,
-        Step::Sql {
-            sql: sql_steps::V4,
-            context: "failed to create dismissed_template_prompts table",
-        },
+        sql(
+            sql_steps::V4,
+            "failed to create dismissed_template_prompts table",
+        ),
     ),
-    (
-        5,
-        Step::Sql {
-            sql: sql_steps::V5,
-            context: "failed to run migration v5",
-        },
-    ),
+    (5, sql(sql_steps::V5, "failed to run migration v5")),
     (6, Step::Code(|conn, _| v6::migrate(conn))),
     (7, Step::Code(|conn, _| v7::migrate(conn))),
-    (
-        8,
-        Step::Sql {
-            sql: sql_steps::V8,
-            context: "failed to run migration v8",
-        },
-    ),
+    (8, sql(sql_steps::V8, "failed to run migration v8")),
     (9, Step::Code(|conn, _| v9::migrate(conn))),
     (
         10,
-        Step::Sql {
-            sql: sql_steps::V10,
-            context: "failed to rebuild dismissed_template_prompts with NOT NULL constraint",
-        },
+        sql(
+            sql_steps::V10,
+            "failed to rebuild dismissed_template_prompts with NOT NULL constraint",
+        ),
     ),
     (11, Step::Code(|conn, _| v11::migrate(conn))),
     (12, Step::Code(|conn, _| v12::migrate(conn))),
     (
         13,
-        Step::Sql {
-            sql: sql_steps::V13,
-            context: "failed to add character and persona picture columns and character creator notes",
-        },
+        sql(
+            sql_steps::V13,
+            "failed to add character and persona picture columns and character creator notes",
+        ),
     ),
     (v14::VERSION, Step::Code(v14::migrate)),
     (v15::VERSION, Step::Code(|conn, _| v15::migrate(conn))),
@@ -211,10 +185,10 @@ const MIGRATIONS: &[(i64, Step)] = &[
     (v23::VERSION, Step::Code(|conn, _| v23::migrate(conn))),
     (
         24,
-        Step::Sql {
-            sql: sql_steps::V24,
-            context: "failed to drop the instruct preset name sessions stored",
-        },
+        sql(
+            sql_steps::V24,
+            "failed to drop the instruct preset name sessions stored",
+        ),
     ),
     (v25::VERSION, Step::Code(v25::migrate)),
     (v26::VERSION, Step::Code(|conn, _| v26::migrate(conn))),

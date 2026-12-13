@@ -269,7 +269,9 @@ impl Database {
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
-                .map_err(query_error(format_args!("failed to open database read-only: {}", path.display())))?;
+                .map_err(query_error(format_args!(
+                    "failed to open database read-only: {}", path.display()
+                )))?;
                 if let Some(key) = key {
                     apply_key(&conn, key)?;
                 }

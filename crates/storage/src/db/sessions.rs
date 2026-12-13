@@ -1052,7 +1052,9 @@ impl Database {
                     "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
                     params![chat_mode.as_db_str(), scenario, id],
                 )
-                .map_err(query_error(format_args!("failed to store the speaker mode and scenario of session {id}")))?;
+                .map_err(query_error(format_args!(
+                    "failed to store the speaker mode and scenario of session {id}"
+                )))?;
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
@@ -1161,7 +1163,9 @@ impl Database {
                      FROM sessions WHERE id = ?5",
                     params![fork_id, fork_name(&name), head as i64, now, source_id],
                 )
-                .map_err(query_error(format_args!("failed to copy the row of session {source_id}")))?;
+                .map_err(query_error(format_args!(
+                    "failed to copy the row of session {source_id}"
+                )))?;
                 copy_path(&tx, source_id, fork_id, &path)?;
                 super::file_summaries::copy_for_fork(&tx, source_id, fork_id)?;
                 for links in [
@@ -1173,7 +1177,9 @@ impl Database {
                      ORDER BY rowid",
                 ] {
                     tx.execute(links, params![fork_id, source_id])
-                        .map_err(query_error(format_args!("failed to copy the links of session {source_id}")))?;
+                        .map_err(query_error(format_args!(
+                            "failed to copy the links of session {source_id}"
+                        )))?;
                 }
                 tx.commit().map_err(query_error("failed to commit session fork"))?;
                 Ok(())
@@ -1272,7 +1278,9 @@ impl Database {
                  WHERE id = ?4",
                 params![text, note.depth, note.at_top, id],
             )
-            .map_err(query_error(format_args!("failed to store the author's note of session {id}")))?;
+            .map_err(query_error(format_args!(
+                "failed to store the author's note of session {id}"
+            )))?;
         if affected == 0 {
             return Err(DbError::SessionNotFound { id: id.to_owned() });
         }

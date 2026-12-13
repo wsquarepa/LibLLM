@@ -65,7 +65,7 @@ fn key_names(conn: &Connection, kind: &str, built_ins: &HashSet<String>) -> Resu
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })
-        .map_err(query_error(&format!(
+        .map_err(query_error(format_args!(
             "failed to read the {kind} preset names"
         )))?;
     // SQLite adds a NOT NULL column only with a default; every row is given its key below, and
@@ -73,7 +73,7 @@ fn key_names(conn: &Connection, kind: &str, built_ins: &HashSet<String>) -> Resu
     conn.execute_batch(&format!(
         "ALTER TABLE {kind}_presets ADD COLUMN name_key TEXT NOT NULL DEFAULT ''"
     ))
-    .map_err(query_error(&format!(
+    .map_err(query_error(format_args!(
         "failed to add the folded name column to the {kind} presets"
     )))?;
 
@@ -94,7 +94,7 @@ fn key_names(conn: &Connection, kind: &str, built_ins: &HashSet<String>) -> Resu
             &format!("UPDATE {kind}_presets SET name = ?1, name_key = ?2 WHERE id = ?3"),
             params![name, folded_name(&name), id],
         )
-        .map_err(query_error(&format!(
+        .map_err(query_error(format_args!(
             "failed to store the folded name of {kind} preset {id}"
         )))?;
     }
@@ -102,7 +102,7 @@ fn key_names(conn: &Connection, kind: &str, built_ins: &HashSet<String>) -> Resu
     conn.execute_batch(&format!(
         "CREATE UNIQUE INDEX idx_{kind}_presets_name_key ON {kind}_presets(name_key)"
     ))
-    .map_err(query_error(&format!(
+    .map_err(query_error(format_args!(
         "failed to index the folded names of the {kind} presets"
     )))
 }

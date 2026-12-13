@@ -658,7 +658,8 @@ impl AppView {
         );
     }
 
-    /// Deleting the open session opens the most recent one that remains.
+    /// Deleting the open session opens the most recent one that remains. What it had not stored
+    /// goes with it.
     pub(super) fn delete_session(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = id.to_owned();
         self.deleted_row = Some(id.clone());
@@ -667,9 +668,16 @@ impl AppView {
             "delete",
             SessionWrite::Delete(id.clone()),
             move |db| db.delete_session(&deleted),
-            move |view, (), _, cx| {
+            move |view, (), window, cx| {
                 let opening = match view.current_opening() {
-                    Opening::Session(open) if open == id => Opening::MostRecent,
+                    Opening::Session(open) if open == id => {
+                        view.chat.update(cx, |chat, cx| {
+                            for unsaved in chat.all_unsaved(cx) {
+                                chat.discard(&unsaved, window, cx);
+                            }
+                        });
+                        Opening::MostRecent
+                    }
                     opening => opening,
                 };
                 view.show_sessions(opening, cx);

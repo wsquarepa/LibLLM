@@ -851,6 +851,36 @@ async fn a_reply_keeps_its_row_and_save_when_the_request_waiting_behind_it_is_re
 }
 
 #[gpui::test]
+async fn deleting_the_open_session_says_nothing_of_what_it_had_not_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for unsaved in ["reply", "edit"] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+        if unsaved == "reply" {
+            refuse_replies();
+            send_message(&view, &mut visual, "Hello");
+            assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+        } else {
+            edit_row(&mut visual, 1, ", edited");
+        }
+
+        ask_to_delete(&view, &mut visual, &ids[1]);
+        feedback.borrow_mut().clear();
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        wait_until(&mut visual, |visual| {
+            open_id(&view, visual).as_ref() == Some(&ids[0])
+        });
+
+        assert!(feedback.borrow().is_empty(), "{unsaved}: {feedback:?}");
+        assert_eq!(draft(&view, &visual), None);
+    }
+}
+
+#[gpui::test]
 async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_each(
     cx: &mut TestAppContext,
 ) {

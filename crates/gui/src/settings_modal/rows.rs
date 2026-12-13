@@ -7,7 +7,8 @@ use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Length, ParentElement,
     Pixels, SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::button::Button;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
@@ -15,21 +16,25 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, StyledExt as _, h_flex, v_flex,
 };
 
+use std::path::Path;
+
 use super::catalog::SendKey;
 use super::text::TextSetting;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
     CONDENSING_ENABLED_SELECTOR, ConnectionReport, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
-    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, FILES_ENABLED_SELECTOR,
-    FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
-    OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
-    SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
-    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
-    THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title,
-    preset_edit_selector, preset_select_selector, preset_unresolved_selector,
-    prompt_expand_selector, prompt_reset_selector, settings_row_selector, settings_status_selector,
+    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EXPORT_DATABASE_SELECTOR,
+    FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
+    OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REBUILD_INDEX_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR,
+    SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
+    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    dismissed_templates_title, preset_edit_selector, preset_select_selector,
+    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector,
+    settings_row_selector, settings_status_selector,
 };
-use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::app_view::feedback::show_in_folder_button;
+use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
@@ -65,6 +70,14 @@ impl RowStatus {
             tone: Tone::Quiet,
         }
     }
+}
+
+/// Show in folder for the file an operation wrote, small and beside what its row says.
+fn show_in_folder(file: &Path) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .child(show_in_folder_button(file).link().xsmall())
+        .into_any_element()
 }
 
 fn status_line(row: Row, status: RowStatus, cx: &App) -> Stateful<Div> {
@@ -486,7 +499,17 @@ impl SettingsModal {
                 ),
             ),
             Row::Verify => (locked_note, self.verify_control(cx)),
-            Row::RebuildIndex => (locked_note, self.rebuild_control(cx)),
+            Row::RebuildIndex => (
+                locked_note,
+                self.operation_button(
+                    row,
+                    REBUILD_INDEX_SELECTOR,
+                    "Rebuild",
+                    self.backups.actions_blocked(),
+                    SettingsEvent::RebuildIndex,
+                    cx,
+                ),
+            ),
             Row::ReplaceDatabase => (
                 locked_note,
                 button(
@@ -500,19 +523,22 @@ impl SettingsModal {
                         ),
                 ),
             ),
-            Row::ExportDatabase => (locked_note, self.database_export_control(cx)),
+            Row::ExportDatabase => (
+                locked_note,
+                // The export needs no backup index, so only a running data operation disables it.
+                self.operation_button(
+                    row,
+                    EXPORT_DATABASE_SELECTOR,
+                    "Export…",
+                    self.backups.running().is_some(),
+                    SettingsEvent::ExportDatabase,
+                    cx,
+                ),
+            ),
             Row::BackupPoints => {
-                // What a restore says, in room the list always keeps for it.
-                let restored = self
-                    .result(row)
-                    .cloned()
-                    .map(|result| status_line(row, result, cx));
-                return v_flex()
-                    .child(kept_line(restored))
-                    .child(
-                        self.backup_point_list(cx)
-                            .debug_selector(move || settings_row_selector(row)),
-                    )
+                return self
+                    .backup_point_list(cx)
+                    .debug_selector(move || settings_row_selector(row))
                     .into_any_element();
             }
             Row::BackupsEnabled => (
@@ -545,6 +571,7 @@ impl SettingsModal {
         };
         let action = match row {
             Row::OsSignIn => self.polkit_install_control(cx),
+            Row::ExportDatabase => self.result_file(row).map(show_in_folder),
             _ => None,
         };
         let status = status.map(|status| {

@@ -19,7 +19,7 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
 
 use super::AppView;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use super::work::{DATABASE_CLOSED, run_blocking};
 use crate::confirm;
 use crate::settings_modal::Row;
@@ -139,7 +139,7 @@ impl AppView {
                     "app_view.export_database"
                 );
                 self.finish_row_operation(
-                    Row::ExportDatabase,
+                    Place::Row(Row::ExportDatabase),
                     RowReport::Failed {
                         title: FAILURE_TITLE,
                         reason: busy.to_string(),
@@ -189,12 +189,12 @@ impl AppView {
                     message,
                     path: destination,
                 };
-                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
+                self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
             }
             Ok(Err(DbError::ExportCancelled)) => {
                 tracing::info!(result = "cancelled", "app_view.export_database");
                 let report = RowReport::Said(CANCELLED.to_owned());
-                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
+                self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
             }
             Ok(Err(error)) => self.fail_database_export(error_chain(&error), window, cx),
             Err(error) => self.fail_database_export(format!("{error:#}"), window, cx),
@@ -213,6 +213,6 @@ impl AppView {
             title: FAILURE_TITLE,
             reason,
         };
-        self.finish_row_operation(Row::ExportDatabase, report, window, cx);
+        self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
     }
 }

@@ -232,6 +232,10 @@ async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_eq!(questions_asked(&shown, DISCARD_QUESTION), 0);
     assert_eq!(restore_result(&view, &visual).as_deref(), Some(RESTORED));
+    assert!(
+        !notice_failed(&view, &visual),
+        "a success is not drawn as a failure"
+    );
     assert_eq!(indexed_points_newest_first(), [point]);
 }
 
@@ -632,7 +636,7 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
     assert_eq!(
         restore_result(&view, &visual).as_deref(),
         Some(
-            "The restore did not run\nWait for the index rebuild to finish before starting \
+            "The restore did not run: Wait for the index rebuild to finish before starting \
              another data operation."
         )
     );
@@ -661,7 +665,7 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
     assert_eq!(
         restore_result(&view, &visual).as_deref(),
         Some(
-            "The restore did not run\nWait for the reply to finish before restoring a backup point."
+            "The restore did not run: Wait for the reply to finish before restoring a backup point."
         )
     );
     assert!(is_generating(&view, &visual));
@@ -813,7 +817,7 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         restore_result(&view, &visual).as_deref(),
-        Some(format!("The restore did not run\n{refused}").as_str())
+        Some(format!("The restore did not run: {refused}").as_str())
     );
 
     assert_eq!(safety_copies(), 0);
@@ -977,7 +981,7 @@ async fn an_archived_chains_passkey_never_reaches_the_credential_store(cx: &mut 
 }
 
 const REPLACE_QUESTION: &str = "Replace database";
-const REPLACED_TOAST: &str =
+const REPLACED: &str =
     "The database is replaced. A backup point of the data it replaced was taken first.";
 
 fn backup_index_exists() -> bool {
@@ -1051,7 +1055,11 @@ async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the
         })
         .expect("the point holds one named session");
     assert_eq!(name, "Before");
-    assert_toast_text(&shown, REPLACED_TOAST);
+    assert_eq!(restore_result(&view, &visual).as_deref(), Some(REPLACED));
+    assert!(
+        !notice_failed(&view, &visual),
+        "a success is not drawn as a failure"
+    );
 }
 
 #[gpui::test]

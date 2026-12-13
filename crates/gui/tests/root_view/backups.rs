@@ -16,10 +16,10 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CLOSE_SELECTOR, ERROR_SELECTOR, Field,
-    INDEX_UNAVAILABLE_NOTE, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section,
-    VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector, section_selector,
-    settings_row_selector,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR,
+    ERROR_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR,
+    REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR, backup_point_selector,
+    number_selector, restore_selector, section_selector, settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -96,7 +96,7 @@ async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
     click(&mut visual, BACK_UP_NOW_SELECTOR);
 
     let note = backup_note(&view, &visual).expect("the failure is shown");
-    assert!(note.starts_with("Back up now failed\n"), "{note}");
+    assert!(note.starts_with("Back up now failed: "), "{note}");
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -233,7 +233,7 @@ fn back_up_now_succeeds_then_fails_and_moves_no_row(
     start_back_up_now(view, visual);
     visual.run_until_parked();
     let failure = backup_note(view, visual).expect("the failure is shown");
-    assert!(failure.starts_with("Back up now failed\n"), "{failure}");
+    assert!(failure.starts_with("Back up now failed: "), "{failure}");
     assert_eq!(reporting_rows(visual), idle);
     std::fs::remove_file(adamantine_config::config_path()).expect("config is repaired");
 }
@@ -264,6 +264,8 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
     back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
     show_listed_points(&view, &mut visual, 2);
     let before = reporting_rows(&mut visual);
+    let breadcrumb = bounds_of(&mut visual, BREADCRUMB_SELECTOR);
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
 
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
@@ -273,8 +275,17 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
         restore_result(&view, &visual).as_deref(),
         Some("The backup point is restored. The replaced data is kept as a safety copy.")
     );
+    assert!(
+        !notice_failed(&view, &visual),
+        "a success is not drawn as a failure"
+    );
+    assert!(
+        rendered(&mut visual, NOTICE_SELECTOR).is_some(),
+        "the header says it, wherever the page is scrolled to"
+    );
     wait_for_listed_points(&view, &mut visual, 2);
     assert_eq!(reporting_rows(&mut visual), before);
+    assert_eq!(bounds_of(&mut visual, BREADCRUMB_SELECTOR), breadcrumb);
 }
 
 #[gpui::test]

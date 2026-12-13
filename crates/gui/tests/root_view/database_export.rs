@@ -7,12 +7,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FEEDBACK_REVEAL_SELECTOR,
+    FeedbackText,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, Row, Section,
-    settings_status_details_selector, settings_status_selector,
+    CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, Row, SEARCH_SELECTOR, Section,
+    section_selector, settings_status_details_selector, settings_status_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use adamantine_storage::db::Database;
@@ -275,6 +276,89 @@ async fn an_export_cancelled_before_settings_closed_ends_in_a_toast(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn an_export_that_ends_with_settings_open_offers_show_in_folder_beside_its_result(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let revealed = reveals(cx);
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.path().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+    assert_eq!(
+        rendered(&mut visual, FEEDBACK_REVEAL_SELECTOR),
+        None,
+        "nothing to show while the copy is made"
+    );
+    hold.release();
+    wait_for_export_result(&view, &mut visual);
+
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+
+    assert_eq!(*revealed.borrow(), [destination]);
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+/// Starts an export that stays held, and leaves it ending after `away` moved Settings off the
+/// Export row, with Settings still open.
+fn export_that_ends_out_of_sight(
+    cx: &mut TestAppContext,
+    away: impl FnOnce(&mut VisualTestContext),
+) -> (Entity<AppView>, VisualTestContext, PathBuf) {
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.keep().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+    away(&mut visual);
+    hold.release();
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    (view, visual, destination)
+}
+
+#[gpui::test]
+async fn an_export_that_ends_on_another_page_is_also_a_toast_and_waits_in_its_row(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+
+    let (view, mut visual, destination) = export_that_ends_out_of_sight(cx, |visual| {
+        click(visual, section_selector(Section::General));
+    });
+
+    assert_toast_text(
+        &shown,
+        &format!("Exported the database to {}", destination.display()),
+    );
+    click(&mut visual, section_selector(Section::DataSecurity));
+    assert!(export_result(&view, &visual).is_some());
+}
+
+#[gpui::test]
+async fn an_export_that_ends_while_a_search_hides_its_row_is_also_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+
+    let (_view, _visual, destination) = export_that_ends_out_of_sight(cx, |visual| {
+        click(visual, SEARCH_SELECTOR);
+        type_text(visual, "VERI");
+    });
+
+    assert_toast_text(
+        &shown,
+        &format!("Exported the database to {}", destination.display()),
+    );
+}
+
+#[gpui::test]
 async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_row(
     cx: &mut TestAppContext,
 ) {
@@ -289,7 +373,7 @@ async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("Export database failed\n")
+        result.starts_with("Export database failed: ")
             && result.contains("is the database being exported"),
         "{result}"
     );
@@ -314,7 +398,7 @@ async fn an_encrypted_directory_refuses_the_live_database_before_asking_to_confi
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("Export database failed\n")
+        result.starts_with("Export database failed: ")
             && result.contains("is the database being exported"),
         "{result}"
     );

@@ -15,12 +15,10 @@
 mod backups;
 mod catalog;
 pub(crate) mod choices;
-mod database_export;
 mod field;
 mod navigation;
 mod os_sign_in;
 mod page;
-mod rebuild_index;
 mod row_operation;
 mod rows;
 mod text;
@@ -59,18 +57,17 @@ use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
 pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
-pub use self::database_export::EXPORT_DATABASE_SELECTOR;
 pub use self::field::{Field, FieldView};
-pub use self::page::ERROR_SELECTOR;
-pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
-pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
-pub(crate) use self::row_operation::RowOperation;
+pub use self::page::{ERROR_SELECTOR, NOTICE_SELECTOR};
+pub use self::row_operation::{
+    CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, REBUILD_INDEX_SELECTOR,
+};
+pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 use self::text::{TextEntry, TextSetting};
-use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
-use crate::feedback_line;
+use crate::feedback_line::{self, Tone};
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings::SettingsStore;
@@ -546,9 +543,13 @@ pub struct SettingsModal {
     /// Where the focus returns when the passkey form is left.
     passkey_button_focus: FocusHandle,
     backups: Backups,
-    verify: VerifyRow,
+    /// Whether the next check Verify runs is a full one.
+    full_check: bool,
     /// How the last operation of each of the rows that run one ended.
-    results: Vec<(Row, RowStatus)>,
+    results: Vec<(Row, RowResult)>,
+    /// What the last restore or database replace said, in the header, which stays in view on
+    /// every page.
+    notice: Option<RowStatus>,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     /// An input for each of [`TextSetting::all`], in its order.
@@ -682,7 +683,8 @@ impl SettingsModal {
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
-            verify: VerifyRow::default(),
+            full_check: false,
+            notice: None,
             results: Vec::new(),
             operation: None,
             texts,
@@ -808,6 +810,18 @@ impl SettingsModal {
 
     pub fn error(&self) -> Option<&str> {
         self.shown_error().map(SharedString::as_str)
+    }
+
+    /// What the header says: an error that no row owns, else what the last restore or database
+    /// replace said.
+    fn header_message(&self) -> Option<(&'static str, SharedString, Tone)> {
+        match (self.shown_error(), &self.notice) {
+            (Some(error), _) => Some((ERROR_SELECTOR, error.clone(), Tone::Failed)),
+            (None, Some(notice)) => {
+                Some((NOTICE_SELECTOR, notice.text.clone().into(), notice.tone))
+            }
+            (None, None) => None,
+        }
     }
 
     fn shown_error(&self) -> Option<&SharedString> {

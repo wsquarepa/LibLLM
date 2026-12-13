@@ -16,9 +16,10 @@ use adamantine_config::ConfigError;
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 
+use super::AppView;
 use super::closing::CloseProgress;
 use super::database_loan::NothingToLend;
-use super::{AppView, feedback};
+use super::row_operation::{Place, RowReport};
 use crate::confirm;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -179,6 +180,7 @@ impl AppView {
         };
         tracing::info!(copy = %copy.display(), "app_view.replace_database");
         let config_path = self.config_path(cx);
+        self.begin_row(Place::Header, cx);
         self.lend_database(
             operation,
             REPLACE_PROGRESS,
@@ -202,7 +204,12 @@ impl AppView {
         match outcome {
             Ok(Ok(())) => {
                 tracing::info!(result = "replaced", "app_view.replace_database");
-                feedback::success(REPLACED, window, cx);
+                self.finish_row_operation(
+                    Place::Header,
+                    RowReport::Said(REPLACED.to_owned()),
+                    window,
+                    cx,
+                );
             }
             Err(nothing) => {
                 tracing::error!(error = %nothing, "app_view.replace_database");

@@ -20,7 +20,7 @@ use gpui_component::dialog::DialogId;
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use super::work::run_blocking;
 use crate::confirm;
 use crate::settings_modal::Row;
@@ -204,7 +204,7 @@ impl AppView {
                 reason: format!("{error:#}"),
             },
         };
-        self.finish_row_operation(Row::RebuildIndex, report, window, cx);
+        self.finish_row_operation(Place::Row(Row::RebuildIndex), report, window, cx);
     }
 }
 

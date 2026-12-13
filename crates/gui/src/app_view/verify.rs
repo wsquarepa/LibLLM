@@ -16,7 +16,7 @@ use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use super::{AppView, Modal};
 use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
 use crate::settings_modal::Row;
@@ -255,6 +255,6 @@ impl AppView {
                 reason: format!("{error:#}"),
             },
         };
-        self.finish_row_operation(Row::Verify, report, window, cx);
+        self.finish_row_operation(Place::Row(Row::Verify), report, window, cx);
     }
 }

@@ -137,7 +137,7 @@ pub(super) fn file_written(
 }
 
 /// The toast action that reveals `path` in the platform's file manager.
-fn show_in_folder_button(path: &Path) -> Button {
+pub(crate) fn show_in_folder_button(path: &Path) -> Button {
     let path = path.to_path_buf();
     Button::new(FEEDBACK_REVEAL_SELECTOR)
         .debug_selector(|| FEEDBACK_REVEAL_SELECTOR.to_owned())

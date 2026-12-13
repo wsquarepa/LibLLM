@@ -18,11 +18,10 @@ use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
 use super::database_loan::NothingToLend;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use super::{AppView, Modal, feedback};
 use crate::confirm;
 use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
-use crate::settings_modal::Row;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 const RESTORE_PROGRESS: &str =
@@ -50,16 +49,14 @@ type CheckedPasskey = (DataOperationGuard, Result<KeySet, ChainPasskeyError>);
 /// restore went.
 type Restored = (String, Option<KeySet>, Result<(), RestoreError>);
 
-/// The failure toast's title and the text for a restore that ended in `error`.
+/// The title and the reason for a restore that ended in `error`: the restore did not run, or it
+/// ran and then could not be made safe on disk.
 fn failure_notice(error: &RestoreError) -> (&'static str, String) {
     let reason = error_chain(error);
     if error.is_restored() {
-        (
-            "The backup was restored",
-            format!("Restored with a warning: {reason}"),
-        )
+        ("The backup was restored with a warning", reason)
     } else {
-        (NOT_RUN, format!("The restore failed: {reason}"))
+        (NOT_RUN, reason)
     }
 }
 
@@ -106,7 +103,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let report = RowReport::Failed { title, reason };
-        self.finish_row_operation(Row::BackupPoints, report, window, cx);
+        self.finish_row_operation(Place::Header, report, window, cx);
     }
 
     /// Asks whether to restore `point`, in a dialog over Settings, or says inline why it
@@ -261,7 +258,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_row(Row::BackupPoints, cx);
+        self.begin_row(Place::Header, cx);
         self.lend_database(
             operation,
             RESTORE_PROGRESS,
@@ -287,7 +284,7 @@ impl AppView {
             Ok(restored) => restored,
             Err(nothing) => {
                 tracing::error!(error = %nothing, "app_view.restore");
-                let reason = format!("The restore failed: {nothing}");
+                let reason = nothing.to_string();
                 self.report_restore_problem(NOT_RUN, reason, window, cx);
                 return;
             }
@@ -296,7 +293,7 @@ impl AppView {
             Ok(()) => {
                 tracing::info!(point_id = %point_id, result = "restored", "app_view.restore");
                 let report = RowReport::Said(RESTORED.to_owned());
-                self.finish_row_operation(Row::BackupPoints, report, window, cx);
+                self.finish_row_operation(Place::Header, report, window, cx);
                 return;
             }
             Err(RestoreError::WouldDiscardNewerData { predated }) => discarded_rows(&predated),
@@ -376,10 +373,7 @@ mod tests {
 
         let (title, message) = failure_notice(&unflushed.into());
 
-        assert_eq!(title, "The backup was restored");
-        assert!(
-            message.starts_with("Restored with a warning: the backup was restored"),
-            "{message}"
-        );
+        assert_eq!(title, "The backup was restored with a warning");
+        assert!(message.starts_with("the backup was restored"), "{message}");
     }
 }

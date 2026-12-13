@@ -13,12 +13,21 @@ use gpui::{Context, Task, Window};
 
 use super::{AppView, feedback};
 use crate::feedback_line::Tone;
-use crate::settings_modal::{Row, RowOperation, RowStatus};
+use crate::settings_modal::{Row, RowOperation, RowResult, RowStatus};
 use crate::tokio_bridge;
 use gpui_component::notification::NotificationType;
 
-/// How an operation of a row of Settings ended, said in its row while Settings is open and as a
-/// toast once it has closed.
+/// Where Settings says how an operation ended.
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    /// In the row that started it.
+    Row(Row),
+    /// In the header, for an operation that has no row of its own.
+    Header,
+}
+
+/// How an operation of Settings ended, said in Settings while it shows the place for it, and as
+/// a toast when it does not.
 pub(super) enum RowReport {
     /// One line that says it all.
     Said(String),
@@ -28,32 +37,42 @@ pub(super) enum RowReport {
     /// A report of what went wrong, whose first line sums it up. The toast says `title` and
     /// offers the report under Details.
     FailedReport { title: &'static str, report: String },
-    /// A file was written at `path`, which the toast offers to show in its folder.
+    /// A file was written at `path`, which Show in folder reveals.
     Written { message: String, path: PathBuf },
-    /// Nothing was done, or it went wrong: the row and the toast say `title`, and Details gives
-    /// the `reason`.
+    /// Nothing was done, or it went wrong: `title: reason` on one line, cut off at its end, with
+    /// all of it under Details.
     Failed { title: &'static str, reason: String },
 }
 
 impl RowReport {
-    /// What the row says: the line, or a title over what Details shows.
-    fn status(&self) -> RowStatus {
-        match self {
-            Self::Said(text) => RowStatus::quiet(text.as_str()),
-            Self::Reported { report, .. } => RowStatus::quiet(report.as_str()),
-            Self::FailedReport { report, .. } => RowStatus {
-                text: report.clone(),
-                tone: Tone::Failed,
-            },
+    /// What the place says.
+    fn result(&self) -> RowResult {
+        let (text, tone, file) = match self {
+            Self::Said(text) | Self::Reported { report: text, .. } => {
+                (text.clone(), Tone::Quiet, None)
+            }
+            Self::FailedReport { report, .. } => (report.clone(), Tone::Failed, None),
             // A path is often too long for the line.
-            Self::Written { message, .. } => RowStatus {
-                text: message.clone(),
-                tone: Tone::Long,
-            },
-            Self::Failed { title, reason } => RowStatus {
-                text: format!("{title}\n{reason}"),
-                tone: Tone::Failed,
-            },
+            Self::Written { message, path } => (message.clone(), Tone::Long, Some(path.clone())),
+            Self::Failed { title, reason } => (format!("{title}: {reason}"), Tone::Failed, None),
+        };
+        RowResult {
+            status: RowStatus { text, tone },
+            file,
+        }
+    }
+
+    fn toast(self, window: &mut Window, cx: &mut Context<AppView>) {
+        match self {
+            Self::Said(text) => feedback::success(text, window, cx),
+            Self::Reported { title, report } => {
+                feedback::success_with_details(title, report, window, cx);
+            }
+            Self::FailedReport { title, report } => feedback::failure(title, report, window, cx),
+            Self::Written { message, path } => {
+                feedback::file_written(NotificationType::Success, message, path, window, cx);
+            }
+            Self::Failed { title, reason } => feedback::failure(title, reason, window, cx),
         }
     }
 }
@@ -111,7 +130,7 @@ impl AppView {
                 }
             }
         });
-        self.begin_row(row, cx);
+        self.begin_row(Place::Row(row), cx);
         self.row_operation = Some(RunningRowOperation {
             shown: RowOperation {
                 row,
@@ -135,39 +154,41 @@ impl AppView {
         .detach();
     }
 
-    /// Clears how the last operation of `row` ended from the open Settings, if any.
-    pub(super) fn begin_row(&self, row: Row, cx: &mut Context<Self>) {
+    /// Clears how the last operation that reports in `place` ended from the open Settings, if
+    /// any.
+    pub(super) fn begin_row(&self, place: Place, cx: &mut Context<Self>) {
         if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.begin_row(row, cx));
+            modal.update(cx, |modal, cx| match place {
+                Place::Row(row) => modal.begin_row(row, cx),
+                Place::Header => modal.begin_notice(cx),
+            });
         }
     }
 
-    /// Says how an operation of `row` ended: in the row while Settings is open, since a toast
-    /// would be drawn under it, and as a toast once Settings has closed.
+    /// Says how an operation ended: in Settings while it is open and shows the `place`, since a
+    /// toast would be drawn under it, and as a toast when Settings is closed or shows another
+    /// page, so that a result nobody sees is not lost.
     pub(super) fn finish_row_operation(
         &self,
-        row: Row,
+        place: Place,
         report: RowReport,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = self.settings_modal() {
-            let status = report.status();
-            modal.update(cx, |modal, cx| modal.show_result(row, status, cx));
+        let Some(modal) = self.settings_modal() else {
+            report.toast(window, cx);
             return;
-        }
-        match report {
-            RowReport::Said(text) => feedback::success(text, window, cx),
-            RowReport::Reported { title, report } => {
-                feedback::success_with_details(title, report, window, cx);
+        };
+        let result = report.result();
+        let seen = modal.update(cx, |modal, cx| match place {
+            Place::Row(row) => modal.show_result(row, result, cx),
+            Place::Header => {
+                modal.say(result.status, cx);
+                true
             }
-            RowReport::FailedReport { title, report } => {
-                feedback::failure(title, report, window, cx);
-            }
-            RowReport::Written { message, path } => {
-                feedback::file_written(NotificationType::Success, message, path, window, cx);
-            }
-            RowReport::Failed { title, reason } => feedback::failure(title, reason, window, cx),
+        });
+        if !seen {
+            report.toast(window, cx);
         }
     }
 

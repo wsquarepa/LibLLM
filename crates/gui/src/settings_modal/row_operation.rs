@@ -7,6 +7,8 @@
 //! Verify, Rebuild index and Export database use it. Back up now and Restore say how they
 //! ended in the same way.
 
+use std::path::{Path, PathBuf};
+
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
@@ -14,9 +16,12 @@ use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
 use super::rows::RowStatus;
-use super::{Row, SettingsModal};
+use super::{Row, SettingsEvent, SettingsModal};
+use crate::feedback_line::Tone;
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
+pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
+pub const EXPORT_DATABASE_SELECTOR: &str = "settings-export-database";
 
 /// The width of a button that gives way to Cancel, wide enough for the widest label either
 /// shows, "Cancelling…".
@@ -30,6 +35,13 @@ pub(super) fn action_button(selector: &'static str, button: Button) -> AnyElemen
         .w(ACTION_WIDTH)
         .child(button.w_full())
         .into_any_element()
+}
+
+/// How the last operation of a row ended: what the row says, and the file it wrote, if any.
+#[derive(Clone)]
+pub(crate) struct RowResult {
+    pub(crate) status: RowStatus,
+    pub(crate) file: Option<PathBuf>,
 }
 
 /// A long data operation that runs from `row`, as "{label}… 3 of 10" over its steps, or as
@@ -80,26 +92,58 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows how the operation of `row` ended, in place of the result before.
-    pub(crate) fn show_result(&mut self, row: Row, result: RowStatus, cx: &mut Context<Self>) {
+    /// Shows how the operation of `row` ended, in place of the result before. Gives whether
+    /// the row is on screen, which a result that nobody sees needs a toast for.
+    pub(crate) fn show_result(
+        &mut self,
+        row: Row,
+        result: RowResult,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.begin_row(row, cx);
         self.results.push((row, result));
+        self.visible_rows(cx)
+            .iter()
+            .any(|(_, rows)| rows.contains(&row))
+    }
+
+    /// An operation that reports in the header is about to start: what it said before goes.
+    pub(crate) fn begin_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Says how an operation that has no row of its own ended, in the header.
+    pub(crate) fn say(&mut self, notice: RowStatus, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
+        cx.notify();
+    }
+
+    /// What the header says of the last restore or database replace.
+    pub fn notice_text(&self) -> Option<&str> {
+        self.notice.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    /// Whether what the header says of the last restore or database replace is a failure.
+    pub fn notice_failed(&self) -> bool {
+        self.notice
+            .as_ref()
+            .is_some_and(|notice| notice.tone == Tone::Failed)
     }
 
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.
     pub fn result_text(&self, row: Row) -> Option<&str> {
-        self.result(row).map(|result| result.text.as_str())
+        self.result(row).map(|result| result.status.text.as_str())
     }
 
-    pub(super) fn result(&self, row: Row) -> Option<&RowStatus> {
+    fn result(&self, row: Row) -> Option<&RowResult> {
         let (_, result) = self.results.iter().find(|(shown, _)| *shown == row)?;
         Some(result)
     }
 
-    /// What `row` says in place of its description, as an operation row: the progress of the
-    /// operation that runs from it, what the data operation that runs instead makes it wait for,
-    /// or how its last one ended.
-    pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
+    /// What `row` says in place of its description while an operation runs: its progress, or
+    /// what the data operation that runs instead makes it wait for.
+    fn pending_status(&self, row: Row) -> Option<RowStatus> {
         if let Some(operation) = self
             .operation
             .as_ref()
@@ -114,19 +158,56 @@ impl SettingsModal {
         // Reading the backup index is brief, and a rebuild that asks a question still holds the
         // slot for its own row.
         let unmentioned: &[DataOperation] = match row {
-            Row::BackUpNow => &[],
             Row::RebuildIndex => &[DataOperation::BackupIndexRead, DataOperation::RebuildIndex],
             _ => &[DataOperation::BackupIndexRead],
         };
-        if let Some(running) = running.filter(|running| !unmentioned.contains(running)) {
-            return Some(RowStatus::quiet(running.wait_note()));
+        running
+            .filter(|running| !unmentioned.contains(running))
+            .map(|running| RowStatus::quiet(running.wait_note()))
+    }
+
+    /// What `row` says in place of its description, as an operation row: while an operation
+    /// runs, its progress or what it waits for, then how the last one ended.
+    pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
+        self.pending_status(row)
+            .or_else(|| self.result(row).map(|result| result.status.clone()))
+    }
+
+    /// The file the last operation of `row` wrote, while the row says how it ended.
+    pub(super) fn result_file(&self, row: Row) -> Option<&Path> {
+        if self.pending_status(row).is_some() {
+            return None;
         }
-        self.result(row).cloned()
+        self.result(row)?.file.as_deref()
     }
 
     /// What `row` says in place of its description.
     pub fn status_text(&self, row: Row) -> Option<String> {
         self.operation_status(row).map(|status| status.text)
+    }
+
+    /// The button of an operation row, or Cancel while its operation runs, at the width Cancel
+    /// needs so that swapping them moves no edge.
+    pub(super) fn operation_button(
+        &self,
+        row: Row,
+        selector: &'static str,
+        label: &'static str,
+        disabled: bool,
+        event: SettingsEvent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.runs_from(row) {
+            return self.cancel_operation_button(cx);
+        }
+        action_button(
+            selector,
+            Button::new(selector)
+                .label(label)
+                .accessibility_label(row.title())
+                .disabled(disabled)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
+        )
     }
 
     /// The Cancel button that takes the place of the button of the row whose operation runs.

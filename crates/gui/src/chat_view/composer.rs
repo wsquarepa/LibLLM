@@ -259,6 +259,8 @@ impl ChatView {
             Some(CHARACTER_DELETED.into())
         } else if self.path_writes > 0 {
             Some(MOVING_BRANCH_REASON.into())
+        } else if self.reply_save.is_some() {
+            Some(SAVING_REPLY_REASON.into())
         } else if self.attachments.is_reading() {
             Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {

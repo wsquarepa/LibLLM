@@ -291,6 +291,10 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
     for typed in ["And then", "/retry", "/continue"] {
         paste_into_composer(&mut visual, typed);
         assert_eq!(note(&mut visual), None);
+        assert_eq!(
+            chat_value(&view, &visual, |chat, cx| chat.send_unavailable_reason(cx)).as_deref(),
+            Some(WAITS)
+        );
         press_enter(&mut visual);
         assert_eq!(note(&mut visual).as_deref(), Some(WAITS), "{typed}");
         assert_eq!(composer_text(&view, &visual), typed);

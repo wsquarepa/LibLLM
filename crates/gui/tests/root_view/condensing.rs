@@ -449,7 +449,10 @@ async fn an_unsaved_reply_waits_for_a_retried_condensing_before_it_is_saved(
     );
     assert_eq!(stored_messages(&id).len(), 6, "only the summary was stored");
     wait_until(&mut visual, |visual| {
-        click(visual, SAVE_UNSAVED_SELECTOR);
+        status(&view, visual).as_deref() != Some(CONDENSING_STATUS)
+    });
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    wait_until(&mut visual, |visual| {
         !chat_value(&view, visual, |chat, _| chat.is_draft_unsaved())
     });
     assert_eq!(

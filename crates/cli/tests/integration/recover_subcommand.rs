@@ -867,7 +867,7 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
 }
 
 #[test]
-fn an_encrypted_restore_writes_nothing_to_the_system_temporary_directory() {
+fn an_encrypted_backup_and_restore_write_nothing_to_the_system_temporary_directory() {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let salt =
@@ -877,24 +877,34 @@ fn an_encrypted_restore_writes_nothing_to_the_system_temporary_directory() {
     drop(Database::open(&data_dir.join("data.db"), Some(keys.db_key())).expect("create the db"));
     create_snapshot(data_dir, Some(&keys), &BackupConfig::default()).expect("snapshot");
     let index = load_index(&data_dir.join("backups/index.json")).expect("load index");
+    let copy = data_dir.join("copy.db");
+    drop(Database::open(&copy, None).expect("create a plaintext copy to import"));
     let no_such_directory = data_dir.join("missing");
 
-    let restored = Command::new(client_bin())
-        .arg("-d")
-        .arg(data_dir)
-        .args(["recover", "restore", &index.entries[0].id, "--yes"])
-        .env("ADAMANTINE_PASSKEY", "pw")
-        .env("TMPDIR", &no_such_directory)
-        .env("TMP", &no_such_directory)
-        .env("TEMP", &no_such_directory)
-        .output()
-        .expect("spawn restore");
+    // An import takes a backup first.
+    for command in [
+        ["db", "import", "--yes", copy.to_str().unwrap()],
+        ["recover", "restore", "--yes", &index.entries[0].id],
+    ] {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(data_dir)
+            .args(command)
+            .env("ADAMANTINE_PASSKEY", "pw")
+            .env("TMPDIR", &no_such_directory)
+            .env("TMP", &no_such_directory)
+            .env("TEMP", &no_such_directory)
+            .output()
+            .expect("spawn admc");
 
-    assert!(
-        restored.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&restored.stderr)
-    );
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let index = load_index(&data_dir.join("backups/index.json")).expect("load index");
+    assert_eq!(index.entries.len(), 2, "the import took a backup");
 }
 
 #[expect(

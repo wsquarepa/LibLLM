@@ -2,9 +2,11 @@
 //! changes they make on disk, and a test records the directory at every one
 //! (`recording::states_during`) to check that each state recovers. Outside tests it does nothing.
 //!
-//! Three kinds of change have no call: the deletion of pruned backup files, which leaves files the
-//! index does not list, like a backup point killed before the index; the writes of an index format
-//! migration; and the deletion of the remembered device, which is not in the directory.
+//! Four kinds of change have no call: the plaintext copy a backup point is read from, which
+//! nothing else reads and the next backup replaces; the deletion of pruned backup files, which
+//! leaves files the index does not list, like a backup point killed before the index; the writes
+//! of an index format migration; and the deletion of the remembered device, which is not in the
+//! directory.
 
 /// `change` has just been made on disk, and the next one has not.
 pub fn reached(change: &'static str) {

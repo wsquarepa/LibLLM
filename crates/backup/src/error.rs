@@ -273,6 +273,10 @@ pub enum BackupError {
     #[error("failed to create temp file for export")]
     ExportCreateTempFile(#[source] std::io::Error),
 
+    /// The plaintext copy made for export is still beside the database.
+    #[error("failed to remove the temporary copy of the database")]
+    ExportRemoveCopy(#[source] std::io::Error),
+
     // ---- compression / diff errors ----
     /// zstd decompressor initialization failed.
     #[error("failed to initialize zstd decoder")]

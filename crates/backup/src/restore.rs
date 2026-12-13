@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
 
 use crate::error::{BackupError, Result};
-use crate::export::copy_main_to;
+use crate::export::{copy_main_to, create_beside_database};
 use crate::index::{BackupEntry, FingerprintField, open_index};
 use crate::kill_point;
 
@@ -245,8 +245,7 @@ fn write_live_database(
 }
 
 /// Writes `plaintext` as a database under `keys` into a new file in `data_dir`, beside the live
-/// database, which is removed again unless it is moved into place. One that a killed restore
-/// left there is replaced.
+/// database, as [`create_beside_database`] does.
 fn build_replacement(
     data_dir: &Path,
     plaintext: &[u8],
@@ -257,16 +256,8 @@ fn build_replacement(
         path: path.clone(),
         source,
     };
-    match std::fs::remove_file(&path) {
-        Ok(()) => kill_point::reached("stale replacement removed"),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(write_error(source)),
-    }
-    let mut replacement = tempfile::Builder::new()
-        .prefix(REPLACEMENT_FILENAME)
-        .rand_bytes(0)
-        .tempfile_in(data_dir)
-        .map_err(write_error)?;
+    let mut replacement =
+        create_beside_database(data_dir, REPLACEMENT_FILENAME).map_err(write_error)?;
     match keys {
         None => replacement.write_all(plaintext).map_err(write_error)?,
         Some(keys) => open_in_memory(plaintext)

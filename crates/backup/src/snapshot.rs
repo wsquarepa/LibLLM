@@ -58,7 +58,6 @@ fn snapshot(
     config: &BackupConfig,
     only_when_changed: bool,
 ) -> Result<Snapshot> {
-    let db_path = data_dir.join("data.db");
     let backups_dir = data_dir.join("backups");
     std::fs::create_dir_all(&backups_dir).map_err(BackupError::CreateBackupsDir)?;
 
@@ -80,7 +79,7 @@ fn snapshot(
         _ => None,
     };
 
-    let plaintext = crate::export::export_plaintext_db(&db_path, db_key)?;
+    let plaintext = crate::export::export_plaintext_db(data_dir, db_key)?;
     let plaintext_hash = crate::hash::hash_bytes(&plaintext);
     let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
     if only_when_changed

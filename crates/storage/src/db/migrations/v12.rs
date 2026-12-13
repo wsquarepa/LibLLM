@@ -1,7 +1,7 @@
 //! v12: a nullable `sessions.custom_name` holding the name a user chose.
 //!
-//! `display_name` is recomputed from the session's characters on every save, so a user's rename
-//! needs its own column that saves never write. Existing rows keep NULL and list as before.
+//! `display_name` is derived from the session's characters, again whenever those change, so a
+//! user's rename needs its own column that the derived name never overwrites. Existing rows keep NULL and list as before.
 
 use rusqlite::Connection;
 

@@ -286,7 +286,7 @@ fn a_fork_holds_only_the_branch_path_to_the_message_as_stored() {
 
     let forked = open_session(&db, &fork).unwrap();
     let expected = [0, 2, 3].map(|id| &original.tree.node(id).unwrap().message);
-    assert_eq!(forked.tree.branch_path(), expected,);
+    assert_eq!(forked.tree.branch_path(), expected);
     assert_eq!(forked.tree.node_count(), 3, "no sibling and nothing later");
     assert_eq!(forked.tree.head(), Some(2));
 }
@@ -1225,7 +1225,7 @@ fn an_upgrade_drops_the_instruct_preset_name_sessions_stored_and_keeps_the_sessi
         .database;
 
     let kept = open_session(&db, "kept").unwrap();
-    assert_eq!(kept.tree.branch_path(), stored.tree.branch_path(),);
+    assert_eq!(kept.tree.branch_path(), stored.tree.branch_path());
     let columns = column_names(&database, "sessions");
     assert!(
         !columns.iter().any(|name| name == "template"),

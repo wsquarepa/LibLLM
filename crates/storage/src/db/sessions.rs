@@ -88,7 +88,8 @@ fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
 }
 
 /// Gives every session whose character or cast holds the card `id` the name [`derived_name`]
-/// would derive now, so that a renamed card's sessions are listed under its new name. A name the user chose stays in front of it, and the activity time is kept.
+/// would derive now, so that a renamed card's sessions are listed under its new name. A name the
+/// user chose stays in front of it, and the activity time is kept.
 pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) -> Result<()> {
     let failed = |context: &str| {
         query_error(format!(
@@ -1970,7 +1971,8 @@ mod tests {
                  CREATE TRIGGER keep_books BEFORE DELETE ON session_worldbooks
                  BEGIN SELECT RAISE(ABORT, 'a World book row was deleted'); END;
                  CREATE TRIGGER keep_cast BEFORE DELETE ON session_characters
-                 BEGIN SELECT RAISE(ABORT, 'a cast row was deleted'); END;",
+                 BEGIN SELECT RAISE(ABORT, 'a cast row was deleted'); END;
+                 UPDATE sessions SET updated_at = 'long ago';",
             )
             .unwrap();
         let stored = |db: &Database| {
@@ -2007,6 +2009,11 @@ mod tests {
         assert_eq!(after[1].len(), 4);
         after[1].pop();
         assert_eq!(after, before);
+        let updated_at: String = db
+            .conn()
+            .query_row("SELECT updated_at FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_ne!(updated_at, "long ago");
         let session = db.load_session("group").unwrap();
         assert_eq!(session.tree.head(), Some(3));
         assert_eq!(session.persona, Some(persona("TestUser")));

@@ -268,9 +268,10 @@ fn write_live_database(
     Ok(())
 }
 
-/// [`replay_point`] followed at once by [`ReplayedPoint::restore`], for a caller with nothing to
-/// check in between. An application restores through `adamantine_app::backup_restore`, which
-/// guards what an older backup would discard.
+/// [`replay_point`] followed at once by [`ReplayedPoint::restore`], so a test restores a point in
+/// one call. Test support only: an application restores through `adamantine_app::backup_restore`,
+/// which guards what an older backup would discard.
+#[cfg(any(test, feature = "test-support"))]
 pub fn restore_to_point(
     data_dir: &Path,
     target_id: &str,

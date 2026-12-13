@@ -368,8 +368,11 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
         |visual: &VisualTestContext| chat_value(&view, visual, |chat, cx| chat.editor_text(cx));
     let send_button = bounds_of(&mut visual, SEND_SELECTOR);
 
+    let save_button = bounds_of(&mut visual, SAVE_UNSAVED_SELECTOR);
+
     let (release, holder) = hold_write_lock_then("DROP TRIGGER refuse_replies;".to_owned());
     click_unsettled(&mut visual, SAVE_UNSAVED_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, SAVE_UNSAVED_SELECTOR), save_button);
     for typed in ["And then", "/retry", "/continue"] {
         paste_into_composer(&mut visual, typed);
         assert_eq!(note(&mut visual), None);

@@ -673,8 +673,10 @@ impl ChatView {
                                 Button::new("chat-draft-save")
                                     .label("Save")
                                     .xsmall()
-                                    .loading(self.open.turn.is_saving_reply())
-                                    .disabled(self.open.condensing.is_some())
+                                    .disabled(
+                                        self.open.turn.is_saving_reply()
+                                            || self.open.condensing.is_some(),
+                                    )
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.save_unsaved_reply(cx);
                                     })),

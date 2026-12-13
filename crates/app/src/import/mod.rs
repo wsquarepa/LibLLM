@@ -43,7 +43,7 @@ use serde_json::{Map, Value};
 use crate::sampling_presets::SamplingDocument;
 use crate::theme_store::{ThemeStoreError, ThemeWriteError, theme_name_key};
 
-pub use self::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, Taken, resolve};
+pub use self::batch::{Batch, BatchEntry, CollisionChoice, Resolution, StoredNames, Taken};
 pub use self::commit::{CommitError, CommitRow, commit};
 
 /// A kind of stored item an import can produce.

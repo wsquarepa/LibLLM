@@ -124,7 +124,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::import::batch::{BatchEntry, CollisionChoice, Resolution, StoredNames, resolve};
+    use crate::import::batch::{Batch, BatchEntry, CollisionChoice, Resolution, StoredNames};
     use crate::import::{ImportSurface, read_file};
 
     fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
@@ -312,15 +312,13 @@ mod tests {
             choice: CollisionChoice::Rename,
         };
 
-        let resolved = resolve(
-            &[entry("greet"), entry("GREET"), entry("Greet")],
-            &StoredNames::default(),
-        );
+        let stored = StoredNames::default();
+        let mut batch = Batch::new(&stored);
 
-        let names: Vec<_> = resolved
-            .iter()
-            .map(|resolution| match resolution {
-                Resolution::Store { name, .. } => name.as_str(),
+        let names: Vec<_> = ["greet", "GREET", "Greet"]
+            .into_iter()
+            .map(|name| match batch.resolve(entry(name)) {
+                Resolution::Store { name, .. } => name,
                 other => panic!("not stored: {other:?}"),
             })
             .collect();

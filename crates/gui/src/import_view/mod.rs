@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::{
-    self, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
+    self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ParsedFile, Resolution, StoredNames,
 };
 use adamantine_core::text::error_chain;
@@ -178,9 +178,9 @@ enum Phase {
     Finished,
 }
 
-/// How a row's commit ended.
+/// How a row's commit is going.
 enum Outcome {
-    Skipped,
+    Importing,
     Imported,
     Failed(String),
 }
@@ -193,52 +193,57 @@ struct Pending {
     /// What committing would do with the item: `None` until the stored names arrive, kept
     /// current by `resolve` while the user chooses, and frozen once the commit has begun.
     resolution: Option<Resolution>,
+    /// How storing the item is going: `None` before the commit has begun, after an abort, and
+    /// for an item the commit skips.
+    outcome: Option<Outcome>,
     choice_select: ChoiceSelect<CollisionChoice>,
-    /// Whether `choice_select` lists Replace.
-    lists_replace: bool,
     _subscription: Subscription,
 }
 
-/// Where a row stands. An item that can be stored keeps its [`Pending`] through the commit, so
-/// that a commit that aborts can hand the rows back to be chosen again.
+impl Pending {
+    /// Whether the item's own name is a stored item's, so Replace is one of its choices.
+    fn offers_replace(&self) -> bool {
+        self.resolution
+            .as_ref()
+            .is_some_and(Resolution::offers_replace)
+    }
+
+    /// What committing does with the item. Errors only if called before the stored names arrived,
+    /// which `ImportView::ready_to_commit` rules out.
+    #[expect(
+        clippy::expect_used,
+        reason = "a commit begins only after the stored names arrived and every item was resolved"
+    )]
+    fn resolved(&self) -> &Resolution {
+        self.resolution
+            .as_ref()
+            .expect("the commit begins after the stored names arrived")
+    }
+}
+
+/// Where a row stands.
 enum State {
     Reading,
     /// The file, or this item of it, cannot be stored, for this reason. It takes no name and is
     /// never committed.
     Unreadable(String),
-    Ready(Pending),
-    Committing(Pending),
-    Done(Pending, Outcome),
+    Item(Pending),
 }
 
 impl State {
-    fn pending(&self) -> Option<&Pending> {
-        match self {
-            Self::Ready(pending) | Self::Committing(pending) | Self::Done(pending, _) => {
-                Some(pending)
-            }
-            Self::Reading | Self::Unreadable(_) => None,
-        }
-    }
-
-    /// Replaces the state with what `next` makes of it.
-    fn transition(&mut self, next: impl FnOnce(Self) -> Self) {
-        *self = next(std::mem::replace(self, Self::Reading));
-    }
-
     fn row_state(&self) -> RowState {
         match self {
             Self::Reading => RowState::Reading,
             Self::Unreadable(reason) => RowState::Unreadable(reason.clone()),
-            Self::Ready(Pending {
-                resolution: Some(Resolution::Skip { .. }),
-                ..
-            })
-            | Self::Done(_, Outcome::Skipped) => RowState::Skipped,
-            Self::Ready(_) => RowState::Ready,
-            Self::Committing(_) => RowState::Importing,
-            Self::Done(_, Outcome::Imported) => RowState::Imported,
-            Self::Done(_, Outcome::Failed(reason)) => RowState::Failed(reason.clone()),
+            Self::Item(pending) => match &pending.outcome {
+                Some(Outcome::Importing) => RowState::Importing,
+                Some(Outcome::Imported) => RowState::Imported,
+                Some(Outcome::Failed(reason)) => RowState::Failed(reason.clone()),
+                None => match pending.resolution {
+                    Some(Resolution::Skip { .. }) => RowState::Skipped,
+                    _ => RowState::Ready,
+                },
+            },
         }
     }
 }
@@ -265,10 +270,17 @@ impl Row {
         }
     }
 
-    fn ready(&self) -> Option<&Pending> {
+    fn pending(&self) -> Option<&Pending> {
         match &self.state {
-            State::Ready(pending) => Some(pending),
-            _ => None,
+            State::Item(pending) => Some(pending),
+            State::Reading | State::Unreadable(_) => None,
+        }
+    }
+
+    fn pending_mut(&mut self) -> Option<&mut Pending> {
+        match &mut self.state {
+            State::Item(pending) => Some(pending),
+            State::Reading | State::Unreadable(_) => None,
         }
     }
 }
@@ -379,7 +391,7 @@ impl ImportView {
     /// `row` as the user sees it.
     fn shown(&self, row: &Row) -> ImportRow {
         let file = &self.files[row.id.file];
-        let (name, collision) = match row.state.pending() {
+        let (name, collision) = match row.pending() {
             Some(pending) => shown_name(&row.name, pending.resolution.as_ref()),
             None => (row.name.clone(), None),
         };
@@ -398,7 +410,7 @@ impl ImportView {
     pub fn ready_count(&self) -> usize {
         self.rows
             .iter()
-            .filter_map(Row::ready)
+            .filter_map(Row::pending)
             .filter(|pending| {
                 matches!(
                     pending.resolution,
@@ -436,18 +448,18 @@ impl ImportView {
     /// The rows the commit stored, the rows it has finished, and the rows it set out to store.
     pub(crate) fn commit_counts(&self) -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
-        for row in &self.rows {
-            match &row.state {
-                State::Committing(_) => {}
-                State::Done(_, Outcome::Imported) => {
+        for outcome in self
+            .rows
+            .iter()
+            .filter_map(|row| row.pending()?.outcome.as_ref())
+        {
+            match outcome {
+                Outcome::Importing => {}
+                Outcome::Imported => {
                     counts.0 += 1;
                     counts.1 += 1;
                 }
-                State::Done(_, Outcome::Failed(_)) => counts.1 += 1,
-                State::Reading
-                | State::Unreadable(_)
-                | State::Ready(_)
-                | State::Done(_, Outcome::Skipped) => continue,
+                Outcome::Failed(_) => counts.1 += 1,
             }
             counts.2 += 1;
         }
@@ -471,7 +483,7 @@ impl ImportView {
         };
         self.rows
             .iter()
-            .filter_map(Row::ready)
+            .filter_map(Row::pending)
             .find_map(|pending| stored.unreadable(pending.content.kind()))
     }
 
@@ -492,24 +504,38 @@ impl ImportView {
         cx.notify();
     }
 
-    /// Settles what committing would do with every ready row, and offers Replace on exactly the
-    /// rows whose name a stored item has. Runs after each change to the rows or the stored names.
+    /// Settles what committing would do with every item, as one batch in row order, and offers
+    /// Replace on exactly the items whose name a stored item has. A Replace the batch no longer
+    /// allows, because an earlier item now replaces the same stored item, goes back to Rename, so
+    /// a destructive choice never returns without being confirmed again. Runs after each change
+    /// to the rows or the stored names, and not once a commit has begun.
     fn resolve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(stored)) = &self.stored else {
             return;
         };
-        resolve_rows(&mut self.rows, stored);
+        if self.phase != Phase::Choosing {
+            return;
+        }
+        let mut batch = Batch::new(stored);
         for row in &mut self.rows {
-            let State::Ready(pending) = &mut row.state else {
+            let id = row.id;
+            let Some(pending) = row.pending_mut() else {
                 continue;
             };
-            let lists_replace = pending
-                .resolution
-                .as_ref()
-                .is_some_and(Resolution::offers_replace);
-            if pending.lists_replace != lists_replace {
-                pending.lists_replace = lists_replace;
-                let choices = collision_choices(row.id, lists_replace);
+            let offered = pending.offers_replace();
+            let resolution = batch.resolve(BatchEntry {
+                kind: pending.content.kind(),
+                name: pending.content.name(),
+                choice: pending.choice,
+            });
+            if pending.choice == CollisionChoice::Replace
+                && !matches!(resolution, Resolution::Replace { .. })
+            {
+                pending.choice = CollisionChoice::Rename;
+            }
+            pending.resolution = Some(resolution);
+            if pending.offers_replace() != offered {
+                let choices = collision_choices(id, !offered);
                 pending
                     .choice_select
                     .update(cx, |select, cx| select.set_items(choices, window, cx));
@@ -650,53 +676,48 @@ impl ImportView {
             ImportItem::Theme(theme) => crate::theme::check_import(path, id.item, theme, cx).err(),
             _ => None,
         };
-        let mut row = Row {
-            id,
-            kind: Some(item.kind()),
-            name: item.name().to_owned(),
-            preview: item.preview(),
-            state: State::Reading,
-        };
-        if let Some(reason) = refused {
+        let kind = Some(item.kind());
+        let name = item.name().to_owned();
+        let preview = item.preview();
+        let (name, state) = match refused {
             // A theme without a name is titled by its file.
-            if row.name.is_empty() {
-                row.name = file_name(path);
+            Some(reason) if name.is_empty() => (
+                file_name(path),
+                State::Unreadable(error_chain(reason.as_ref())),
+            ),
+            Some(reason) => (name, State::Unreadable(error_chain(reason.as_ref()))),
+            None => {
+                let (choice_select, subscription) = choice_select(
+                    collision_choices(id, false),
+                    window,
+                    cx,
+                    move |view: &mut Self, choice, window, cx| {
+                        view.choose(id, choice, window, cx);
+                    },
+                );
+                show_choice(&choice_select, &CollisionChoice::default(), window, cx);
+                let pending = Pending {
+                    content: item,
+                    choice: CollisionChoice::default(),
+                    resolution: None,
+                    outcome: None,
+                    choice_select,
+                    _subscription: subscription,
+                };
+                (name, State::Item(pending))
             }
-            row.state = State::Unreadable(error_chain(reason.as_ref()));
-            return row;
+        };
+        Row {
+            id,
+            kind,
+            name,
+            preview,
+            state,
         }
-        let (choice_select, subscription) = choice_select(
-            collision_choices(id, false),
-            window,
-            cx,
-            move |view: &mut Self, choice, window, cx| {
-                view.choose(id, choice, window, cx);
-            },
-        );
-        show_choice(&choice_select, &CollisionChoice::default(), window, cx);
-        row.state = State::Ready(Pending {
-            content: item,
-            choice: CollisionChoice::default(),
-            resolution: None,
-            choice_select,
-            lists_replace: false,
-            _subscription: subscription,
-        });
-        row
     }
 
     fn row_mut(&mut self, id: ItemId) -> Option<&mut Row> {
         self.rows.iter_mut().find(|row| row.id == id)
-    }
-
-    /// Whether the ready row `id` has the name of a stored item no earlier row replaces.
-    fn offers_replace(&mut self, id: ItemId) -> bool {
-        self.phase == Phase::Choosing
-            && self
-                .row_mut(id)
-                .and_then(|row| row.ready())
-                .and_then(|pending| pending.resolution.as_ref())
-                .is_some_and(Resolution::offers_replace)
     }
 
     /// Records the user's choice for a taken name. Replace is only asked for: the select keeps
@@ -713,7 +734,7 @@ impl ImportView {
         }
         let Some(Row {
             name,
-            state: State::Ready(pending),
+            state: State::Item(pending),
             ..
         }) = self.row_mut(id)
         else {
@@ -726,8 +747,8 @@ impl ImportView {
             return;
         }
         show_choice(&pending.choice_select, &pending.choice, window, cx);
-        let (kind, name) = (pending.content.kind(), name.clone());
-        if self.offers_replace(id) {
+        if pending.offers_replace() {
+            let (kind, name) = (pending.content.kind(), name.clone());
             cx.emit(ImportViewEvent::ConfirmReplace { id, kind, name });
         }
     }
@@ -743,20 +764,22 @@ impl ImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.offers_replace(id) {
+        if self.phase != Phase::Choosing {
             return;
         }
-        if let Some(Row {
-            state: State::Ready(pending),
+        let Some(Row {
             kind: row_kind,
             name: row_name,
+            state: State::Item(pending),
             ..
         }) = self.row_mut(id)
-            && *row_kind == Some(kind)
-            && row_name == name
-        {
-            pending.choice = CollisionChoice::Replace;
+        else {
+            return;
+        };
+        if *row_kind != Some(kind) || row_name != name || !pending.offers_replace() {
+            return;
         }
+        pending.choice = CollisionChoice::Replace;
         self.resolve(window, cx);
         cx.notify();
     }
@@ -783,30 +806,22 @@ impl ImportView {
         let mut stored = Vec::new();
         for row in &mut self.rows {
             let id = row.id;
-            row.state.transition(|state| {
-                let State::Ready(pending) = state else {
-                    return state;
-                };
-                let Some(resolution) = pending.resolution.clone() else {
-                    return State::Ready(pending);
-                };
-                let (content, replaces) = match resolution {
-                    Resolution::Store { name, .. } => {
-                        let mut content = pending.content.clone();
-                        content.set_name(name);
-                        (content, false)
-                    }
-                    Resolution::Replace { .. } => (pending.content.clone(), true),
-                    Resolution::Skip { .. } => return State::Done(pending, Outcome::Skipped),
-                };
-                stored.push(CommitItem {
-                    id,
-                    row: CommitRow {
-                        item: content,
-                        replaces,
-                    },
-                });
-                State::Committing(pending)
+            let Some(pending) = row.pending_mut() else {
+                continue;
+            };
+            let (item, replaces) = match pending.resolved() {
+                Resolution::Store { name, .. } => {
+                    let mut content = pending.content.clone();
+                    content.set_name(name.clone());
+                    (content, false)
+                }
+                Resolution::Replace { .. } => (pending.content.clone(), true),
+                Resolution::Skip { .. } => continue,
+            };
+            pending.outcome = Some(Outcome::Importing);
+            stored.push(CommitItem {
+                id,
+                row: CommitRow { item, replaces },
             });
         }
         self.phase = Phase::Committing;
@@ -822,19 +837,17 @@ impl ImportView {
         outcome: Result<(), ImportError>,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.row_mut(id) else {
+        let Some(shown) = self
+            .row_mut(id)
+            .and_then(Row::pending_mut)
+            .and_then(|pending| pending.outcome.as_mut())
+        else {
             return;
         };
-        row.state.transition(|state| match state {
-            State::Committing(pending) => State::Done(
-                pending,
-                match outcome {
-                    Ok(()) => Outcome::Imported,
-                    Err(error) => Outcome::Failed(error_chain(&error)),
-                },
-            ),
-            other => other,
-        });
+        *shown = match outcome {
+            Ok(()) => Outcome::Imported,
+            Err(error) => Outcome::Failed(error_chain(&error)),
+        };
         cx.notify();
     }
 
@@ -849,11 +862,10 @@ impl ImportView {
             || "The import stopped before this item.".to_owned(),
             |error| error_chain(&error),
         );
-        for row in &mut self.rows {
-            row.state.transition(|state| match state {
-                State::Committing(pending) => State::Done(pending, Outcome::Failed(reason.clone())),
-                other => other,
-            });
+        for pending in self.rows.iter_mut().filter_map(Row::pending_mut) {
+            if let Some(outcome @ Outcome::Importing) = &mut pending.outcome {
+                *outcome = Outcome::Failed(reason.clone());
+            }
         }
         self.phase = Phase::Finished;
         cx.notify();
@@ -863,45 +875,12 @@ impl ImportView {
     /// go back to their choices, so that "Import N" can try again. Nothing changes what they
     /// resolve to while a commit runs, so their frozen resolutions are still current.
     pub(crate) fn abort_commit(&mut self, reason: &anyhow::Error, cx: &mut Context<Self>) {
-        for row in &mut self.rows {
-            row.state.transition(|state| match state {
-                State::Committing(pending) | State::Done(pending, _) => State::Ready(pending),
-                other => other,
-            });
+        for pending in self.rows.iter_mut().filter_map(Row::pending_mut) {
+            pending.outcome = None;
         }
         self.refusal = Some(format!("{reason:#}").into());
         self.phase = Phase::Choosing;
         cx.notify();
-    }
-}
-
-/// Settles the ready rows as one batch in row order: what committing would do with each, and
-/// Rename in place of a Replace the batch no longer allows, because an earlier row now replaces
-/// the same stored item, so a destructive choice never returns without being confirmed again.
-fn resolve_rows(rows: &mut [Row], stored: &StoredNames) {
-    let mut ready: Vec<&mut Pending> = rows
-        .iter_mut()
-        .filter_map(|row| match &mut row.state {
-            State::Ready(pending) => Some(pending),
-            _ => None,
-        })
-        .collect();
-    let entries: Vec<BatchEntry<'_>> = ready
-        .iter()
-        .map(|pending| BatchEntry {
-            kind: pending.content.kind(),
-            name: pending.content.name(),
-            choice: pending.choice,
-        })
-        .collect();
-    let resolved = import::resolve(&entries, stored);
-    for (pending, resolution) in ready.iter_mut().zip(resolved) {
-        if pending.choice == CollisionChoice::Replace
-            && !matches!(resolution, Resolution::Replace { .. })
-        {
-            pending.choice = CollisionChoice::Rename;
-        }
-        pending.resolution = Some(resolution);
     }
 }
 

@@ -8,7 +8,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 
 use super::{
     IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportFile, ImportRow,
-    ImportView, Row, RowState, State, collision_label, collision_select_selector,
+    ImportView, Phase, Row, RowState, State, collision_label, collision_select_selector,
     kind_select_selector,
 };
 use crate::dialog_controls::CONTROL_SIZE;
@@ -72,7 +72,7 @@ impl ImportView {
         match (shown.collision, &row.state) {
             // The label names the item's own name, the one that is taken, not the name a
             // Rename would store it under.
-            (Some(_), State::Ready(pending)) => select_box(
+            (Some(_), State::Item(pending)) if self.phase == Phase::Choosing => select_box(
                 collision_select_selector(row.id.file, row.id.item),
                 Select::new(&pending.choice_select)
                     .accessibility_label(format!("{} is taken", row.name))

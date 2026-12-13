@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
-    BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem, ImportKind,
-    ImportSurface, ItemResult, Resolution, StoredItem, StoredNames, Taken, commit, find_by_name,
-    import_without_overwrite, insert, list_names, read_file, replace, resolve, session_count,
+    Batch, BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem,
+    ImportKind, ImportSurface, ItemResult, Resolution, StoredItem, StoredNames, Taken, commit,
+    find_by_name, import_without_overwrite, insert, list_names, read_file, replace, session_count,
 };
 use adamantine_app::preset_store;
 use adamantine_app::sampling_presets;
@@ -699,6 +699,11 @@ fn import_without_overwrite_fails_the_file_when_it_does_not_read() {
 
 fn entry(kind: ImportKind, name: &str, choice: CollisionChoice) -> BatchEntry<'_> {
     BatchEntry { kind, name, choice }
+}
+
+fn resolve(entries: &[BatchEntry<'_>], names: &StoredNames) -> Vec<Resolution> {
+    let mut batch = Batch::new(names);
+    entries.iter().map(|&entry| batch.resolve(entry)).collect()
 }
 
 fn stored(name: &str) -> Resolution {

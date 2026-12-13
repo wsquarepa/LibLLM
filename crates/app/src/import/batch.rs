@@ -149,49 +149,60 @@ impl StoredNames {
     }
 }
 
-/// Decides, in batch order, what happens to each entry: one per entry, in the same order. An
-/// entry is taken when a stored or built-in item of its kind or an earlier stored or replacing
-/// entry of the batch has its comparison key; a skipped entry takes no key. Replace applies only
-/// to a name a stored item has and no earlier entry replaces; otherwise the entry is renamed, as
-/// it is by default, so a choice that no longer applies never destroys anything.
-pub fn resolve(entries: &[BatchEntry<'_>], stored: &StoredNames) -> Vec<Resolution> {
-    let mut batch = BatchKeys::new();
-    entries
-        .iter()
-        .map(|entry| {
-            let kind = entry.kind;
-            let keys = batch.entry(kind).or_default();
-            let key = kind.name_key(entry.name);
-            // An earlier entry that replaces the stored item takes its key from the batch.
-            let taken = keys.get(&key).copied().or_else(|| stored.taken(kind, &key));
-            let Some(by) = taken else {
-                keys.insert(key, Taken::ByEarlierRow);
-                return Resolution::Store {
-                    name: entry.name.to_owned(),
-                    taken: None,
-                };
+/// A batch being resolved: the stored names it is compared against and the keys its entries so
+/// far have taken.
+pub struct Batch<'a> {
+    stored: &'a StoredNames,
+    keys: BatchKeys,
+}
+
+impl<'a> Batch<'a> {
+    pub fn new(stored: &'a StoredNames) -> Self {
+        Self {
+            stored,
+            keys: BatchKeys::new(),
+        }
+    }
+
+    /// Decides what happens to the next entry of the batch. An entry is taken when a stored or
+    /// built-in item of its kind or an earlier stored or replacing entry of the batch has its
+    /// comparison key; a skipped entry takes no key. Replace applies only to a name a stored item
+    /// has and no earlier entry replaces; otherwise the entry is renamed, as it is by default, so
+    /// a choice that no longer applies never destroys anything.
+    pub fn resolve(&mut self, entry: BatchEntry<'_>) -> Resolution {
+        let stored = self.stored;
+        let kind = entry.kind;
+        let keys = self.keys.entry(kind).or_default();
+        let key = kind.name_key(entry.name);
+        // An earlier entry that replaces the stored item takes its key from the batch.
+        let taken = keys.get(&key).copied().or_else(|| stored.taken(kind, &key));
+        let Some(by) = taken else {
+            keys.insert(key, Taken::ByEarlierRow);
+            return Resolution::Store {
+                name: entry.name.to_owned(),
+                taken: None,
             };
-            match (entry.choice, by) {
-                (CollisionChoice::Skip, _) => Resolution::Skip { taken: by },
-                (CollisionChoice::Replace, Taken::ByStoredItem) => {
-                    keys.insert(key, Taken::ByEarlierRow);
-                    Resolution::Replace {
-                        name: entry.name.to_owned(),
-                    }
-                }
-                (CollisionChoice::Rename | CollisionChoice::Replace, _) => {
-                    let name = free_name(kind, entry.name, |key| {
-                        keys.contains_key(key) || stored.taken(kind, key).is_some()
-                    });
-                    keys.insert(kind.name_key(&name), Taken::ByEarlierRow);
-                    Resolution::Store {
-                        name,
-                        taken: Some(by),
-                    }
+        };
+        match (entry.choice, by) {
+            (CollisionChoice::Skip, _) => Resolution::Skip { taken: by },
+            (CollisionChoice::Replace, Taken::ByStoredItem) => {
+                keys.insert(key, Taken::ByEarlierRow);
+                Resolution::Replace {
+                    name: entry.name.to_owned(),
                 }
             }
-        })
-        .collect()
+            (CollisionChoice::Rename | CollisionChoice::Replace, _) => {
+                let name = free_name(kind, entry.name, |key| {
+                    keys.contains_key(key) || stored.taken(kind, key).is_some()
+                });
+                keys.insert(kind.name_key(&name), Taken::ByEarlierRow);
+                Resolution::Store {
+                    name,
+                    taken: Some(by),
+                }
+            }
+        }
+    }
 }
 
 /// `name`, or `name` numbered from 2 as `ImportKind::numbered_name` writes it for `kind`,

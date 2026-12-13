@@ -2,7 +2,7 @@
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
+use adamantine_app::settings::{PromptKind, SettingChange};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px,
@@ -16,6 +16,7 @@ use gpui_component::{
 };
 
 use super::catalog::SendKey;
+use super::text::TextSetting;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
     CONDENSING_ENABLED_SELECTOR, ConnectionReport, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
@@ -23,11 +24,11 @@ use super::{
     FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
     OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REPLACE_DATABASE_SELECTOR, Row,
     SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
-    SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
-    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    dismissed_templates_title, number_selector, preset_edit_selector, preset_select_selector,
-    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    settings_row_selector, settings_status_selector,
+    SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
+    THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title,
+    preset_edit_selector, preset_select_selector, preset_unresolved_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, settings_row_selector,
+    settings_status_selector,
 };
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::type_scale::{
@@ -307,12 +308,16 @@ impl SettingsModal {
             ),
             Row::ApiUrl => (
                 locked_note,
-                self.field_control(Field::ApiUrl, disabled)
-                    .into_any_element(),
+                self.text_control(
+                    TextSetting::Field(Field::ApiUrl),
+                    FIELD_WIDTH,
+                    title,
+                    disabled,
+                ),
             ),
             Row::AuthField(field) => (
                 locked_note,
-                self.field_control(field, disabled).into_any_element(),
+                self.text_control(TextSetting::Field(field), FIELD_WIDTH, title, disabled),
             ),
             Row::TlsSkipVerify => (
                 locked_note,
@@ -445,24 +450,11 @@ impl SettingsModal {
             ),
             Row::Number(number) => (
                 locked_note,
-                self.number_control(number, title, disabled)
-                    .into_any_element(),
+                self.text_control(TextSetting::Number(number), NUMBER_WIDTH, title, disabled),
             ),
             Row::SummaryApiUrl => (
                 locked_note,
-                div()
-                    .debug_selector(|| SUMMARY_API_URL_SELECTOR.to_owned())
-                    .w(FIELD_WIDTH)
-                    .max_w_full()
-                    .child(Styled::h(
-                        self.summary_url
-                            .element(disabled)
-                            .py_0()
-                            .text_base()
-                            .aria_label(title),
-                        CONTROL_HEIGHT,
-                    ))
-                    .into_any_element(),
+                self.text_control(TextSetting::SummaryUrl, FIELD_WIDTH, title, disabled),
             ),
             Row::Prompt(kind) => (
                 Some(self.prompt_text_area(kind, title, disabled, locked_note)),
@@ -594,38 +586,20 @@ impl SettingsModal {
             .into_any_element()
     }
 
-    fn field_control(&self, field: Field, read_only: bool) -> gpui::Div {
-        let input = self
-            .inputs
-            .get(field)
-            .element(read_only)
-            .py_0()
-            .text_base()
-            .aria_label(field.label());
-        div()
-            .debug_selector(move || field.selector().to_owned())
-            .w(FIELD_WIDTH)
-            .max_w_full()
-            .child(Styled::h(input, CONTROL_HEIGHT))
-    }
-
-    /// A short single-line input for a whole number.
-    fn number_control(
+    /// The one-line input of `setting`, `width` wide.
+    fn text_control(
         &self,
-        number: NumberSetting,
+        setting: TextSetting,
+        width: Pixels,
         title: &'static str,
         read_only: bool,
-    ) -> gpui::Div {
-        let input = self
-            .number_input(number)
-            .element(read_only)
-            .py_0()
-            .text_base()
-            .aria_label(title);
+    ) -> AnyElement {
         div()
-            .debug_selector(move || number_selector(number).to_owned())
-            .w(NUMBER_WIDTH)
-            .child(Styled::h(input, CONTROL_HEIGHT))
+            .debug_selector(move || setting.selector().to_owned())
+            .w(width)
+            .max_w_full()
+            .child(self.entry(setting).element(read_only, title))
+            .into_any_element()
     }
 
     /// The text area of a prompt, with what locks it above it.
@@ -644,10 +618,8 @@ impl SettingsModal {
                     .debug_selector(move || prompt_selector(kind).to_owned())
                     .w_full()
                     .child(
-                        self.prompt_field(kind)
-                            .element()
-                            .disabled(read_only)
-                            .aria_label(title),
+                        self.entry(TextSetting::Prompt(kind))
+                            .element(read_only, title),
                     ),
             )
             .into_any_element()
@@ -660,7 +632,7 @@ impl SettingsModal {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let expanded = self.prompt_field(kind).is_expanded();
+        let expanded = self.entry(TextSetting::Prompt(kind)).is_expanded();
         h_flex()
             .gap(ROW_TEXT_GAP)
             .child(button(

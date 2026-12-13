@@ -2,10 +2,6 @@
 
 use adamantine_app::settings::{Connection, Environment, EnvironmentSetting, SettingChange};
 use adamantine_core::config::{Auth, AuthKind};
-use gpui::{Context, Window};
-
-use crate::form::CommitInput;
-
 /// A text setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -81,7 +77,7 @@ impl Field {
         }
     }
 
-    fn is_secret(self) -> bool {
+    pub(super) fn is_secret(self) -> bool {
         matches!(
             self,
             Field::BasicPassword | Field::BearerToken | Field::HeaderValue | Field::QueryValue
@@ -145,26 +141,4 @@ pub struct FieldView {
     pub value: String,
     /// Why the field cannot be edited, such as "Set by ADAMANTINE_API_URL".
     pub locked_by: Option<String>,
-}
-
-pub(super) struct Inputs([CommitInput; Field::ALL.len()]);
-
-impl Inputs {
-    /// An input per field, each reporting what is committed to it to `on_commit`.
-    pub(super) fn new<V: 'static>(
-        window: &mut Window,
-        cx: &mut Context<V>,
-        on_commit: fn(&mut V, Field, String, &mut Context<V>),
-    ) -> Self {
-        Self(Field::ALL.map(|field| {
-            CommitInput::new(field.is_secret(), window, cx, move |view, text, _, cx| {
-                on_commit(view, field, text, cx);
-            })
-        }))
-    }
-
-    pub(super) fn get(&self, field: Field) -> &CommitInput {
-        // `Field::ALL` lists the variants in declaration order.
-        &self.0[field as usize]
-    }
 }

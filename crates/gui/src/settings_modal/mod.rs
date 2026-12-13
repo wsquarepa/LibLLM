@@ -22,6 +22,7 @@ mod prompt;
 mod rebuild_index;
 mod row_operation;
 mod rows;
+mod text;
 mod verify;
 
 use std::sync::Arc;
@@ -60,18 +61,16 @@ use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use self::database_export::DatabaseExportRow;
 pub use self::database_export::EXPORT_DATABASE_SELECTOR;
 pub(crate) use self::database_export::ExportStopped;
-use self::field::Inputs;
 pub use self::field::{Field, FieldView};
-use self::prompt::PromptField;
 pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
 use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
+use self::text::{TextEntry, TextSetting};
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
 use crate::feedback_line;
-use crate::form::CommitInput;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings::SettingsStore;
@@ -546,45 +545,10 @@ pub enum PolkitInstall {
     ManualSteps,
 }
 
-/// The text area of each prompt.
-struct PromptFields {
-    file: PromptField,
-    conversation: PromptField,
-    speaker_nudge: PromptField,
-}
-
-impl PromptFields {
-    /// The field `field` makes for each prompt.
-    fn new(mut field: impl FnMut(PromptKind) -> PromptField) -> Self {
-        Self {
-            file: field(PromptKind::File),
-            conversation: field(PromptKind::Conversation),
-            speaker_nudge: field(PromptKind::SpeakerNudge),
-        }
-    }
-
-    fn get(&self, kind: PromptKind) -> &PromptField {
-        match kind {
-            PromptKind::File => &self.file,
-            PromptKind::Conversation => &self.conversation,
-            PromptKind::SpeakerNudge => &self.speaker_nudge,
-        }
-    }
-
-    fn get_mut(&mut self, kind: PromptKind) -> &mut PromptField {
-        match kind {
-            PromptKind::File => &mut self.file,
-            PromptKind::Conversation => &mut self.conversation,
-            PromptKind::SpeakerNudge => &mut self.speaker_nudge,
-        }
-    }
-}
-
 pub struct SettingsModal {
     settings: Entity<SettingsStore>,
     section: Section,
     search: Entity<InputState>,
-    inputs: Inputs,
     theme: ThemeSelect,
     chat_width_select: ChoiceSelect<ChatWidth>,
     auth_select: ChoiceSelect<AuthKind>,
@@ -609,10 +573,8 @@ pub struct SettingsModal {
     database_export: DatabaseExportRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
-    /// The input of each number, in the order of [`NumberSetting::ALL`].
-    numbers: [CommitInput; NumberSetting::ALL.len()],
-    summary_url: CommitInput,
-    prompts: PromptFields,
+    /// An input for each of [`TextSetting::all`], in its order.
+    texts: Vec<TextEntry>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
     scroll: ScrollHandle,
@@ -645,20 +607,9 @@ impl SettingsModal {
                 view.follow_search(cx);
             }
         });
-        let inputs = Inputs::new(window, cx, Self::commit);
-        let numbers = NumberSetting::ALL.map(|number| {
-            CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
-                view.commit_number(number, text, cx);
-            })
-        });
-        let summary_url = CommitInput::new(false, window, cx, |view: &mut Self, text, _, cx| {
-            view.commit_summary_url(text, cx);
-        });
-        let prompts = PromptFields::new(|kind| {
-            PromptField::new(window, cx, move |view: &mut Self, text, _, cx| {
-                view.commit_prompt(kind, text, cx);
-            })
-        });
+        let texts = TextSetting::all()
+            .map(|setting| TextEntry::new(setting, window, cx, Self::commit))
+            .collect();
 
         let modes =
             AUTH_KINDS.map(|kind| Choice::new(kind, auth_label(kind), auth_mode_selector(kind)));
@@ -731,7 +682,6 @@ impl SettingsModal {
             settings,
             section: Section::General,
             search,
-            inputs,
             chat_width_select,
             theme: ThemeSelect {
                 select: theme_select,
@@ -758,9 +708,7 @@ impl SettingsModal {
             rebuild: RebuildRow::default(),
             database_export: DatabaseExportRow::default(),
             operation: None,
-            numbers,
-            summary_url,
-            prompts,
+            texts,
             focus: cx.focus_handle(),
             rail_focus: tab_stop_focus(cx),
             scroll: ScrollHandle::new(),
@@ -891,13 +839,13 @@ impl SettingsModal {
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
-        self.inputs.get(field).is_masked(cx)
+        self.entry(TextSetting::Field(field)).is_masked(cx)
     }
 
     /// What `field` shows now and whether it can be edited.
     pub fn field(&self, field: Field, cx: &App) -> FieldView {
         FieldView {
-            value: self.inputs.get(field).text(cx),
+            value: self.entry(TextSetting::Field(field)).text(cx),
             locked_by: self.locked_reason(Row::AuthField(field), cx),
         }
     }
@@ -965,23 +913,36 @@ impl SettingsModal {
         self.auth_select.read(cx).selected_value().copied()
     }
 
-    fn number_input(&self, number: NumberSetting) -> &CommitInput {
-        // `NumberSetting::ALL` lists the variants in declaration order.
-        &self.numbers[number as usize]
+    fn entry(&self, setting: TextSetting) -> &TextEntry {
+        #[expect(
+            clippy::expect_used,
+            reason = "`texts` holds an entry for every text setting"
+        )]
+        self.texts
+            .iter()
+            .find(|entry| entry.setting == setting)
+            .expect("every text setting has an entry")
     }
 
-    fn prompt_field(&self, kind: PromptKind) -> &PromptField {
-        self.prompts.get(kind)
+    fn entry_mut(&mut self, setting: TextSetting) -> &mut TextEntry {
+        #[expect(
+            clippy::expect_used,
+            reason = "`texts` holds an entry for every text setting"
+        )]
+        self.texts
+            .iter_mut()
+            .find(|entry| entry.setting == setting)
+            .expect("every text setting has an entry")
     }
 
     /// What the text area of the `kind` prompt holds now, saved or not.
     pub fn prompt_text(&self, kind: PromptKind, cx: &App) -> String {
-        self.prompt_field(kind).text(cx)
+        self.entry(TextSetting::Prompt(kind)).text(cx)
     }
 
     /// Whether the text area of the `kind` prompt is expanded.
     pub fn prompt_expanded(&self, kind: PromptKind) -> bool {
-        self.prompt_field(kind).is_expanded()
+        self.entry(TextSetting::Prompt(kind)).is_expanded()
     }
 
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
@@ -1018,20 +979,13 @@ impl SettingsModal {
     pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.read(cx);
         let saved = settings.saved().clone();
-        let connection = settings.connection().clone();
-        for field in Field::ALL {
-            let value = field.value(&connection);
-            self.inputs.get(field).set_text(value, window, cx);
-        }
-        for number in NumberSetting::ALL {
-            let value = number.value(&saved).to_string();
-            self.number_input(number).set_text(&value, window, cx);
-        }
-        let summary_url = saved.summarization.api_url.as_deref().unwrap_or_default();
-        self.summary_url.set_text(summary_url, window, cx);
-        for kind in PromptKind::ALL {
-            self.prompt_field(kind)
-                .set_text(kind.value(&saved), window, cx);
+        let texts: Vec<_> = self
+            .texts
+            .iter()
+            .map(|entry| entry.setting.saved(settings))
+            .collect();
+        for (entry, text) in self.texts.iter().zip(texts) {
+            entry.set_text(&text, window, cx);
         }
         self.show_chosen_persona(window, cx);
         self.show_chosen_theme(window, cx);
@@ -1271,57 +1225,16 @@ impl SettingsModal {
     /// The changes typed into the inputs on offer but not yet committed.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
         let kind = self.auth_kind(cx);
-        let numbers = NumberSetting::ALL
-            .into_iter()
-            .filter_map(|number| self.number_edit(number, self.number_input(number).text(cx), cx));
-        let url = self.summary_url_edit(self.summary_url.text(cx), cx);
-        let prompts = PromptKind::ALL
-            .into_iter()
-            .filter_map(|kind| self.prompt_edit(kind, self.prompt_field(kind).text(cx), cx));
-        Field::ALL
-            .into_iter()
-            .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
-            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx), cx))
-            .chain(numbers)
-            .chain(url)
-            .chain(prompts)
+        let settings = self.settings.read(cx);
+        self.texts
+            .iter()
+            .filter(|entry| entry.setting.is_offered(kind))
+            .filter_map(|entry| entry.setting.change(&entry.text(cx), settings))
             .collect()
     }
 
-    /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
-    fn number_edit(&self, number: NumberSetting, text: String, cx: &App) -> Option<SettingChange> {
-        let saved = number.value(self.saved(cx)).to_string();
-        (text.trim() != saved).then_some(SettingChange::Number(number, text))
-    }
-
-    fn summary_url_edit(&self, text: String, cx: &App) -> Option<SettingChange> {
-        let saved = self
-            .saved(cx)
-            .summarization
-            .api_url
-            .as_deref()
-            .unwrap_or_default();
-        (text.trim() != saved).then_some(SettingChange::SummaryApiUrl(text))
-    }
-
-    fn prompt_edit(&self, kind: PromptKind, text: String, cx: &App) -> Option<SettingChange> {
-        (text != kind.value(self.saved(cx))).then_some(SettingChange::Prompt(kind, text))
-    }
-
-    fn commit_number(&mut self, number: NumberSetting, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.number_edit(number, text, cx) {
-            cx.emit(SettingsEvent::Change(change));
-        }
-    }
-
-    fn commit_summary_url(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.summary_url_edit(text, cx) {
-            cx.emit(SettingsEvent::Change(change));
-        }
-    }
-
-    fn commit_prompt(&mut self, kind: PromptKind, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.prompt_edit(kind, text, cx) {
+    fn commit(&mut self, setting: TextSetting, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = setting.change(&text, self.settings.read(cx)) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
@@ -1330,27 +1243,14 @@ impl SettingsModal {
     /// which ends a refusal of this prompt.
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         let default = kind.default_text();
-        self.prompt_field(kind).set_text(&default, window, cx);
+        self.entry(TextSetting::Prompt(kind))
+            .set_text(&default, window, cx);
         cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
-        self.prompts.get_mut(kind).toggle_expanded();
+        self.entry_mut(TextSetting::Prompt(kind)).toggle_expanded();
         cx.notify();
-    }
-
-    /// The change that saves `text` as `field`, or `None` if it is what is saved already or the
-    /// environment sets the field.
-    fn field_edit(&self, field: Field, text: String, cx: &App) -> Option<SettingChange> {
-        let settings = self.settings.read(cx);
-        let editable = field.set_by(settings.environment()).is_none();
-        (editable && field.value(settings.connection()) != text).then(|| field.change(text))
-    }
-
-    fn commit(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.field_edit(field, text, cx) {
-            cx.emit(SettingsEvent::Change(change));
-        }
     }
 
     /// Switching the mode deletes the saved credentials of the old one, so when there are any it

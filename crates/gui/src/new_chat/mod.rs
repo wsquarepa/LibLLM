@@ -123,7 +123,7 @@ pub(crate) struct NewChatOffer {
 }
 
 /// The chat the user asked for on the last step.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ChosenChat {
     pub(crate) cast: ChosenCast,
     pub(crate) persona: Option<PersonaId>,
@@ -131,7 +131,7 @@ pub(crate) struct ChosenChat {
 }
 
 /// Who the chat the user asked for is with.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum ChosenCast {
     Character(CharacterId),
     Group {
@@ -210,6 +210,9 @@ pub struct NewChatWizard {
     note: Option<SharedString>,
     /// Why the last attempt to store the chat failed.
     failure: Option<SharedString>,
+    /// Whether the chat asked for is being stored. The choices it is made of take no input until
+    /// then: the wizard closes, or [`Self::fail`] hands them back.
+    creating: bool,
     /// The code block Copy in a detail panel that confirms the last copy, while it does.
     code_copied: Option<Confirmation<CopiedBlock>>,
     focus: FocusHandle,
@@ -246,6 +249,7 @@ impl NewChatWizard {
             data_operations,
             note: None,
             failure: None,
+            creating: false,
             code_copied: None,
             focus: cx.focus_handle(),
         };
@@ -358,8 +362,13 @@ impl NewChatWizard {
         }
     }
 
-    pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Says why the chat asked for could not be stored, and takes input again.
+    pub(crate) fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.creating = false;
         self.failure = Some(message.into());
+        if self.focus.is_focused(window) {
+            window.focus(&self.step_focus(cx), cx);
+        }
         cx.notify();
     }
 
@@ -396,7 +405,7 @@ impl NewChatWizard {
         match self.step {
             Step::Character => self.character.cast_passed(),
             Step::Persona => *self.persona() != PersonaPick::Undecided,
-            Step::Finalize => true,
+            Step::Finalize => !self.creating,
         }
     }
 
@@ -408,11 +417,11 @@ impl NewChatWizard {
         match self.step {
             Step::Character => self.go_to(Step::Persona, window, cx),
             Step::Persona => self.go_to(Step::Finalize, window, cx),
-            Step::Finalize => self.create(cx),
+            Step::Finalize => self.create(window, cx),
         }
     }
 
-    fn create(&mut self, cx: &mut Context<Self>) {
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cast = match self.chosen_characters() {
             [] => return,
             [character] => ChosenCast::Character(character.clone()),
@@ -437,7 +446,10 @@ impl NewChatWizard {
             sampling_preset: self.sampling_preset(),
         };
         self.failure = None;
+        self.creating = true;
+        window.focus(&self.focus, cx);
         cx.emit(WizardEvent::Create(chosen));
+        cx.notify();
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -512,6 +524,7 @@ impl NewChatWizard {
                         None,
                     )
                     .ghost()
+                    .disabled(self.creating)
                     .on_click(cx.listener(move |wizard, _, window, cx| {
                         wizard.go_to(previous, window, cx);
                     })),
@@ -526,6 +539,7 @@ impl NewChatWizard {
             .child(
                 labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
                     .primary()
+                    .loading(self.creating)
                     .disabled(!self.can_advance())
                     .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx))),
             );
@@ -643,6 +657,9 @@ impl Render for NewChatWizard {
                     window.focus(&wizard.step_focus(cx), cx);
                 }
             }))
+            .when(self.creating, |wizard| {
+                wizard.capture_key_down(|_, _, cx| cx.stop_propagation())
+            })
             .w_full()
             .h(height - DIALOG_BORDER * 2.)
             .child(self.header(cx))
@@ -656,7 +673,11 @@ impl Render for NewChatWizard {
                     .aria_label(format!("{}: {}", step.announcement(), step.title()))
                     .flex_1()
                     .min_h_0()
-                    .child(self.body(content_width, window, cx)),
+                    .child(self.body(content_width, window, cx))
+                    .when(self.creating, |step| {
+                        // The wizard itself has the focus, which Tab would take into the step.
+                        step.child(div().absolute().inset_0().occlude())
+                    }),
             )
             .child(self.footer(cx))
     }

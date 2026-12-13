@@ -16,7 +16,7 @@ use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
-use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
+use adamantine_gui::keyboard::{NEXT_STEP_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{EDITOR_BACK_SELECTOR, Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::new_chat::{
@@ -250,6 +250,85 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
         Some(("Ada Lovelace".to_owned(), 1))
     );
     assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn the_wizard_takes_no_input_while_it_creates_the_session(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_NAME));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    let (release, holder) = hold_write_lock();
+    click_unsettled(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    press_unsettled(&mut visual, "enter down enter tab enter down enter");
+    press_unsettled(&mut visual, NEXT_STEP_KEYS);
+    click_unsettled(&mut visual, WIZARD_PRESET_SELECTOR);
+    press_unsettled(&mut visual, "down enter");
+    click_unsettled(&mut visual, WIZARD_NEXT_SELECTOR);
+    click_unsettled(&mut visual, WIZARD_BACK_SELECTOR);
+    assert_eq!(announced(&view, &visual), "Step 3 of 3");
+    assert_eq!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert!(!wizard_is_open(&view, &visual));
+    let created = open_id(&view, &visual).expect("the new session is open");
+    assert_eq!(linked_preset(&created), DEFAULT_SAMPLING_PRESET_ID);
+    assert_eq!(stored_sessions().len(), 2);
+}
+
+/// Asks for a session in the wizard that the database then refuses to store, with `meanwhile`
+/// done while it waits.
+fn create_a_refused_session(
+    cx: &mut TestAppContext,
+    meanwhile: impl FnOnce(&mut VisualTestContext),
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_NAME));
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    let (release, holder) = hold_write_lock_then(
+        "CREATE TRIGGER refuse BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'no'); END"
+            .to_owned(),
+    );
+    click_unsettled(&mut visual, WIZARD_NEXT_SELECTOR);
+    meanwhile(&mut visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_session_that_cannot_be_stored_hands_the_wizard_back_with_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = create_a_refused_session(cx, |_| {});
+
+    assert!(wizard_error(&view, &visual).is_some());
+    press_unsettled(&mut visual, "down down enter");
+    assert_ne!(chosen_preset(&view, &visual), DEFAULT_SAMPLING_PRESET_ID);
+    click(&mut visual, WIZARD_BACK_SELECTOR);
+    assert_eq!(announced(&view, &visual), "Step 2 of 3");
+}
+
+#[gpui::test]
+async fn a_session_that_cannot_be_stored_after_the_wizard_closed_says_so_in_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+
+    create_a_refused_session(cx, |visual| press_unsettled(visual, "escape"));
+
+    assert_toast_text(&shown, "Could not start a new session");
 }
 
 #[gpui::test]

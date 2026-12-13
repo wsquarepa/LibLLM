@@ -25,6 +25,8 @@ use crate::new_chat::{
     ChosenCast, ChosenChat, DIALOG_MINIMUM_SIZE, NewChatOffer, NewChatWizard, WizardEvent,
 };
 
+const NOT_STARTED: &str = "Could not start a new session";
+
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
     Ok(NewChatOffer {
@@ -118,7 +120,7 @@ impl AppView {
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_offer");
                     feedback::failure(
-                        "Could not start a new session",
+                        NOT_STARTED,
                         format!("{error:#}"),
                         window,
                         cx,
@@ -235,8 +237,8 @@ impl AppView {
     }
 
     /// Stores the chat the wizard asked for off the foreground, then closes the wizard and opens
-    /// it. A chat that cannot be stored leaves the wizard open with the reason. A request made
-    /// while a chat is being stored is dropped, so a repeated key adds one chat.
+    /// it. A chat that cannot be stored leaves the wizard open with the reason, which a toast gives
+    /// when the wizard was closed meanwhile.
     fn create_chosen_chat(
         &mut self,
         wizard: &Entity<NewChatWizard>,
@@ -248,10 +250,16 @@ impl AppView {
         let failed = wizard.clone();
         self.write_sessions(
             "create_chat",
-            SessionWrite::CreateChat(chosen.clone()),
+            SessionWrite::CreateChat(wizard.entity_id()),
             move |db| store_chat(db, &chosen),
             move |view, id, window, cx| view.open_new_chat_stored(&stored, id, window, cx),
-            move |_, message, _, cx| failed.update(cx, |wizard, cx| wizard.fail(message, cx)),
+            move |view, message, window, cx| {
+                if view.new_chat.as_ref() == Some(&failed) {
+                    failed.update(cx, |wizard, cx| wizard.fail(message, window, cx));
+                } else {
+                    feedback::failure(NOT_STARTED, message, window, cx);
+                }
+            },
             cx,
         );
     }

@@ -19,7 +19,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Window};
+use gpui::{Context, EntityId, Window};
 use uuid::Uuid;
 
 use super::AppView;
@@ -28,7 +28,7 @@ use super::work::{Asked, Read};
 use crate::chat_view::{ChatMessage, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::edit_group::GroupChoices;
-use crate::new_chat::{ChosenChat, missing_default_persona};
+use crate::new_chat::missing_default_persona;
 use crate::portrait::PortraitId;
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
@@ -230,8 +230,9 @@ pub(super) enum SessionWrite {
     Create,
     /// A session for the composer's draft.
     CreateForDraft,
-    /// The chat the new-chat wizard asked for.
-    CreateChat(ChosenChat),
+    /// The chat this new-chat wizard asked for, which asks again only once it was told of a
+    /// failure.
+    CreateChat(EntityId),
     Fork {
         session: String,
         at: NodeId,

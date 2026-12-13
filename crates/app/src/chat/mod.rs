@@ -709,17 +709,8 @@ pub(crate) fn open_session(
     session_id: &str,
 ) -> Result<(Database, Session), ChatError> {
     let db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())?;
-    let session = load_existing(&db, session_id)?;
+    let session = db.load_session(session_id)?;
     Ok((db, session))
-}
-
-pub(crate) fn load_existing(db: &Database, session_id: &str) -> Result<Session, ChatError> {
-    if !db.session_exists(session_id)? {
-        return Err(ChatError::SessionNotFound {
-            id: session_id.to_owned(),
-        });
-    }
-    Ok(db.load_session(session_id)?)
 }
 
 pub(crate) enum ReplyTarget {

@@ -13,7 +13,7 @@ use adamantine_storage::db::Database;
 use crate::attachments::Attachment;
 use crate::chat::{
     ChatContext, ChatError, Direction, Generation, ReplyTarget, StopHandle, append_message,
-    load_existing, open_session, push_nodes, snapshot_messages, start_generation, store_and_answer,
+    open_session, push_nodes, snapshot_messages, start_generation, store_and_answer,
 };
 use crate::condensing::is_file_snapshot;
 
@@ -109,7 +109,7 @@ pub fn switch_branch(
     node_id: NodeId,
     direction: Direction,
 ) -> Result<NodeId, ChatError> {
-    let mut session = load_existing(db, session_id)?;
+    let mut session = db.load_session(session_id)?;
     let (index, count) = siblings(&session, node_id)?;
     let target_index = match direction {
         Direction::Previous => index.checked_sub(1),
@@ -133,7 +133,7 @@ pub fn jump_to_message(
     session_id: &str,
     message_id: NodeId,
 ) -> Result<NodeId, ChatError> {
-    let mut session = load_existing(db, session_id)?;
+    let mut session = db.load_session(session_id)?;
     if session.tree.node(message_id).is_none() {
         return Err(ChatError::NodeNotFound { id: message_id });
     }

@@ -616,9 +616,6 @@ pub fn delete_session(db: &Database, id: &str) -> Result<(), SessionStoreError> 
 }
 
 pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreError> {
-    if !db.session_exists(id)? {
-        return Err(SessionStoreError::NotFound { id: id.to_owned() });
-    }
     Ok(db.load_session(id)?)
 }
 

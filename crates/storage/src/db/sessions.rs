@@ -1187,6 +1187,8 @@ impl Database {
         )
     }
 
+    /// The session `id` with its whole message tree. Errors with [`DbError::SessionNotFound`] when
+    /// no such session exists.
     pub fn load_session(&self, id: &str) -> Result<Session> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
                 let (
@@ -1220,7 +1222,9 @@ impl Database {
                             ))
                         },
                     )
-                    .map_err(query_error(format_args!("session not found: {id}")))?;
+                    .optional()
+                    .map_err(query_error(format_args!("failed to load session {id}")))?
+                    .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
 
                 let chat_mode = stored_chat_mode(chat_mode_str.as_deref());
 
@@ -2871,6 +2875,17 @@ mod tests {
 
     fn summary_message() -> Message {
         Message::new(Role::Summary, "They said hello.".to_owned())
+    }
+
+    #[test]
+    fn loading_a_session_not_stored_says_so() {
+        let loaded = setup_db().load_session("nope");
+
+        assert!(
+            matches!(&loaded, Err(DbError::SessionNotFound { id }) if id == "nope"),
+            "{:?}",
+            loaded.err()
+        );
     }
 
     #[test]

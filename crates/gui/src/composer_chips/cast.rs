@@ -27,7 +27,7 @@ use super::{
 };
 use crate::group_settings::mode_label;
 use crate::keyboard::ROLE_MENU_CONTEXT;
-use crate::portrait::portrait;
+use crate::portrait::{PortraitId, portrait};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// Names the Edit group… row of the Cast menu.
@@ -106,7 +106,9 @@ impl ComposerChips {
                 id: member.id.clone(),
                 name: member.name.clone().into(),
                 talkativeness: member.talkativeness,
-                picture: self.pictures.characters.get(&member.id).cloned(),
+                picture: self
+                    .picture(&PortraitId::Character(member.id.clone()))
+                    .cloned(),
                 next_likely: self.chain == ChainTurn::Idle
                     && group.next_likely.as_ref() == Some(&member.id),
                 speaking: matches!(
@@ -114,7 +116,7 @@ impl ComposerChips {
                     ChainTurn::Running { speaking: Some(speaking) } if *speaking == member.id
                 ),
                 problem: self
-                    .characters
+                    .characters()
                     .iter()
                     .find(|entry| entry.id == member.id)
                     .and_then(|entry| entry.problem.clone())

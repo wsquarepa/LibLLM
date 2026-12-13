@@ -19,7 +19,7 @@ use super::menu::{
     Check, MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action,
     section_heading,
 };
-use super::{ChipEvent, ComposerChips, WorldBooksState, row_text};
+use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::entry_name;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -231,14 +231,14 @@ impl ComposerChips {
     /// Shows the World books chip as loading, for while the books of another session are read,
     /// and closes its menu.
     pub(crate) fn forget_world_books(&mut self, cx: &mut gpui::Context<Self>) {
-        self.world_books = WorldBooksState::Loading;
+        self.world_books.reload();
         self.close_disabled_menu(cx);
         cx.notify();
     }
 
     /// Whether the open session's books are still being read.
     pub(super) fn world_books_loading(&self) -> bool {
-        self.chosen.is_some() && matches!(self.world_books, WorldBooksState::Loading)
+        self.chosen.is_some() && self.world_books.is_loading()
     }
 
     /// Shows `active` as the open session's Active entries, in injection order.

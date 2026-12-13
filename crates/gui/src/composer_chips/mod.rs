@@ -413,28 +413,67 @@ impl Choice {
     }
 }
 
-/// The Prompt chip's prompts, as far as they are read.
-enum PromptState {
-    /// The open session's prompts are being read, or no session is open, which the label tells
-    /// apart. The chip shows its icon alone.
-    Loading,
-    Loaded {
-        /// The session the prompts and the note were read for.
-        session_id: String,
-        choices: Box<PromptChoices>,
-    },
-    /// They could not be read, which the chips' error says.
-    Failed,
+/// The stored characters and personas.
+#[derive(Default)]
+struct Roles {
+    characters: Vec<CharacterEntry>,
+    personas: Vec<PersonaEntry>,
+    pictures: RolePictures,
 }
 
-/// The World books as the open session sees them, as far as they are read.
-enum WorldBooksState {
-    /// The open session's books are being read, or no session was opened yet.
-    Loading,
-    /// Every stored book.
-    Loaded(Vec<SessionBook>),
-    /// They could not be read, which the chips' error says.
-    Failed,
+/// What a chip offers when it is read anew for each session.
+enum Loadable<T> {
+    /// It is being read for the open session, or no session was opened yet. `failed` is why the
+    /// reading before failed, which stays said until this one lands.
+    Loading {
+        failed: Option<SharedString>,
+    },
+    Loaded(T),
+    /// Why it could not be read.
+    Failed(SharedString),
+}
+
+impl<T> Loadable<T> {
+    fn loaded(&self) -> Option<&T> {
+        match self {
+            Self::Loaded(value) => Some(value),
+            Self::Loading { .. } | Self::Failed(_) => None,
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    /// Why the last reading that landed failed.
+    fn failure(&self) -> Option<&SharedString> {
+        match self {
+            Self::Loading { failed } => failed.as_ref(),
+            Self::Loaded(_) => None,
+            Self::Failed(message) => Some(message),
+        }
+    }
+
+    fn reload(&mut self) {
+        *self = Self::Loading {
+            failed: self.failure().cloned(),
+        };
+    }
+
+    /// The reason to disable the chip: `loading` or `failed` until the reading has landed.
+    fn missing(&self, loading: &'static str, failed: &'static str) -> Option<&'static str> {
+        match self {
+            Self::Loading { .. } => Some(loading),
+            Self::Loaded(_) => None,
+            Self::Failed(_) => Some(failed),
+        }
+    }
+}
+
+/// The system prompts and the author's note as read for the session `session_id`.
+struct SessionPrompt {
+    session_id: String,
+    choices: PromptChoices,
 }
 
 /// A note handed over to be stored that the Prompt chip's listing may not show yet, which a
@@ -454,48 +493,27 @@ struct OpenMenu {
     note: Option<NoteEditor>,
 }
 
-/// What put the message shown under the chips. The readings behind the chips land in any order,
-/// so each one clears only the message it put there.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ErrorSource {
-    /// The characters and personas could not be listed.
-    Roles,
-    Sampling,
-    Prompt,
-    WorldBooks,
-    /// A change asked for from a chip was refused.
-    Change,
-}
-
-#[derive(Clone)]
-struct ChipError {
-    source: ErrorSource,
-    message: SharedString,
-}
-
 pub struct ComposerChips {
-    character_focus: FocusHandle,
-    persona_focus: FocusHandle,
-    sampling_focus: FocusHandle,
-    world_books_focus: FocusHandle,
-    prompt_focus: FocusHandle,
-    characters: Vec<CharacterEntry>,
-    personas: Vec<PersonaEntry>,
-    pictures: RolePictures,
+    /// In the order of [`ChipKind::ALL`].
+    focus: [FocusHandle; ChipKind::ALL.len()],
+    /// The characters and personas, or why they could not be listed, which disables their chips.
+    roles: Result<Roles, SharedString>,
     /// `None` while no session is open, which leaves the chips disabled.
     chosen: Option<Chosen>,
     /// Where the open group's turn chain is, which the Cast menu marks.
     chain: ChainTurn,
-    /// Set when the characters and personas could not be listed, which disables their chips.
-    unavailable: bool,
-    /// `None` when the presets could not be listed, which disables the Sampling preset chip.
-    sampling: Option<SamplingChoices>,
-    world_books: WorldBooksState,
+    /// The presets, or why they could not be listed, which disables the Sampling preset chip.
+    /// They belong to no session, so they stay on offer while the next session's link is read.
+    sampling: Result<SamplingChoices, SharedString>,
+    /// Every stored book as the open session sees it.
+    world_books: Loadable<Vec<SessionBook>>,
     /// The open session's Active entries, in injection order.
     active: Vec<Activation>,
-    prompt: PromptState,
+    prompt: Loadable<SessionPrompt>,
     pending_note: Option<PendingNote>,
-    error: Option<ChipError>,
+    /// Why the last change asked for from a chip was refused, until the open session is shown
+    /// again or a reading fails.
+    refused: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
     /// than the room above its chip.
@@ -507,23 +525,16 @@ impl EventEmitter<ChipEvent> for ComposerChips {}
 impl ComposerChips {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            character_focus: cx.focus_handle(),
-            persona_focus: cx.focus_handle(),
-            sampling_focus: cx.focus_handle(),
-            world_books_focus: cx.focus_handle(),
-            prompt_focus: cx.focus_handle(),
-            characters: Vec::new(),
-            personas: Vec::new(),
-            pictures: RolePictures::default(),
+            focus: std::array::from_fn(|_| cx.focus_handle()),
+            roles: Ok(Roles::default()),
             chosen: None,
             chain: ChainTurn::Idle,
-            unavailable: false,
-            sampling: Some(SamplingChoices::default()),
-            world_books: WorldBooksState::Loading,
+            sampling: Ok(SamplingChoices::default()),
+            world_books: Loadable::Loading { failed: None },
             active: Vec::new(),
-            prompt: PromptState::Loading,
+            prompt: Loadable::Loading { failed: None },
             pending_note: None,
-            error: None,
+            refused: None,
             menu: None,
             chip_tops: Default::default(),
         }
@@ -539,31 +550,29 @@ impl ComposerChips {
     }
 
     pub fn characters(&self) -> &[CharacterEntry] {
-        &self.characters
+        self.roles.as_ref().map_or(&[], |roles| &roles.characters)
     }
 
     pub fn personas(&self) -> &[PersonaEntry] {
-        &self.personas
+        self.roles.as_ref().map_or(&[], |roles| &roles.personas)
     }
 
     pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
+        let pictures = &self.roles.as_ref().ok()?.pictures;
         match portrait {
-            PortraitId::Character(id) => self.pictures.characters.get(id),
-            PortraitId::Persona(id) => self.pictures.personas.get(id),
+            PortraitId::Character(id) => pictures.characters.get(id),
+            PortraitId::Persona(id) => pictures.personas.get(id),
         }
     }
 
     /// The sampling presets on offer, or `None` when they could not be listed.
     pub fn sampling(&self) -> Option<&SamplingChoices> {
-        self.sampling.as_ref()
+        self.sampling.as_ref().ok()
     }
 
     /// The World books on offer, or `None` while they are read or when they could not be listed.
     pub fn world_books(&self) -> Option<&[SessionBook]> {
-        match &self.world_books {
-            WorldBooksState::Loaded(books) => Some(books),
-            WorldBooksState::Loading | WorldBooksState::Failed => None,
-        }
+        self.world_books.loaded().map(Vec::as_slice)
     }
 
     /// The character and persona shown as chosen, or `None` when no session is open.
@@ -571,8 +580,16 @@ impl ComposerChips {
         self.chosen.as_ref()
     }
 
+    /// What is said under the chips: why the last change was refused, else why the first chip that
+    /// could not read its choices could not.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_ref().map(|error| error.message.as_ref())
+        self.refused
+            .as_ref()
+            .or(self.roles.as_ref().err())
+            .or(self.sampling.as_ref().err())
+            .or(self.world_books.failure())
+            .or(self.prompt.failure())
+            .map(SharedString::as_ref)
     }
 
     /// Follows the open group's turn chain as its events arrive.
@@ -598,22 +615,10 @@ impl ComposerChips {
         kind == ChipKind::Character && self.cast_menu_group().is_some()
     }
 
-    fn set_error(&mut self, source: ErrorSource, message: impl Into<SharedString>) {
-        self.error = Some(ChipError {
-            source,
-            message: message.into(),
-        });
-    }
-
-    /// Clears the message shown under the chips if one of `sources` put it there.
-    fn clear_error_from(&mut self, sources: &[ErrorSource]) {
-        if self
-            .error
-            .as_ref()
-            .is_some_and(|error| sources.contains(&error.source))
-        {
-            self.error = None;
-        }
+    /// The message of a failed reading, which takes the place of a refused change's.
+    fn reading_failed(&mut self, error: &anyhow::Error) -> SharedString {
+        self.refused = None;
+        format!("{error:#}").into()
     }
 
     /// The text on a chip: the choice's name, "Cast (N)" for a group of N, "Deleted character"
@@ -629,19 +634,16 @@ impl ComposerChips {
         }
         let Some(role) = kind.role() else {
             if kind == ChipKind::Prompt {
-                return match &self.prompt {
-                    PromptState::Loading if self.chosen.is_none() => NO_SYSTEM_PROMPT.into(),
-                    PromptState::Loading => PROMPTS_LOADING.into(),
-                    PromptState::Failed => NO_SYSTEM_PROMPT.into(),
-                    PromptState::Loaded { choices, .. } => self.linked_prompt().map_or_else(
-                        || NO_SYSTEM_PROMPT.into(),
-                        |prompt| note::chip_label(&prompt.name, &choices.note).into(),
-                    ),
-                };
+                if self.chosen.is_some() && self.prompt.is_loading() {
+                    return PROMPTS_LOADING.into();
+                }
+                return self
+                    .prompt()
+                    .and_then(linked_prompt_label)
+                    .map_or_else(|| NO_SYSTEM_PROMPT.into(), SharedString::from);
             }
             return self
-                .sampling
-                .as_ref()
+                .sampling()
                 .and_then(SamplingChoices::active_preset)
                 .map_or_else(
                     || NO_SAMPLING_PRESET.into(),
@@ -679,7 +681,7 @@ impl ComposerChips {
 
     /// Shows no preset as the session's, for while the presets of another session are read.
     pub(crate) fn forget_active_sampling(&mut self, cx: &mut Context<Self>) {
-        if let Some(choices) = self.sampling.as_mut() {
+        if let Ok(choices) = self.sampling.as_mut() {
             choices.active = None;
             cx.notify();
         }
@@ -691,16 +693,7 @@ impl ComposerChips {
         listed: anyhow::Result<SamplingChoices>,
         cx: &mut Context<Self>,
     ) {
-        match listed {
-            Ok(choices) => {
-                self.sampling = Some(choices);
-                self.clear_error_from(&[ErrorSource::Sampling]);
-            }
-            Err(error) => {
-                self.sampling = None;
-                self.set_error(ErrorSource::Sampling, format!("{error:#}"));
-            }
-        }
+        self.sampling = listed.map_err(|error| self.reading_failed(&error));
         self.close_disabled_menu(cx);
         cx.notify();
     }
@@ -708,8 +701,8 @@ impl ComposerChips {
     /// Shows the Prompt chip as loading, for while the prompts of another session are read. A
     /// Prompt menu that is open stores its note for the session it was opened for and closes.
     pub(crate) fn forget_prompt(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.prompt, PromptState::Loading) {
-            self.prompt = PromptState::Loading;
+        if !self.prompt.is_loading() {
+            self.prompt.reload();
             self.close_disabled_menu(cx);
             cx.notify();
         }
@@ -730,16 +723,12 @@ impl ComposerChips {
                 }) {
                     self.pending_note = None;
                 }
-                self.clear_error_from(&[ErrorSource::Prompt]);
-                PromptState::Loaded {
+                Loadable::Loaded(SessionPrompt {
                     session_id,
-                    choices: Box::new(choices),
-                }
+                    choices,
+                })
             }
-            Err(error) => {
-                self.set_error(ErrorSource::Prompt, format!("{error:#}"));
-                PromptState::Failed
-            }
+            Err(error) => Loadable::Failed(self.reading_failed(&error)),
         };
         self.close_disabled_menu(cx);
         cx.notify();
@@ -748,18 +737,7 @@ impl ComposerChips {
     /// The system prompts on offer and the open session's link, or `None` while they are read or
     /// when they could not be listed.
     pub fn prompt(&self) -> Option<&PromptChoices> {
-        match &self.prompt {
-            PromptState::Loaded { choices, .. } => Some(choices),
-            PromptState::Loading | PromptState::Failed => None,
-        }
-    }
-
-    fn linked_prompt(&self) -> Option<&adamantine_core::system_prompt::SystemPrompt> {
-        let choices = self.prompt()?;
-        choices
-            .prompts
-            .iter()
-            .find(|prompt| prompt.id == choices.linked)
+        self.prompt.loaded().map(|prompt| &prompt.choices)
     }
 
     /// Whether the chip shows its icon alone: the Prompt chip does while the session links its
@@ -768,13 +746,12 @@ impl ComposerChips {
     pub fn icon_only(&self, kind: ChipKind) -> bool {
         match kind {
             ChipKind::WorldBooks => self.world_books_loading(),
-            ChipKind::Prompt => match &self.prompt {
-                PromptState::Loading => true,
-                PromptState::Failed => false,
-                PromptState::Loaded { choices, .. } => {
-                    choices.linked == choices.built_in && choices.note.is_blank()
-                }
-            },
+            ChipKind::Prompt => {
+                self.prompt.is_loading()
+                    || self.prompt().is_some_and(|choices| {
+                        choices.linked == choices.built_in && choices.note.is_blank()
+                    })
+            }
             ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => false,
         }
     }
@@ -785,16 +762,10 @@ impl ComposerChips {
         listed: anyhow::Result<Vec<SessionBook>>,
         cx: &mut Context<Self>,
     ) {
-        match listed {
-            Ok(books) => {
-                self.world_books = WorldBooksState::Loaded(books);
-                self.clear_error_from(&[ErrorSource::WorldBooks]);
-            }
-            Err(error) => {
-                self.world_books = WorldBooksState::Failed;
-                self.set_error(ErrorSource::WorldBooks, format!("{error:#}"));
-            }
-        }
+        self.world_books = match listed {
+            Ok(books) => Loadable::Loaded(books),
+            Err(error) => Loadable::Failed(self.reading_failed(&error)),
+        };
         self.close_disabled_menu(cx);
         cx.notify();
     }
@@ -808,12 +779,13 @@ impl ComposerChips {
         chosen: Option<Chosen>,
         cx: &mut Context<Self>,
     ) {
-        self.characters = characters;
-        self.personas = personas;
-        self.pictures = pictures;
+        self.roles = Ok(Roles {
+            characters,
+            personas,
+            pictures,
+        });
         self.chosen = chosen;
-        self.unavailable = false;
-        self.clear_error_from(&[ErrorSource::Roles, ErrorSource::Change]);
+        self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
     }
@@ -826,19 +798,16 @@ impl ComposerChips {
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.characters.clear();
-        self.personas.clear();
-        self.pictures = RolePictures::default();
+        self.roles = Err(message.into());
         self.chosen = chosen;
-        self.unavailable = true;
-        self.set_error(ErrorSource::Roles, message);
+        self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
     }
 
     /// Shows why the last change was refused.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.set_error(ErrorSource::Change, message);
+        self.refused = Some(message.into());
         cx.notify();
     }
 
@@ -863,25 +832,20 @@ impl ComposerChips {
     }
 
     fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
-        let note = match (kind, &self.prompt) {
-            (
-                ChipKind::Prompt,
-                PromptState::Loaded {
-                    session_id,
-                    choices,
-                },
-            ) => {
+        let note = self
+            .prompt
+            .loaded()
+            .filter(|_| kind == ChipKind::Prompt)
+            .map(|prompt| {
                 let pending = self
                     .pending_note
                     .as_ref()
-                    .filter(|pending| pending.session_id == *session_id);
-                let note = pending.map_or(&choices.note, |pending| &pending.note);
-                let mut editor = NoteEditor::new(session_id.clone(), note, window, cx);
+                    .filter(|pending| pending.session_id == prompt.session_id);
+                let note = pending.map_or(&prompt.choices.note, |pending| &pending.note);
+                let mut editor = NoteEditor::new(prompt.session_id.clone(), note, window, cx);
                 editor.retry = pending.is_some_and(|pending| pending.failed);
-                Some(editor)
-            }
-            _ => None,
-        };
+                editor
+            });
         // A cast of at most eight goes without a filter.
         let filter = if self.is_cast_menu(kind) {
             None
@@ -948,13 +912,7 @@ impl ComposerChips {
     }
 
     fn focus(&self, kind: ChipKind) -> &FocusHandle {
-        match kind {
-            ChipKind::Character => &self.character_focus,
-            ChipKind::Persona => &self.persona_focus,
-            ChipKind::Sampling => &self.sampling_focus,
-            ChipKind::WorldBooks => &self.world_books_focus,
-            ChipKind::Prompt => &self.prompt_focus,
-        }
+        &self.focus[kind as usize]
     }
 
     /// Why the chip shows its choice without a menu: a chat keeps the character and persona it
@@ -991,25 +949,18 @@ impl ComposerChips {
 
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
         if self.chosen.is_none() {
-            Some(NO_OPEN_CHAT)
-        } else if kind == ChipKind::Sampling {
-            self.sampling.is_none().then_some(PRESETS_UNLISTED)
-        } else if kind == ChipKind::WorldBooks {
-            match self.world_books {
-                WorldBooksState::Loading => Some(WORLD_BOOKS_LOADING),
-                WorldBooksState::Failed => Some(WORLD_BOOKS_UNLISTED),
-                WorldBooksState::Loaded(_) => None,
+            return Some(NO_OPEN_CHAT);
+        }
+        match kind {
+            ChipKind::Character | ChipKind::Persona if self.roles.is_err() => {
+                Some(CHOICES_UNLISTED)
             }
-        } else if kind == ChipKind::Prompt {
-            match self.prompt {
-                PromptState::Loading => Some(PROMPTS_LOADING),
-                PromptState::Failed => Some(PROMPTS_UNLISTED),
-                PromptState::Loaded { .. } => None,
-            }
-        } else if self.unavailable {
-            Some(CHOICES_UNLISTED)
-        } else {
-            self.locked_reason(kind)
+            ChipKind::Character | ChipKind::Persona => self.locked_reason(kind),
+            ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
+            ChipKind::WorldBooks => self
+                .world_books
+                .missing(WORLD_BOOKS_LOADING, WORLD_BOOKS_UNLISTED),
+            ChipKind::Prompt => self.prompt.missing(PROMPTS_LOADING, PROMPTS_UNLISTED),
         }
     }
 
@@ -1025,7 +976,7 @@ impl ComposerChips {
         };
         let entries: Vec<Choice> = match kind {
             RoleKind::Character => self
-                .characters
+                .characters()
                 .iter()
                 .map(|e| {
                     let id = RoleChoice::Character(Some(e.id.clone()));
@@ -1033,7 +984,7 @@ impl ComposerChips {
                 })
                 .collect(),
             RoleKind::Persona => self
-                .personas
+                .personas()
                 .iter()
                 .map(|e| {
                     let id = RoleChoice::Persona(Some(e.id.clone()));
@@ -1102,7 +1053,7 @@ impl ComposerChips {
                 .map(prompt::info)
                 .collect(),
             None => self
-                .sampling
+                .sampling()
                 .iter()
                 .flat_map(|sampling| &sampling.presets)
                 .map(sampling::info)
@@ -1147,7 +1098,7 @@ impl ComposerChips {
                     .map(|editor| editor.section(&choices.card_note, cx));
                 MenuRows::Prompt(Box::new(choices), note)
             }
-            ChipKind::Sampling => MenuRows::Sampling(self.sampling.clone().unwrap_or_default()),
+            ChipKind::Sampling => MenuRows::Sampling(self.sampling().cloned().unwrap_or_default()),
         })
     }
 
@@ -1430,6 +1381,15 @@ fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
         })
 }
 
+/// The text on the Prompt chip, or `None` when the linked prompt is not among the choices.
+fn linked_prompt_label(choices: &PromptChoices) -> Option<String> {
+    let linked = choices
+        .prompts
+        .iter()
+        .find(|prompt| prompt.id == choices.linked)?;
+    Some(note::chip_label(&linked.name, &choices.note))
+}
+
 fn role_row(
     choice: &Choice,
     checked: bool,
@@ -1471,7 +1431,7 @@ impl Render for ComposerChips {
         let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
         // The error floats under the chips, so that saying it moves neither the composer nor the
         // messages.
-        let error = self.error.clone().map(|error| {
+        let error = self.error().map(|error| {
             let theme = cx.theme();
             deferred(
                 div()
@@ -1488,7 +1448,7 @@ impl Render for ComposerChips {
                     .child(feedback_line(
                         ERROR_SELECTOR,
                         "Session not changed",
-                        error.message,
+                        error.to_owned(),
                         Tone::Failed,
                         cx,
                     )),
@@ -2035,33 +1995,53 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_listing_failure_stays_shown_until_its_own_listing_succeeds(cx: &mut TestAppContext) {
+    fn a_failed_reading_stays_said_until_its_own_reading_succeeds(cx: &mut TestAppContext) {
+        fn unreadable<T>(message: &'static str) -> anyhow::Result<T> {
+            Err(anyhow::Error::msg(message))
+        }
         let chips = cx.new(ComposerChips::new);
-        let error = |cx: &mut TestAppContext| {
-            chips.read_with(cx, |chips, _| chips.error().map(str::to_owned))
-        };
-
-        chips.update(cx, |chips, cx| {
-            chips.show_world_books(Err(anyhow::Error::msg("config.toml is unreadable")), cx);
-            chips.show(Vec::new(), Vec::new(), RolePictures::default(), None, cx);
-        });
-        assert_eq!(
-            error(cx).as_deref(),
-            Some("config.toml is unreadable"),
-            "the characters landing later leave the world books' failure shown"
-        );
-
-        chips.update(cx, |chips, cx| chips.show_world_books(Ok(Vec::new()), cx));
-        assert_eq!(error(cx), None);
-
-        chips.update(cx, |chips, cx| {
-            chips.fail("The change was refused", cx);
-            chips.show(Vec::new(), Vec::new(), RolePictures::default(), None, cx);
-        });
-        assert_eq!(
-            error(cx),
-            None,
-            "the characters landing clear a refused change"
-        );
+        let steps: [(&str, Show, Option<&str>); 9] = [
+            (
+                "the World books fail",
+                |chips, cx| chips.show_world_books(unreadable("books"), cx),
+                Some("books"),
+            ),
+            ("the characters land", show_deleted, Some("books")),
+            (
+                "another session's World books are read",
+                |chips, cx| chips.forget_world_books(cx),
+                Some("books"),
+            ),
+            (
+                "the presets fail too",
+                |chips, cx| chips.show_sampling(unreadable("presets"), cx),
+                Some("presets"),
+            ),
+            ("the presets land", show_presets, Some("books")),
+            (
+                "a change is refused",
+                |chips, cx| chips.fail("refused", cx),
+                Some("refused"),
+            ),
+            ("the session is shown again", show_deleted, Some("books")),
+            (
+                "a change is refused and a reading fails after it",
+                |chips, cx| {
+                    chips.fail("refused", cx);
+                    chips.show_world_books(unreadable("books"), cx);
+                },
+                Some("books"),
+            ),
+            (
+                "the World books land",
+                |chips, cx| chips.show_world_books(Ok(Vec::new()), cx),
+                None,
+            ),
+        ];
+        for (step, change, expected) in steps {
+            chips.update(cx, change);
+            let said = chips.read_with(cx, |chips, _| chips.error().map(str::to_owned));
+            assert_eq!(said.as_deref(), expected, "{step}");
+        }
     }
 }

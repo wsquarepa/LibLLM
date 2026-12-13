@@ -183,7 +183,7 @@ pub(super) fn with_actions(
 impl ComposerChips {
     /// The preset in row `row` of the menu.
     pub(super) fn preset_at(&self, row: usize) -> Option<Uuid> {
-        Some(self.sampling.as_ref()?.presets.get(row)?.id)
+        Some(self.sampling()?.presets.get(row)?.id)
     }
 
     fn highlighted_preset(&self) -> Option<Uuid> {

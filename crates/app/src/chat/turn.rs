@@ -673,16 +673,21 @@ impl Runner {
         let ctx = &self.source.ctx;
         let stop_tokens = prompt.stop_sequences();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
-        let sent = prompt.fitted(&ctx.token_counter, ctx.context_limit).await;
-        let tokens = tokio::select! {
+        let request = async {
+            let sent = prompt.fitted(&ctx.token_counter, ctx.context_limit).await;
+            ctx.client
+                .stream_completion_tokens(&sent.text, &stop_refs, sampling)
+                .await
+                .map(|tokens| (tokens, sent.activations))
+        };
+        let (tokens, activations) = tokio::select! {
             biased;
             () = self.stop.stopped() => return Outcome::Stopped,
-            result = ctx.client.stream_completion_tokens(&sent.text, &stop_refs, sampling) => match result {
-                Ok(tokens) => tokens,
+            accepted = request => match accepted {
+                Ok(accepted) => accepted,
                 Err(error) => return Outcome::Failed(ReplyFailure::new(&ctx.client, &error)),
             },
         };
-        let activations = sent.activations;
         let accepted = TurnEvent::PromptSent { activations };
         if self.events.send(accepted).await.is_err() {
             return Outcome::Stopped;

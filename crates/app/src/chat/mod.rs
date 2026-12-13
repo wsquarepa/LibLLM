@@ -2160,6 +2160,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_while_the_prompt_is_counted_ends_the_turn_at_once() {
+        let store = store();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+            .mount(&server)
+            .await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.token_counter = TokenCounter::new_with_backend(TokenizerBackend::Server(
+            ServerTokenizer::new(ctx.client.clone(), ServerTokenizeFlavor::LlamaCpp),
+        ));
+        let stop = StopHandle::default();
+        let mut running = start(&ctx, &store.session_id, say("Hello"), stop.clone());
+        request_received(&server).await;
+
+        stop.stop();
+
+        let stopped = tokio::time::timeout(Duration::from_secs(1), raw_events(&mut running)).await;
+        assert_shown(
+            stopped.expect("the turn does not wait for the tokenizer"),
+            [TurnEvent::Ended(TurnEnd::Stopped { node_id: None })],
+        );
+    }
+
+    #[tokio::test]
     async fn a_request_the_server_refuses_reports_no_prompt_sent() {
         let store = store();
         let server =

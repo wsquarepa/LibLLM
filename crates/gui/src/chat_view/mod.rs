@@ -620,8 +620,7 @@ enum TurnState {
         next: Option<Request>,
     },
     /// The reply arrived but could not be stored. It stays on screen, so the user keeps what they
-    /// read, until it is saved and the owner has shown it stored, or until the next request or
-    /// session. Nothing that stores messages starts while it is being saved.
+    /// read, until a Save has stored it, or the next request or session takes its place.
     Unsaved {
         draft: Draft,
         reply: Box<UnsavedReply>,
@@ -679,7 +678,6 @@ impl TurnState {
         }
     }
 
-    /// Whether the reply is being saved, until the owner has shown it stored.
     fn is_saving_reply(&self) -> bool {
         matches!(self, Self::Unsaved { progress, .. } if *progress != Progress::NotSaving)
     }

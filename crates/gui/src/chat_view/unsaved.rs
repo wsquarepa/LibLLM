@@ -14,7 +14,7 @@ use crate::app_view::feedback;
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
 
-/// How far what a Save stores has got.
+/// How far what a Save stores has got. Nothing else that stores messages starts before it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Progress {
     NotSaving,

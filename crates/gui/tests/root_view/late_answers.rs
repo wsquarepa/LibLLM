@@ -6,7 +6,6 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use adamantine_app::characters::encode_picture;
-use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
@@ -14,10 +13,7 @@ use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::composer_chips::{
-    CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    sampling_edit_selector,
-};
+use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
@@ -48,16 +44,6 @@ const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
 const REFUSE_SESSION_CHANGES: &str =
     "CREATE TRIGGER refuse BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no'); END";
 const MACRO_ROW: &str = "library-macro-row-greet";
-
-/// Lets go of the write lock and waits until everything that waited for it is shown.
-fn store_what_waits(
-    (release, holder): (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>),
-    visual: &mut VisualTestContext,
-) {
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(visual);
-}
 
 /// Opens the app on an encrypted directory that `prepare` has filled, with the remembered-device
 /// toast shown, whose button opens Settings in place of every dialog. Returns the database's key.
@@ -287,48 +273,6 @@ async fn edit_group_takes_input_again_once_its_save_has_failed(cx: &mut TestAppC
         dialog.settings().read(cx).scenario(cx)
     });
     assert_eq!(scenario, "A workshop. At night.");
-}
-
-#[gpui::test]
-async fn a_stored_preset_closes_the_library_and_the_question_asked_about_its_draft(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _, creative) = startup_with_preset();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
-    click(&mut visual, SAMPLING_CHIP_SELECTOR);
-    click(&mut visual, leak(sampling_edit_selector(creative)));
-    set_parameter(&mut visual, Parameter::Temperature, "0.1");
-    let held = hold_write_lock();
-    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
-
-    press_unsettled(&mut visual, "escape");
-    assert!(rendered(&mut visual, UNSAVED_DISCARD_SELECTOR).is_some());
-    store_what_waits(held, &mut visual);
-
-    assert!(!dialog_open(&mut visual));
-    assert_typing_reaches_the_composer(&view, &mut visual);
-}
-
-#[gpui::test]
-async fn a_draft_stored_while_the_question_about_it_is_open_is_left_for_where_it_led(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _, creative) = startup_with_preset();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    show_section(&mut visual, Kind::SamplingPreset);
-    edit_from_list(&mut visual, creative);
-    set_parameter(&mut visual, Parameter::Temperature, "0.1");
-    let held = hold_write_lock();
-    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
-
-    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
-    store_what_waits(held, &mut visual);
-
-    assert!(library_closed(&view, &visual));
-    assert!(!dialog_open(&mut visual));
 }
 
 #[gpui::test]

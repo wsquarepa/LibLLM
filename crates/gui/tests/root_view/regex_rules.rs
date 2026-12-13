@@ -1078,44 +1078,6 @@ async fn typing_a_sample_keeps_why_the_save_was_refused(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn a_save_that_fails_after_its_editor_was_left_says_so_in_a_toast(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let shown = capture_feedback(cx);
-    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
-    click(&mut visual, rule_row(ids[0]));
-    press(&mut visual, "f2");
-    type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
-    stored_database()
-        .delete_regex_rule(ids[0])
-        .expect("the rule is deleted behind the app");
-    let (release, holder) = hold_write_lock();
-
-    visual.simulate_keystrokes(&format!("{SAVE_DRAFT_KEYS} escape"));
-    visual.run_until_parked();
-    let discard = rendered(&mut visual, UNSAVED_DISCARD_SELECTOR).expect("the guard asks");
-    visual.simulate_click(discard.center(), Modifiers::none());
-    visual.run_until_parked();
-    assert!(!editor_open(&view, &visual));
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(&mut visual);
-
-    assert_toast_text(&shown, "Could not save the rule");
-    advance_feedback_clock(&visual, std::time::Duration::from_secs(1));
-    click(
-        &mut visual,
-        adamantine_gui::app_view::FEEDBACK_DETAILS_SELECTOR,
-    );
-    assert_eq!(
-        shown.borrow().last(),
-        Some(&adamantine_gui::app_view::FeedbackText::Report {
-            title: "Could not save the rule",
-            body: format!("regex rule not found: {}", ids[0]).into(),
-        })
-    );
-}
-
-#[gpui::test]
 async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_regex_rules(cx, &three_rules());

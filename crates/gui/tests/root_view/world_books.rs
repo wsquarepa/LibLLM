@@ -1034,60 +1034,6 @@ async fn saving_from_the_guard_stores_the_draft_and_returns_to_the_list(cx: &mut
     assert_eq!(stored_book(atlas).entries[0].title, "Changed");
 }
 
-/// Names the open draft `name` and saves it, leaving the save in flight.
-fn save_as_unsettled(visual: &mut VisualTestContext, name: &str) {
-    click_unsettled(visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
-    press_unsettled(visual, "ctrl-a");
-    type_into_focus(visual, name);
-    press_unsettled(visual, SAVE_DRAFT_KEYS);
-}
-
-#[gpui::test]
-async fn a_save_that_fails_after_its_editor_closed_says_so_in_a_toast(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let shown = capture_feedback(cx);
-    let (startup, books) = world_books_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    show_world_books(&mut visual);
-    edit_book(&mut visual, books.alpha);
-    let (release, holder) = hold_write_lock();
-
-    save_as_unsettled(&mut visual, "Middle Earth");
-    save_as_unsettled(&mut visual, "beta");
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(&mut visual);
-
-    assert!(!editor_open(&view, &visual));
-    assert_eq!(stored_book(books.alpha).name, "Middle Earth");
-    assert_toast_text(&shown, "Could not save the World book");
-}
-
-#[gpui::test]
-async fn the_answer_to_a_save_leaves_an_editor_opened_since_alone(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, books) = world_books_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    show_world_books(&mut visual);
-    edit_book(&mut visual, books.alpha);
-    let (release, holder) = hold_write_lock();
-    save_as_unsettled(&mut visual, "Middle Earth");
-    press_unsettled(&mut visual, "escape");
-    click_unsettled(&mut visual, UNSAVED_DISCARD_SELECTOR);
-
-    press_unsettled(&mut visual, NEW_ITEM_KEYS);
-    save_as_unsettled(&mut visual, "beta");
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(&mut visual);
-
-    assert_eq!(stored_book(books.alpha).name, "Middle Earth");
-    assert_eq!(
-        name_error(&view, &visual).as_deref(),
-        Some("a World book named \"beta\" already exists")
-    );
-}
-
 fn tied_entry(title: &str, content: &str) -> Entry {
     let mut entry = entry(content, true);
     entry.title = title.to_owned();

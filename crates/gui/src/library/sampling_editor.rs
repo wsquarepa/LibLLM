@@ -15,7 +15,7 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use crate::dialog_controls::pointer_slider;
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
@@ -289,7 +289,7 @@ impl SamplingEditor {
                     .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx))),
             )
             .into_any_element();
-        editor_footer(FOOTER_SELECTORS, Some(reset), FormState::Editing, cx)
+        editor_footer(FOOTER_SELECTORS, Some(reset), cx)
     }
 }
 

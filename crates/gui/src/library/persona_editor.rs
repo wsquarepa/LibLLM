@@ -15,7 +15,7 @@ use gpui_component::v_flex;
 use super::draft_identity::{
     DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
 };
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
@@ -287,11 +287,6 @@ impl Render for PersonaEditor {
                 self.errors.form().cloned(),
                 cx,
             ))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }

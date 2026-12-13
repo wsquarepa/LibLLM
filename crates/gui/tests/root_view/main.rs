@@ -26,6 +26,7 @@ mod group_chat;
 mod import;
 mod late_answers;
 mod library;
+mod library_editors;
 mod message_search;
 mod messages;
 mod new_chat;

@@ -20,7 +20,7 @@ use gpui_component::{h_flex, v_flex};
 use thiserror::Error;
 
 use super::NewItem;
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use super::world_book_draft::{WorldBookDraft, entry_label, entry_matches, never_activates_hint};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField};
@@ -633,12 +633,7 @@ impl Render for WorldBookEditor {
                 self.error.clone(),
                 cx,
             ))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }
 

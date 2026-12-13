@@ -2004,6 +2004,16 @@ pub(crate) fn hold_write_lock_of(
     (release_tx, holder)
 }
 
+/// Lets go of the write lock and waits until everything that waited for it is shown.
+pub(crate) fn store_what_waits(
+    (release, holder): (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>),
+    visual: &mut VisualTestContext,
+) {
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(visual);
+}
+
 pub(crate) const CONFIG_HOLD_LIMIT: Duration = Duration::from_secs(10);
 
 /// A change of `config.toml` under way on another thread, which every other write of the file

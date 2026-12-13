@@ -14,7 +14,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use super::regex_list::{scope_label, target_label};
 use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -512,11 +512,6 @@ impl Render for RegexEditor {
                 self.error.clone(),
                 cx,
             ))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }

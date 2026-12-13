@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 
-use super::editing::{Arrival, EditorForm, EditorId};
+use super::editing::{Arrival, EditorForm, EditorId, OpenEditor};
 use super::row_list::{Row, RowList, RowListView, row_frame};
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
 use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, ThemeDraftRequest};
@@ -291,8 +291,12 @@ impl Library {
     }
 
     /// Tells the theme editor, when one is open on a stored theme, what the list now says its
-    /// file holds.
-    fn show_editor_its_file(&self, cx: &mut Context<Self>) {
+    /// file holds. Waits while a save runs, so that the app's own write never shows as a change
+    /// on disk: a save that succeeds closes the editor, and one that fails tells it then.
+    pub(super) fn show_editor_its_file(&self, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(OpenEditor::saving) {
+            return;
+        }
         let Some(form) = self.theme_editor() else {
             return;
         };

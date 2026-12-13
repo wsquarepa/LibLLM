@@ -12,7 +12,7 @@ use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use super::global_preset_list::GlobalDraft;
 use super::preset_form::{PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
@@ -516,12 +516,7 @@ impl Render for InstructEditor {
             .size_full()
             .gap_3()
             .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }
 

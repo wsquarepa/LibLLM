@@ -9,7 +9,7 @@ use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_component::v_flex;
 
 use super::editing::{
-    EditorEvent, FooterSelectors, FormState, editor_diagnostics, editor_error, editor_footer,
+    EditorEvent, FooterSelectors, editor_diagnostics, editor_error, editor_footer,
 };
 use super::global_preset_list::GlobalDraft;
 use super::preset_form::{PresetForm, text_input};
@@ -164,11 +164,6 @@ impl Render for ReasoningEditor {
             .size_full()
             .gap_3()
             .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }

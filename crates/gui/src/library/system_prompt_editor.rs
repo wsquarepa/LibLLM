@@ -10,7 +10,7 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_footer};
 use super::usage_label;
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
@@ -69,7 +69,6 @@ pub(crate) struct SystemPromptEditor {
     body: Entity<LongTextField>,
     builtin: bool,
     usage: Option<usize>,
-    saving: bool,
     error: Option<SharedString>,
     _subscriptions: [Subscription; 2],
 }
@@ -110,7 +109,6 @@ impl SystemPromptEditor {
             body,
             builtin,
             usage,
-            saving: false,
             error: None,
             _subscriptions: [name_changed, body_resized],
         }
@@ -145,17 +143,7 @@ impl SystemPromptEditor {
             || self.body.read(cx).value(cx) != self.original.content
     }
 
-    pub(super) fn start_saving(&mut self, cx: &mut Context<Self>) {
-        self.saving = true;
-        self.body.update(cx, |body, cx| body.set_readonly(true, cx));
-        self.error = None;
-        cx.notify();
-    }
-
     pub(super) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.saving = false;
-        self.body
-            .update(cx, |body, cx| body.set_readonly(false, cx));
         self.error = Some(message.into());
         cx.notify();
     }
@@ -196,7 +184,7 @@ impl Render for SystemPromptEditor {
                             NAME,
                             Input::new(&self.name)
                                 .aria_label("Name")
-                                .readonly(self.builtin || self.saving),
+                                .readonly(self.builtin),
                         ))
                         .when_some(self.usage, |field, usage| {
                             field.child(
@@ -215,12 +203,7 @@ impl Render for SystemPromptEditor {
             .child(self.body.clone())
             .children(below_body)
             .when(!expanded, |form| {
-                let state = if self.saving {
-                    FormState::Saving
-                } else {
-                    FormState::Editing
-                };
-                form.child(editor_footer(FOOTER_SELECTORS, None, state, cx))
+                form.child(editor_footer(FOOTER_SELECTORS, None, cx))
             })
     }
 }

@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::ColourKey;
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use super::theme_colours::{ColourChanged, ThemeColours};
 use crate::confirm;
 use crate::feedback_line::{Tone, beside, feedback_line};
@@ -271,9 +271,6 @@ pub struct ThemeEditor {
     /// What the user last saw the file hold, while it is not what the draft started from: the
     /// `on_disk` they kept editing over. A save requires the file to hold it still.
     accepted: Option<ThemeFile>,
-    /// Whether a save is under way, which holds the notice back until it ends: a save that
-    /// succeeds closes the editor, so its own write is never shown as a change on disk.
-    saving: bool,
     name: Entity<InputState>,
     mode: Mode,
     /// One per mode of [`MODES`], in order.
@@ -319,7 +316,6 @@ impl ThemeEditor {
             on_disk: None,
             notice: false,
             accepted: None,
-            saving: false,
             name,
             colours,
             name_error: None,
@@ -330,10 +326,7 @@ impl ThemeEditor {
 
     /// The accessible label of the notice that the theme's file changed on disk, while it shows.
     pub fn file_notice(&self) -> Option<String> {
-        let on_disk = self
-            .on_disk
-            .as_ref()
-            .filter(|_| self.notice && !self.saving)?;
+        let on_disk = self.on_disk.as_ref().filter(|_| self.notice)?;
         Some(match file_change_reason(on_disk) {
             Some(reason) => format!("{FILE_CHANGED}. {reason}"),
             None => FILE_CHANGED.to_owned(),
@@ -349,10 +342,7 @@ impl ThemeEditor {
     }
 
     /// Takes in what the themes folder now holds in the draft's file, and makes the notice due
-    /// when that changed since the last listing and is not what the draft started from. The
-    /// app's own saves never show it: the notice is held back while a save is under way, and a
-    /// save that succeeds closes the editor before it ends. An editor opened afterwards starts
-    /// from the file as saved.
+    /// when that changed since the last listing and is not what the draft started from.
     pub(super) fn file_listed(&mut self, listed: ThemeFile, cx: &mut Context<Self>) {
         let started = self.start.stored.as_ref().map(|stored| ThemeFile::Theme {
             name: stored.name.clone(),
@@ -378,16 +368,9 @@ impl ThemeEditor {
         self.preview(cx);
     }
 
-    /// Records that a save of the draft has begun.
-    pub(super) fn start_saving(&mut self, cx: &mut Context<Self>) {
-        self.saving = true;
-        cx.notify();
-    }
-
-    /// Ends the save under way, which was refused because the file no longer held what the user
-    /// last saw, and shows the notice about what it holds now.
+    /// Says that the save was refused because the file no longer held what the user last saw, with
+    /// the notice about what it holds now.
     pub(super) fn file_changed_under_save(&mut self, cx: &mut Context<Self>) {
-        self.saving = false;
         if self.on_disk.is_some() {
             self.notice = true;
         } else {
@@ -516,9 +499,8 @@ impl ThemeEditor {
         }
     }
 
-    /// Says why the draft was not stored, ending the save under way.
+    /// Says why the draft was not stored.
     pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.saving = false;
         self.error = Some(message.into());
         cx.notify();
     }
@@ -678,12 +660,7 @@ impl ThemeEditor {
                     })),
             )
             .into_any_element();
-        let state = if self.saving {
-            FormState::Saving
-        } else {
-            FormState::Editing
-        };
-        editor_footer(FOOTER_SELECTORS, Some(reset), state, cx)
+        editor_footer(FOOTER_SELECTORS, Some(reset), cx)
     }
 }
 

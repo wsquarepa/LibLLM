@@ -10,10 +10,8 @@ use gpui::{
     FontWeight, Role, SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::DialogId;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::input::Escape;
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::character_editor::CharacterEditor;
@@ -33,9 +31,9 @@ use super::{
     CharacterRequest, Kind, Library, LibraryEvent, MacroRequest, PersonaRequest, PresetRequest,
     RegexRequest, SaveDraft, SystemPromptRequest, ThemeDraftRequest, WorldBookRequest,
 };
-use crate::app_view::feedback;
+use crate::app_view::{Quit, feedback};
 use crate::confirm::{self, UnsavedChoice};
-use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
+use crate::keyboard::{LIBRARY_EDITOR_CONTEXT, LIBRARY_FORM_CONTEXT};
 use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
@@ -149,13 +147,6 @@ pub(super) struct FooterSelectors {
     pub(super) save: &'static str,
 }
 
-/// Whether a form waits for a save that answers later, which disables its Cancel and Save.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FormState {
-    Editing,
-    Saving,
-}
-
 /// Why the last save was refused, as an alert named `selector` above the editor's footer.
 pub(super) fn editor_error(
     selector: &'static str,
@@ -225,11 +216,9 @@ pub(super) fn editor_diagnostics(
 pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
     selectors: FooterSelectors,
     leading: Option<AnyElement>,
-    state: FormState,
     cx: &Context<T>,
 ) -> impl IntoElement + use<T> {
     let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
-    let saving = state == FormState::Saving;
     h_flex()
         .gap_2()
         .justify_end()
@@ -238,7 +227,6 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
             wrapped(selectors.cancel).child(
                 Button::new(selectors.cancel)
                     .label("Cancel")
-                    .disabled(saving)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
             ),
         )
@@ -247,7 +235,6 @@ pub(super) fn editor_footer<T: EventEmitter<EditorEvent>>(
                 Button::new(selectors.save)
                     .primary()
                     .label("Save")
-                    .disabled(saving)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
             ),
         )
@@ -402,25 +389,28 @@ impl EditorForm {
     }
 }
 
-/// The open question what to do with a changed draft.
-struct Guard {
-    dialog: DialogId,
-    /// Where the editor is left for.
-    leave: Leave,
+/// What an open editor waits for.
+enum Progress {
+    /// Nothing: the user works on the draft.
+    Editing,
+    /// The unsaved-changes guard, which asks what to do with the changed draft.
+    Asking,
+    /// The answer to a save, until which the form takes no input and the editor stays open.
+    Saving {
+        /// Where to go once the draft is stored.
+        then: Leave,
+        /// The last way out asked for meanwhile, taken in place of `then` when the save succeeds
+        /// and through the unsaved-changes guard when it fails.
+        leaving: Option<Leave>,
+        _keys_kept_out: Subscription,
+    },
 }
 
 pub(super) struct OpenEditor {
     form: EditorForm,
     on_prompt_saved: Option<SystemPromptSaved>,
     arrival: Arrival,
-    /// Where to go once the save in progress succeeds.
-    after_save: Option<Leave>,
-    /// A way out asked for while a save that answers later was under way, taken once it ends:
-    /// in place of `after_save` when the save succeeds, through the unsaved-changes guard when
-    /// it fails.
-    held_leave: Option<Leave>,
-    /// The unsaved-changes guard, while it is open.
-    asking: Option<Guard>,
+    progress: Progress,
     _subscription: Subscription,
 }
 
@@ -432,20 +422,33 @@ impl OpenEditor {
         }
     }
 
-    /// Whether a save that answers later is under way, which the form waits for: no second save
-    /// and no leaving until it ends.
-    fn saving(&self) -> bool {
-        self.after_save.is_some()
-            && matches!(
-                self.form,
-                EditorForm::SystemPrompt(_) | EditorForm::Theme(_) | EditorForm::Macro(_)
-            )
+    pub(super) fn saving(&self) -> bool {
+        matches!(self.progress, Progress::Saving { .. })
     }
 
     /// Where Save, Cancel and Escape lead.
     fn finished(&self) -> Leave {
         self.arrival.finished()
     }
+}
+
+/// Keeps every key out of the form of the open editor until the subscription ends, but those that
+/// leave it: Escape, and Quit where a key asks for it. The focus and the caret stay where they are.
+fn keep_keys_out_of_form(cx: &mut App) -> Subscription {
+    cx.intercept_keystrokes(|event, _, cx| {
+        let in_form = event
+            .context_stack
+            .iter()
+            .any(|context| context.contains(LIBRARY_FORM_CONTEXT));
+        let leaves = || {
+            cx.all_bindings_for_input(std::slice::from_ref(&event.keystroke))
+                .iter()
+                .any(|key| key.action().partial_eq(&Escape) || key.action().partial_eq(&Quit))
+        };
+        if in_form && !leaves() {
+            cx.stop_propagation();
+        }
+    })
 }
 
 impl Library {
@@ -809,9 +812,7 @@ impl Library {
             form,
             on_prompt_saved,
             arrival,
-            after_save: None,
-            held_leave: None,
-            asking: None,
+            progress: Progress::Editing,
             _subscription: subscription,
         });
         cx.notify();
@@ -823,10 +824,11 @@ impl Library {
         self.editor.is_some() || self.import.is_some()
     }
 
+    /// Whether leaving the open editor now would lose its draft, or the answer to its save.
     pub(crate) fn has_unsaved_draft(&self, cx: &App) -> bool {
         self.editor
             .as_ref()
-            .is_some_and(|editor| editor.form.is_dirty(cx))
+            .is_some_and(|editor| editor.saving() || editor.form.is_dirty(cx))
     }
 
     /// Answers the dialog's own dismissal: whether the Library may close now. With an editor
@@ -866,38 +868,39 @@ impl Library {
         }
     }
 
-    /// Leaves the editor for `leave`, asking first if the draft changed.
+    /// Leaves the editor for `leave`, asking first if the draft changed. While a save runs, it
+    /// is left once that ends.
     pub(crate) fn request_leave(
         &mut self,
         leave: Leave,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dirty = self.has_unsaved_draft(cx);
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.saving() {
-            editor.held_leave = Some(leave);
-            return;
+        match &mut editor.progress {
+            Progress::Editing => {}
+            Progress::Asking => return,
+            Progress::Saving { leaving, .. } => {
+                *leaving = Some(leave);
+                return;
+            }
         }
-        if editor.asking.is_some() {
-            return;
-        }
-        if !dirty {
+        if !editor.form.is_dirty(cx) {
             self.leave(leave, window, cx);
             return;
         }
         let name = editor.form.title(cx);
         let library = cx.weak_entity();
-        let dialog = confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
+        editor.progress = Progress::Asking;
+        confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
             library
                 .update(cx, |library, cx| {
                     library.answered(choice, leave, window, cx)
                 })
                 .ok();
         });
-        editor.asking = Some(Guard { dialog, leave });
     }
 
     fn answered(
@@ -908,7 +911,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         if let Some(editor) = self.editor.as_mut() {
-            editor.asking = None;
+            editor.progress = Progress::Editing;
         }
         match choice {
             UnsavedChoice::Save => self.save_draft(leave, window, cx),
@@ -924,7 +927,7 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.saving() {
+        if !matches!(editor.progress, Progress::Editing) {
             return;
         }
         let id = editor.id();
@@ -955,7 +958,6 @@ impl Library {
             )),
             EditorForm::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
-                form.update(cx, |form, cx| form.start_saving(cx));
                 Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
                     editor: id,
                     id: draft.id,
@@ -980,14 +982,19 @@ impl Library {
                 .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(id, draft)))
                 .map_err(|error| error_chain(&error)),
             EditorForm::Theme(form) => form.update(cx, |form, cx| {
-                let draft = form.draft(cx)?;
-                form.start_saving(cx);
-                Ok(LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(id, draft)))
+                form.draft(cx)
+                    .map(|draft| LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(id, draft)))
             }),
         };
         match request {
             Ok(request) => {
-                editor.after_save = Some(then);
+                // A row of the form's lists may be in the middle of a drag, which would move it.
+                cx.stop_active_drag(window);
+                editor.progress = Progress::Saving {
+                    then,
+                    leaving: None,
+                    _keys_kept_out: keep_keys_out_of_form(cx),
+                };
                 cx.emit(request);
             }
             Err(message) => {
@@ -1116,17 +1123,21 @@ impl Library {
     }
 
     /// Ends the save that `editor` asked for, and returns where to go now that it succeeded: the
-    /// way out asked for while it ran or that the guard asks about, else where the save was headed.
-    /// `None` once that editor is gone.
+    /// way out asked for while it ran, else where the save was headed. `None` once that editor is
+    /// gone.
     pub(super) fn finish_save(&mut self, editor: EditorId) -> Option<Leave> {
-        let editor = self.asked_from(editor)?;
-        // An earlier save of the same draft that failed meanwhile has taken `after_save`.
-        let then = editor
-            .after_save
-            .take()
-            .unwrap_or_else(|| editor.finished());
-        let asked = editor.asking.as_ref().map(|guard| guard.leave);
-        Some(editor.held_leave.take().or(asked).unwrap_or(then))
+        let (then, leaving) = self.end_save(editor)?;
+        Some(leaving.unwrap_or(then))
+    }
+
+    /// Gives `editor`'s form back to the user as its save ends. Returns where the save was headed
+    /// and the way out asked for while it ran, or `None` once that editor is gone.
+    fn end_save(&mut self, editor: EditorId) -> Option<(Leave, Option<Leave>)> {
+        let open = self.asked_from(editor)?;
+        match std::mem::replace(&mut open.progress, Progress::Editing) {
+            Progress::Saving { then, leaving, .. } => Some((then, leaving)),
+            Progress::Editing | Progress::Asking => None,
+        }
     }
 
     /// Says inside `editor` why its draft was not stored, and keeps it open, or says so in a toast
@@ -1158,17 +1169,18 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(open) = self.asked_from(editor) else {
+        let Some((_, leaving)) = self.end_save(editor) else {
             feedback::failure(editor.save_failed(), reason, window, cx);
             return;
         };
-        open.after_save = None;
-        show(&open.form, reason, window, cx);
-        let held = open.held_leave.take();
-        if held != Some(Leave::Import) {
+        self.show_editor_its_file(cx);
+        if let Some(open) = &self.editor {
+            show(&open.form, reason, window, cx);
+        }
+        if leaving != Some(Leave::Import) {
             self.forget_held_import();
         }
-        if let Some(leave) = held {
+        if let Some(leave) = leaving {
             self.request_leave(leave, window, cx);
         }
     }
@@ -1180,16 +1192,14 @@ impl Library {
         self.settle_lists(cx);
     }
 
-    /// Drops the editor and its draft, with the question still open about a draft that was stored
-    /// meanwhile. Leaving the theme editor ends its preview.
+    /// Drops the editor and its draft. Leaving the theme editor ends its preview.
     pub(super) fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.take() {
-            if let Some(guard) = editor.asking {
-                window.close_dialog_by_id(guard.dialog, cx);
-            }
-            if matches!(editor.form, EditorForm::Theme(_)) {
-                cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::EndPreview));
-            }
+        if self
+            .editor
+            .take()
+            .is_some_and(|editor| matches!(editor.form, EditorForm::Theme(_)))
+        {
+            cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::EndPreview));
         }
         match leave {
             Leave::ToList => {
@@ -1255,7 +1265,18 @@ impl Library {
             .size_full()
             .gap(super::GAP)
             .child(header)
-            .child(div().flex_1().min_h_0().child(editor.form.element()))
+            .child(
+                div()
+                    .key_context(LIBRARY_FORM_CONTEXT)
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(|library, _, _, cx| {
+                        if library.editor.as_ref().is_some_and(OpenEditor::saving) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(editor.form.element()),
+            )
     }
 }
 

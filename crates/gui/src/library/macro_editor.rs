@@ -11,7 +11,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::v_flex;
 
 use super::detail::marked;
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -41,7 +41,6 @@ pub(crate) struct MacroEditor {
     preview_error: Option<MacroError>,
     /// The expansion as plain text, whitespace kept, in a read-only field so it can be selected.
     preview_text: Entity<TextareaState>,
-    saving: bool,
     name_error: Option<SharedString>,
     save_error: Option<SharedString>,
     _subscriptions: [Subscription; 3],
@@ -107,7 +106,6 @@ impl MacroEditor {
             name,
             template,
             arguments,
-            saving: false,
             name_error: None,
             save_error: None,
             _subscriptions: [name_changed, template_changed, arguments_changed],
@@ -172,9 +170,6 @@ impl MacroEditor {
         if self.name_error.is_some() || macros::validate(&template).is_err() {
             return None;
         }
-        self.saving = true;
-        self.template
-            .update(cx, |field, cx| field.set_readonly(true, cx));
         Some(MacroDraft {
             original_name: self.original.original_name.clone(),
             stored: Macro { name, template },
@@ -182,9 +177,6 @@ impl MacroEditor {
     }
 
     pub(super) fn fail(&mut self, message: String, at_name: bool, cx: &mut Context<Self>) {
-        self.saving = false;
-        self.template
-            .update(cx, |field, cx| field.set_readonly(false, cx));
         if at_name {
             self.name_error = Some(message.into());
         } else {
@@ -196,11 +188,6 @@ impl MacroEditor {
 
 impl Render for MacroEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = if self.saving {
-            FormState::Saving
-        } else {
-            FormState::Editing
-        };
         let template_error = self
             .preview_error
             .as_ref()
@@ -261,9 +248,7 @@ impl Render for MacroEditor {
                                 ))
                                 .child(marked(
                                     "macro-editor-name",
-                                    Input::new(&self.name)
-                                        .aria_label("Name")
-                                        .readonly(self.saving),
+                                    Input::new(&self.name).aria_label("Name"),
                                 )),
                         )
                         .child(template)
@@ -284,6 +269,6 @@ impl Render for MacroEditor {
                         )),
                 ),
         )
-        .child(editor_footer(FOOTER, None, state, cx))
+        .child(editor_footer(FOOTER, None, cx))
     }
 }

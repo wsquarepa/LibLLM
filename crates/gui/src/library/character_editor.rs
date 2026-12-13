@@ -23,7 +23,7 @@ use super::detail::marked;
 use super::draft_identity::{
     DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, alert, identity_header,
 };
-use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
+use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
 use crate::dialog_controls::icon_button;
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -821,11 +821,6 @@ impl Render for CharacterEditor {
                 self.errors.form().cloned(),
                 cx,
             ))
-            .child(editor_footer(
-                FOOTER_SELECTORS,
-                None,
-                FormState::Editing,
-                cx,
-            ))
+            .child(editor_footer(FOOTER_SELECTORS, None, cx))
     }
 }

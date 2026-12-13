@@ -53,7 +53,6 @@ pub(crate) struct LongTextField {
     /// How tall the field is while expanded, or `None` for as tall as its parent allows.
     expanded_height: Option<Pixels>,
     expanded: bool,
-    readonly: bool,
     _subscription: Subscription,
 }
 
@@ -87,7 +86,6 @@ impl LongTextField {
             selectors,
             expanded_height,
             expanded: false,
-            readonly: false,
             _subscription: subscription,
         }
     }
@@ -117,11 +115,6 @@ impl LongTextField {
     ) {
         self.label = label;
         self.selectors = selectors;
-        cx.notify();
-    }
-
-    pub(crate) fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
-        self.readonly = readonly;
         cx.notify();
     }
 
@@ -190,7 +183,6 @@ impl Render for LongTextField {
                     .when(fills, |field| field.flex_1().min_h_0())
                     .child(
                         Textarea::new(&self.text)
-                            .readonly(self.readonly)
                             .aria_label(self.label.clone())
                             .when(self.expanded, |input| {
                                 input.h(self

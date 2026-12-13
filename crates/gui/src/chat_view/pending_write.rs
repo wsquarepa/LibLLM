@@ -1,14 +1,14 @@
-//! A database write made off the foreground that later work waits for, so that it reads what
-//! the write stores.
+//! A write made off the foreground that later work waits for, so that it finds what the write
+//! stores.
 
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-/// Waits for one write. Clones wait for the same write.
+/// Waits for one write, or for one step of it. Clones wait for the same one.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingWrite(watch::Receiver<()>);
 
-/// Held by the write while it runs. Dropping it, however the write ended, ends the wait.
+/// Held while what is waited for runs. Dropping it, however that ended, ends the wait.
 #[derive(Debug)]
 pub(crate) struct WriteDone(
     #[expect(dead_code, reason = "held only to be dropped")] watch::Sender<()>,
@@ -21,12 +21,17 @@ impl PendingWrite {
         (WriteDone(sender), Self(receiver))
     }
 
-    /// Blocks until the write is over. Call it only on a thread of the tokio runtime's blocking
-    /// pool, which has a runtime to wait on and no async task to stall.
-    pub(crate) fn wait(mut self) {
+    /// Ends once the write is over, on any executor.
+    pub(crate) async fn over(mut self) {
         // Nothing is ever sent, so `changed` ends only when `WriteDone` is dropped, with the
         // error that says so.
-        let _closed = Handle::current().block_on(self.0.changed());
+        let _closed = self.0.changed().await;
+    }
+
+    /// Blocks until the write is over. Call it only on a thread of the tokio runtime's blocking
+    /// pool, which has a runtime to wait on and no async task to stall.
+    pub(crate) fn wait(self) {
+        Handle::current().block_on(self.over());
     }
 }
 

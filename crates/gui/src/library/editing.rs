@@ -1,6 +1,8 @@
 //! The editor that opens in place inside the Library, and every way of leaving it. A draft that
 //! changed is only left through the unsaved-changes guard.
 
+use std::rc::Rc;
+
 use adamantine_core::preset::{Diagnostic, Severity};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -34,6 +36,15 @@ use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
 pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
+
+/// Opens an editor with `open`, which fills it from the rows, once they show every change asked
+/// for before: a draft of a row that a change under way replaces would put the old one back.
+pub(super) fn open_once_stored(
+    cx: &mut Context<Library>,
+    open: impl Fn(&mut Library, &mut Window, &mut Context<Library>) + 'static,
+) {
+    cx.emit(LibraryEvent::OnceStored(Rc::new(open)));
+}
 
 /// Where the user is going when they leave an editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,14 +483,29 @@ impl Library {
         ))
     }
 
+    /// Runs `open`, which a row asked for with [`LibraryEvent::OnceStored`]. An editor or import
+    /// opened meanwhile stays as it is.
+    pub(crate) fn open_stored(
+        &mut self,
+        open: &dyn Fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.holds_editor_or_import() {
+            open(self, window, cx);
+        }
+    }
+
     pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_preset_draft(PresetDraft::default(), Arrival::List, window, cx);
     }
 
-    pub(super) fn edit_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preset) = self.presets.rows.get(id).cloned() {
-            self.open_preset_draft(preset.into(), Arrival::List, window, cx);
-        }
+    pub(super) fn edit_preset(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
+        open_once_stored(cx, move |library, window, cx| {
+            if let Some(preset) = library.presets.rows.get(id).cloned() {
+                library.open_preset_draft(preset.into(), Arrival::List, window, cx);
+            }
+        });
     }
 
     pub(super) fn new_global_preset<T: LibraryPreset>(
@@ -497,16 +523,18 @@ impl Library {
     pub(super) fn edit_global_preset<T: LibraryPreset>(
         &mut self,
         id: Uuid,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(entry) = T::shelf(self).rows.get(id).filter(|entry| !entry.locked) {
-            let draft = GlobalDraft {
-                id: Some(id),
-                preset: entry.preset.clone(),
-            };
-            self.open_global_draft(draft, Arrival::List, window, cx);
-        }
+        open_once_stored(cx, move |library, window, cx| {
+            if let Some(entry) = T::shelf(library).rows.get(id).filter(|entry| !entry.locked) {
+                let draft = GlobalDraft {
+                    id: Some(id),
+                    preset: entry.preset.clone(),
+                };
+                library.open_global_draft(draft, Arrival::List, window, cx);
+            }
+        });
     }
 
     /// Shows the presets of kind `T` and opens the editor on the stored preset `id`, for a user
@@ -561,15 +589,12 @@ impl Library {
         self.open_regex_draft(RegexDraft::default(), window, cx);
     }
 
-    pub(super) fn edit_regex_rule(
-        &mut self,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(stored) = self.regex.stored(id) {
-            self.open_regex_draft(stored.into(), window, cx);
-        }
+    pub(super) fn edit_regex_rule(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
+        open_once_stored(cx, move |library, window, cx| {
+            if let Some(stored) = library.regex.stored(id) {
+                library.open_regex_draft(stored.into(), window, cx);
+            }
+        });
     }
 
     /// Shows the Sampling presets and opens an editor on `start`, for a user who asked for it

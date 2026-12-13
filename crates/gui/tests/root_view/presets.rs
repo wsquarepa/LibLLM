@@ -718,6 +718,51 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
 }
 
 #[gpui::test]
+async fn an_editor_opened_before_a_rename_is_stored_starts_from_the_new_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, "f2");
+    press_unsettled(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Wild");
+    press_unsettled(&mut visual, "enter");
+
+    click_unsettled(&mut visual, PRESET_EDIT_SELECTOR);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(editor_name(&view, &visual), "Wild");
+}
+
+#[gpui::test]
+async fn the_sampling_menus_editor_waits_for_every_change_still_being_stored(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    press_unsettled(&mut visual, "f2");
+    press_unsettled(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Wild");
+    press_unsettled(&mut visual, "enter");
+    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+
+    click_unsettled(&mut visual, SAMPLING_CHIP_SELECTOR);
+    click_unsettled(&mut visual, leak(sampling_edit_selector(creative)));
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(editor_name(&view, &visual), "Wild");
+}
+
+#[gpui::test]
 async fn a_rename_asked_for_while_a_duplicate_is_stored_is_stored_after_it(
     cx: &mut TestAppContext,
 ) {

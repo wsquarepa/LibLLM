@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
@@ -408,6 +409,18 @@ impl AppView {
             &library,
             window,
             |view, library, event: &LibraryEvent, window, cx| match event {
+                LibraryEvent::OnceStored(open) => {
+                    let library = library.downgrade();
+                    let open = Rc::clone(open);
+                    view.after_writes(
+                        move |_, window, cx| {
+                            library
+                                .update(cx, |library, cx| library.open_stored(&*open, window, cx))
+                                .ok();
+                        },
+                        cx,
+                    );
+                }
                 LibraryEvent::LoadPictures(requests) => {
                     view.load_card_pictures(library, requests.clone(), cx);
                 }

@@ -95,8 +95,7 @@ impl AppView {
     }
 
     /// Lists the stored presets in the Library, read off the foreground, then opens the editor
-    /// on `edit`, which may name one of them. A change that lands first lists the presets and
-    /// opens the editor in its place.
+    /// on `edit`, which may name one of them.
     pub(super) fn show_library_presets(
         &mut self,
         library: &Entity<Library>,
@@ -139,16 +138,17 @@ impl AppView {
     }
 
     /// Shows the presets as a change left them wherever they are listed.
-    fn sampling_presets_changed(
-        &mut self,
-        listed: Listed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // A reading still under way may predate the change.
+    fn sampling_presets_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
+        // A reading still under way may predate the change. One an editor waits for is made again
+        // rather than done without: a change asked for after this one may still be under way.
         self.work.forget_read(&Read::LibraryPresets);
         if let Some(library) = self.library.clone() {
-            self.show_listed_presets(&library, listed.map_err(Into::into), window, cx);
+            library.update(cx, |library, cx| {
+                library.show_presets(listed.map_err(Into::into), cx);
+            });
+            if let Some(edit) = self.pending_preset_editor.take() {
+                self.show_library_presets(&library, Some(edit), cx);
+            }
         }
         self.publish_sampling_chip(cx);
     }
@@ -213,7 +213,7 @@ impl AppView {
             move |view, saved, window, cx| match saved {
                 Ok((id, listed)) => {
                     view.choose_for_wizard(&listed, id, window, cx);
-                    view.sampling_presets_changed(listed, window, cx);
+                    view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| library.preset_saved(id, window, cx));
                 }
                 Err(error) => {
@@ -243,7 +243,7 @@ impl AppView {
             move |db| sampling_presets::rename(db, id, &name).map(|()| list_presets(db)),
             move |view, renamed, window, cx| match renamed {
                 Ok(listed) => {
-                    view.sampling_presets_changed(listed, window, cx);
+                    view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {
                         library.finish_rename(window, cx);
                         library.select_preset(id, cx);
@@ -269,7 +269,7 @@ impl AppView {
             },
             move |view, duplicated, window, cx| match duplicated {
                 Ok((copy, listed)) => {
-                    view.sampling_presets_changed(listed, window, cx);
+                    view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| library.select_preset(copy, cx));
                 }
                 Err(error) => duplicate_failed(&error, window, cx),
@@ -335,7 +335,7 @@ impl AppView {
             move |view, deleted, window, cx| match deleted {
                 Ok((moved, listed)) => {
                     tracing::info!(preset = %id, moved, "app_view.sampling_preset_delete");
-                    view.sampling_presets_changed(listed, window, cx);
+                    view.sampling_presets_changed(listed, cx);
                 }
                 Err(error) => deletion_failed(&error, window, cx),
             },

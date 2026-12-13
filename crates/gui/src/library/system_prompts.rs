@@ -10,6 +10,7 @@ use gpui_component::text::TextViewState;
 use uuid::Uuid;
 
 use super::detail::marked;
+use super::editing::open_once_stored;
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
 use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
@@ -116,6 +117,15 @@ impl SystemPromptList {
     }
 }
 
+/// Opens the editor `start` asks for from a row of the list, as [`open_once_stored`] says.
+fn open_listed(start: SystemPromptEditorStart, cx: &mut Context<Library>) {
+    open_once_stored(cx, move |library, window, cx| {
+        library
+            .open_system_prompt_draft(start, Arrival::List, None, window, cx)
+            .ok();
+    });
+}
+
 impl Library {
     /// Shows the stored prompts, or why they could not be read, with the cursor on `select`
     /// when given, else kept where it was.
@@ -181,15 +191,8 @@ impl Library {
         .ok();
     }
 
-    fn edit_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_system_prompt_draft(
-            SystemPromptEditorStart::Stored(id),
-            Arrival::List,
-            None,
-            window,
-            cx,
-        )
-        .ok();
+    fn edit_system_prompt(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
+        open_listed(SystemPromptEditorStart::Stored(id), cx);
     }
 
     fn rename_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,17 +208,10 @@ impl Library {
     pub(super) fn duplicate_system_prompt(
         &mut self,
         id: Uuid,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_system_prompt_draft(
-            SystemPromptEditorStart::Duplicate(id),
-            Arrival::List,
-            None,
-            window,
-            cx,
-        )
-        .ok();
+        open_listed(SystemPromptEditorStart::Duplicate(id), cx);
     }
 
     fn delete_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {

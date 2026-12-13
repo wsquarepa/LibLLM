@@ -429,7 +429,13 @@ pub(crate) struct PictureRequest {
     pub(crate) key: String,
 }
 
+/// Opens the editor of a listed object, filled from its row.
+pub(crate) type OpenFromRow = Rc<dyn Fn(&mut Library, &mut Window, &mut Context<Library>)>;
+
 pub(crate) enum LibraryEvent {
+    /// Open an editor from the rows once they show every change asked for before. Answered by
+    /// [`Library::open_stored`].
+    OnceStored(OpenFromRow),
     LoadPictures(Vec<PictureRequest>),
     /// Ask the user for a new picture of this object and store it. Answered by
     /// [`Library::show_changed_picture`], [`Library::fail_picture_change`] or

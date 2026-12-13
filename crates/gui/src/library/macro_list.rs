@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::editing::{Arrival, EditorForm};
+use super::editing::{Arrival, EditorForm, open_once_stored};
 use super::macro_editor::{MacroDraft, MacroEditor};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::{Kind, Layout, Library, LibraryEvent};
@@ -170,16 +170,18 @@ impl Library {
         );
     }
 
-    pub(super) fn edit_macro(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.macros.rows.get(key) else {
-            return;
-        };
-        let stored = row.stored.clone();
-        let draft = MacroDraft {
-            original_name: Some(stored.name.clone()),
-            stored,
-        };
-        self.open_macro_draft(draft, Arrival::List, window, cx);
+    pub(super) fn edit_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
+        open_once_stored(cx, move |library, window, cx| {
+            let Some(row) = library.macros.rows.get(key.clone()) else {
+                return;
+            };
+            let stored = row.stored.clone();
+            let draft = MacroDraft {
+                original_name: Some(stored.name.clone()),
+                stored,
+            };
+            library.open_macro_draft(draft, Arrival::List, window, cx);
+        });
     }
 
     pub(super) fn browsing_macros(&self) -> bool {
@@ -204,32 +206,25 @@ impl Library {
         }
     }
 
-    pub(super) fn duplicate_macro(
-        &mut self,
-        key: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.macros.rows.get(key) else {
-            return;
-        };
-        let name = copy_name(
-            &row.stored.name,
-            self.macros.rows.all().iter().map(Row::name),
-        );
-        let stored = Macro {
-            name,
-            template: row.stored.template.clone(),
-        };
-        self.open_macro_draft(
-            MacroDraft {
+    pub(super) fn duplicate_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
+        open_once_stored(cx, move |library, window, cx| {
+            let Some(row) = library.macros.rows.get(key.clone()) else {
+                return;
+            };
+            let name = copy_name(
+                &row.stored.name,
+                library.macros.rows.all().iter().map(Row::name),
+            );
+            let stored = Macro {
+                name,
+                template: row.stored.template.clone(),
+            };
+            let draft = MacroDraft {
                 original_name: None,
                 stored,
-            },
-            Arrival::List,
-            window,
-            cx,
-        );
+            };
+            library.open_macro_draft(draft, Arrival::List, window, cx);
+        });
     }
 
     fn open_macro_draft(

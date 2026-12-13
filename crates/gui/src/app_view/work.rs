@@ -3,7 +3,13 @@
 //!
 //! - [`AppView::read`] reads the open database under a [`Read`] key. The newest read of a key
 //!   replaces the one before, which then never shows anything. [`AppView::read_files`] does the
-//!   same for what is kept in files.
+//!   same for what is kept in files. A read starts once every write asked for before it is over,
+//!   and shows what it read once their outcomes are handed over, so it finds everything the user
+//!   changed before asking for it: an editor never opens on what a write still under way replaces,
+//!   which its Save would put back.
+//!   The reads that do not wait are the ones [`Read::overtakes_writes`] names. An editor filled
+//!   from rows that are already listed needs the same wait: the Library asks for it with
+//!   [`LibraryEvent::OnceStored`].
 //! - [`AppView::write`] changes the open database and [`AppView::write_files`] what is kept in
 //!   files, `config.toml` and the themes folder. Both join one queue: writes run one at a time in
 //!   the order they were asked for, whatever they change, and their outcomes are handed over in
@@ -15,11 +21,12 @@
 //!
 //! A long operation on the data directory (a restore, an import, a backup, a passkey change) is no
 //! write but a [`DataOperation`], which is refused while another runs. One that must hold what the
-//! user changed starts through `after_writes`. Work that waits for the user or the operating system (a file
-//! dialog, the credential store's prompt) stays out of the queue, which it would hold up: ask
-//! first, then write.
+//! user changed starts through `after_writes`. Work that waits for the user or the operating
+//! system (a file dialog, the credential store's prompt) stays out of the queue, which it would
+//! hold up: ask first, then write.
 //!
 //! [`DataOperation`]: adamantine_app::data_operation::DataOperation
+//! [`LibraryEvent::OnceStored`]: crate::library::LibraryEvent::OnceStored
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -95,6 +102,14 @@ pub(super) enum Read {
     Export(Exported),
 }
 
+impl Read {
+    /// Whether a read of this key starts at once, whatever writes are under way. Only an export
+    /// does: its file holds what is stored when it is asked for, and nothing is stored from it.
+    fn overtakes_writes(&self) -> bool {
+        matches!(self, Self::Export(_))
+    }
+}
+
 /// What an export reads. Exports of two things run side by side.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Exported {
@@ -132,12 +147,13 @@ pub(super) struct Work {
     reads: HashMap<Read, Task<()>>,
     /// What each write under way was asked for, oldest first.
     writes: VecDeque<Box<dyn Any>>,
-    /// The last write asked for, which the next one waits for on its worker thread. Writes are
-    /// handed to the blocking pool at once, whose threads a quit joins, so a quit the platform
-    /// asks for still stores the ones that wait.
+    /// The last write asked for, which the next one and the reads asked for since wait for on
+    /// their worker threads. Writes are handed to the blocking pool at once, whose threads a quit
+    /// joins, so a quit the platform asks for still stores the ones that wait.
     last_write: Option<PendingWrite>,
-    /// Hands over the outcome of the last write asked for, once the one before is handed over.
-    last_outcome: Option<Task<()>>,
+    /// Over once the outcome of the last write asked for is handed over, which the outcomes of the
+    /// next one and of the reads asked for since wait for.
+    last_handed_over: Option<PendingWrite>,
     /// What runs once no write is under way, in the order it was asked for.
     after_writes: VecDeque<Then>,
 }
@@ -176,9 +192,10 @@ impl AppView {
         Some((directory.database_path(), key))
     }
 
-    /// Runs `read` off the foreground on a read-only connection of its own, then gives `show` its
-    /// outcome, unless a newer read of `key` replaced this one meanwhile. `show` hears why the
-    /// database could not be opened, or that none is open, as an error.
+    /// Runs `read` off the foreground on a read-only connection of its own once every write asked
+    /// for before it is over, then gives `show` its outcome, unless a newer read of `key` replaced
+    /// this one meanwhile. `show` hears why the database could not be opened, or that none was
+    /// open when this was asked for, as an error.
     pub(super) fn read<T, E>(
         &mut self,
         key: Read,
@@ -207,11 +224,27 @@ impl AppView {
         show: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let reading = run_blocking(cx, read);
+        let (last_write, last_handed_over) = if key.overtakes_writes() {
+            (None, None)
+        } else {
+            (
+                self.work.last_write.clone(),
+                self.work.last_handed_over.clone(),
+            )
+        };
+        let reading = run_blocking(cx, move || {
+            if let Some(last_write) = last_write {
+                last_write.wait();
+            }
+            read()
+        });
         let window = self.window;
         let under_way = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let outcome = reading.await;
+            if let Some(last_handed_over) = last_handed_over {
+                last_handed_over.over().await;
+            }
             in_window(&this, window, cx, |view, window, cx| {
                 view.work.reads.remove(&under_way);
                 show(view, outcome, window, cx);
@@ -277,11 +310,13 @@ impl AppView {
             }
             write()
         });
-        let previous = self.work.last_outcome.take();
+        let (handed_over, outcome_handed_over) = PendingWrite::new();
+        let previous = self.work.last_handed_over.replace(outcome_handed_over);
         let window = self.window;
-        self.work.last_outcome = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
+            let _handed_over = handed_over;
             if let Some(previous) = previous {
-                previous.await;
+                previous.over().await;
             }
             let outcome = writing.await;
             in_window(&this, window, cx, |view, window, cx| {
@@ -289,7 +324,8 @@ impl AppView {
                 done(view, outcome, window, cx);
                 view.run_after_writes(window, cx);
             });
-        }));
+        })
+        .detach();
         Asked::Queued
     }
 

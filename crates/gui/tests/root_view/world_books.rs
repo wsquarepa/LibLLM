@@ -392,6 +392,31 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     );
 }
 
+#[gpui::test]
+async fn an_editor_opened_before_a_rename_is_stored_starts_from_the_new_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(books.alpha));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, "f2");
+    press_unsettled(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Middle Earth");
+    press_unsettled(&mut visual, "enter");
+
+    click_unsettled(&mut visual, WORLD_BOOK_EDIT_SELECTOR);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert!(editor_open(&view, &visual));
+    save(&mut visual);
+
+    assert_eq!(stored_book(books.alpha).name, "Middle Earth");
+}
+
 /// The books the session `session` attaches itself, in the order it attached them.
 fn attached_books(session: &str) -> Vec<Uuid> {
     sessions_store::open_session(&stored_database(), session)

@@ -951,7 +951,7 @@ async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
     );
 
     click_in_settings(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(
         settings_error(&view, &visual).as_deref(),
         Some("Wait for the reply to finish before changing the passkey.")

@@ -395,7 +395,7 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
     run_while_held(&mut visual);
     press_unsettled(&mut visual, "escape");
-    let form = view.read_with(&visual, |view, _| view.passkey_dialog().cloned());
+    let form = view.read_with(&visual, |view, cx| view.passkey_dialog(cx).cloned());
     assert!(
         form.is_some_and(|form| form.read_with(&visual, |form, _| form.is_busy())),
         "the form waits with the change it asked for"
@@ -404,7 +404,7 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+        view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
     });
     settle_stored_work(&mut visual);
 
@@ -444,7 +444,7 @@ async fn a_passkey_change_waits_for_a_write_asked_for_as_it_begins(cx: &mut Test
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+        view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
     });
     settle_stored_work(&mut visual);
 

@@ -718,6 +718,11 @@ impl SettingsModal {
         }
     }
 
+    /// The passkey form, while it is shown in place of the sections.
+    pub(crate) fn passkey_form(&self) -> Option<&Entity<PasskeyDialog>> {
+        self.passkey_form.as_ref().map(|shown| &shown.form)
+    }
+
     pub(crate) fn show_passkey_form(
         &mut self,
         form: Entity<PasskeyDialog>,

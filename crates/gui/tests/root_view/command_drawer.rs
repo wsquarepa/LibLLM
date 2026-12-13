@@ -166,7 +166,7 @@ async fn the_drawer_shortcut_does_nothing_while_the_passkey_dialog_is_open(
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_some()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_some()));
 
     assert_drawer_stays_closed(&view, &mut visual);
 }

@@ -591,7 +591,7 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     open_settings_at(&mut visual, Section::DataSecurity);
     let passkey_locked = settings_modal(&view, &visual).read_with(&visual, |settings, cx| {
         settings.locked_reason(Row::Passkey, cx)

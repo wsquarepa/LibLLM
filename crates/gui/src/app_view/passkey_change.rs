@@ -2,7 +2,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, PasskeyChange, PasskeyChangeError};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
-use gpui::{AppContext as _, Context, Entity, Window};
+use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::work::Read;
 use super::{AppView, OpenDirectory, feedback};
@@ -24,20 +24,20 @@ type PasskeyOutcome = (OpenDirectory, Result<PasskeyChange, PasskeyChangeError>)
 
 impl AppView {
     /// The change-passkey form, while Settings shows it.
-    pub fn passkey_dialog(&self) -> Option<&Entity<PasskeyDialog>> {
-        self.passkey_dialog.as_ref()
+    pub fn passkey_dialog<'a>(&self, cx: &'a App) -> Option<&'a Entity<PasskeyDialog>> {
+        self.settings_modal()?.read(cx).passkey_form()
     }
 
     /// Starts a passkey change in place of Settings' content. Settings must be open: the change
     /// is asked for there.
     pub(super) fn open_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.passkey_dialog.is_some() {
-            return;
-        }
         let Some(modal) = self.settings_modal().cloned() else {
             tracing::warn!("app_view.passkey_change.settings_closed");
             return;
         };
+        if modal.read(cx).passkey_form().is_some() {
+            return;
+        }
         let refusal = if self.keys().is_none() {
             Some(NOT_ENCRYPTED_NOTE)
         } else if self.backup_index_unavailable() {
@@ -52,29 +52,22 @@ impl AppView {
             return;
         }
         let form = cx.new(|cx| PasskeyDialog::new(window, cx));
-        self._passkey_subscription = Some(cx.subscribe_in(
+        cx.subscribe_in(
             &form,
             window,
             |view, form, event: &PasskeyDialogEvent, window, cx| match event {
                 PasskeyDialogEvent::Submit => view.submit_passkey_change(form.clone(), cx),
                 PasskeyDialogEvent::Cancel => view.close_passkey_dialog(window, cx),
             },
-        ));
+        )
+        .detach();
         let focus = form.read(cx).current_focus(cx);
-        modal.update(cx, |modal, cx| modal.show_passkey_form(form.clone(), cx));
-        self.passkey_dialog = Some(form);
+        modal.update(cx, |modal, cx| modal.show_passkey_form(form, cx));
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    /// Drops the passkey form, once whatever showed it is gone.
-    pub(super) fn forget_passkey_form(&mut self) {
-        self.passkey_dialog = None;
-        self._passkey_subscription = None;
-    }
-
     fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_passkey_form();
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.close_passkey_form(window, cx));
         }
@@ -101,7 +94,7 @@ impl AppView {
                 // Writes may have been asked for since the read was.
                 Ok(backup) => view.after_writes(
                     move |view, window, cx| {
-                        if view.passkey_dialog.as_ref() == Some(&form) {
+                        if view.passkey_dialog(cx) == Some(&form) {
                             view.change_passkey(&form, backup, window, cx);
                         }
                     },
@@ -259,7 +252,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.passkey_dialog.clone() {
+        if let Some(form) = self.passkey_dialog(cx).cloned() {
             form.update(cx, |form, cx| form.fail(message, window, cx));
         }
     }

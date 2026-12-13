@@ -62,12 +62,12 @@ async fn change_passkey_opens_in_place_in_settings_and_back_returns_to_its_butto
 
     click(&mut visual, SETTINGS_BACK_SELECTOR);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR), None);
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     activate_focused(&mut visual);
     assert!(
-        view.read_with(&visual, |view, _| view.passkey_dialog().is_some()),
+        view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_some()),
         "the focus is back on Change passkey"
     );
 }
@@ -80,7 +80,7 @@ async fn escape_leaves_the_passkey_form_and_then_closes_settings(cx: &mut TestAp
 
     keys(&mut visual, "escape");
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
     assert!(settings_has_focus(&view, &mut visual));
     keys(&mut visual, "escape");
@@ -172,7 +172,7 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
 
     release.send(()).expect("the store is waiting");
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+        view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
     });
     visual.run_until_parked();
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
@@ -250,7 +250,7 @@ async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut 
         Some("This data directory is not encrypted, so there is no passkey to change.")
     );
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
 }
 
 #[gpui::test]
@@ -312,8 +312,8 @@ fn passkey_form(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
 ) -> Entity<adamantine_gui::passkey_dialog::PasskeyDialog> {
-    view.read_with(visual, |view, _| {
-        view.passkey_dialog()
+    view.read_with(visual, |view, cx| {
+        view.passkey_dialog(cx)
             .cloned()
             .expect("the passkey dialog is open")
     })
@@ -365,7 +365,7 @@ fn submit_passkey_dialog(view: &Entity<AppView>, visual: &mut VisualTestContext)
     let form = passkey_form(view, visual);
     click(visual, CHANGE_PASSKEY_SELECTOR);
     wait_until(visual, |visual| {
-        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+        view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
             || !form.read_with(visual, |form, _| form.is_busy())
     });
 }
@@ -426,7 +426,7 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
 
     held_read.release();
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+        view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
     });
     assert!(data_dir.path().join("backups").exists());
     assert_eq!(
@@ -453,7 +453,7 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual), "Settings closes");
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
@@ -485,7 +485,7 @@ async fn a_passkey_change_takes_a_backup_point_first_even_with_automatic_backups
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(indexed_points_newest_first().len(), 1);
     let keys = view.read_with(&visual, |view, _| view.keys().cloned().expect("unlocked"));
     let verified = adamantine_backup::verify::verify_chain(
@@ -515,7 +515,7 @@ async fn an_unreadable_config_refuses_the_passkey_change_and_keeps_what_was_type
     std::fs::remove_file(adamantine_config::config_path()).expect("config is removed");
     submit_passkey_dialog(&view, &mut visual);
     assert!(
-        view.read_with(&visual, |view, _| view.passkey_dialog().is_none()),
+        view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()),
         "the entries typed before change the passkey"
     );
 }
@@ -569,7 +569,7 @@ async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     new_blank_chat(&mut visual);
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     keys(&mut visual, "escape");
 
     send_message(&view, &mut visual, "After the change");
@@ -647,7 +647,7 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     click(&mut visual, CANCEL_PASSKEY_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual), "Settings closes");
     drop(visual);
@@ -794,7 +794,7 @@ async fn changing_the_passkey_without_a_remembered_device_never_asks_the_credent
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(toast_count(&mut visual), 1, "the user is told");
     assert_toast_text(
         &feedback,
@@ -820,7 +820,7 @@ async fn changing_the_passkey_backs_up_with_the_retention_number_still_being_typ
     type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
     assert_eq!(
         indexed_point_types_newest_first(),

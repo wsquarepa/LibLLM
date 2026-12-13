@@ -106,7 +106,6 @@ use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, P
 use crate::launch::{Startup, Target};
 use crate::library::{EditorId, EditorStart, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
-use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
@@ -236,7 +235,6 @@ pub struct AppView {
     /// The modals open, each over the one before: at most one, or the Library over the new-chat
     /// wizard, which chooses what is made there.
     modals: Vec<OpenModal>,
-    passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
     /// Preset files the import left on disk that the user has not been told about yet.
     rejected_presets: Vec<RejectedPresetFile>,
@@ -324,7 +322,6 @@ pub struct AppView {
     file_drag: Option<ExternalPaths>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
-    _passkey_subscription: Option<Subscription>,
     focus_availability: Option<FocusAvailability>,
     focus_requests: Option<Task<()>>,
 }
@@ -454,7 +451,6 @@ impl AppView {
             probe: None,
             server_template: ServerTemplate::default(),
             modals: Vec::new(),
-            passkey_dialog: None,
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
             unimported_regex_rules: Vec::new(),
@@ -497,7 +493,6 @@ impl AppView {
             file_drag: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
-            _passkey_subscription: None,
             focus_availability: None,
             focus_requests: None,
         };

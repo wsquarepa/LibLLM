@@ -253,10 +253,7 @@ impl AppView {
                     window.focus(&wizard.read(cx).step_focus(cx), cx);
                 }
             }
-            Modal::Settings(settings) => {
-                self.forget_passkey_form();
-                self.save_typed_settings(settings, window, cx);
-            }
+            Modal::Settings(settings) => self.save_typed_settings(settings, window, cx),
             Modal::NewChat(_) | Modal::EditGroup(_) => {}
         }
         cx.notify();

@@ -18,7 +18,7 @@ adamantine-config.workspace = true
 adamantine-backup.workspace = true
 clap.workspace = true
 dirs.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "signal"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -36,6 +36,7 @@ chrono.workspace = true
 zeroize.workspace = true
 semver.workspace = true
 regex.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["event"] }
@@ -44,11 +45,10 @@ rustix = { workspace = true, features = ["event"] }
 adamantine-core = { workspace = true, features = ["test-support"] }
 adamantine-config = { workspace = true, features = ["test-support"] }
 adamantine-storage = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 toml.workspace = true
 wiremock.workspace = true
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["pty"] }
 
 [lints]

@@ -245,7 +245,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     if let Some(cli::Command::Edit { kind, name }) = &args.command {
         let mut db = resolve_edit_db(&args, passkey, sources)?;
-        return edit::handle_edit_command(kind, name, &mut db);
+        return edit::handle_edit_command(kind, name, &mut db).await;
     }
 
     if let Some(cli::Command::Preset { command }) = &args.command {
@@ -254,7 +254,7 @@ pub async fn run() -> anyhow::Result<()> {
         } else {
             resolve_edit_db(&args, passkey, sources)?
         };
-        return cli::preset::dispatch(command, &mut db);
+        return cli::preset::dispatch(command, &mut db).await;
     }
 
     let Some(message) = args.message.as_ref() else {

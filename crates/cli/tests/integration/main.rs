@@ -12,6 +12,8 @@ mod content;
 mod danger_subprocess;
 mod data_dir_migration;
 mod db_subcommand;
+#[cfg(unix)]
+mod edit;
 mod file_summary;
 mod group_chats;
 mod import_subcommand;

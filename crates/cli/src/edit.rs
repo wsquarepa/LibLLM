@@ -1,20 +1,27 @@
 //! External editor integration for character cards and worldbooks.
 
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::pin::pin;
+
 use adamantine_core::character::CharacterCard;
+use adamantine_core::crypto::create_file_restricted;
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_storage::db::Database;
 use anyhow::Result;
-use std::io::Write;
+use tempfile::TempDir;
+use tokio::process::Command;
+use tracing::Instrument as _;
 
 /// Opens the character card or World book `name` of `kind` in `$EDITOR` as JSON and saves what
 /// the editor leaves. Either is found by its name in any capitalisation and saved in place under
 /// its UUID, so a changed name renames it. Errors for an unknown `kind`, when nothing is named
 /// `name`, when the editor fails or the JSON does not parse, and when storage refuses the save,
 /// such as a rename onto another card's or book's name.
-pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<()> {
+pub async fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<()> {
     match kind {
-        "character" | "char" => edit_character(name, db),
-        "worldbook" | "book" | "wb" => edit_worldbook(name, db),
+        "character" | "char" => edit_character(name, db).await,
+        "worldbook" | "book" | "wb" => edit_worldbook(name, db).await,
         _ => anyhow::bail!("Unknown content type: {kind}. Use 'character' or 'worldbook'."),
     }
 }
@@ -23,13 +30,13 @@ pub fn handle_edit_command(kind: &str, name: &str, db: &mut Database) -> Result<
 /// so a changed name renames it and every session keeps it. Errors when no card has the name,
 /// the editor fails, the JSON does not parse, or storage refuses the save, such as a rename onto
 /// another card's name, which names that card and leaves both unchanged.
-fn edit_character(name: &str, db: &mut Database) -> Result<()> {
+async fn edit_character(name: &str, db: &mut Database) -> Result<()> {
     tracing::debug!(phase = "start", kind = "character", "edit.run");
     let (id, _) = db
         .find_character(name)?
         .ok_or_else(|| anyhow::anyhow!("no character is named {name:?}"))?;
     let card = db.load_character(&id)?;
-    let edited = edit_in_editor(&id.to_string(), &serde_json::to_string_pretty(&card)?)?;
+    let edited = edit_in_editor(&id.to_string(), &serde_json::to_string_pretty(&card)?).await?;
     let edited_card: CharacterCard = serde_json::from_str(&edited)
         .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
     db.update_character(&id, &edited_card)?;
@@ -50,13 +57,14 @@ fn edit_character(name: &str, db: &mut Database) -> Result<()> {
 /// attachment holds. Errors when no book has the name, the editor fails, the JSON does not
 /// parse, or storage refuses the save, such as a rename onto another book's name, which leaves
 /// both books unchanged.
-fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
+async fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
     tracing::debug!(phase = "start", kind = "worldbook", "edit.run");
     let found = db
         .find_worldbook(name)?
         .ok_or_else(|| anyhow::anyhow!("no World book is named {name:?}"))?;
     let book = db.get_worldbook(found.id)?;
-    let edited = edit_in_editor(&found.id.to_string(), &serde_json::to_string_pretty(&book)?)?;
+    let edited =
+        edit_in_editor(&found.id.to_string(), &serde_json::to_string_pretty(&book)?).await?;
     let book: WorldBook = serde_json::from_str(&edited)
         .map_err(|e| anyhow::anyhow!("Invalid worldbook JSON: {e}"))?;
     db.save_worldbook(found.id, &book)?;
@@ -71,57 +79,120 @@ fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
     Ok(())
 }
 
-/// Writes `json` to a private temporary file named after `stem` in the data directory, runs
-/// `$EDITOR` (default `vi`) on it, and returns what the editor left. The file is removed either
-/// way. Errors when the file cannot be written or read, or the editor fails to run or exits
-/// unsuccessfully.
-pub(crate) fn edit_in_editor(stem: &str, json: &str) -> Result<String> {
-    let temp_dir = adamantine_config::data_dir();
-    let temp_path = temp_dir.join(format!(".edit-{stem}.json"));
+/// Hands `json` to `$EDITOR` (default `vi`) as a file named after `stem` and returns what the
+/// editor left. The file is in a directory of its own in the data directory, readable only by its
+/// owner, which is removed, with whatever the editor wrote beside the file, before this returns.
+/// Errors when the file cannot be written or read, when the editor fails to run or exits
+/// unsuccessfully, and when `admc` is told to stop while the editor is open.
+pub(crate) async fn edit_in_editor(stem: &str, json: &str) -> Result<String> {
+    // Listening starts before the copy exists and ends after it is gone, so no signal can end the
+    // process in between.
+    let mut stopped = pin!(stop_signal()?);
+    let copy = private_dir()?;
+    let path = copy.path().join(format!("{stem}.json"));
+    create_file_restricted(&path)?.write_all(json.as_bytes())?;
+    tracing::debug!(phase = "write", result = "ok", path = %path.display(), bytes = json.len(), "edit.temp_file");
 
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    let edited = tokio::select! {
+        closed = run_editor(&path) => {
+            closed.and_then(|()| Ok(std::fs::read_to_string(&path)?))
+        }
+        () = &mut stopped => Err(anyhow::anyhow!(
+            "stopped while the editor was open; nothing was saved"
+        )),
+    };
+    remove(copy);
+    edited
+}
+
+/// A new directory in the data directory that only its owner can enter. Its name is never one an
+/// earlier run used.
+fn private_dir() -> io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".edit-");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let mut file = opts.open(&temp_path)?;
-    file.write_all(json.as_bytes())?;
-    drop(file);
-    tracing::debug!(phase = "write", result = "ok", path = %temp_path.display(), bytes = json.len(), "edit.temp_file");
+    builder.tempdir_in(adamantine_config::data_dir())
+}
 
-    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
-    let status = adamantine_core::timed_result!(describe = crate::anyhow_chain;
-        tracing::Level::INFO,
-        "edit.editor",
-        editor = editor.as_str() ;
-        {
-            std::process::Command::new(&editor)
-                .arg(&temp_path)
-                .status()
-                .map_err(anyhow::Error::from)
+/// Removes the decrypted `copy`, or warns where it is still on disk.
+fn remove(copy: TempDir) {
+    let path = copy.path().to_owned();
+    match copy.close() {
+        Ok(()) => {
+            tracing::debug!(phase = "cleanup", result = "ok", path = %path.display(), "edit.temp_file");
         }
-    )?;
+        Err(error) => {
+            tracing::warn!(phase = "cleanup", result = "error", path = %path.display(), %error, "edit.temp_file");
+            eprintln!(
+                "Warning: the decrypted copy in {} could not be removed: {error}",
+                path.display()
+            );
+        }
+    }
+}
 
+/// Runs `$EDITOR` on `path` until it exits. Errors when it does not start or exits unsuccessfully.
+async fn run_editor(path: &Path) -> Result<()> {
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_owned());
+    let status = Command::new(&editor)
+        .arg(path)
+        .status()
+        .instrument(tracing::info_span!("edit.editor", editor = editor.as_str()))
+        .await?;
     if !status.success() {
-        let exit_code = status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "none".to_owned());
-        tracing::warn!(
-            phase = "exit",
-            result = "error",
-            exit_code = exit_code.as_str(),
-            "edit.editor"
-        );
-        let cleanup = std::fs::remove_file(&temp_path);
-        tracing::debug!(phase = "cleanup", result = if cleanup.is_ok() { "ok" } else { "error" }, path = %temp_path.display(), "edit.temp_file");
+        tracing::warn!(phase = "exit", result = "error", %status, "edit.editor");
         anyhow::bail!("Editor exited with non-zero status");
     }
+    Ok(())
+}
 
-    let edited = std::fs::read_to_string(&temp_path)?;
-    let cleanup = std::fs::remove_file(&temp_path);
-    tracing::debug!(phase = "cleanup", result = if cleanup.is_ok() { "ok" } else { "error" }, path = %temp_path.display(), "edit.temp_file");
-    Ok(edited)
+/// Resolves when `admc` is told to terminate or its terminal closes. Until the future is dropped,
+/// no signal that a terminal or a supervisor sends ends the process.
+///
+/// Ctrl+C and Ctrl+\ never resolve it. They reach the editor too, where they may only stop a
+/// command it runs, so whether the edit goes on is left to how the editor exits.
+#[cfg(unix)]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let left_to_the_editor = [
+        signal(SignalKind::interrupt())?,
+        signal(SignalKind::quit())?,
+    ];
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(async move {
+        let _listening = left_to_the_editor;
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+}
+
+/// Resolves when the console closes, the user logs off or the system shuts down. Until the future
+/// is dropped, no console event ends the process.
+///
+/// Ctrl+C and Ctrl+Break never resolve it. They reach the editor too, where they may only stop a
+/// command it runs, so whether the edit goes on is left to how the editor exits.
+#[cfg(windows)]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+
+    let left_to_the_editor = (ctrl_c()?, ctrl_break()?);
+    let mut close = ctrl_close()?;
+    let mut logoff = ctrl_logoff()?;
+    let mut shutdown = ctrl_shutdown()?;
+    Ok(async move {
+        let _listening = left_to_the_editor;
+        tokio::select! {
+            _ = close.recv() => {}
+            _ = logoff.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    })
 }

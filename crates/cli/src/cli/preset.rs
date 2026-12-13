@@ -41,7 +41,7 @@ pub(crate) fn is_read_only(command: &PresetCommand) -> bool {
 
 /// Runs `command` against `db`, which the caller opened for writing under the writer lock, or,
 /// for a command [`is_read_only`] accepts, read-only.
-pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Result<()> {
+pub(crate) async fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Result<()> {
     match command {
         PresetCommand::ForgetDismissals => {
             let forgotten = server_template::forget_dismissals(db)?;
@@ -83,7 +83,7 @@ pub(crate) fn dispatch(command: &PresetCommand, db: &mut Database) -> anyhow::Re
         PresetCommand::Restore {
             kind, name: None, ..
         } => restore_deleted(global_library(*kind, NotGlobal::NoBuiltIns)?.as_ref(), db)?,
-        PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name)?,
+        PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name).await?,
         PresetCommand::Default { kind, name } => {
             let library = global_library(*kind, NotGlobal::NoSettingsDefault)?;
             set_default(library.as_ref(), db, name)?;
@@ -303,7 +303,7 @@ fn restore_deleted(library: &dyn GlobalLibrary, db: &Database) -> anyhow::Result
     Ok(())
 }
 
-fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
+async fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> {
     let entry = resolve(library, db, name)?;
     let id = entry.id;
     // The editor is not opened for a preset the save would refuse, so no edit is thrown away. The
@@ -315,7 +315,7 @@ fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Result<()> 
         }
         .into());
     }
-    let edited = crate::edit::edit_in_editor(&id.to_string(), &library.json(db, id)?)?;
+    let edited = crate::edit::edit_in_editor(&id.to_string(), &library.json(db, id)?).await?;
     library.save_json(db, id, &edited)?;
     println!(
         "Saved the {} preset \"{}\".",

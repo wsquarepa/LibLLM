@@ -12,7 +12,6 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
-use super::work::Read;
 use super::{AppView, feedback};
 
 /// What a read of the backup points found.
@@ -144,53 +143,26 @@ impl AppView {
         T: Send + 'static,
         E: Into<anyhow::Error>,
     {
-        self.after_writes(
-            move |view, _, cx| {
-                view.read_backup_settings(
-                    move |view, settings, window, cx| {
-                        let settings = match settings {
-                            Ok(settings) => settings,
-                            Err(error) => {
-                                drop(operation);
-                                finish(view, Err(error), window, cx);
-                                return;
-                            }
-                        };
-                        let work = cx.background_executor().spawn(async move {
-                            let outcome = backup(directory.path(), keys.as_ref(), &settings);
-                            drop(operation);
-                            outcome.map_err(Into::into)
-                        });
-                        cx.spawn_in(window, async move |this, cx| {
-                            let outcome = work.await;
-                            this.update_in(cx, |view, window, cx| {
-                                finish(view, outcome, window, cx)
-                            })
-                            .ok();
-                        })
-                        .detach();
-                    },
-                    cx,
-                );
-            },
-            cx,
-        );
-    }
-
-    /// Reads the `[backup]` settings `config.toml` holds once every write asked for so far is
-    /// over, and gives them to `then`, or why they could not be read. Only for a running data
-    /// operation, since a newer read replaces this one.
-    pub(super) fn read_backup_settings(
-        &mut self,
-        then: impl FnOnce(&mut Self, anyhow::Result<BackupConfig>, &mut Window, &mut Context<Self>)
-        + 'static,
-        cx: &mut Context<Self>,
-    ) {
         let config_path = self.config_path(cx);
-        self.read_files(
-            Read::BackupSettings,
-            move || adamantine_config::load_at(&config_path).map(|config| config.backup),
-            then,
+        self.after_writes(
+            move |_, window, cx| {
+                let work = cx.background_executor().spawn(async move {
+                    let outcome = adamantine_config::load_at(&config_path)
+                        .map_err(Into::into)
+                        .and_then(|config| {
+                            backup(directory.path(), keys.as_ref(), &config.backup)
+                                .map_err(Into::into)
+                        });
+                    drop(operation);
+                    outcome
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = work.await;
+                    this.update_in(cx, |view, window, cx| finish(view, outcome, window, cx))
+                        .ok();
+                })
+                .detach();
+            },
             cx,
         );
     }

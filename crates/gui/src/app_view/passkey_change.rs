@@ -1,9 +1,10 @@
-use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::passkey_change::{self, PasskeyChange, PasskeyChangeError};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use gpui::{AppContext as _, Context, Entity, Window};
 
+use super::work::Read;
 use super::{AppView, OpenDirectory, feedback};
 use crate::launch::Failure;
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -88,37 +89,24 @@ impl AppView {
     /// re-keyed in place and nothing else may use it meanwhile. All of it waits for every write
     /// asked for so far, which the re-key would otherwise fail under its key, and is dropped when
     /// `form` is gone by then.
+    ///
+    /// The settings of the backup are read before the entries are taken, so that a config that
+    /// cannot be read keeps what was typed.
     fn submit_passkey_change(&mut self, form: Entity<PasskeyDialog>, cx: &mut Context<Self>) {
-        self.after_writes(
-            move |view, window, cx| {
-                if view.passkey_dialog.as_ref() == Some(&form) {
-                    view.begin_passkey_change(form, window, cx);
-                }
-            },
-            cx,
-        );
-    }
-
-    /// Reads the settings of the backup taken first before the entries are taken, so that a
-    /// config that cannot be read keeps what was typed.
-    fn begin_passkey_change(
-        &mut self,
-        form: Entity<PasskeyDialog>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
-        let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
-            Ok(operation) => operation,
-            Err(busy) => {
-                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
-                return;
-            }
-        };
-        self.read_backup_settings(
+        let config_path = self.config_path(cx);
+        self.read_files(
+            Read::BackupSettings,
+            move || adamantine_config::load_at(&config_path).map(|config| config.backup),
             move |view, backup, window, cx| match backup {
-                Ok(_) if view.passkey_dialog.as_ref() != Some(&form) => {}
-                Ok(backup) => view.change_passkey(&form, operation, backup, window, cx),
+                // Writes may have been asked for since the read was.
+                Ok(backup) => view.after_writes(
+                    move |view, window, cx| {
+                        if view.passkey_dialog.as_ref() == Some(&form) {
+                            view.change_passkey(&form, backup, window, cx);
+                        }
+                    },
+                    cx,
+                ),
                 Err(error) => {
                     let reason = error_chain(error.as_ref());
                     form.update(cx, |form, cx| form.fail(reason, window, cx));
@@ -131,11 +119,18 @@ impl AppView {
     fn change_passkey(
         &mut self,
         form: &Entity<PasskeyDialog>,
-        operation: DataOperationGuard,
         backup: BackupConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
+        let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
+            Ok(operation) => operation,
+            Err(busy) => {
+                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
+                return;
+            }
+        };
         let keys = self.keys().cloned();
         let Some((keys, mut open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
         else {

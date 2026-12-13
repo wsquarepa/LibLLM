@@ -105,7 +105,7 @@ pub(super) enum Read {
     ImportNames,
     /// What replacing a stored item by an import would overwrite.
     ImportReplacement,
-    /// The `[backup]` settings a data operation takes its backup with. One runs at a time.
+    /// The `[backup]` settings a passkey change takes its backup with.
     BackupSettings,
     /// `config.toml`, read again for Settings to open.
     Settings,

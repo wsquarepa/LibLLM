@@ -363,6 +363,16 @@ async fn replacing_the_database_waits_for_a_write_so_the_backup_holds_it(cx: &mu
     assert!(!Write::Fork.is_stored_in(&stored_database()));
 }
 
+/// Fills in the passkey form of Settings, up to the button that changes the passkey.
+fn ask_for_a_passkey_change(visual: &mut VisualTestContext) {
+    show_data_security(visual);
+    click_unsettled(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {
+        type_into_focus(visual, text);
+        keys(visual, "tab");
+    }
+}
+
 #[gpui::test]
 async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     let data_dir = isolated_data_dir();
@@ -370,12 +380,7 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
         open_visual_app_with_config(cx, Config::default(), encrypted_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     settle_stored_work(&mut visual);
-    show_data_security(&mut visual);
-    click_unsettled(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {
-        type_into_focus(&mut visual, text);
-        keys(&mut visual, "tab");
-    }
+    ask_for_a_passkey_change(&mut visual);
     let (release, holder) =
         hold_write_lock_of(Some(derived_keys(PASSKEY).db_key().clone()), String::new());
     ask_for_a_session(&view, &mut visual);
@@ -403,6 +408,40 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     )
     .expect("the database opens under the new passkey");
     assert_eq!(session_count(&db), 2);
+}
+
+/// The write is asked for while the change still reads its backup settings.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_passkey_change_waits_for_a_write_asked_for_as_it_begins(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let startup = encrypted_startup();
+    adamantine_config::save(&Config::default()).expect("the config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, Config::default(), startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    settle_stored_work(&mut visual);
+    ask_for_a_passkey_change(&mut visual);
+    let mut config = HeldFile::new(adamantine_config::config_path());
+    click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    wait_until(&mut visual, |_| config.has_reader());
+    let (release, holder) =
+        hold_write_lock_of(Some(derived_keys(PASSKEY).db_key().clone()), String::new());
+
+    ask_for_a_session(&view, &mut visual);
+    // A held file can be read once, and the work goes on to read the config again.
+    std::fs::remove_file(adamantine_config::config_path()).expect("the file is taken away");
+    adamantine_config::save(&Config::default()).expect("the config is saved");
+    config.release();
+    run_while_held(&mut visual);
+    let began = data_dir.path().join("backups").exists();
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.passkey_dialog().is_none())
+    });
+    settle_stored_work(&mut visual);
+
+    assert!(!began, "the change began before the write was stored");
 }
 
 #[gpui::test]

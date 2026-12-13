@@ -30,9 +30,7 @@ use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 #[cfg(unix)]
-use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, restore_selector,
-};
+use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, restore_selector};
 use adamantine_gui::settings_modal::{
     Section, preset_option_selector, preset_select_selector, section_selector,
 };
@@ -208,11 +206,12 @@ async fn no_change_of_the_config_holds_up_the_window(cx: &mut TestAppContext) {
     assert_eq!(held_up, [""; 0], "the window waited for these");
 }
 
-/// Work that takes a backup first, with the retention settings `config.toml` holds.
+/// Work that takes a backup first, with the retention settings `config.toml` holds. A backup on
+/// its own is left out: it reads them in GPUI's background executor, which in a test runs on the
+/// thread that stands for the window.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 enum BackedUp {
-    BackUpNow,
     ReplaceDatabase,
     ChangePasskey,
     ImportOverStored,
@@ -220,8 +219,7 @@ enum BackedUp {
 
 #[cfg(unix)]
 impl BackedUp {
-    const ALL: [Self; 4] = [
-        Self::BackUpNow,
+    const ALL: [Self; 3] = [
         Self::ReplaceDatabase,
         Self::ChangePasskey,
         Self::ImportOverStored,
@@ -231,7 +229,7 @@ impl BackedUp {
         match self {
             Self::ChangePasskey => encrypted_dir_startup(),
             Self::ImportOverStored => library_startup().0,
-            Self::BackUpNow | Self::ReplaceDatabase => plaintext_startup(),
+            Self::ReplaceDatabase => plaintext_startup(),
         }
     }
 
@@ -243,10 +241,6 @@ impl BackedUp {
         visual: &mut VisualTestContext,
     ) -> Option<tempfile::TempDir> {
         match self {
-            Self::BackUpNow => {
-                open_settings_at(visual, Section::DataSecurity);
-                None
-            }
             Self::ReplaceDatabase => {
                 let (folder, copy) = plaintext_copy_with_session("copied", "From the file");
                 open_settings_at(visual, Section::DataSecurity);
@@ -281,7 +275,6 @@ impl BackedUp {
         click_unsettled(
             visual,
             match self {
-                Self::BackUpNow => BACK_UP_NOW_SELECTOR,
                 Self::ReplaceDatabase => CONFIRM_ACCEPT_SELECTOR,
                 Self::ChangePasskey => CHANGE_PASSKEY_SELECTOR,
                 Self::ImportOverStored => IMPORT_COMMIT_SELECTOR,

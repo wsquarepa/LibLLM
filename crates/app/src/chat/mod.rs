@@ -48,6 +48,7 @@ use crate::characters::DeletedCast;
 use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::{GroupTurnSettings, group_reply, load_group_turn};
 use crate::chat::turn::{Turn, TurnEnd, TurnEvent};
+use crate::file_summarizer::SummariesInFlight;
 use crate::presets::PresetLibrary;
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::regex_rules;
@@ -98,6 +99,8 @@ pub struct ChatContext {
     pub summarization: SummarizationConfig,
     /// The config's `[group_chat]` section: the speaker nudge and the turn chain's cap.
     pub group_chat: GroupChatConfig,
+    /// The file summaries being made in this database.
+    pub file_summaries: SummariesInFlight,
 }
 
 impl ChatContext {
@@ -143,6 +146,8 @@ pub struct ChatConnection {
     pub database_key: Option<DerivedKey>,
     pub server: ServerReports,
     pub clock: Clock,
+    /// The file summaries being made in the database, by whoever uses this connection.
+    pub file_summaries: SummariesInFlight,
 }
 
 impl ChatConnection {
@@ -182,6 +187,7 @@ impl ChatConnection {
             clock: self.clock.clone(),
             summarization: config.summarization.clone(),
             group_chat: config.group_chat.clone(),
+            file_summaries: self.file_summaries.clone(),
         }
     }
 }
@@ -917,6 +923,7 @@ pub(crate) mod tests {
             clock: system_clock(),
             summarization: SummarizationConfig::default(),
             group_chat: GroupChatConfig::default(),
+            file_summaries: SummariesInFlight::default(),
         }
     }
 
@@ -1691,6 +1698,7 @@ pub(crate) mod tests {
             database_key: None,
             server: ServerReports::default(),
             clock: system_clock(),
+            file_summaries: SummariesInFlight::default(),
         };
 
         let context = connection.read_context().expect("the context is read");

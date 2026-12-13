@@ -207,22 +207,19 @@ fn render_message_content(msg: &Message, file_summaries: &HashMap<String, FileSu
     };
     let basename = file.name;
     let hash = adamantine_core::files::content_hash_hex(file.text.as_bytes());
-    let lookup_result = file_summaries.get(&hash);
-    let branch = match lookup_result {
-        Some(s)
-            if s.status == adamantine_core::files::FileSummaryStatus::Done
-                && !s.summary.is_empty() =>
-        {
-            "substituted"
-        }
-        Some(s) if s.status == adamantine_core::files::FileSummaryStatus::Done => {
-            "placeholder_empty"
-        }
-        Some(s) if s.status == adamantine_core::files::FileSummaryStatus::Failed => {
-            "placeholder_failed"
-        }
-        Some(_) => "placeholder_pending",
-        None => "placeholder_missing",
+    let (branch, text) = match file_summaries.get(&hash) {
+        Some(FileSummary::Done(summary)) if !summary.is_empty() => (
+            "substituted",
+            format!("The user attached a file \"{basename}\". Summary of its contents:\n{summary}"),
+        ),
+        unavailable => (
+            match unavailable {
+                Some(FileSummary::Done(_)) => "placeholder_empty",
+                Some(FileSummary::Failed(_)) => "placeholder_failed",
+                None => "placeholder_missing",
+            },
+            format!("The user attached a file \"{basename}\"; summary unavailable."),
+        ),
     };
     tracing::debug!(
         basename = %basename,
@@ -230,22 +227,13 @@ fn render_message_content(msg: &Message, file_summaries: &HashMap<String, FileSu
         branch,
         "summarize.substitute"
     );
-    match lookup_result {
-        Some(summary)
-            if summary.status == adamantine_core::files::FileSummaryStatus::Done
-                && !summary.summary.is_empty() =>
-        {
-            format!(
-                "The user attached a file \"{basename}\". Summary of its contents:\n{}",
-                summary.summary
-            )
-        }
-        _ => format!("The user attached a file \"{basename}\"; summary unavailable."),
-    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::files::{build_snapshot_body, content_hash_hex};
+
     use super::*;
 
     #[test]
@@ -317,45 +305,40 @@ mod tests {
         assert!(!trimmed.is_empty());
     }
 
-    use adamantine_core::files::{FileSummaryStatus, build_snapshot_body};
-
     #[test]
-    fn format_prompt_substitutes_done_snapshot() {
-        let snapshot_body = build_snapshot_body("notes.md", "raw file content");
+    fn format_prompt_puts_the_summary_of_a_file_in_its_place_or_says_there_is_none() {
         let msgs = [
             Message::new(Role::User, "hi".to_owned()),
-            Message::new(Role::System, snapshot_body.clone()),
+            Message::new(Role::System, build_snapshot_body("notes.md", "raw text")),
             Message::new(Role::Assistant, "reply".to_owned()),
         ];
         let refs: Vec<&Message> = msgs.iter().collect();
+        let attached = "The user attached a file \"notes.md\"";
+        let unavailable = format!("{attached}; summary unavailable.");
+        for (summary, shown) in [
+            (
+                Some(FileSummary::Done("Some notes.".to_owned())),
+                format!("{attached}. Summary of its contents:\nSome notes."),
+            ),
+            (Some(FileSummary::Done(String::new())), unavailable.clone()),
+            (
+                Some(FileSummary::Failed("Too large".to_owned())),
+                unavailable.clone(),
+            ),
+            (None, unavailable),
+        ] {
+            let summaries = summary
+                .map(|summary| (content_hash_hex(b"raw text"), summary))
+                .into_iter()
+                .collect();
 
-        let inner = adamantine_core::files::snapshot_inner_text(&snapshot_body);
-        let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
-        let mut map = HashMap::new();
-        map.insert(
-            hash,
-            FileSummary {
-                basename: "notes.md".to_owned(),
-                summary: "Cached summary of notes.md.".to_owned(),
-                status: FileSummaryStatus::Done,
-            },
-        );
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &map);
-        assert!(prompt.contains("Cached summary of notes.md."));
-        assert!(!prompt.contains("raw file content"));
-        assert!(prompt.contains("User: hi"));
-        assert!(prompt.contains("Assistant: reply"));
-    }
+            let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &summaries);
 
-    #[test]
-    fn format_prompt_placeholder_for_failed_or_missing() {
-        let snapshot_body = build_snapshot_body("notes.md", "raw file content");
-        let msgs = [Message::new(Role::System, snapshot_body)];
-        let refs: Vec<&Message> = msgs.iter().collect();
-
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
-        assert!(prompt.contains("summary unavailable"));
-        assert!(!prompt.contains("raw file content"));
+            assert!(
+                prompt.contains(&format!("User: hi\nSystem: {shown}\nAssistant: reply\n")),
+                "{prompt}"
+            );
+        }
     }
 
     #[test]
@@ -379,27 +362,6 @@ mod tests {
 
         assert!(prompt.contains(&format!("System: {crafted}")));
         assert!(!prompt.contains("summary unavailable"));
-    }
-
-    #[test]
-    fn format_prompt_with_empty_done_summary_uses_placeholder() {
-        let snapshot_body = build_snapshot_body("notes.md", "raw file content");
-        let msgs = [Message::new(Role::System, snapshot_body.clone())];
-        let refs: Vec<&Message> = msgs.iter().collect();
-
-        let inner = adamantine_core::files::snapshot_inner_text(&snapshot_body);
-        let hash = adamantine_core::files::content_hash_hex(inner.as_bytes());
-        let mut map = HashMap::new();
-        map.insert(
-            hash,
-            FileSummary {
-                basename: "notes.md".to_owned(),
-                summary: "".to_owned(),
-                status: FileSummaryStatus::Done,
-            },
-        );
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &map);
-        assert!(prompt.contains("summary unavailable"));
     }
 
     #[test]

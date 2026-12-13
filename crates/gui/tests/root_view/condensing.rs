@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use adamantine_core::config::Config;
-use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
+use adamantine_core::files::{FileSummary, build_snapshot_body};
 use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
@@ -1468,15 +1468,6 @@ async fn the_condensing_request_carries_each_files_summary_in_place_of_its_file_
     assert!(!prompt.contains("NOTES TEXT"), "{prompt}");
 }
 
-/// The stored summary of the file whose text is `text` in session `id`, as its status and its
-/// `summary` column.
-fn stored_file_summary(id: &str, text: &str) -> Option<(FileSummaryStatus, String)> {
-    stored_database()
-        .file_summary(id, &content_hash_hex(text.as_bytes()))
-        .expect("file summaries are read")
-        .map(|row| (row.status, row.summary))
-}
-
 /// The file summary prompts the server received that hold `text`.
 fn file_prompts_for(runtime: &Runtime, server: &MockServer, text: &str) -> usize {
     file_prompts(runtime, server)
@@ -1561,16 +1552,16 @@ async fn a_failed_or_empty_file_summary_is_condensed_as_unavailable_and_keeps_it
     let prompt = &conversation_prompts(&runtime, &server)[0];
     assert!(prompt.contains(&unavailable("alpha.txt")), "{prompt}");
     assert!(prompt.contains(&unavailable("beta.txt")), "{prompt}");
-    let (status, reason) = stored_file_summary(&id, "ALPHA TEXT").expect("a row is stored");
-    assert_eq!(status, FileSummaryStatus::Failed);
+    let Some(FileSummary::Failed(reason)) = stored_file_summary(&id, "ALPHA TEXT") else {
+        panic!("the reason is stored");
+    };
     assert!(
         reason.contains("500") && reason.contains("model crashed"),
         "{reason}"
     );
     assert_eq!(
         stored_file_summary(&id, "BETA TEXT"),
-        Some((
-            FileSummaryStatus::Failed,
+        Some(FileSummary::Failed(
             "The summary came back empty".to_owned()
         ))
     );
@@ -1608,10 +1599,7 @@ async fn a_file_too_large_to_summarize_is_failed_without_a_request(cx: &mut Test
     assert!(file_prompts(&runtime, &server).is_empty());
     assert_eq!(
         stored_file_summary(&id, &bulk),
-        Some((
-            FileSummaryStatus::Failed,
-            "Too large to summarize".to_owned()
-        ))
+        Some(FileSummary::Failed("Too large to summarize".to_owned()))
     );
     let prompt = &conversation_prompts(&runtime, &server)[0];
     assert!(prompt.contains(&unavailable("bulk.txt")), "{prompt}");
@@ -1699,7 +1687,7 @@ async fn identical_file_content_is_summarized_once_per_session_across_a_restart(
 }
 
 #[gpui::test]
-async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retries_it(
+async fn cancelling_condensing_stores_no_file_summary_and_the_next_makes_it(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -1737,7 +1725,7 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
         None,
-        "the cancelled summary is not left pending"
+        "the cancelled summary leaves nothing"
     );
     assert!(stored_summaries(&id).is_empty());
     held.release();
@@ -1749,7 +1737,7 @@ async fn cancelling_condensing_leaves_no_pending_file_summary_and_the_next_retri
     );
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
-        Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+        Some(done(NOTES_SUMMARY))
     );
 }
 
@@ -1860,12 +1848,12 @@ async fn regenerating_a_summary_carries_the_file_summary_of_a_snapshot_in_its_ra
     assert!(!prompt.contains("NOTES TEXT"), "{prompt}");
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
-        Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+        Some(done(NOTES_SUMMARY))
     );
 }
 
 #[gpui::test]
-async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_retries_it(
+async fn cancelling_a_regeneration_stores_no_file_summary_and_the_next_makes_it(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -1882,11 +1870,6 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     wait_until(&mut visual, |visual| {
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
-    assert_eq!(
-        stored_file_summary(&id, "NOTES TEXT").map(|(status, _)| status),
-        Some(FileSummaryStatus::Pending),
-        "the file summary is pending while it is asked for"
-    );
 
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
@@ -1894,7 +1877,7 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
         None,
-        "the cancelled summary is not left pending"
+        "the cancelled summary leaves nothing"
     );
     assert_eq!(
         stored_summaries(&id)[0].0,
@@ -1911,7 +1894,7 @@ async fn cancelling_a_regeneration_leaves_no_pending_file_summary_and_the_next_r
     );
     assert_eq!(
         stored_file_summary(&id, "NOTES TEXT"),
-        Some((FileSummaryStatus::Done, NOTES_SUMMARY.to_owned()))
+        Some(done(NOTES_SUMMARY))
     );
 }
 
@@ -1940,7 +1923,7 @@ async fn a_failed_regenerate_keeps_the_stored_summary_and_condensing_still_uses_
             (Role::Assistant, &texts[3]),
         ],
     );
-    seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
+    seed_file_summary(&id, &done(FIRST_SUMMARY));
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
 
@@ -1961,7 +1944,7 @@ async fn a_failed_regenerate_keeps_the_stored_summary_and_condensing_still_uses_
     );
     assert_eq!(
         stored_file_summary(&id, STORED_TEXT),
-        Some((FileSummaryStatus::Done, FIRST_SUMMARY.to_owned()))
+        Some(done(FIRST_SUMMARY))
     );
 
     press(&mut visual, "escape");

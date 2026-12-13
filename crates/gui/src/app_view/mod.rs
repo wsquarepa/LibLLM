@@ -56,6 +56,7 @@ use adamantine_app::conversation_export::RangeEnd;
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::settings::Connection;
 use adamantine_app::theme_store::ThemeStore;
@@ -235,6 +236,8 @@ pub struct AppView {
     process: ProcessInputs,
     /// The counter the server's tokenizer probe chose, once it has answered.
     token_counter: Option<TokenCounter>,
+    /// The file summaries being made, which outlive the connection they were asked for through.
+    file_summaries: SummariesInFlight,
     /// The connection the latest probe asked about. `None` until `config.toml` is read with the
     /// directory open.
     probed_connection: Option<Connection>,
@@ -466,6 +469,7 @@ impl AppView {
             update_status: UpdateStatus::NotStarted,
             process,
             token_counter: None,
+            file_summaries: SummariesInFlight::default(),
             probed_connection: None,
             probe: None,
             server_template: ServerTemplate::default(),

@@ -947,6 +947,7 @@ mod tests {
         ChatConnection, ChatContext, ChatError, ServerReports, StopHandle, store_unsaved_reply,
         system_clock,
     };
+    use crate::file_summarizer::SummariesInFlight;
     use crate::presets::PresetLibrary;
     use crate::settings::{Environment, NumberSetting, PromptKind, SettingChange, write_settings};
 
@@ -1342,6 +1343,7 @@ mod tests {
             database_key: None,
             server: ServerReports::default(),
             clock: system_clock(),
+            file_summaries: SummariesInFlight::default(),
         };
         connection.read_context().unwrap()
     }

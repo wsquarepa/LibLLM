@@ -1420,7 +1420,7 @@ impl Database {
 mod tests {
     use rusqlite::params;
 
-    use crate::db::FileSummaryStatus;
+    use adamantine_core::files::{FileSummary, build_snapshot_body, content_hash_hex};
     use adamantine_core::session::{Message, MessageTree, Node, Role, Session};
 
     use super::*;
@@ -1640,58 +1640,41 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_gets_the_resolved_file_summaries_of_the_file_snapshots_it_copies() {
-        use adamantine_core::files::{build_snapshot_body, content_hash_hex};
-
+    fn a_fork_gets_the_file_summaries_of_the_file_snapshots_it_copies() {
         let mut db = setup_db();
         let mut session = Session::default();
         let snapshot = |name: &str| Message::new(Role::System, build_snapshot_body(name, name));
         let done = session.tree.push(None, snapshot("done.txt"));
         let failed = session.tree.push(Some(done), snapshot("failed.txt"));
-        let pending = session.tree.push(Some(failed), snapshot("pending.txt"));
         let leaf = session.tree.push(
-            Some(pending),
+            Some(failed),
             Message::new(Role::User, "Read these".to_owned()),
         );
-        session.tree.push(Some(pending), snapshot("elsewhere.txt"));
+        session.tree.push(Some(failed), snapshot("elsewhere.txt"));
         db.insert_session("source", &session, None).unwrap();
         let hash = |name: &str| content_hash_hex(name.as_bytes());
-        for name in ["done.txt", "failed.txt", "pending.txt", "elsewhere.txt"] {
-            db.insert_pending_file_summary("source", &hash(name), name)
+        let summaries = [
+            ("done.txt", FileSummary::Done("A summary".to_owned())),
+            ("failed.txt", FileSummary::Failed("Too large".to_owned())),
+            ("elsewhere.txt", FileSummary::Done("Another".to_owned())),
+        ];
+        for (name, summary) in &summaries {
+            db.store_file_summary("source", &hash(name), name, summary)
                 .unwrap();
         }
-        db.set_file_summary_done("source", &hash("done.txt"), "A summary")
-            .unwrap();
-        db.set_file_summary_done("source", &hash("elsewhere.txt"), "Another")
-            .unwrap();
-        db.set_file_summary_failed("source", &hash("failed.txt"), "Too large to summarize")
-            .unwrap();
 
         db.fork_session("source", "fork", leaf, str::to_owned)
             .unwrap();
 
-        let copied = |name: &str| {
-            db.file_summary("fork", &hash(name))
-                .unwrap()
-                .map(|row| (row.status, row.summary))
-        };
+        let copied = summaries
+            .each_ref()
+            .map(|(name, _)| db.file_summary("fork", &hash(name)).unwrap());
+        let [(_, done), (_, failed), _] = summaries;
         assert_eq!(
-            copied("done.txt"),
-            Some((FileSummaryStatus::Done, "A summary".to_owned()))
+            copied,
+            [Some(done), Some(failed), None],
+            "the fork holds no elsewhere.txt"
         );
-        assert_eq!(
-            copied("failed.txt"),
-            Some((
-                FileSummaryStatus::Failed,
-                "Too large to summarize".to_owned()
-            ))
-        );
-        assert_eq!(
-            copied("pending.txt"),
-            None,
-            "nothing in the fork resolves it"
-        );
-        assert_eq!(copied("elsewhere.txt"), None, "the fork holds no such file");
     }
 
     #[test]
@@ -1907,7 +1890,7 @@ mod tests {
         )
         .unwrap();
         db.rename_session("group", "Planning").unwrap();
-        db.insert_pending_file_summary("group", "hash", "a.md")
+        db.store_file_summary("group", "hash", "a.md", &FileSummary::Done("It".to_owned()))
             .unwrap();
         db.conn()
             .execute_batch(

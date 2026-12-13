@@ -1,49 +1,15 @@
-//! Pure file-summary types consumed by `Summarizer::format_prompt`.
+//! A file summary, and the file it is made of.
 //!
-//! The stateful summarizer lives in `adamantine_app::file_summarizer` because it depends on
-//! both the database and the HTTP client.
+//! The summarizer lives in `adamantine_app::file_summarizer` because it depends on both the
+//! database and the HTTP client.
 
-use serde::{Deserialize, Serialize};
-
-/// Error returned when parsing a [`FileSummaryStatus`] from an unrecognized string.
-#[derive(Debug, thiserror::Error)]
-#[error("unknown file_summaries.status: {0}")]
-pub struct ParseFileSummaryStatusError(pub String);
-
-/// Lifecycle of a cached file summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FileSummaryStatus {
-    Pending,
-    Done,
-    Failed,
-}
-
-impl FileSummaryStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Done => "done",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self, ParseFileSummaryStatusError> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "done" => Ok(Self::Done),
-            "failed" => Ok(Self::Failed),
-            other => Err(ParseFileSummaryStatusError(other.to_owned())),
-        }
-    }
-}
-
-/// Snapshot of one cached file summary as surfaced to consumers.
-#[derive(Debug, Clone)]
-pub struct FileSummary {
-    pub basename: String,
-    pub summary: String,
-    pub status: FileSummaryStatus,
+/// How the last attempt at summarizing a file ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSummary {
+    /// With this summary.
+    Done(String),
+    /// With none, for this reason, as the user reads it.
+    Failed(String),
 }
 
 /// A file snapshot's file as the summarizer takes it: everything needed to dedupe and, if

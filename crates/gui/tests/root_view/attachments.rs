@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
-use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
+use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
@@ -1099,6 +1099,29 @@ fn open_chat_over_stored_file(
     (view, visual, id, server)
 }
 
+/// Opens a chat holding `notes.md` as [`STORED_TEXT`] above messages that the next one sent
+/// condenses, with its summary requests sent to `held` and its replies asked of `server`.
+fn open_long_chat_over_stored_file(
+    cx: &mut TestAppContext,
+    held: &HeldSummaries,
+    server: &MockServer,
+) -> (Entity<AppView>, VisualTestContext, String) {
+    let texts = [long("one"), long("two"), long("three"), long("four")];
+    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
+    open_chat_configured(
+        cx,
+        condensing_at(held),
+        &mock_backend_url(server),
+        &[
+            (Role::System, &snapshot),
+            (Role::User, &texts[0]),
+            (Role::Assistant, &texts[1]),
+            (Role::User, &texts[2]),
+            (Role::Assistant, &texts[3]),
+        ],
+    )
+}
+
 #[gpui::test]
 async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_when_it_arrives(
     cx: &mut TestAppContext,
@@ -1127,13 +1150,7 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
     wait_for_summary(&view, &mut visual, SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
     assert_eq!(held.prompts().len(), 1);
-    assert_eq!(
-        stored_database()
-            .file_summary(&id, &content_hash_hex(STORED_TEXT.as_bytes()))
-            .expect("the row is read")
-            .map(|row| (row.status, row.summary)),
-        Some((FileSummaryStatus::Done, SUMMARY.to_owned()))
-    );
+    assert_eq!(stored_file_summary(&id, STORED_TEXT), Some(done(SUMMARY)));
 }
 
 #[gpui::test]
@@ -1143,7 +1160,7 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
     let held = HeldSummaries::start(&runtime);
     let (view, mut visual, id, _server) =
         open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
-    seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
+    seed_file_summary(&id, &done(FIRST_SUMMARY));
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
@@ -1206,28 +1223,26 @@ async fn a_failed_summary_shows_its_reason_and_summarize_now_tries_again(cx: &mu
 }
 
 #[gpui::test]
-async fn the_viewer_follows_a_summary_made_elsewhere(cx: &mut TestAppContext) {
+async fn the_viewer_follows_a_summary_condensing_makes(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    let held = HeldSummaries::start(&runtime);
+    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id, _server) =
-        open_chat_over_stored_file(cx, &runtime, Config::default());
-    stored_database()
-        .insert_pending_file_summary(&id, &content_hash_hex(STORED_TEXT.as_bytes()), "notes.md")
-        .expect("the row is stored");
+    let (view, mut visual, _id) = open_long_chat_over_stored_file(cx, &held, &server);
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
+
     open_stored_viewer(&view, &mut visual);
+
     wait_for_summary(&view, &mut visual, SUMMARIZING);
     assert_eq!(
         summary_shown(&view, &visual).1,
         None,
         "a summary under way elsewhere is not asked for twice"
     );
-
-    let hash = content_hash_hex(STORED_TEXT.as_bytes());
-    stored_database()
-        .set_file_summary_done(&id, &hash, FIRST_SUMMARY)
-        .expect("the row is resolved");
-
-    wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
 }
 
@@ -1275,22 +1290,20 @@ async fn a_pending_thumbnail_says_not_summarized_yet_and_offers_no_action(cx: &m
 }
 
 #[gpui::test]
-async fn a_summary_pending_past_the_per_file_limit_is_offered_again(cx: &mut TestAppContext) {
+async fn a_summary_an_earlier_build_never_finished_is_offered_again(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
     file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
     stored_database()
-        .insert_pending_file_summary(&id, &content_hash_hex(STORED_TEXT.as_bytes()), "notes.md")
+        .execute_batch(&format!(
+            "INSERT INTO file_summaries
+             SELECT id, '{}', 'notes.md', '', 'pending', updated_at, updated_at
+             FROM sessions WHERE id = '{id}'",
+            content_hash_hex(STORED_TEXT.as_bytes())
+        ))
         .expect("the row is stored");
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens")
-        .execute(
-            "UPDATE file_summaries SET updated_at = '2000-01-01T00:00:00Z' WHERE session_id = ?1",
-            [&id],
-        )
-        .expect("the row is backdated");
 
     open_stored_viewer(&view, &mut visual);
 
@@ -1793,7 +1806,7 @@ async fn a_pending_thumbnail_shows_the_sessions_summary_of_the_same_text_and_off
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
-    seed_file_summary(&id, FileSummaryStatus::Done, FIRST_SUMMARY);
+    seed_file_summary(&id, &done(FIRST_SUMMARY));
     let (_files, paths) = files_on_disk(&[("again.md", STORED_TEXT)]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -2026,14 +2039,6 @@ async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary
     );
 }
 
-/// The state of the stored summary of [`STORED_TEXT`] in session `id`.
-fn stored_summary_status(id: &str) -> Option<(FileSummaryStatus, String)> {
-    stored_database()
-        .file_summary(id, &content_hash_hex(STORED_TEXT.as_bytes()))
-        .expect("file summaries are read")
-        .map(|row| (row.status, row.summary))
-}
-
 #[gpui::test]
 async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish(
     cx: &mut TestAppContext,
@@ -2043,20 +2048,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let texts = [long("one"), long("two"), long("three"), long("four")];
-    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
-    let (view, mut visual, id) = open_chat_configured(
-        cx,
-        condensing_at(&held),
-        &mock_backend_url(&server),
-        &[
-            (Role::System, &snapshot),
-            (Role::User, &texts[0]),
-            (Role::Assistant, &texts[1]),
-            (Role::User, &texts[2]),
-            (Role::Assistant, &texts[3]),
-        ],
-    );
+    let (view, mut visual, id) = open_long_chat_over_stored_file(cx, &held, &server);
     open_stored_viewer(&view, &mut visual);
     wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
@@ -2072,14 +2064,10 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     click(&mut visual, STATUS_STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
-    assert_eq!(
-        stored_summary_status(&id).map(|(status, _)| status),
-        Some(FileSummaryStatus::Pending),
-        "the summary the viewer asked for is not discarded with the condensing"
-    );
+    assert_eq!(stored_file_summary(&id, STORED_TEXT), None);
     held.release();
     wait_until(&mut visual, |_| {
-        stored_summary_status(&id) == Some((FileSummaryStatus::Done, SUMMARY.to_owned()))
+        stored_file_summary(&id, STORED_TEXT) == Some(done(SUMMARY))
     });
     let file_requests = held
         .prompts()

@@ -15,6 +15,7 @@ use adamantine_app::chat::turn::{Ask, Storing, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{
     ChatContext, SessionLane, StopHandle, TokenizerState, TurnOverrides, system_clock,
 };
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::turn_prompt_preview::{PresetDraft, PreviewSource, read_preview};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
@@ -192,6 +193,7 @@ async fn stage(chat: Chat, head: NodeId, context_limit: usize) -> Stage {
             ..SummarizationConfig::default()
         },
         group_chat: GroupChatConfig::default(),
+        file_summaries: SummariesInFlight::default(),
     };
     Stage {
         _dir: dir,

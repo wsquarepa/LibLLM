@@ -35,7 +35,7 @@ use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeChoice,
 };
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::files::{FileSummaryStatus, content_hash_hex};
+use adamantine_core::files::{FileSummary, content_hash_hex};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaId;
@@ -3802,17 +3802,23 @@ pub(crate) fn wait_for_summary(
     });
 }
 
-pub(crate) fn seed_file_summary(id: &str, status: FileSummaryStatus, summary: &str) {
-    let db = stored_database();
+/// Stores `summary` as that of [`STORED_TEXT`] in session `id`.
+pub(crate) fn seed_file_summary(id: &str, summary: &FileSummary) {
     let hash = content_hash_hex(STORED_TEXT.as_bytes());
-    db.insert_pending_file_summary(id, &hash, "notes.md")
-        .expect("the row is stored");
-    match status {
-        FileSummaryStatus::Done => db.set_file_summary_done(id, &hash, summary),
-        FileSummaryStatus::Failed => db.set_file_summary_failed(id, &hash, summary),
-        FileSummaryStatus::Pending => Ok(0),
-    }
-    .expect("the row is resolved");
+    stored_database()
+        .store_file_summary(id, &hash, "notes.md", summary)
+        .expect("the summary is stored");
+}
+
+/// The stored summary of the file whose text is `text` in session `id`.
+pub(crate) fn stored_file_summary(id: &str, text: &str) -> Option<FileSummary> {
+    stored_database()
+        .file_summary(id, &content_hash_hex(text.as_bytes()))
+        .expect("file summaries are read")
+}
+
+pub(crate) fn done(summary: &str) -> FileSummary {
+    FileSummary::Done(summary.to_owned())
 }
 
 /// Answers file summary requests with `response`, at most `times` times when given, ahead of

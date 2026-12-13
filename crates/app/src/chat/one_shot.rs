@@ -34,6 +34,7 @@ use crate::chat::{
     system_clock,
 };
 use crate::condensing::{CONDENSING_STATUS, CondenseError, Condensed};
+use crate::file_summarizer::SummariesInFlight;
 use crate::group_cast::{CastError, validate_cast};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::regex_rules;
@@ -340,6 +341,7 @@ pub async fn send_one_shot(
             ..config.summarization.clone()
         },
         group_chat: config.group_chat.clone(),
+        file_summaries: SummariesInFlight::default(),
     };
     let overrides = TurnOverrides {
         system_prompt: overrides.system_prompt,

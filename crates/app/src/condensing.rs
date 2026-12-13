@@ -7,9 +7,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use adamantine_core::files::{FileToSummarize, files_to_summarize_from_messages, is_snapshot};
+use adamantine_core::files::{files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
-use adamantine_core::text::error_chain;
 use adamantine_protocol::ApiError;
 use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
 use adamantine_storage::{DbError, db::Database};
@@ -406,57 +405,22 @@ impl CondensePlan {
     /// fits the context.
     ///
     /// Returns [`Condensed::Cancelled`] when `stop` cancels the Summary before it arrives, and
-    /// then nothing is stored. Whenever it does not store the Summary, the file summaries it
-    /// started and left `pending` are deleted, not failed, so they are made again next time. Errors
-    /// with [`CondenseError::Request`] when the request fails, [`CondenseError::EmptySummary`]
-    /// when it returns only whitespace, [`CondenseError::BranchChanged`] when the node being
-    /// spliced after or updated changed, [`CondenseError::FileSummaries`] when file summaries
-    /// cannot be read or stored, [`CondenseError::Read`] or [`CondenseError::Storage`] when the
-    /// session cannot be read or written, and [`CondenseError::Interrupted`] when opening the
-    /// database or the write, which run on a blocking thread, does not finish.
+    /// then neither it nor the file summary being made is stored. Errors with
+    /// [`CondenseError::Request`] when the request fails, [`CondenseError::EmptySummary`] when it
+    /// returns only whitespace, [`CondenseError::BranchChanged`] when the node being spliced after
+    /// or updated changed, [`CondenseError::FileSummaries`] when file summaries cannot be read,
+    /// counted or stored, [`CondenseError::Read`] or [`CondenseError::Storage`] when the session
+    /// cannot be read or written, and [`CondenseError::Interrupted`] when the write, which runs on
+    /// a blocking thread, does not finish.
     pub async fn run(
         self,
         ctx: &ChatContext,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
-        let files = files_to_summarize_from_messages(&self.request);
-        if files.is_empty() {
-            return self.summarize_and_store(ctx, stop, None).await;
-        }
-        let open_ctx = ctx.clone();
-        let mut file_summarizer =
-            tokio::task::spawn_blocking(move || FileSummarizer::open(&open_ctx))
-                .await
-                .map_err(CondenseError::Interrupted)?
-                .map_err(CondenseError::FileSummaries)?;
-        let outcome = self
-            .summarize_and_store(ctx, stop, Some((&mut file_summarizer, files)))
-            .await;
-        if matches!(outcome, Ok(Condensed::Stored { .. })) {
-            return outcome;
-        }
-        if let Err(discard) = file_summarizer.discard_started().await {
-            match outcome {
-                Ok(_) => return Err(CondenseError::FileSummaries(discard)),
-                // The condensing's own error is what the caller is told; the rows left pending
-                // become abandoned after the per-file limit and are summarized again then.
-                Err(_) => tracing::error!(error = %error_chain(&discard), "condensing.discard"),
-            }
-        }
-        outcome
-    }
-
-    /// [`Self::run`] with the file summarizer open on the request's `files`, when it has any,
-    /// without deleting the file summaries it started when it does not store the Summary.
-    async fn summarize_and_store(
-        self,
-        ctx: &ChatContext,
-        stop: &StopHandle,
-        files: Option<(&mut FileSummarizer, Vec<FileToSummarize>)>,
-    ) -> Result<Condensed, CondenseError> {
         let client = ctx.summarization_client();
         let url = client.shown_completions_url();
         let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
+        let files = files_to_summarize_from_messages(&self.request);
         let request: Vec<&Message> = self.request.iter().collect();
         let budget = ctx
             .context_limit
@@ -465,11 +429,13 @@ impl CondensePlan {
             biased;
             () = stop.summary_cancelled() => None,
             summarized = async {
-                let file_summaries = match files {
-                    Some((file_summarizer, files)) => {
-                        file_summarizer.ensure_ready(&self.session_id, &files).await?
-                    }
-                    None => HashMap::new(),
+                let file_summaries = if files.is_empty() {
+                    HashMap::new()
+                } else {
+                    FileSummarizer::open(ctx.clone())
+                        .await?
+                        .ensure_ready(&self.session_id, &files)
+                        .await?
                 };
                 Ok::<_, FileSummaryError>(
                     summarizer
@@ -540,7 +506,8 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use adamantine_core::files::{build_snapshot_body, content_hash_hex};
+    use adamantine_core::files::build_snapshot_body;
+    use adamantine_core::text::error_chain;
 
     use adamantine_storage::db::{SessionChanges, Under};
 
@@ -1075,7 +1042,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_condensing_that_fails_deletes_the_file_summaries_it_left_pending() {
+    async fn a_condensing_that_cannot_store_a_file_summary_fails_and_the_next_one_makes_it() {
         let mut store = store();
         let mut messages = vec![Message::new(
             Role::System,
@@ -1088,7 +1055,7 @@ mod tests {
         store
             .reader
             .execute_batch(
-                "CREATE TRIGGER no_settling BEFORE UPDATE ON file_summaries \
+                "CREATE TRIGGER full_disk BEFORE INSERT ON file_summaries \
                  BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
             )
             .expect("the trigger is stored");
@@ -1099,16 +1066,12 @@ mod tests {
             matches!(failed, Err(CondenseError::FileSummaries(_))),
             "{failed:?}"
         );
-        let hash = content_hash_hex(b"OLD FILE TEXT");
-        let left = store
+        store
             .reader
-            .file_summary(&store.session_id, &hash)
-            .expect("the row is read");
-        assert!(
-            left.is_none(),
-            "the summary it started is retried next time, not left pending: {:?}",
-            left.map(|row| row.status)
-        );
+            .execute_batch("DROP TRIGGER full_disk")
+            .expect("the trigger is dropped");
+        let next = condense_if_due(&store, &ctx, &StopHandle::default()).await;
+        assert!(matches!(next, Ok(Condensed::Stored { .. })), "{next:?}");
     }
 
     /// A context for the edits and plans that ask no server anything.

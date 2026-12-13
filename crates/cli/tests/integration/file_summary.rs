@@ -1,119 +1,17 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers: a failed setup step should panic at its call site"
-)]
+//! Integration tests for `admc` condensing a continued session before its send, with the summaries
+//! of its attached files.
 
-//! Integration tests for how file summaries stand in for file snapshots in a summary prompt, and
-//! for their rows going with their session, and for `admc` condensing a continued session before
-//! its send.
-
-use std::collections::HashMap;
 use std::process::Stdio;
 
-use adamantine_core::files::{
-    FileSummary, FileSummaryStatus, build_snapshot_body, content_hash_hex, snapshot_inner_text,
-};
+use adamantine_app::writer_lock::WriterLock;
+use adamantine_core::files::{FileSummary, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_protocol::summarize::Summarizer;
 use adamantine_storage::db::Database;
-use adamantine_storage::db::file_summaries;
-use rusqlite::Connection;
 use tempfile::TempDir;
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::common;
-
-fn setup_conn(session_id: &str) -> Connection {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-    adamantine_storage::db::migrations::run_migrations(&conn).unwrap();
-    conn.execute(
-        "INSERT INTO sessions (id, created_at, updated_at) VALUES (?1, 'now', 'now')",
-        rusqlite::params![session_id],
-    )
-    .unwrap();
-    conn
-}
-
-/// The summaries of `snapshot_body`'s file, as `status` with `summary`.
-fn lookup_of(
-    snapshot_body: &str,
-    status: FileSummaryStatus,
-    summary: &str,
-) -> HashMap<String, FileSummary> {
-    let hash = content_hash_hex(snapshot_inner_text(snapshot_body).as_bytes());
-    HashMap::from([(
-        hash,
-        FileSummary {
-            basename: "doc.md".to_owned(),
-            summary: summary.to_owned(),
-            status,
-        },
-    )])
-}
-
-#[test]
-fn summary_substitution_in_summarize_prompt_hides_raw_body() {
-    let snapshot_body = build_snapshot_body("doc.md", "SECRET_RAW_CONTENT");
-    let lookup = lookup_of(&snapshot_body, FileSummaryStatus::Done, "FILE_SUMMARY");
-
-    let msgs = [
-        Message::new(Role::User, "hi".to_owned()),
-        Message::new(Role::System, snapshot_body),
-        Message::new(Role::Assistant, "reply".to_owned()),
-    ];
-    let refs: Vec<&Message> = msgs.iter().collect();
-    let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
-    assert!(prompt.contains("FILE_SUMMARY"));
-    assert!(!prompt.contains("SECRET_RAW_CONTENT"));
-}
-
-#[test]
-fn failed_summary_produces_placeholder_in_prompt() {
-    let snapshot_body = build_snapshot_body("doc.md", "SECRET_RAW_CONTENT");
-    let lookup = lookup_of(
-        &snapshot_body,
-        FileSummaryStatus::Failed,
-        "Too large to summarize",
-    );
-
-    let msgs = [Message::new(Role::System, snapshot_body)];
-    let refs: Vec<&Message> = msgs.iter().collect();
-    let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
-    assert!(prompt.contains("summary unavailable"));
-    assert!(!prompt.contains("Too large to summarize"));
-    assert!(!prompt.contains("SECRET_RAW_CONTENT"));
-}
-
-#[test]
-fn cascade_delete_removes_summary_rows() {
-    let conn = setup_conn("s1");
-    file_summaries::insert_pending(&conn, "s1", "hash-a", "a.md").unwrap();
-    assert!(
-        file_summaries::lookup(&conn, "s1", "hash-a")
-            .unwrap()
-            .is_some()
-    );
-
-    conn.execute("DELETE FROM sessions WHERE id = 's1'", [])
-        .unwrap();
-    assert!(
-        file_summaries::lookup(&conn, "s1", "hash-a")
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn a_file_with_no_summary_renders_placeholder() {
-    let snapshot_body = build_snapshot_body("doc.md", "RAW_BODY_PRESENT");
-    let msgs = [Message::new(Role::System, snapshot_body)];
-    let refs: Vec<&Message> = msgs.iter().collect();
-    let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
-    assert!(prompt.contains("summary unavailable"));
-    assert!(!prompt.contains("RAW_BODY_PRESENT"));
-}
 
 const SESSION: &str = "existing";
 const SUMMARY_TEXT: &str = "SUMMARY-MARKER";
@@ -143,6 +41,27 @@ struct Run {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test when its command cannot be run"
+)]
+impl Run {
+    async fn of(mut command: std::process::Command) -> Self {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
 }
 
 /// A data directory holding the session `existing`, and the directory the runs start from.
@@ -185,18 +104,8 @@ impl Fixture {
             .args(["--no-encrypt", "--api-url", &server.uri()])
             .args(["--continue", SESSION, "-m", message])
             .args(flags)
-            .env_remove("ADAMANTINE_PASSKEY")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
-            .await
-            .unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
+            .env_remove("ADAMANTINE_PASSKEY");
+        Run::of(command).await
     }
 
     fn stored_branch(&self) -> Vec<(Role, String)> {
@@ -400,14 +309,47 @@ async fn a_stored_file_snapshot_in_the_condensed_range_is_summarized_and_stands_
         "the condensed file is not sent"
     );
     let db = Database::open_for_reading(&fixture.data.path().join("data.db"), None).unwrap();
-    let row = db
-        .file_summary(SESSION, &content_hash_hex(file_text.as_bytes()))
-        .unwrap()
-        .expect("the file summary is stored");
     assert_eq!(
-        (row.status, row.summary),
-        (FileSummaryStatus::Done, SUMMARY_TEXT.to_owned())
+        db.file_summary(SESSION, &content_hash_hex(file_text.as_bytes()))
+            .unwrap(),
+        Some(FileSummary::Done(SUMMARY_TEXT.to_owned()))
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn beside_the_open_app_no_run_asks_for_a_summary() {
+    let mut history = vec![(Role::System, build_snapshot_body("notes.md", "NOTES"))];
+    history.extend(long_history());
+    let fixture = Fixture::new(&history, CONDENSING_CONFIG);
+    let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
+    let _app = WriterLock::acquire(fixture.data.path()).unwrap();
+
+    let continued = fixture.send(&server, "and then?", &[]).await;
+
+    assert_eq!(continued.code, Some(4), "stderr: {}", continued.stderr);
+
+    let home = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(fixture.data.path(), home.path().join("adamantine")).unwrap();
+    std::fs::write(fixture.files.path().join("more.md"), "lemon ".repeat(200)).unwrap();
+    let mut command = std::process::Command::new(common::client_bin());
+    command
+        .current_dir(fixture.files.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS")
+        .args(["--api-url", &server.uri(), "-m", "read @more.md"]);
+    let without_session = Run::of(command).await;
+
+    assert_eq!(
+        without_session.stdout,
+        format!("{REPLY_TEXT}\n"),
+        "stderr: {}",
+        without_session.stderr
+    );
+    assert!(prompts(&server, true).await[0].contains("lemon"));
+    assert_eq!(prompts(&server, false).await, [""; 0]);
 }
 
 #[tokio::test]

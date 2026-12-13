@@ -1,17 +1,14 @@
-//! The file summary of an attachment as the viewer shows it: the state of the file's row in the
-//! `file_summaries` table, read when the viewer opens and followed while a summary is being made,
-//! and the request for a new one. Only the row is read and written; the request itself is the
-//! app crate's [`FileSummarizer`], which makes the summary the way condensing does.
-
-use std::time::Duration;
+//! The file summary of an attachment as the viewer shows it: how it stands when the viewer opens,
+//! followed while it is being made, and the request for a new one. The app crate's
+//! [`FileSummarizer`] makes it the way condensing does.
 
 use adamantine_app::chat::ChatConnection;
-use adamantine_app::file_summarizer::{FileSummarizer, Regeneration, SummaryProgress};
-use adamantine_core::files::FileToSummarize;
-use adamantine_core::text::error_chain;
+use adamantine_app::file_summarizer::{FileSummarizer, SummaryProgress};
+use adamantine_core::files::{FileSummary, FileToSummarize};
 use adamantine_protocol::error::user_text;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::attach::read_context;
 use super::file_rows::AttachedFile;
 
 pub(super) const NOT_SUMMARIZED: &str = "Not summarized yet";
@@ -21,8 +18,6 @@ pub(super) const SUMMARIZE_NOW: &str = "Summarize now";
 pub(super) const REGENERATE: &str = "Regenerate";
 const FAILED_PREFIX: &str = "Summary failed: ";
 const UNREADABLE_PREFIX: &str = "Couldn't read the summary: ";
-/// How often a summary being made elsewhere is looked at again.
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How a failed summary reads, whether it is the file's state or the last attempt's.
 pub(super) fn failure_text(reason: &str) -> String {
@@ -104,113 +99,83 @@ impl SummaryTarget {
     }
 }
 
-/// The summarizer a viewer reads with, opened once for as long as it follows a summary, or
-/// `None` while condensing is off. Blocks on the settings and the database, so it runs off the
-/// UI thread.
-fn open_reader(connection: &ChatConnection) -> Result<Option<FileSummarizer>, String> {
-    let context = connection
-        .read_context()
-        .map_err(|error| error_chain(&error))?;
+/// The summarizer of `connection`'s database, or `None` while condensing is off. Errors with the
+/// reason when the settings cannot be read or the database cannot be opened.
+async fn summarizer(connection: ChatConnection) -> Result<Option<FileSummarizer>, String> {
+    let context = read_context(connection).await?;
     if !context.summarization.enabled {
         return Ok(None);
     }
-    FileSummarizer::open(&context)
+    FileSummarizer::open(context)
+        .await
         .map(Some)
         .map_err(|error| user_text(&error))
 }
 
-/// The state of `target`. A file of a draft with no Session has none.
-async fn read_state(reader: &FileSummarizer, target: Option<&SummaryTarget>) -> SummaryState {
-    let Some(target) = target else {
-        return SummaryState::NotYet;
-    };
-    match reader
-        .progress(&target.session_id, &target.file.content_hash)
-        .await
-    {
-        Ok(SummaryProgress::Absent) => SummaryState::NotYet,
-        Ok(SummaryProgress::InProgress) => SummaryState::Summarizing,
-        Ok(SummaryProgress::Done(summary)) => SummaryState::Done(summary),
-        Ok(SummaryProgress::Failed(reason)) => SummaryState::Failed(reason),
-        Err(error) => SummaryState::Unreadable(user_text(&error)),
-    }
-}
-
-/// Sends the state of `target` to `states`, and again each time it changes while a summary is
-/// being made, until it settles or nobody receives the states any more. The settings and the
-/// database are opened once.
+/// Sends the state of `target` to `states`, and again once a summary being made is over. A file
+/// of a draft with no Session, which has no `target`, has no summary.
 pub(super) async fn follow(
     connection: ChatConnection,
     target: Option<SummaryTarget>,
     states: UnboundedSender<SummaryState>,
 ) {
-    let opened = tokio::task::spawn_blocking(move || open_reader(&connection)).await;
-    let reader = match opened {
-        Ok(Ok(Some(reader))) => reader,
-        Ok(Ok(None)) => {
+    // A send fails only once the viewer is closed, and then nothing is left to show.
+    let summarizer = match summarizer(connection).await {
+        Ok(Some(summarizer)) => summarizer,
+        Ok(None) => {
             states.send(SummaryState::Absent).ok();
             return;
         }
-        Ok(Err(reason)) => {
+        Err(reason) => {
             states.send(SummaryState::Unreadable(reason)).ok();
             return;
         }
-        Err(error) => {
-            states
-                .send(SummaryState::Unreadable(error_chain(&error)))
-                .ok();
-            return;
-        }
+    };
+    let Some(SummaryTarget {
+        session_id, file, ..
+    }) = target
+    else {
+        states.send(SummaryState::NotYet).ok();
+        return;
     };
     loop {
-        let state = read_state(&reader, target.as_ref()).await;
-        let settled = state != SummaryState::Summarizing;
-        if states.send(state).is_err() || settled {
-            return;
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
+        let state = match summarizer.progress(&session_id, &file.content_hash).await {
+            Ok(SummaryProgress::UnderWay(attempt)) => {
+                states.send(SummaryState::Summarizing).ok();
+                attempt.ended().await;
+                continue;
+            }
+            Ok(SummaryProgress::Absent) => SummaryState::NotYet,
+            Ok(SummaryProgress::Ended(FileSummary::Done(summary))) => SummaryState::Done(summary),
+            Ok(SummaryProgress::Ended(FileSummary::Failed(reason))) => SummaryState::Failed(reason),
+            Err(error) => SummaryState::Unreadable(user_text(&error)),
+        };
+        states.send(state).ok();
+        return;
     }
 }
 
 /// What a request for a summary came to.
 #[derive(Debug)]
 pub(super) enum Requested {
-    Made(Regeneration),
+    /// The attempt ended so, and that is stored, unless it failed and a finished summary is.
+    Made(FileSummary),
     /// Condensing was turned off since the viewer read the summary, so no summary was asked for.
     CondensingOff,
 }
 
-/// Asks for a new summary of `target`'s file, unless condensing is now off, and ends once the
-/// outcome is stored, or, for a summary that was kept, once the failure is known. Returns the
+/// Asks for a new summary of `target`'s file, unless condensing is now off. Errors with the
 /// reason when the summary could not be asked for or stored at all.
 pub(super) async fn request(
     connection: ChatConnection,
     target: SummaryTarget,
 ) -> Result<Requested, String> {
-    let opened = tokio::task::spawn_blocking(move || {
-        let context = connection
-            .read_context()
-            .map_err(|error| error_chain(&error))?;
-        if !context.summarization.enabled {
-            return Ok(None);
-        }
-        FileSummarizer::open(&context)
-            .map(Some)
-            .map_err(|error| user_text(&error))
-    })
-    .await
-    .map_err(|error| error_chain(&error))??;
-    let Some(mut summarizer) = opened else {
+    let Some(summarizer) = summarizer(connection).await? else {
         return Ok(Requested::CondensingOff);
     };
-    let made = summarizer
+    summarizer
         .regenerate(&target.session_id, &target.file)
-        .await;
-    if made.is_err() {
-        summarizer
-            .discard_started()
-            .await
-            .map_err(|discard| user_text(&discard))?;
-    }
-    made.map(Requested::Made).map_err(|error| user_text(&error))
+        .await
+        .map(Requested::Made)
+        .map_err(|error| user_text(&error))
 }

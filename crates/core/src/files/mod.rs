@@ -22,7 +22,7 @@ pub use snapshot::{
     SnapshotFile, build_snapshot_body, is_snapshot, snapshot_basename, snapshot_file,
     snapshot_inner_text,
 };
-pub use summary::{FileSummary, FileSummaryStatus, FileToSummarize, ParseFileSummaryStatusError};
+pub use summary::{FileSummary, FileToSummarize};
 
 /// Content-addressed hash of `bytes`, rendered as lowercase hex.
 ///

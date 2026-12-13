@@ -10,6 +10,7 @@
 
 use adamantine_app::chat::turn::{Ask, Storing, Turn};
 use adamantine_app::chat::{ChatContext, TokenizerState, TurnOverrides, system_clock};
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::turn_prompt_preview::{
     PresetDraft, PreviewSource, TurnPromptPreview, read_preview,
 };
@@ -72,6 +73,7 @@ fn data_dir(turns: &[&str]) -> DataDir {
         clock: system_clock(),
         summarization: SummarizationConfig::default(),
         group_chat: GroupChatConfig::default(),
+        file_summaries: SummariesInFlight::default(),
     };
     DataDir { _dir: dir, context }
 }

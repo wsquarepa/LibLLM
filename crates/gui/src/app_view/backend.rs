@@ -59,6 +59,7 @@ impl AppView {
                         context_size: self.backend.context_size,
                     },
                     clock: self.process.clock.clone(),
+                    file_summaries: self.file_summaries.clone(),
                 })
             }),
             _ => Ok(None),

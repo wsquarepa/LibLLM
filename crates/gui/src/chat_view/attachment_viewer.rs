@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use adamantine_app::chat::ChatConnection;
-use adamantine_app::file_summarizer::Regeneration;
+use adamantine_core::files::FileSummary;
 use adamantine_core::text::error_chain;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
@@ -87,7 +87,7 @@ pub(super) struct AttachmentViewer {
     /// Session.
     target: Option<SummaryTarget>,
     summary: SummaryState,
-    /// Why the last Regenerate failed, while the summary it left in place is shown.
+    /// Why the last summary asked for failed, shown only with a finished one it left in place.
     kept_failure: Option<String>,
     /// Whether a Regenerate runs, while the summary it replaces stays shown.
     regenerating: bool,
@@ -204,8 +204,8 @@ impl AttachmentViewer {
     fn summary_requested(&mut self, outcome: Result<Requested, String>, cx: &mut Context<Self>) {
         self.regenerating = false;
         match outcome {
-            Ok(Requested::Made(regeneration)) => {
-                if let Regeneration::KeptPrevious(reason) = regeneration {
+            Ok(Requested::Made(summary)) => {
+                if let FileSummary::Failed(reason) = summary {
                     self.kept_failure = Some(reason);
                 }
                 self.follow_summary(cx);

@@ -14,7 +14,7 @@ mod characters;
 mod context_presets;
 mod dismissed_templates;
 pub mod export;
-pub mod file_summaries;
+mod file_summaries;
 mod instruct_presets;
 mod library;
 mod macros;
@@ -32,7 +32,6 @@ mod sessions;
 mod worldbooks;
 
 pub use characters::ResolvedCharacter;
-pub use file_summaries::{FileSummaryRow, FileSummaryStatus};
 pub use library::LibraryEntry;
 pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, LegacyMacro, MACRO_IMPORT_VERSION,

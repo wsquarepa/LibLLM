@@ -8,6 +8,7 @@ use adamantine_app::chat::turn::{Ask, Storing, Turn, run_turn};
 use adamantine_app::chat::{
     ChatConnection, ServerReports, SessionLane, StopHandle, TurnOverrides, system_clock,
 };
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::{StartupEvent, spawn_backend_probe};
 use adamantine_app::sessions_store::{NewChat, create_chat};
@@ -195,6 +196,7 @@ async fn send_in_app(data: &Path, server: &MockServer, id: &str) -> anyhow::Resu
         database_key: None,
         server: reports,
         clock: system_clock(),
+        file_summaries: SummariesInFlight::default(),
     };
     let turn = Turn {
         session_id: id.to_owned(),

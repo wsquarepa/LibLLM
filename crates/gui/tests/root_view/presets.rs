@@ -717,11 +717,8 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
     );
 }
 
-const PRESET_WORK_BUSY: &str =
-    "Another change to the sampling presets is under way. Try again once it ends.";
-
 #[gpui::test]
-async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wait(
+async fn a_rename_asked_for_while_a_duplicate_is_stored_is_stored_after_it(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -729,41 +726,21 @@ async fn a_rename_or_save_asked_for_while_a_duplicate_is_stored_says_it_must_wai
     click(&mut visual, preset_row(creative));
     let (release, holder) = hold_write_lock();
     press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
-    assert!(view.read_with(&visual, |view, _| view.sampling_presets_busy()));
 
     press_unsettled(&mut visual, "f2 ctrl-a");
     type_into_focus(&mut visual, "Warm");
     press_unsettled(&mut visual, "enter");
-    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
-        library.rename_error().map(str::to_owned)
-    });
-    assert_eq!(refusal.as_deref(), Some(PRESET_WORK_BUSY));
-    press_unsettled(&mut visual, "escape enter");
-    assert_eq!(editor_name(&view, &visual), "Creative");
-    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
-    assert_eq!(
-        editor_error(&view, &visual).as_deref(),
-        Some(PRESET_WORK_BUSY)
-    );
-
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
-    assert_eq!(
-        stored_preset_names(),
-        ["Creative", "Creative copy", "Default"]
-    );
-    assert_eq!(
-        editor_name(&view, &visual),
-        "Creative",
-        "the editor stays open"
-    );
-    press(&mut visual, SAVE_DRAFT_KEYS);
-    assert_eq!(
-        editor_breadcrumb(&view, &visual),
-        None,
-        "a save once it ends goes through"
-    );
+
+    let names = ["Creative copy", "Default", "Warm"];
+    assert_eq!(stored_preset_names(), names, "the copy was made first");
+    assert_eq!(preset_names(&view, &visual), names);
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(refusal, None);
 }
 
 #[gpui::test]
@@ -1051,7 +1028,7 @@ async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_withou
     });
     click(&mut visual, leak(sampling_edit_selector(creative)));
     wait_until(&mut visual, |visual| {
-        !view.read_with(visual, |view, _| view.sampling_presets_busy())
+        !view.read_with(visual, |view, _| view.work_busy())
     });
     let frames = states.seen();
 
@@ -1331,7 +1308,7 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
     click_in_instruct_editor(&mut visual, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR);
     click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
     wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| !view.global_presets_busy())
+        view.read_with(visual, |view, _| !view.work_busy())
     });
 
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -1464,7 +1441,7 @@ fn global_rows(view: &Entity<AppView>, visual: &VisualTestContext, kind: Kind) -
 
 fn wait_for_global_presets(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     wait_until(visual, |visual| {
-        view.read_with(visual, |view, _| !view.global_presets_busy())
+        view.read_with(visual, |view, _| !view.work_busy())
     });
 }
 
@@ -2003,7 +1980,7 @@ async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut
         shown.borrow().first(),
         Some(&FeedbackText::Toast("Could not export the preset".into()))
     );
-    assert!(!view.read_with(&visual, |view, _| view.global_presets_busy()));
+    assert!(!view.read_with(&visual, |view, _| view.work_busy()));
 }
 
 #[gpui::test]

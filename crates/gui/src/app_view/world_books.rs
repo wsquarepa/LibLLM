@@ -10,31 +10,12 @@ use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
 use super::export::report_export_failure;
-use super::work::DATABASE_CLOSED;
-use super::worker::{WorkSlot, read_database};
+use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
 
 const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
-
-static WORLD_BOOK_WORK: WorkSlot<WorldBookWork> = WorkSlot {
-    running: |view| &mut view.world_book_work,
-    busy: "Another change to the World books is under way. Try again once it ends.",
-};
-
-/// A change to the World books, or a question about one, with what it was asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum WorldBookWork {
-    Rename { id: Uuid, name: String },
-    Duplicate(Uuid),
-    Export(Uuid),
-    Edit(Uuid),
-    Save(WorldBookDraft),
-    SetGlobal { id: Uuid, global: bool },
-    AskDelete(Uuid),
-    Delete(Uuid),
-}
 
 /// Whether a save failed on the book's name, which the editor shows at its Name field.
 fn refuses_the_name(error: &anyhow::Error) -> bool {
@@ -73,65 +54,43 @@ fn deletion_consequence(book: &WorldBookSummary) -> String {
 }
 
 impl AppView {
-    /// [`AppView::request_work`] for the World books, one change at a time, with the path of
-    /// `config.toml` resolved here, because a test process pins the data directory per thread.
-    fn request_world_book_work<T: Send + 'static>(
+    /// [`AppView::write`] for the World books, with the path of `config.toml` resolved here,
+    /// because a test process pins the data directory per thread.
+    fn write_world_books<T: Send + 'static>(
         &mut self,
-        asked: WorldBookWork,
-        work: impl FnOnce(&mut Database, &Path) -> anyhow::Result<T> + Send + 'static,
+        asked: WorldBookRequest,
+        write: impl FnOnce(&mut Database, &Path) -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let config_path = adamantine_config::config_path();
-        self.request_work(
-            &WORLD_BOOK_WORK,
-            asked,
-            move |db| work(db, &config_path),
-            done,
-            window,
-            cx,
-        );
+        self.write(asked, move |db| write(db, &config_path), done, cx);
     }
 
     /// Lists the stored World books in the Library, read off the foreground.
     pub(super) fn show_library_world_books(
         &mut self,
         library: &Entity<Library>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
-            library.update(cx, |library, cx| {
-                library.show_world_books(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
-            });
-            return;
-        };
         let config_path = adamantine_config::config_path();
-        let reading = read_database(cx, location, move |db| list_books(db, &config_path));
         let library = library.downgrade();
-        self.library_world_books_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = reading.await;
-            this.update(cx, |view, cx| {
+        self.read(
+            Read::LibraryWorldBooks,
+            move |db| list_books(db, &config_path),
+            move |_, listed, _, cx| {
                 library
                     .update(cx, |library, cx| library.show_world_books(listed, cx))
                     .ok();
-                view.library_world_books_reading = None;
-            })
-            .ok();
-        }));
-    }
-
-    /// Whether the World books are still being read or changed.
-    #[doc(hidden)]
-    pub fn world_books_busy(&self) -> bool {
-        self.world_book_work.is_some() || self.library_world_books_reading.is_some()
+            },
+            cx,
+        );
     }
 
     /// Shows the World books as a change left them in the Library.
     fn world_books_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
         // A reading still under way may predate the change.
-        self.library_world_books_reading = None;
+        self.work.forget_read(&Read::LibraryWorldBooks);
         if let Some(library) = &self.library {
             library.update(cx, |library, cx| {
                 library.show_world_books(listed.map_err(Into::into), cx);
@@ -144,23 +103,22 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         request: &WorldBookRequest,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
             WorldBookRequest::Edit(id) => {
-                self.edit_world_book(library, *id, None, Arrival::List, window, cx);
+                self.edit_world_book(library, *id, None, Arrival::List, cx);
             }
-            WorldBookRequest::Save(draft) => self.save_world_book(library, draft, window, cx),
+            WorldBookRequest::Save(draft) => self.save_world_book(library, draft, cx),
             WorldBookRequest::Rename { id, name } => {
-                self.rename_world_book(library, *id, name.clone(), window, cx);
+                self.rename_world_book(library, *id, name.clone(), cx);
             }
-            WorldBookRequest::Duplicate(id) => self.duplicate_world_book(library, *id, window, cx),
-            WorldBookRequest::Export(id) => self.export_world_book(*id, window, cx),
+            WorldBookRequest::Duplicate(id) => self.duplicate_world_book(library, *id, cx),
+            WorldBookRequest::Export(id) => self.export_world_book(*id, cx),
             WorldBookRequest::SetGlobal { id, global } => {
-                self.set_world_book_global(library, *id, *global, window, cx);
+                self.set_world_book_global(library, *id, *global, cx);
             }
-            WorldBookRequest::Delete(id) => self.confirm_world_book_deletion(*id, window, cx),
+            WorldBookRequest::Delete(id) => self.confirm_world_book_deletion(*id, cx),
         }
     }
 
@@ -169,12 +127,11 @@ impl AppView {
         library: &Entity<Library>,
         id: Uuid,
         name: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        self.request_world_book_work(
-            WorldBookWork::Rename {
+        self.write_world_books(
+            WorldBookRequest::Rename {
                 id,
                 name: name.clone(),
             },
@@ -197,7 +154,6 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
@@ -210,13 +166,12 @@ impl AppView {
         id: Uuid,
         entry: Option<usize>,
         arrival: Arrival,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        self.request_world_book_work(
-            WorldBookWork::Edit(id),
-            move |db, _| Ok(worldbooks::load(db, id)?),
+        self.read(
+            Read::NextWorldBook,
+            move |db| worldbooks::load(db, id),
             move |view, loaded, window, cx| match loaded {
                 Ok(book) => {
                     library.update(cx, |library, cx| {
@@ -236,22 +191,20 @@ impl AppView {
                     view.abandon_hidden_library(&library);
                 }
             },
-            window,
             cx,
         );
     }
 
     /// Reads the book, asks where to save it with the platform's dialog, writes its normalized
     /// JSON there and toasts the path. A cancelled dialog does nothing.
-    fn export_world_book(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_world_book_work(
-            WorldBookWork::Export(id),
-            move |db, _| Ok(worldbooks::export(db, id)?),
+    fn export_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.read(
+            Read::Export(Exported::WorldBook(id)),
+            move |db| worldbooks::export(db, id),
             move |view, exported, window, cx| match exported {
                 Ok(export) => view.save_export(export, WORLD_BOOK_EXPORT_FAILED, None, window, cx),
                 Err(error) => report_export_failure(WORLD_BOOK_EXPORT_FAILED, &error, window, cx),
             },
-            window,
             cx,
         );
     }
@@ -262,7 +215,6 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         draft: &WorldBookDraft,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
@@ -273,8 +225,8 @@ impl AppView {
             .clone()
             .filter(|_| draft.id.is_none());
         let attach_asked = attach_to.is_some();
-        self.request_world_book_work(
-            WorldBookWork::Save(draft.clone()),
+        self.write_world_books(
+            WorldBookRequest::Save(draft.clone()),
             move |db, config_path| {
                 let id = worldbooks::save(db, stored.id, &stored.book())?;
                 let attached = attach_to
@@ -305,7 +257,6 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
@@ -314,12 +265,11 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         id: Uuid,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        self.request_world_book_work(
-            WorldBookWork::Duplicate(id),
+        self.write_world_books(
+            WorldBookRequest::Duplicate(id),
             move |db, config_path| {
                 let copy = worldbooks::duplicate(db, id)?;
                 Ok((copy, list_books(db, config_path)))
@@ -339,7 +289,6 @@ impl AppView {
                     );
                 }
             },
-            window,
             cx,
         );
     }
@@ -351,12 +300,11 @@ impl AppView {
         library: &Entity<Library>,
         id: Uuid,
         global: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        self.request_world_book_work(
-            WorldBookWork::SetGlobal { id, global },
+        self.write_world_books(
+            WorldBookRequest::SetGlobal { id, global },
             move |db, config_path| {
                 worldbooks::set_global(db, config_path, id, global)?;
                 Ok(list_books(db, config_path))
@@ -370,26 +318,17 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
 
     /// Asks before deleting, naming the chats the book is attached to.
-    fn confirm_world_book_deletion(
-        &mut self,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_world_book_work(
-            WorldBookWork::AskDelete(id),
-            move |db, config_path| {
-                Ok(deletion_consequence(&worldbooks::summary(
-                    db,
-                    config_path,
-                    id,
-                )?))
+    fn confirm_world_book_deletion(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let config_path = adamantine_config::config_path();
+        self.read(
+            Read::NextWorldBook,
+            move |db| {
+                worldbooks::summary(db, &config_path, id).map(|book| deletion_consequence(&book))
             },
             move |_, asked, window, cx| match asked {
                 Ok(consequence) => {
@@ -400,11 +339,9 @@ impl AppView {
                         "Delete World book",
                         window,
                         cx,
-                        move |reported, window, cx| {
-                            this.update(cx, |view, cx| {
-                                view.delete_world_book(id, reported, window, cx);
-                            })
-                            .ok();
+                        move |reported, _, cx| {
+                            this.update(cx, |view, cx| view.delete_world_book(id, reported, cx))
+                                .ok();
                         },
                     );
                 }
@@ -418,27 +355,15 @@ impl AppView {
                     );
                 }
             },
-            window,
             cx,
         );
     }
 
     /// Deletes the book everywhere and answers the confirmation: it closes, or says in place
-    /// why the book or its global attachment could not be removed. While other World book work
-    /// runs, the confirmation says so and can be answered again.
-    fn delete_world_book(
-        &mut self,
-        id: Uuid,
-        reported: Reported,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.world_book_work.is_some() {
-            reported.refuse(WORLD_BOOK_WORK.busy, window, cx);
-            return;
-        }
-        self.request_world_book_work(
-            WorldBookWork::Delete(id),
+    /// why the book or its global attachment could not be removed.
+    fn delete_world_book(&mut self, id: Uuid, reported: Reported, cx: &mut Context<Self>) {
+        self.write_world_books(
+            WorldBookRequest::Delete(id),
             move |db, config_path| {
                 let deleted = worldbooks::delete(db, config_path, id);
                 Ok((deleted, list_books(db, config_path)))
@@ -462,7 +387,6 @@ impl AppView {
                     }
                 }
             },
-            window,
             cx,
         );
     }

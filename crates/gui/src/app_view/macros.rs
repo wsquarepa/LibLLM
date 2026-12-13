@@ -10,16 +10,10 @@ use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::work::DATABASE_CLOSED;
-use super::worker::{WorkSlot, read_database};
+use super::work::{Exported, Read};
 use super::{AppView, Screen};
 use crate::confirm::{self, Reported};
 use crate::library::{Library, MacroDraft, MacroRequest};
-
-static MACRO_WORK: WorkSlot<MacroRequest> = WorkSlot {
-    running: |view| &mut view.macro_work,
-    busy: "Another change to Macros is under way. Try again once it ends.",
-};
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.
@@ -46,27 +40,19 @@ impl AppView {
     pub(super) fn show_library_macros(
         &mut self,
         library: &Entity<Library>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
-            library.update(cx, |library, cx| {
-                library.show_macros(Err(anyhow::Error::msg(DATABASE_CLOSED)), None, cx)
-            });
-            return;
-        };
-        let reading = read_database(cx, location, macros::list);
         let library = library.downgrade();
-        self.library_macros_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = reading.await;
-            this.update(cx, |view, cx| {
+        self.read(
+            Read::LibraryMacros,
+            macros::list,
+            move |_, listed, _, cx| {
                 library
                     .update(cx, |library, cx| library.show_macros(listed, None, cx))
                     .ok();
-                view.library_macros_reading = None;
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     pub(super) fn library_macro_request(
@@ -77,19 +63,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
-            MacroRequest::Save(draft) => self.save_macro(library, draft.clone(), window, cx),
-            MacroRequest::Export(name) => self.export_macro(name, window, cx),
+            MacroRequest::Save(draft) => self.save_macro(library, draft.clone(), cx),
+            MacroRequest::Export(name) => self.export_macro(name, cx),
             MacroRequest::Delete(name) => self.confirm_macro_deletion(library, name, window, cx),
         }
     }
 
     /// Reads the Macro, asks where to save it with the platform's dialog, writes its file there
     /// and toasts the path. A cancelled dialog does nothing.
-    fn export_macro(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn export_macro(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.to_owned();
-        self.request_work(
-            &MACRO_WORK,
-            MacroRequest::Export(name.clone()),
+        self.read(
+            Read::Export(Exported::Macro(name.clone())),
             move |db| macros::export(db, &name),
             move |view, exported, window, cx| match exported {
                 Ok(export) => {
@@ -98,22 +83,14 @@ impl AppView {
                 }
                 Err(error) => report_export_failure(MACRO_EXPORT_FAILED, &error, window, cx),
             },
-            window,
             cx,
         );
     }
 
-    fn save_macro(
-        &mut self,
-        library: &Entity<Library>,
-        draft: MacroDraft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_macro(&mut self, library: &Entity<Library>, draft: MacroDraft, cx: &mut Context<Self>) {
         let library = library.clone();
         let name = draft.stored.name.clone();
-        self.request_work(
-            &MACRO_WORK,
+        self.write(
             MacroRequest::Save(draft.clone()),
             move |db| {
                 match draft.original_name {
@@ -126,7 +103,7 @@ impl AppView {
                 Ok(listed) => {
                     tracing::info!("app_view.macro_save");
                     // A reading still under way may predate the change.
-                    view.library_macros_reading = None;
+                    view.work.forget_read(&Read::LibraryMacros);
                     library.update(cx, |library, cx| {
                         library.show_macros(listed.map_err(Into::into), Some(&name), cx);
                         library.macro_saved(window, cx);
@@ -143,7 +120,6 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
@@ -164,9 +140,9 @@ impl AppView {
             "Delete macro",
             window,
             cx,
-            move |reported, window, cx| {
+            move |reported, _, cx| {
                 this.update(cx, |view, cx| {
-                    view.delete_macro(library.clone(), name.clone(), reported, window, cx);
+                    view.delete_macro(library.clone(), name.clone(), reported, cx);
                 })
                 .ok();
             },
@@ -178,15 +154,9 @@ impl AppView {
         library: gpui::WeakEntity<Library>,
         name: String,
         reported: Reported,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.macro_work.is_some() {
-            reported.refuse(MACRO_WORK.busy, window, cx);
-            return;
-        }
-        self.request_work(
-            &MACRO_WORK,
+        self.write(
             MacroRequest::Delete(name.clone()),
             move |db| {
                 macros::delete(db, &name)?;
@@ -196,7 +166,7 @@ impl AppView {
                 Ok(listed) => {
                     tracing::info!("app_view.macro_delete");
                     // A reading still under way may predate the change.
-                    view.library_macros_reading = None;
+                    view.work.forget_read(&Read::LibraryMacros);
                     reported.finish(window, cx);
                     library
                         .update(cx, |library, cx| {
@@ -210,49 +180,29 @@ impl AppView {
                     reported.fail(format!("{error:#}"), window, cx);
                 }
             },
-            window,
             cx,
         );
     }
 
     /// Expands a named invocation and gives its outcome back to the composer that submitted it.
-    pub(super) fn run_macro(
-        &mut self,
-        invocation: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(location) = self.database_location() else {
-            // An earlier lookup still under way must not answer after this one.
-            self.macro_reading = None;
-            self.chat.update(cx, |chat, cx| {
-                chat.complete_macro(
-                    invocation,
-                    Err(anyhow::Error::msg(DATABASE_CLOSED)),
-                    window,
-                    cx,
-                );
-            });
-            return;
-        };
+    pub(super) fn run_macro(&mut self, invocation: &str, cx: &mut Context<Self>) {
         let invocation = invocation.to_owned();
         let typed = invocation.clone();
         let gate = self.macro_lookup_gate.clone();
-        let reading = read_database(cx, location, move |db| {
-            if let Some(gate) = gate {
-                // A disconnected channel is the release.
-                gate.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .recv()
-                    .ok();
-            }
-            macros::expand_invocation(db, &typed)
-        });
         let session = self.open_session_id().map(str::to_owned);
-        self.macro_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let expansion = reading.await;
-            this.update_in(cx, |view, window, cx| {
-                view.macro_reading = None;
+        self.read(
+            Read::MacroExpansion,
+            move |db| {
+                if let Some(gate) = gate {
+                    // A disconnected channel is the release.
+                    gate.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv()
+                        .ok();
+                }
+                macros::expand_invocation(db, &typed)
+            },
+            move |view, expansion, window, cx| {
                 if matches!(view.screen, Screen::Main)
                     && view.open_session_id() == session.as_deref()
                 {
@@ -260,30 +210,23 @@ impl AppView {
                         chat.complete_macro(&invocation, expansion, window, cx);
                     });
                 }
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Reads the Macros the command drawer lists, off the foreground, and gives them to the
     /// composer, which drops them when it has left Macro mode since asking.
-    pub(super) fn list_macros_for_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(location) = self.database_location() else {
-            self.chat.update(cx, |chat, cx| {
-                chat.show_macro_list(Err(anyhow::Error::msg(DATABASE_CLOSED)), window, cx);
-            });
-            return;
-        };
-        let reading = read_database(cx, location, macros::list);
-        self.macro_list_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = reading.await;
-            this.update_in(cx, |view, window, cx| {
-                view.macro_list_reading = None;
+    pub(super) fn list_macros_for_drawer(&mut self, cx: &mut Context<Self>) {
+        self.read(
+            Read::MacroDrawer,
+            macros::list,
+            |view, listed, window, cx| {
                 view.chat
                     .update(cx, |chat, cx| chat.show_macro_list(listed, window, cx));
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Opens Library › Macros at a new draft, which Save and Cancel leave for the composer.
@@ -298,14 +241,5 @@ impl AppView {
         let (sender, receiver) = channel();
         self.macro_lookup_gate = Some(Arc::new(Mutex::new(receiver)));
         MacroLookupHold { _release: sender }
-    }
-
-    /// Whether the composer or Library still has Macro database work in flight.
-    #[doc(hidden)]
-    pub fn macros_busy(&self) -> bool {
-        self.macro_reading.is_some()
-            || self.macro_list_reading.is_some()
-            || self.library_macros_reading.is_some()
-            || self.macro_work.is_some()
     }
 }

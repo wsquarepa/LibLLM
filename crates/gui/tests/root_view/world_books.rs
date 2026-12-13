@@ -1764,6 +1764,32 @@ async fn export_in_the_row_menu_saves_the_book_where_the_dialog_chooses(cx: &mut
 }
 
 #[gpui::test]
+async fn an_export_neither_waits_for_a_write_nor_holds_one_up(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(books.beta));
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("beta.json");
+    let (release, holder) = hold_write_lock();
+    visual.simulate_keystrokes(DUPLICATE_ITEM_KEYS);
+    visual.run_until_parked();
+
+    // `click` would wait for the write, so the click is dispatched without it.
+    let export = bounds_of(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    visual.simulate_click(export.center(), Modifiers::none());
+    wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert!(stored_book_named("beta (copy)").is_some());
+
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |_| file.exists());
+}
+
+#[gpui::test]
 async fn cancelling_the_save_dialog_writes_nothing_and_shows_no_toast(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
@@ -1800,7 +1826,7 @@ async fn an_export_failure_is_reported_and_the_library_stays_usable(cx: &mut Tes
             "Could not export the World book".into()
         ))
     );
-    assert!(!view.read_with(&visual, |view, _| view.world_books_busy()));
+    assert!(!view.read_with(&visual, |view, _| view.work_busy()));
 }
 
 #[gpui::test]

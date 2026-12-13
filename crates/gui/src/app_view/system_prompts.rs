@@ -4,14 +4,12 @@ use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::{session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
 use super::sessions::SessionWrite;
-use super::work::{Read, run_blocking};
-use super::worker::read_database;
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{
     EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
@@ -132,96 +130,84 @@ impl AppView {
         );
     }
 
+    /// Lists the stored prompts in the Library, read off the foreground, then opens the editor
+    /// `start` asks for.
     pub(super) fn show_library_system_prompts(
-        &self,
+        &mut self,
         library: &Entity<Library>,
         start: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
-        let listing = read_database(cx, location, system_prompts::list);
+        }
         let waited = start.is_some();
+        // A later listing with no editor to open does not take the place of one that has.
+        let key = if waited {
+            Read::NextSystemPrompt
+        } else {
+            Read::LibrarySystemPrompts
+        };
         let library = library.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let listed = listing.await;
-            this.update_in(cx, |view, window, cx| {
+        self.read(
+            key,
+            system_prompts::list,
+            move |view, listed, window, cx| {
                 library.update(cx, |library, cx| {
                     show_listed(library, listed, start, window, cx)
                 });
                 if waited {
                     view.reveal_library(&library, window, cx);
                 }
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
+    /// Stores `request`, then shows the Library what it left stored, or why it failed.
     pub(super) fn library_system_prompt_request(
-        &self,
+        &mut self,
         library: &Entity<Library>,
         request: SystemPromptRequest,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, key)) = self.database_location() else {
-            let message = "The data directory is no longer open.";
-            match request {
-                SystemPromptRequest::Save { .. } => {
-                    library.update(cx, |library, cx| {
-                        library.draft_save_failed(message.to_owned(), window, cx)
-                    });
-                }
-                SystemPromptRequest::Delete(_) => {
-                    library.update(cx, Library::system_prompt_delete_finished);
-                    feedback::failure("Could not delete the system prompt", message, window, cx);
-                }
-            }
-            return;
-        };
         let saving = matches!(request, SystemPromptRequest::Save { .. });
-        let writing = run_blocking(cx, move || {
-            let db = Database::open(&path, key.as_ref())?;
-            let saved = match request {
-                SystemPromptRequest::Save {
-                    id: Some(id),
-                    name,
-                    content,
-                } => {
-                    system_prompts::save(&db, id, &name, &content)?;
-                    Some(id)
-                }
-                SystemPromptRequest::Save {
-                    id: None,
-                    name,
-                    content,
-                } => Some(system_prompts::create(&db, &name, &content)?),
-                SystemPromptRequest::Delete(id) => {
-                    system_prompts::delete(&db, id)?;
-                    None
-                }
-            };
-            Ok::<_, DbError>((
-                saved,
-                system_prompts::list(&db).map_err(anyhow::Error::from),
-            ))
-        });
         let library = library.downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            let written = writing.await;
-            cx.update(|window, cx| {
+        self.write(
+            request.clone(),
+            move |db| {
+                let saved = match request {
+                    SystemPromptRequest::Save {
+                        id: Some(id),
+                        name,
+                        content,
+                    } => {
+                        system_prompts::save(db, id, &name, &content)?;
+                        Some(id)
+                    }
+                    SystemPromptRequest::Save {
+                        id: None,
+                        name,
+                        content,
+                    } => Some(system_prompts::create(db, &name, &content)?),
+                    SystemPromptRequest::Delete(id) => {
+                        system_prompts::delete(db, id)?;
+                        None
+                    }
+                };
+                Ok::<_, DbError>((saved, system_prompts::list(db).map_err(anyhow::Error::from)))
+            },
+            move |view, written, window, cx| {
+                // A reading still under way may predate the change.
+                view.work.forget_read(&Read::LibrarySystemPrompts);
                 library
                     .update(cx, |library, cx| {
                         show_written(library, written, saving, window, cx);
                     })
                     .ok();
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 }
 

@@ -79,7 +79,7 @@ impl AppView {
     ) {
         match self.library.clone() {
             Some(library) => {
-                self.edit_world_book(&library, book, entry, Arrival::Outside, window, cx);
+                self.edit_world_book(&library, book, entry, Arrival::Outside, cx);
             }
             None => {
                 let start = LibraryStart::WorldBook { id: book, entry };

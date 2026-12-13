@@ -246,9 +246,9 @@ impl Library {
         cx.notify();
     }
 
-    /// Puts the rule's row back as it was before `request`, which was not stored, and says why
-    /// above the list, or inside the open editor for a Save. A move is undone by reading the
-    /// rules again, and its announcement is withdrawn.
+    /// Says why `request` was not stored above the list, or inside the open editor for a Save, and
+    /// withdraws the announcement of a move. The list is put right by
+    /// [`Self::show_regex_rules`].
     pub(crate) fn regex_change_failed(
         &mut self,
         request: &RegexRequest,
@@ -257,9 +257,6 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         match request {
-            RegexRequest::SetEnabled { id, enabled } => {
-                self.regex.set_enabled(*id, !enabled);
-            }
             RegexRequest::Move { .. } => {
                 self.regex
                     .order
@@ -268,8 +265,10 @@ impl Library {
             RegexRequest::Save(_) if self.awaits_save() => {
                 return self.draft_save_failed(message, window, cx);
             }
-            RegexRequest::Save(_) => {}
-            RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => {}
+            RegexRequest::SetEnabled { .. }
+            | RegexRequest::Save(_)
+            | RegexRequest::Duplicate(_)
+            | RegexRequest::Delete { .. } => {}
         }
         self.regex.error = Some(message.into());
         cx.notify();

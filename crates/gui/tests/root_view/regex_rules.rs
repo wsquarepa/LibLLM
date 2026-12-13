@@ -340,7 +340,14 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_the_switch BEFORE UPDATE OF enabled ON regex_rules
+             WHEN OLD.id = '{}'
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+            ids[0]
+        ))
+        .expect("the trigger is created");
     let before = bounds_of(&mut visual, rule_row(ids[0]));
 
     press(&mut visual, "space");
@@ -488,7 +495,7 @@ async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext)
 
     visual.simulate_keystrokes("alt-down alt-down");
     visual.run_until_parked();
-    assert!(view.read_with(&visual, |view, _| view.regex_rules_busy()));
+    assert!(view.read_with(&visual, |view, _| view.work_busy()));
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
@@ -501,29 +508,33 @@ async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn a_failed_move_returns_the_rule_to_its_place_and_says_why_above_the_list(
+async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
-    click(&mut visual, rule_row(ids[1]));
+    click(&mut visual, rule_row(ids[0]));
+    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
     let (release, holder) = hold_write_lock();
-    visual.simulate_keystrokes("space alt-up");
+    visual.simulate_keystrokes("space down space");
     visual.run_until_parked();
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
 
-    assert_eq!(stored_ids(), ids);
+    assert_eq!(stored_ids(), [ids[1], ids[2]]);
     assert_eq!(
-        rule_labels(&view, &visual)[1],
-        "hue, off, Display · Assistant"
+        rule_labels(&view, &visual),
+        [
+            "hue, off, Display · Assistant",
+            "shout, off, Display, Prompt receive · Assistant",
+        ]
     );
-    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
     let error = list_error(&view, &visual).expect("the failure is shown");
-    assert!(error.starts_with("Could not move the rule: "), "{error}");
-    assert!(rendered(&mut visual, REGEX_ERROR_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, "Moved to position 1 of 3"), None);
+    assert!(
+        error.starts_with("Could not turn the rule off: "),
+        "{error}"
+    );
 }
 
 #[gpui::test]
@@ -1034,37 +1045,6 @@ async fn a_save_that_fails_after_its_editor_was_left_says_why_above_the_list(
 
     let error = list_error(&view, &visual).expect("the failure is shown");
     assert!(error.starts_with("Could not save the rule: "), "{error}");
-}
-
-#[gpui::test]
-async fn a_second_duplicate_asked_for_while_the_first_is_stored_says_it_must_wait(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
-    click(&mut visual, rule_row(ids[0]));
-    let (release, holder) = hold_write_lock();
-
-    visual.simulate_keystrokes(&format!("{DUPLICATE_ITEM_KEYS} {DUPLICATE_ITEM_KEYS}"));
-    visual.run_until_parked();
-    let error = list_error(&view, &visual).expect("the second duplicate is refused");
-    assert!(
-        error.starts_with("Could not duplicate the rule: Another change"),
-        "{error}"
-    );
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(&mut visual);
-
-    assert_eq!(
-        stored_names(),
-        [
-            "american-spelling",
-            "american-spelling copy",
-            "broken",
-            "shout"
-        ]
-    );
 }
 
 #[gpui::test]

@@ -2,6 +2,8 @@
 //! editor, duplicating one, the picture chosen for its draft, storing the draft as a new or
 //! changed card, and deleting a card.
 
+use std::path::PathBuf;
+
 use adamantine_app::characters::{
     self, CharacterDuplicate, CharacterUsage, LibraryEntries, PersonaUsage, RoleId, RoleSaveError,
 };
@@ -11,29 +13,19 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, EntityId, Window};
 
 use super::library::{prompt_for_picture, read_picture_file};
-use super::work::run_blocking;
-use super::worker::WorkSlot;
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Arrival, CharacterRequest, CharacterSave, Library};
+use crate::library::{Arrival, CharacterRequest, CharacterSave, Library, PersonaSave};
 use crate::portrait::PortraitId;
 
-static CHARACTER_WORK: WorkSlot<CharacterWork> = WorkSlot {
-    running: |view| &mut view.character_work,
-    busy: "Another change to the characters is under way. Try again once it ends.",
-};
-
-/// A read or change of a stored character, with the card it is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CharacterWork {
-    Edit(CharacterId),
-    Duplicate(CharacterId),
-    /// Overwriting the stored card.
-    Save(CharacterId),
-    /// Storing a new card.
-    Create,
-    /// Reading what the confirmation of a deletion names.
-    AskDelete(PortraitId),
+/// A change to the stored characters and personas, with everything it stores.
+#[derive(PartialEq)]
+pub(super) enum CardWrite {
+    SaveCharacter(Box<CharacterSave>),
+    SavePersona(PersonaSave),
+    /// Store the picture in this file.
+    ChangePicture(PortraitId, PathBuf),
     Delete(PortraitId),
 }
 
@@ -121,29 +113,18 @@ pub(super) struct AfterSave {
 }
 
 impl AppView {
-    /// Whether a character is being read or stored.
-    #[doc(hidden)]
-    pub fn characters_busy(&self) -> bool {
-        self.character_work.is_some()
-    }
-
     pub(super) fn library_character_request(
         &mut self,
         library: &Entity<Library>,
         request: &CharacterRequest,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
             CharacterRequest::Edit(id) => {
-                self.edit_character(library, id.clone(), Arrival::List, window, cx)
+                self.edit_character(library, id.clone(), Arrival::List, cx)
             }
-            CharacterRequest::Duplicate(id) => {
-                self.duplicate_character(library, id.clone(), window, cx)
-            }
-            CharacterRequest::Save(draft) => {
-                self.save_character(library, (**draft).clone(), window, cx)
-            }
+            CharacterRequest::Duplicate(id) => self.duplicate_character(library, id.clone(), cx),
+            CharacterRequest::Save(draft) => self.save_character(library, (**draft).clone(), cx),
         }
     }
 
@@ -153,14 +134,12 @@ impl AppView {
         library: &Entity<Library>,
         id: CharacterId,
         arrival: Arrival,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let read = id.clone();
-        self.request_work(
-            &CHARACTER_WORK,
-            CharacterWork::Edit(id.clone()),
+        self.read(
+            Read::NextCard,
             move |db| characters::character_to_edit(db, &read),
             move |view, loaded, window, cx| match loaded {
                 Ok(card) => {
@@ -180,7 +159,6 @@ impl AppView {
                     view.abandon_hidden_library(&library);
                 }
             },
-            window,
             cx,
         );
     }
@@ -190,14 +168,12 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         id: CharacterId,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let source = id.clone();
-        self.request_work(
-            &CHARACTER_WORK,
-            CharacterWork::Duplicate(id.clone()),
+        self.read(
+            Read::NextCard,
             move |db| characters::duplicate_character(db, &source),
             move |_, copy, window, cx| match copy {
                 Ok(CharacterDuplicate { card, picture_png }) => {
@@ -215,7 +191,6 @@ impl AppView {
                     );
                 }
             },
-            window,
             cx,
         );
     }
@@ -226,33 +201,31 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         requester: EntityId,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let choosing = prompt_for_picture(cx);
         let library = library.downgrade();
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = match choosing.await {
-                Ok(Some(file)) => {
-                    let Ok(reading) = this.update(cx, |_, cx| {
-                        run_blocking(cx, move || read_picture_file(&file))
-                    }) else {
-                        return;
-                    };
-                    reading.await.map(Some)
-                }
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
-            };
-            let chosen = chosen.map_err(|error| {
-                tracing::warn!(error = %error_chain(error.as_ref()), "app_view.draft_picture");
-                format!("{error:#}")
-            });
-            library
-                .update(cx, |library, cx| {
-                    library.draft_picture_chosen(requester, chosen, cx);
-                })
-                .ok();
+        cx.spawn(async move |this, cx| {
+            let chosen = choosing.await;
+            this.update(cx, |view, cx| {
+                view.read_files(
+                    Read::DraftPicture(requester),
+                    move || chosen?.map(|file| read_picture_file(&file)).transpose(),
+                    move |_, chosen, _, cx| {
+                        let chosen = chosen.map_err(|error| {
+                            tracing::warn!(error = %error_chain(error.as_ref()), "app_view.draft_picture");
+                            format!("{error:#}")
+                        });
+                        library
+                            .update(cx, |library, cx| {
+                                library.draft_picture_chosen(requester, chosen, cx);
+                            })
+                            .ok();
+                    },
+                    cx,
+                );
+            })
+            .ok();
         })
         .detach();
     }
@@ -265,23 +238,18 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         draft: CharacterSave,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
+        let asked = CardWrite::SaveCharacter(Box::new(draft.clone()));
         let CharacterSave {
             id,
             card,
             picture_png,
         } = draft;
-        let asked = match &id {
-            Some(id) => CharacterWork::Save(id.clone()),
-            None => CharacterWork::Create,
-        };
         let png = picture_png.clone();
         let saving = id.clone();
-        self.request_work(
-            &CHARACTER_WORK,
+        self.write(
             asked,
             move |db| -> anyhow::Result<_> {
                 let stored = characters::save_character(db, id, &card, picture_png.as_deref())?;
@@ -302,7 +270,6 @@ impl AppView {
                 Ok((id, after)) => view.role_saved(&library, id.into(), png, after, window, cx),
                 Err(error) => role_save_refused(&library, saving.as_ref(), &error, window, cx),
             },
-            window,
             cx,
         );
     }
@@ -350,15 +317,13 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         card: PortraitId,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let config_path = adamantine_config::config_path();
         let read = card.clone();
-        self.request_work(
-            &CHARACTER_WORK,
-            CharacterWork::AskDelete(card.clone()),
+        self.read(
+            Read::NextCard,
             move |db| -> anyhow::Result<String> {
                 Ok(match &read {
                     PortraitId::Character(id) => {
@@ -379,9 +344,9 @@ impl AppView {
                         verb,
                         window,
                         cx,
-                        move |reported, window, cx| {
+                        move |reported, _, cx| {
                             this.update(cx, |view, cx| {
-                                view.delete_card(&library, card.clone(), reported, window, cx);
+                                view.delete_card(&library, card.clone(), reported, cx);
                             })
                             .ok();
                         },
@@ -393,7 +358,6 @@ impl AppView {
                     feedback::failure(failed, format!("{error:#}"), window, cx);
                 }
             },
-            window,
             cx,
         );
     }
@@ -408,19 +372,13 @@ impl AppView {
         library: &Entity<Library>,
         card: PortraitId,
         reported: Reported,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.character_work.is_some() {
-            reported.refuse(CHARACTER_WORK.busy, window, cx);
-            return;
-        }
         let library = library.clone();
         let config_path = adamantine_config::config_path();
         let deleted = card.clone();
-        self.request_work(
-            &CHARACTER_WORK,
-            CharacterWork::Delete(card),
+        self.write(
+            CardWrite::Delete(card),
             move |db| -> anyhow::Result<_> {
                 // Whether the deletion cleared the default persona in `config.toml`.
                 let outcome: anyhow::Result<bool> = match &deleted {
@@ -464,7 +422,6 @@ impl AppView {
                     }
                 }
             },
-            window,
             cx,
         );
     }

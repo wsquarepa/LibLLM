@@ -154,8 +154,7 @@ impl AppView {
             window,
             |view, wizard, event: &WizardEvent, window, cx| match event {
                 WizardEvent::LoadPictures(requests) => {
-                    view.load_card_pictures(wizard, requests.clone(), cx)
-                        .detach();
+                    view.load_card_pictures(wizard, requests.clone(), cx);
                 }
                 WizardEvent::CheckCast(members) => {
                     view.check_wizard_cast(wizard, members.clone(), cx);

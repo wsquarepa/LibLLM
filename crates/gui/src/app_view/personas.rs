@@ -4,53 +4,24 @@
 use adamantine_app::characters::{self, PersonaDraft};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity};
 
-use super::characters::{AfterSave, role_save_refused};
-use super::worker::WorkSlot;
+use super::characters::{AfterSave, CardWrite, role_save_refused};
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{Arrival, Library, PersonaRequest, PersonaSave};
 
-static PERSONA_WORK: WorkSlot<PersonaWork> = WorkSlot {
-    running: |view| &mut view.persona_work,
-    busy: "Another change to the personas is under way. Try again once it ends.",
-};
-
-/// A read or change of a stored persona, with the persona it is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum PersonaWork {
-    Edit(PersonaId),
-    Duplicate(PersonaId),
-    /// Overwriting the stored persona.
-    Save(PersonaId),
-    /// Storing a new persona.
-    Create,
-}
-
 impl AppView {
-    /// Whether a persona is being read or stored.
-    #[doc(hidden)]
-    pub fn personas_busy(&self) -> bool {
-        self.persona_work.is_some()
-    }
-
     pub(super) fn library_persona_request(
         &mut self,
         library: &Entity<Library>,
         request: &PersonaRequest,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
-            PersonaRequest::Edit(id) => {
-                self.edit_persona(library, id.clone(), Arrival::List, window, cx)
-            }
-            PersonaRequest::Duplicate(id) => {
-                self.duplicate_persona(library, id.clone(), window, cx)
-            }
-            PersonaRequest::Save(draft) => {
-                self.save_persona(library, (**draft).clone(), window, cx)
-            }
+            PersonaRequest::Edit(id) => self.edit_persona(library, id.clone(), Arrival::List, cx),
+            PersonaRequest::Duplicate(id) => self.duplicate_persona(library, id.clone(), cx),
+            PersonaRequest::Save(draft) => self.save_persona(library, (**draft).clone(), cx),
         }
     }
 
@@ -61,14 +32,12 @@ impl AppView {
         library: &Entity<Library>,
         id: PersonaId,
         arrival: Arrival,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let read = id.clone();
-        self.request_work(
-            &PERSONA_WORK,
-            PersonaWork::Edit(id.clone()),
+        self.read(
+            Read::NextCard,
             move |db| characters::persona_to_edit(db, &read),
             move |view, loaded, window, cx| match loaded {
                 Ok(PersonaDraft {
@@ -91,7 +60,6 @@ impl AppView {
                     view.abandon_hidden_library(&library);
                 }
             },
-            window,
             cx,
         );
     }
@@ -101,14 +69,12 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         id: PersonaId,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let source = id.clone();
-        self.request_work(
-            &PERSONA_WORK,
-            PersonaWork::Duplicate(id.clone()),
+        self.read(
+            Read::NextCard,
             move |db| characters::duplicate_persona(db, &source),
             move |_, copy, window, cx| match copy {
                 Ok(PersonaDraft {
@@ -127,7 +93,6 @@ impl AppView {
                     );
                 }
             },
-            window,
             cx,
         );
     }
@@ -140,23 +105,18 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         draft: PersonaSave,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
+        let asked = CardWrite::SavePersona(draft.clone());
         let PersonaSave {
             id,
             persona,
             picture_png,
         } = draft;
-        let asked = match &id {
-            Some(id) => PersonaWork::Save(id.clone()),
-            None => PersonaWork::Create,
-        };
         let png = picture_png.clone();
         let saving = id.clone();
-        self.request_work(
-            &PERSONA_WORK,
+        self.write(
             asked,
             move |db| -> anyhow::Result<_> {
                 let stored = characters::save_persona(db, id, &persona, picture_png.as_deref())?;
@@ -177,7 +137,6 @@ impl AppView {
                 Ok((id, after)) => view.role_saved(&library, id.into(), png, after, window, cx),
                 Err(error) => role_save_refused(&library, saving.as_ref(), &error, window, cx),
             },
-            window,
             cx,
         );
     }

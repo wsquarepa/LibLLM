@@ -125,7 +125,7 @@ impl AppView {
             ChipEvent::EditSamplingPreset(preset) => {
                 self.open_preset_editor(EditorStart::Stored(preset), window, cx);
             }
-            ChipEvent::DuplicateSamplingPreset(preset) => self.edit_preset_copy(preset, window, cx),
+            ChipEvent::DuplicateSamplingPreset(preset) => self.edit_preset_copy(preset, cx),
             ChipEvent::NewSamplingPreset => {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
                 self.open_preset_editor(blank, window, cx);

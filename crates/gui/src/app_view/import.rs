@@ -1,7 +1,6 @@
 //! The import flow: where a file drop goes, Import… in the Library, the confirmation behind
 //! Replace, and the commit behind "Import N". The Import view shows it all in the Library.
 
-use std::future::Future;
 use std::path::PathBuf;
 
 use adamantine_app::data_operation::DataOperation;
@@ -9,7 +8,6 @@ use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredN
 use adamantine_app::stored;
 use adamantine_app::theme_store::{ThemeStore, same_theme_name};
 use adamantine_core::config::BackupConfig;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
@@ -19,8 +17,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 
-use super::work::run_blocking;
-use super::worker::read_database;
+use super::work::Read;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
@@ -197,9 +194,9 @@ impl AppView {
             tracing::info!(running = %running, result = "ignored", "app_view.import");
             return;
         }
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
+        }
         if self.library.is_none() {
             self.open_library(window, cx);
         }
@@ -223,35 +220,28 @@ impl AppView {
             |view, import, event: &ImportViewEvent, window, cx| match event {
                 ImportViewEvent::Commit => view.commit_import(import.clone(), window, cx),
                 ImportViewEvent::ConfirmReplace { id, kind, name } => {
-                    view.confirm_import_replace(
-                        import.clone(),
-                        *id,
-                        *kind,
-                        name.clone(),
-                        window,
-                        cx,
-                    );
+                    view.confirm_import_replace(import.clone(), *id, *kind, name.clone(), cx);
                 }
             },
         ));
         // The open failure has no `ImportError` of its own, so it is shown as it is.
         let themes = self.theme_store.clone();
-        let reading = read_database(cx, location, move |db| {
-            Ok::<_, anyhow::Error>(StoredNames::read(db, &themes)?)
-        });
         let showing = import.downgrade();
-        cx.spawn_in(window, async move |_, cx| {
-            let stored = reading.await;
-            if let Err(error) = &stored {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_names");
-            }
-            showing
-                .update_in(cx, |import, window, cx| {
-                    import.show_stored_names(stored, window, cx);
-                })
-                .ok();
-        })
-        .detach();
+        self.read(
+            Read::ImportNames,
+            move |db| Ok::<_, anyhow::Error>(StoredNames::read(db, &themes)?),
+            move |_, stored, window, cx| {
+                if let Err(error) = &stored {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_names");
+                }
+                showing
+                    .update(cx, |import, cx| {
+                        import.show_stored_names(stored, window, cx)
+                    })
+                    .ok();
+            },
+            cx,
+        );
         library.update(cx, |library, cx| {
             library.show_import(import, arrival, window, cx);
         });
@@ -267,34 +257,45 @@ impl AppView {
         id: ItemId,
         kind: ImportKind,
         name: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked = name.clone();
         let ImportKind::Object(object) = kind else {
             let themes = self.theme_store.clone();
-            let asked = name.clone();
-            let reading = run_blocking(cx, move || {
-                stored_theme_name(&themes, name).map(|stored| theme_replace_consequence(&stored))
-            });
-            ask_import_replace(import, id, kind, asked, reading, window, cx);
+            self.read_files(
+                Read::ImportReplacement,
+                move || {
+                    stored_theme_name(&themes, name)
+                        .map(|stored| theme_replace_consequence(&stored))
+                },
+                move |_, read, window, cx| {
+                    ask_import_replace(import, id, kind, asked, read, window, cx);
+                },
+                cx,
+            );
             return;
         };
-        let Some(location) = self.database_location() else {
+        if self.session.open.is_none() {
             return;
-        };
-        let asked = name.clone();
-        let reading = read_database(cx, location, move |db| {
-            let replaced = import::replaced_object(db, object, &name)?;
-            let sessions = stored::session_count(db, &replaced.id).with_context(|| {
-                format!(
-                    "failed to count the sessions that use the {kind} \"{}\"",
-                    replaced.name
-                )
-            })?;
-            tracing::info!(kind = %kind, sessions, "app_view.import_replace");
-            Ok::<_, anyhow::Error>(replace_consequence(object, &replaced.name, sessions))
-        });
-        ask_import_replace(import, id, kind, asked, reading, window, cx);
+        }
+        self.read(
+            Read::ImportReplacement,
+            move |db| {
+                let replaced = import::replaced_object(db, object, &name)?;
+                let sessions = stored::session_count(db, &replaced.id).with_context(|| {
+                    format!(
+                        "failed to count the sessions that use the {kind} \"{}\"",
+                        replaced.name
+                    )
+                })?;
+                tracing::info!(kind = %kind, sessions, "app_view.import_replace");
+                Ok::<_, anyhow::Error>(replace_consequence(object, &replaced.name, sessions))
+            },
+            move |_, read, window, cx| {
+                ask_import_replace(import, id, kind, asked, read, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Stores the Import view's ready rows as the import data operation on a worker thread,
@@ -427,22 +428,20 @@ impl AppView {
         });
         let (imported, _, total) = import.read(cx).commit_counts();
         tracing::info!(imported, total, "app_view.import_commit");
-        self.reload_themes(window, cx);
+        self.reload_themes(cx);
         self.publish_roles(cx);
         self.publish_world_book_chip(cx);
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
-        self.reload_library_entries(window, cx);
+        self.reload_library_entries(cx);
         self.recheck_new_chat_cards(cx);
         let library = self.library.clone();
         if let Some(library) = &library {
-            self.show_library_presets(library, None, window, cx);
-            self.show_library_global_presets::<InstructPreset>(library, &mut None, window, cx);
-            self.show_library_global_presets::<ContextPreset>(library, &mut None, window, cx);
-            self.show_library_global_presets::<ReasoningPreset>(library, &mut None, window, cx);
-            self.show_library_system_prompts(library, None, window, cx);
-            self.show_library_world_books(library, window, cx);
-            self.show_library_macros(library, window, cx);
+            self.show_library_presets(library, None, cx);
+            self.show_library_global_presets(library, cx);
+            self.show_library_system_prompts(library, None, cx);
+            self.show_library_world_books(library, cx);
+            self.show_library_macros(library, cx);
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
@@ -478,7 +477,7 @@ impl AppView {
     }
 }
 
-/// Asks the Replace confirmation whose consequence `reading` reads, and sets the item `id` of
+/// Asks the Replace confirmation whose consequence `read` holds, and sets the item `id` of
 /// `import` to Replace once it is confirmed, if it is still the `kind` named `name` the question
 /// was about. A failed read is shown instead of the question.
 fn ask_import_replace(
@@ -486,35 +485,28 @@ fn ask_import_replace(
     id: ItemId,
     kind: ImportKind,
     name: String,
-    reading: impl Future<Output = anyhow::Result<String>> + 'static,
+    read: anyhow::Result<String>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
-    cx.spawn_in(window, async move |_, cx| {
-        let read = reading.await;
-        cx.update(|window, cx| match read {
-            Ok(consequence) => {
-                confirm::destructive(
-                    "Replace item",
-                    consequence,
-                    "Replace",
-                    window,
-                    cx,
-                    move |window, cx| {
-                        import.update(cx, |import, cx| {
-                            import.confirm_replace(id, kind, &name, window, cx);
-                        });
-                    },
-                );
-            }
-            Err(error) => {
-                tracing::warn!(kind = %kind, error = %error_chain(error.as_ref()), "app_view.import_replace");
-                feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
-            }
-        })
-        .ok();
-    })
-    .detach();
+    match read {
+        Ok(consequence) => confirm::destructive(
+            "Replace item",
+            consequence,
+            "Replace",
+            window,
+            cx,
+            move |window, cx| {
+                import.update(cx, |import, cx| {
+                    import.confirm_replace(id, kind, &name, window, cx);
+                });
+            },
+        ),
+        Err(error) => {
+            tracing::warn!(kind = %kind, error = %error_chain(error.as_ref()), "app_view.import_replace");
+            feedback::failure("Could not choose Replace", format!("{error:#}"), window, cx);
+        }
+    }
 }
 
 #[cfg(test)]

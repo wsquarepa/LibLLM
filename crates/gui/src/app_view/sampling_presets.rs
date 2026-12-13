@@ -9,28 +9,11 @@ use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
 use super::sessions::SessionWrite;
-use super::work::{DATABASE_CLOSED, Read};
-use super::worker::{WorkSlot, read_database};
+use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
 use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
-
-static PRESET_WORK: WorkSlot<PresetWork> = WorkSlot {
-    running: |view| &mut view.preset_work,
-    busy: "Another change to the sampling presets is under way. Try again once it ends.",
-};
-
-/// A change to the sampling presets, or a question about one, with what it was asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum PresetWork {
-    Save(PresetDraft),
-    Rename { id: Uuid, name: String },
-    Duplicate(Uuid),
-    EditCopy(Uuid),
-    AskDelete(Uuid),
-    Delete(Uuid),
-}
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -111,18 +94,6 @@ impl AppView {
         );
     }
 
-    /// [`AppView::request_work`] for the sampling presets, one change at a time.
-    fn request_preset_work<T: Send + 'static, E: Into<anyhow::Error>>(
-        &mut self,
-        asked: PresetWork,
-        work: impl FnOnce(&mut Database) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_work(&PRESET_WORK, asked, work, done, window, cx);
-    }
-
     /// Lists the stored presets in the Library, read off the foreground, then opens the editor
     /// on `edit`, which may name one of them. A change that lands first lists the presets and
     /// opens the editor in its place.
@@ -130,28 +101,20 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         edit: Option<EditorStart>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(location) = self.database_location() else {
-            library.update(cx, |library, cx| {
-                library.show_presets(Err(anyhow::Error::msg(DATABASE_CLOSED)), cx);
-            });
-            return;
-        };
         self.pending_preset_editor = edit;
-        let reading = read_database(cx, location, list_presets);
         let library = library.downgrade();
-        self.library_presets_reading = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = reading.await;
-            this.update_in(cx, |view, window, cx| {
+        self.read(
+            Read::LibraryPresets,
+            list_presets,
+            move |view, listed, window, cx| {
                 if let Some(library) = library.upgrade() {
                     view.show_listed_presets(&library, listed, window, cx);
                 }
-                view.library_presets_reading = None;
-            })
-            .ok();
-        }));
+            },
+            cx,
+        );
     }
 
     /// Shows `listed` in the Library, then opens the editor the listing was waited for.
@@ -175,12 +138,6 @@ impl AppView {
         }
     }
 
-    /// Whether the sampling presets are still being read or changed.
-    #[doc(hidden)]
-    pub fn sampling_presets_busy(&self) -> bool {
-        self.preset_work.is_some() || self.library_presets_reading.is_some()
-    }
-
     /// Shows the presets as a change left them wherever they are listed.
     fn sampling_presets_changed(
         &mut self,
@@ -189,7 +146,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         // A reading still under way may predate the change.
-        self.library_presets_reading = None;
+        self.work.forget_read(&Read::LibraryPresets);
         if let Some(library) = self.library.clone() {
             self.show_listed_presets(&library, listed.map_err(Into::into), window, cx);
         }
@@ -224,16 +181,15 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         request: &PresetRequest,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
-            PresetRequest::Save(draft) => self.save_preset(library, draft, window, cx),
+            PresetRequest::Save(draft) => self.save_preset(library, draft, cx),
             PresetRequest::Rename { id, name } => {
-                self.rename_preset(library, *id, name.clone(), window, cx);
+                self.rename_preset(library, *id, name.clone(), cx);
             }
-            PresetRequest::Duplicate(id) => self.duplicate_preset(library, *id, window, cx),
-            PresetRequest::Delete(id) => self.confirm_preset_deletion(*id, window, cx),
+            PresetRequest::Duplicate(id) => self.duplicate_preset(library, *id, cx),
+            PresetRequest::Delete(id) => self.confirm_preset_deletion(*id, cx),
         }
     }
 
@@ -241,13 +197,12 @@ impl AppView {
         &mut self,
         library: &Entity<Library>,
         draft: &PresetDraft,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let PresetDraft { id, name, params } = draft.clone();
         let library = library.clone();
-        self.request_preset_work(
-            PresetWork::Save(draft.clone()),
+        self.write(
+            PresetRequest::Save(draft.clone()),
             move |db| {
                 let saved = match id {
                     Some(id) => sampling_presets::save(db, id, &name, &params).map(|()| id),
@@ -268,7 +223,6 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
@@ -278,12 +232,11 @@ impl AppView {
         library: &Entity<Library>,
         id: Uuid,
         name: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        self.request_preset_work(
-            PresetWork::Rename {
+        self.write(
+            PresetRequest::Rename {
                 id,
                 name: name.clone(),
             },
@@ -303,21 +256,14 @@ impl AppView {
                     });
                 }
             },
-            window,
             cx,
         );
     }
 
-    fn duplicate_preset(
-        &mut self,
-        library: &Entity<Library>,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn duplicate_preset(&mut self, library: &Entity<Library>, id: Uuid, cx: &mut Context<Self>) {
         let library = library.clone();
-        self.request_preset_work(
-            PresetWork::Duplicate(id),
+        self.write(
+            PresetRequest::Duplicate(id),
             move |db| {
                 sampling_presets::duplicate_as_copy(db, id).map(|copy| (copy, list_presets(db)))
             },
@@ -328,20 +274,14 @@ impl AppView {
                 }
                 Err(error) => duplicate_failed(&error, window, cx),
             },
-            window,
             cx,
         );
     }
 
     /// Opens an editor on a copy of the preset, which only a save stores.
-    pub(super) fn edit_preset_copy(
-        &mut self,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.request_preset_work(
-            PresetWork::EditCopy(id),
+    pub(super) fn edit_preset_copy(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.read(
+            Read::NextPreset,
             move |db| sampling_presets::copy_of(db, id),
             |view, copied, window, cx| match copied {
                 Ok((name, params)) => {
@@ -354,15 +294,14 @@ impl AppView {
                 }
                 Err(error) => duplicate_failed(&error, window, cx),
             },
-            window,
             cx,
         );
     }
 
     /// Asks before deleting, naming how many sessions would move to Default.
-    fn confirm_preset_deletion(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_preset_work(
-            PresetWork::AskDelete(id),
+    fn confirm_preset_deletion(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.read(
+            Read::NextPreset,
             move |db| {
                 sampling_presets::get(db, id).and_then(|preset| {
                     sampling_presets::session_count(db, id)
@@ -378,22 +317,20 @@ impl AppView {
                         "Delete preset",
                         window,
                         cx,
-                        move |window, cx| {
-                            this.update(cx, |view, cx| view.delete_preset(id, window, cx))
-                                .ok();
+                        move |_, cx| {
+                            this.update(cx, |view, cx| view.delete_preset(id, cx)).ok();
                         },
                     );
                 }
                 Err(error) => deletion_failed(&error, window, cx),
             },
-            window,
             cx,
         );
     }
 
-    fn delete_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_preset_work(
-            PresetWork::Delete(id),
+    fn delete_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.write(
+            PresetRequest::Delete(id),
             move |db| sampling_presets::delete(db, id).map(|moved| (moved, list_presets(db))),
             move |view, deleted, window, cx| match deleted {
                 Ok((moved, listed)) => {
@@ -402,7 +339,6 @@ impl AppView {
                 }
                 Err(error) => deletion_failed(&error, window, cx),
             },
-            window,
             cx,
         );
     }

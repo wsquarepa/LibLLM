@@ -2135,7 +2135,7 @@ async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without
     });
     click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
     wait_until(&mut visual, |visual| {
-        !view.read_with(visual, |view, _| view.personas_busy())
+        !view.read_with(visual, |view, _| view.work_busy())
     });
     let frames = states.seen();
 

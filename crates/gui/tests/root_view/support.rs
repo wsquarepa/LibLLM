@@ -2368,18 +2368,7 @@ pub(crate) fn settle_stored_work(visual: &mut VisualTestContext) {
                 .update_window(window, |_, window, cx| {
                     let root = window.root::<Root>().flatten()?;
                     let view = root.read(cx).view().clone().downcast::<AppView>().ok()?;
-                    let view = view.read(cx);
-                    Some(
-                        view.work_busy()
-                            || view.sampling_presets_busy()
-                            || view.regex_rules_busy()
-                            || view.macros_busy()
-                            || view.world_books_busy()
-                            || view.characters_busy()
-                            || view.personas_busy()
-                            || view.themes_busy()
-                            || view.global_presets_busy(),
-                    )
+                    Some(view.read(cx).work_busy())
                 })
                 .is_ok_and(|busy| busy == Some(true))
         })

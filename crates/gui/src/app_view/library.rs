@@ -8,17 +8,16 @@ use adamantine_app::characters::{self, PictureError};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{App, Context, Entity, FocusHandle, Image, PathPromptOptions, Task, Window, prelude::*};
+use gpui::{App, Context, Entity, FocusHandle, Image, PathPromptOptions, Window, prelude::*};
 use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
+use super::characters::CardWrite;
 use super::global_presets::PendingEditor;
-use super::work::{DatabaseLocation, run_blocking};
-use super::worker::read_database;
+use super::work::Read;
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
@@ -204,23 +203,21 @@ pub(super) fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
 /// Stores the picture in `file` for `target` and reads it back. Every error names the file, as
 /// the detail panel shows it.
 fn replace_picture(
-    (path, key): DatabaseLocation,
+    db: &Database,
     target: &PortraitId,
     file: &Path,
 ) -> anyhow::Result<StoredPicture> {
     let name = file_name(file);
     let bytes = std::fs::read(file).with_context(|| format!("Could not read {name}"))?;
-    let db =
-        Database::open(&path, key.as_ref()).with_context(|| format!("Could not use {name}"))?;
     match target {
-        PortraitId::Character(id) => characters::set_character_picture(&db, id, &bytes),
-        PortraitId::Persona(id) => characters::set_persona_picture(&db, id, &bytes),
+        PortraitId::Character(id) => characters::set_character_picture(db, id, &bytes),
+        PortraitId::Persona(id) => characters::set_persona_picture(db, id, &bytes),
     }
     .map_err(|error| {
         tracing::warn!(id = %target.uuid(), error = ?error, "app_view.picture_rejected");
         picture_refused(&name, error)
     })?;
-    read_stored(&db, target).with_context(|| format!("{name} was stored but could not be shown"))
+    read_stored(db, target).with_context(|| format!("{name} was stored but could not be shown"))
 }
 
 /// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
@@ -283,7 +280,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match self.library.clone() {
-            Some(library) => self.edit_character(&library, id, Arrival::Outside, window, cx),
+            Some(library) => self.edit_character(&library, id, Arrival::Outside, cx),
             None => {
                 let start = LibraryStart::Card(CardStart::EditCharacter(id), Arrival::Outside);
                 self.open_library_editing(start, window, cx);
@@ -399,7 +396,7 @@ impl AppView {
         if self.library.is_some() {
             return;
         }
-        if self.database_location().is_none() {
+        if self.session.open.is_none() {
             return;
         }
         self.chat
@@ -412,26 +409,25 @@ impl AppView {
             window,
             |view, library, event: &LibraryEvent, window, cx| match event {
                 LibraryEvent::LoadPictures(requests) => {
-                    view.load_card_pictures(library, requests.clone(), cx)
-                        .detach();
+                    view.load_card_pictures(library, requests.clone(), cx);
                 }
                 LibraryEvent::ChangePicture(target) => {
-                    view.change_picture(target.clone(), window, cx).detach();
+                    view.change_picture(target.clone(), cx);
                 }
                 LibraryEvent::DeleteCard(card) => {
-                    view.confirm_card_deletion(library, card.clone(), window, cx);
+                    view.confirm_card_deletion(library, card.clone(), cx);
                 }
                 LibraryEvent::ChooseDraftPicture(requester) => {
-                    view.choose_draft_picture(library, *requester, window, cx);
+                    view.choose_draft_picture(library, *requester, cx);
                 }
                 LibraryEvent::Character(request) => {
-                    view.library_character_request(library, request, window, cx);
+                    view.library_character_request(library, request, cx);
                 }
                 LibraryEvent::Persona(request) => {
-                    view.library_persona_request(library, request, window, cx);
+                    view.library_persona_request(library, request, cx);
                 }
                 LibraryEvent::SamplingPreset(request) => {
-                    view.library_preset_request(library, request, window, cx);
+                    view.library_preset_request(library, request, cx);
                 }
                 LibraryEvent::InstructPreset(change) => {
                     view.library_global_preset_request(library, change, window, cx);
@@ -443,7 +439,7 @@ impl AppView {
                     view.library_global_preset_request(library, change, window, cx);
                 }
                 LibraryEvent::SystemPrompt(request) => {
-                    view.library_system_prompt_request(library, request.clone(), window, cx);
+                    view.library_system_prompt_request(library, request.clone(), cx);
                 }
                 LibraryEvent::RegexRule(request) => {
                     view.library_regex_request(library, request, window, cx);
@@ -452,7 +448,7 @@ impl AppView {
                     view.library_macro_request(library, request, window, cx);
                 }
                 LibraryEvent::WorldBook(request) => {
-                    view.library_world_book_request(library, request, window, cx);
+                    view.library_world_book_request(library, request, cx);
                 }
                 LibraryEvent::Theme(request) => view.library_theme_request(request, window, cx),
                 LibraryEvent::ThemeDraft(request) => {
@@ -476,7 +472,7 @@ impl AppView {
         ));
         let StartParts {
             preset,
-            mut global,
+            global,
             prompt,
             theme,
             card,
@@ -494,14 +490,9 @@ impl AppView {
             }
             stored => stored,
         };
-        self.show_library_presets(&library, listed_for_preset, window, cx);
-        self.show_library_global_presets::<InstructPreset>(&library, &mut global, window, cx);
-        self.show_library_global_presets::<ContextPreset>(&library, &mut global, window, cx);
-        self.show_library_global_presets::<ReasoningPreset>(&library, &mut global, window, cx);
-        debug_assert!(
-            global.is_none(),
-            "every global preset kind claims its editor"
-        );
+        self.show_library_presets(&library, listed_for_preset, cx);
+        self.pending_global_editor = global;
+        self.show_library_global_presets(&library, cx);
         let listed_for_prompt = match prompt {
             Some((SystemPromptEditorStart::New, on_saved)) => {
                 let opened = library.update(cx, |library, cx| {
@@ -519,15 +510,15 @@ impl AppView {
             }
             listed => listed,
         };
-        self.show_library_system_prompts(&library, listed_for_prompt, window, cx);
-        self.show_library_regex_rules(&library, window, cx);
-        self.show_library_macros(&library, window, cx);
+        self.show_library_system_prompts(&library, listed_for_prompt, cx);
+        self.show_library_regex_rules(&library, cx);
+        self.show_library_macros(&library, cx);
         if new_macro {
             library.update(cx, |library, cx| {
                 library.new_macro(Arrival::Outside, window, cx);
             });
         }
-        self.show_library_world_books(&library, window, cx);
+        self.show_library_world_books(&library, cx);
         self.show_library_themes(&library, cx);
         if let Some((start, arrival)) = theme {
             library.update(cx, |library, cx| {
@@ -535,21 +526,21 @@ impl AppView {
             });
         }
         if let Some((id, entry)) = world_book {
-            self.edit_world_book(&library, id, entry, Arrival::Outside, window, cx);
+            self.edit_world_book(&library, id, entry, Arrival::Outside, cx);
         }
         match card {
             Some((CardStart::EditCharacter(id), arrival)) => {
-                self.edit_character(&library, id, arrival, window, cx);
+                self.edit_character(&library, id, arrival, cx);
             }
             Some((CardStart::NewCharacter, arrival)) => library.update(cx, |library, cx| {
                 library.open_new_character(arrival, window, cx);
             }),
             Some((CardStart::EditPersona(id), arrival)) => {
-                self.edit_persona(&library, id, arrival, window, cx);
+                self.edit_persona(&library, id, arrival, cx);
             }
             None => {}
         }
-        self.reload_library_entries(window, cx);
+        self.reload_library_entries(cx);
         if !reads {
             self.reveal_library(&library, window, cx);
         }
@@ -607,28 +598,24 @@ impl AppView {
 
     /// Reads the characters and personas that the open Library and the wizard list, off the
     /// foreground thread.
-    pub(super) fn reload_library_entries(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.is_none() && self.new_chat.is_none() {
+    pub(super) fn reload_library_entries(&mut self, cx: &mut Context<Self>) {
+        if self.library.is_none() && self.new_chat.is_none() || self.session.open.is_none() {
             return;
         }
-        let Some(location) = self.database_location() else {
-            return;
-        };
-        let listing = read_database(cx, location, characters::list_library);
-        cx.spawn_in(window, async move |this, cx| {
-            let entries = listing.await;
-            if let Err(error) = &entries {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
-            }
-            this.update_in(cx, |view, window, cx| {
+        self.read(
+            Read::LibraryCards,
+            characters::list_library,
+            |view, entries, window, cx| {
+                if let Err(error) = &entries {
+                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
+                }
                 view.relist_new_chat(&entries, window, cx);
                 if let Some(library) = &view.library {
                     library.update(cx, |library, cx| library.load(entries, cx));
                 }
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     /// Shows the requested pictures that another view already holds, and reads the others off
@@ -638,7 +625,7 @@ impl AppView {
         host: &Entity<H>,
         requests: Vec<PictureRequest>,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) {
         let mut unread = Vec::new();
         for request in requests {
             match self.portraits.get(&request.key) {
@@ -648,33 +635,32 @@ impl AppView {
                 None => unread.push(request),
             }
         }
-        if unread.is_empty() {
-            return Task::ready(());
+        if unread.is_empty() || self.session.open.is_none() {
+            return;
         }
-        let Some(location) = self.database_location() else {
-            return Task::ready(());
-        };
-        let reading = read_database(cx, location, move |db| {
-            Ok::<_, SessionStoreError>(
-                unread
-                    .into_iter()
-                    .map(|request| {
-                        let png = read_picture(db, &request);
-                        (request, png)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
+        let key = Read::Pictures(host.entity_id(), unread.clone());
         let host = host.downgrade();
-        cx.spawn(async move |this, cx| {
-            let read = match reading.await {
-                Ok(read) => read,
-                Err(error) => {
-                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
-                    return;
-                }
-            };
-            this.update(cx, |view, cx| {
+        self.read(
+            key,
+            move |db| {
+                Ok::<_, SessionStoreError>(
+                    unread
+                        .into_iter()
+                        .map(|request| {
+                            let png = read_picture(db, &request);
+                            (request, png)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+            move |view, read, _, cx| {
+                let read = match read {
+                    Ok(read) => read,
+                    Err(error) => {
+                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
+                        return;
+                    }
+                };
                 for (request, png) in read {
                     let picture = view.portraits.get_or_load(&request.key, || png);
                     host.update(cx, |host, cx| {
@@ -682,47 +668,40 @@ impl AppView {
                     })
                     .ok();
                 }
-            })
-            .ok();
-        })
+            },
+            cx,
+        );
     }
 
     /// Asks for a picture file and stores it for `target` at once.
-    fn change_picture(
-        &mut self,
-        target: PortraitId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
+    fn change_picture(&mut self, target: PortraitId, cx: &mut Context<Self>) {
         let chosen = prompt_for_picture(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = match chosen.await {
-                Ok(file) => match file {
-                    Some(file) => {
-                        // The directory is looked up now, as its key may have changed while
-                        // the file dialog was open.
-                        let storing = this.update(cx, |view, cx| {
-                            let location = view.database_location()?;
-                            let target = target.clone();
-                            Some(run_blocking(cx, move || {
-                                replace_picture(location, &target, &file)
-                            }))
-                        });
-                        match storing {
-                            Ok(Some(storing)) => storing.await.map(Some),
-                            Ok(None) => Err(anyhow::Error::msg("The data directory is not open.")),
-                            Err(_) => return,
-                        }
-                    }
-                    None => Ok(None),
-                },
-                Err(error) => Err(error),
-            };
-            this.update_in(cx, |view, window, cx| {
-                view.finish_picture_change(target, outcome, window, cx)
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            cx.update_window(window, |_, window, cx| {
+                this.update(cx, |view, cx| match chosen {
+                    Ok(Some(file)) => view.store_picture(target, file, cx),
+                    Ok(None) => view.finish_picture_change(target, Ok(None), window, cx),
+                    Err(error) => view.finish_picture_change(target, Err(error), window, cx),
+                })
+                .ok();
             })
             .ok();
         })
+        .detach();
+    }
+
+    fn store_picture(&mut self, target: PortraitId, file: PathBuf, cx: &mut Context<Self>) {
+        let stored = target.clone();
+        self.write(
+            CardWrite::ChangePicture(target.clone(), file.clone()),
+            move |db| replace_picture(db, &target, &file),
+            move |view, outcome, window, cx| {
+                view.finish_picture_change(stored, outcome.map(Some), window, cx);
+            },
+            cx,
+        );
     }
 
     /// Shows the outcome of a picture change: `None` when the user chose no file. A failure

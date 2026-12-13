@@ -44,7 +44,6 @@ mod updates;
 mod verify;
 mod window_geometry;
 mod work;
-mod worker;
 mod world_book_chip;
 mod world_books;
 
@@ -77,7 +76,6 @@ use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
-use self::characters::CharacterWork;
 use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
@@ -85,29 +83,25 @@ pub use self::feedback::{
     FEEDBACK_REVEAL_SELECTOR, FeedbackText, MACROS_MIGRATED_SELECTOR, REGEX_RULES_SKIPPED_SELECTOR,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
-use self::global_presets::GlobalPresets;
+use self::global_presets::PendingEditor;
 use self::hourly_backup::HourlyBackupTimer;
 use self::message_search::MessageToReveal;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
-use self::personas::PersonaWork;
 use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
-use self::regex_rules::RegexWork;
 use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
-use self::sampling_presets::PresetWork;
 use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening};
 pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
 use self::work::{Read, Work};
-use self::world_books::WorldBookWork;
 use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::edit_group::EditGroupDialog;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library, MacroRequest, TurnPromptPreviewPane};
+use crate::library::{EditorStart, Library, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -284,39 +278,9 @@ pub struct AppView {
     message_to_reveal: Option<MessageToReveal>,
     /// The session created for the composer's draft, which is sent once that session is shown.
     session_for_draft: Option<String>,
-    /// The change to the sampling presets, or the question about one, that is under way.
-    preset_work: Option<PresetWork>,
-    /// The work on the instruct, context and reasoning presets.
-    global_presets: GlobalPresets,
-    /// The changes to the regex rules being stored and the reading of them under way.
-    regex_work: RegexWork,
-    /// The latest reading for the Library's presets. Replacing it drops what it would still have
-    /// shown.
-    library_presets_reading: Option<Task<()>>,
-    /// Counts the reads of the themes folder asked for, each moving it on as it is asked for, so
-    /// a listing can tell that a newer one overtook it while it was read.
-    theme_generation: u64,
-    /// The theme file writes, and the reads of the folder after the app's own writes, under way.
-    theme_tasks: usize,
-    /// Only the latest Macro submission can still apply an expansion.
-    macro_reading: Option<Task<()>>,
-    /// Only the latest read of the Macros for the command drawer can still show them.
-    macro_list_reading: Option<Task<()>>,
-    /// The change to the World books, or the question about one, that is under way.
-    world_book_work: Option<WorldBookWork>,
-    /// The read or change of a stored character that is under way.
-    character_work: Option<CharacterWork>,
-    /// The read or change of a stored persona that is under way.
-    persona_work: Option<PersonaWork>,
-    /// The save, export or deletion of a Macro that is under way. Another one asked for before
-    /// it ends is refused at once.
-    macro_work: Option<MacroRequest>,
-    /// The latest reading of the Library's Macros. Replacing it drops what it would still have
-    /// shown, and a save or deletion drops it once it shows its own listing.
-    library_macros_reading: Option<Task<()>>,
-    /// The latest reading of the Library's World books. Replacing it drops what it would still
-    /// have shown.
-    library_world_books_reading: Option<Task<()>>,
+    /// The editor the Library opens once the instruct, context or reasoning presets of its kind are
+    /// listed, by whichever listing lands.
+    pending_global_editor: Option<PendingEditor>,
     /// The session whose preset the Sampling preset chip was last asked to show.
     sampling_chip_session: Option<String>,
     /// The session whose prompts the Prompt chip was last asked to show.
@@ -473,8 +437,8 @@ impl AppView {
                 ChatViewEvent::Template(action) => {
                     view.template_banner_action(action, window, cx);
                 }
-                ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, window, cx),
-                ChatViewEvent::ListMacros => view.list_macros_for_drawer(window, cx),
+                ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, cx),
+                ChatViewEvent::ListMacros => view.list_macros_for_drawer(cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
                 ChatViewEvent::ReviewRoles => view.open_library(window, cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
@@ -532,20 +496,7 @@ impl AppView {
             deleted_row: None,
             message_to_reveal: None,
             session_for_draft: None,
-            preset_work: None,
-            global_presets: GlobalPresets::default(),
-            regex_work: RegexWork::default(),
-            library_presets_reading: None,
-            theme_generation: 0,
-            theme_tasks: 0,
-            macro_reading: None,
-            macro_list_reading: None,
-            world_book_work: None,
-            character_work: None,
-            persona_work: None,
-            macro_work: None,
-            library_macros_reading: None,
-            library_world_books_reading: None,
+            pending_global_editor: None,
             sampling_chip_session: None,
             prompt_chip_session: None,
             macro_lookup_gate: None,
@@ -581,7 +532,7 @@ impl AppView {
             focus_availability: None,
             focus_requests: None,
         };
-        view.watch_themes(theme_changes, window, cx);
+        view.watch_themes(theme_changes, cx);
         view.start(startup, window, cx);
         view
     }

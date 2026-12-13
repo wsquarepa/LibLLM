@@ -188,6 +188,32 @@ fn run_while_held(visual: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn closing_waits_for_a_write_of_every_kind(cx: &mut TestAppContext) {
+    let mut went_ahead = Vec::new();
+    for write in Write::ALL {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+        write.prepare(&view, &mut visual);
+        let (release, holder) = hold_write_lock();
+        write.ask(&mut visual);
+
+        assert!(!visual.simulate_close(), "{write:?}");
+        run_while_held(&mut visual);
+        let closed = cx.update(|cx| cx.windows().is_empty());
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+        if closed {
+            went_ahead.push(write);
+        } else {
+            assert!(write.is_stored_in(&stored_database()), "{write:?}");
+        }
+    }
+    assert_eq!(went_ahead, [], "the window closed over these writes");
+}
+
+#[gpui::test]
 async fn a_restore_waits_for_a_write_so_the_safety_copy_holds_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = startup_after(prepare_database);

@@ -1,12 +1,13 @@
 //! Theme operations for the Library and their effect on the active appearance.
 
+use std::convert::Infallible;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_app::export_file::{ExportFile, WriteMode};
 use adamantine_app::theme_store::{
-    DeleteThemeError, LeftoverThemeFile, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError,
-    ThemeWatchError, ThemeWriteError, same_theme_name,
+    LeftoverThemeFile, ThemeChanges, ThemeListing, ThemeStore, ThemeStoreError, ThemeWatchError,
+    ThemeWriteError, same_theme_name,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
@@ -17,7 +18,7 @@ use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::work::run_blocking;
+use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
@@ -25,39 +26,29 @@ use crate::library::{
 };
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
-use crate::tokio_bridge::{self, TokioBridgeError};
 
 const THEME_EXPORT_FAILED: &str = "Could not export the theme";
 
-/// Why a file of the themes folder was not written or removed: the store refused, or the
-/// worker that did it did not return.
-#[derive(Debug, thiserror::Error)]
-enum ThemeWorkError<E: std::error::Error + 'static> {
-    #[error(transparent)]
-    Store(E),
-    #[error("the theme file operation stopped before it finished")]
-    Worker(#[source] TokioBridgeError),
+/// A change to the themes folder, with everything it stores.
+#[derive(PartialEq)]
+enum ThemeWrite {
+    Save(Box<ThemeDraft>),
+    Delete(PathBuf),
 }
 
-impl<E: std::error::Error + 'static> ThemeWorkError<E> {
-    fn of(outcome: Result<Result<(), E>, TokioBridgeError>) -> Result<(), Self> {
-        match outcome {
-            Ok(done) => done.map_err(Self::Store),
-            Err(error) => Err(Self::Worker(error)),
-        }
-    }
-}
+/// The themes folder as read, or why it could not be.
+type Listed = Result<ThemeListing, ThemeStoreError>;
 
 #[derive(Debug, thiserror::Error)]
 enum ThemeDeletionError {
     #[error("could not reset the configured themes")]
     Config(#[from] ConfigError),
     #[error(transparent)]
-    Delete(#[from] ThemeWorkError<DeleteThemeError>),
+    Delete(anyhow::Error),
     #[error("The theme settings could not be restored after deletion failed: {}", error_chain(.rollback))]
     Rollback {
         #[source]
-        deletion: ThemeWorkError<DeleteThemeError>,
+        deletion: anyhow::Error,
         rollback: ConfigError,
     },
 }
@@ -68,17 +59,14 @@ enum ThemeSaveError {
     #[error("could not point the theme settings at the new name")]
     Config(#[from] ConfigError),
     #[error(transparent)]
-    Write(#[from] ThemeWorkError<ThemeWriteError>),
+    Write(anyhow::Error),
     #[error("The theme settings could not be restored after the save failed: {}", error_chain(.rollback))]
     Rollback {
         #[source]
-        save: Box<ThemeWorkError<ThemeWriteError>>,
+        save: anyhow::Error,
         rollback: ConfigError,
     },
 }
-
-/// What a callback given a theme refresh or write does once it ends, on the foreground.
-type ThemeStep = Box<dyn FnOnce(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 impl AppView {
     pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,15 +85,12 @@ impl AppView {
 
     /// Reads the themes folder again off the foreground and shows it each time `changes`
     /// reports a change, so a theme file added, edited or removed outside the app shows without
-    /// a restart. Each read is a refresh of its own, which moves the refresh generation on as it
-    /// is asked for: a listing that a newer refresh overtook while it was read is dropped, and
-    /// that loses nothing, since any change made after the newer refresh began reading raises an
-    /// event of its own and so a later listing. A folder that cannot be watched is logged, and
-    /// is then read again only after the app's own writes.
+    /// a restart. A read that a newer one replaced loses nothing, since the newer began after the
+    /// change. A folder that cannot be watched is logged, and is then read again only after the
+    /// app's own writes.
     pub(super) fn watch_themes(
         &mut self,
         changes: Result<ThemeChanges, ThemeWatchError>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut changes = match changes {
@@ -115,102 +100,68 @@ impl AppView {
                 return;
             }
         };
-        self.theme_watch = Some(cx.spawn_in(window, async move |view, cx| {
+        self.theme_watch = Some(cx.spawn(async move |view, cx| {
             while changes.changed().await {
-                let Ok((generation, listing)) = view.update(cx, |view, cx| {
-                    view.theme_generation += 1;
-                    let store = view.theme_store.clone();
-                    let listing = tokio_bridge::spawn_blocking(cx, move || store.list());
-                    (view.theme_generation, listing)
-                }) else {
-                    return;
-                };
-                let listing = match listing.await {
-                    Ok(listing) => listing,
-                    Err(error) => {
-                        tracing::error!(error = %error_chain(&error), "theme.list");
-                        continue;
-                    }
-                };
-                let shown = view.update_in(cx, |view, window, cx| {
-                    if view.theme_generation == generation {
-                        view.show_listed_themes(listing, window, cx);
-                    }
-                });
-                if shown.is_err() {
+                if view.update(cx, |view, cx| view.reload_themes(cx)).is_err() {
                     return;
                 }
             }
         }));
     }
 
-    /// Whether the app is writing a theme file, or reading the themes folder again after its own
-    /// write, which the window shows once it ends.
-    pub fn themes_busy(&self) -> bool {
-        self.theme_tasks > 0
-    }
-
-    /// Reads the themes folder again off the foreground, shows it through
-    /// [`Self::show_listed_themes`], then runs `then`. Only for a change the app has just made
-    /// itself whose next step depends on the new list, such as a deletion that returns to a list
-    /// which must not offer the deleted theme, or an import whose new themes the Library lists
-    /// at once; every other change arrives through [`Self::watch_themes`], which also reports
-    /// this one again a moment later. It moves the refresh generation on as it is asked for,
-    /// before the folder is read, so a watcher listing read before it cannot land after it and
-    /// bring back what it replaced. A newer refresh that overtakes it drops its listing, and the
-    /// folder is read again, so `then` never runs over a list older than one already asked for.
-    fn reload_themes_then(&mut self, then: ThemeStep, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme_generation += 1;
-        let generation = self.theme_generation;
+    /// Reads the themes folder again off the foreground and shows it through
+    /// [`Self::show_listed_themes`].
+    pub(super) fn reload_themes(&mut self, cx: &mut Context<Self>) {
         let store = self.theme_store.clone();
-        let listing = tokio_bridge::spawn_blocking(cx, move || store.list());
-        self.theme_tasks += 1;
-        cx.spawn_in(window, async move |view, cx| {
-            let listing = listing.await;
-            view.update_in(cx, |view, window, cx| {
-                view.theme_tasks -= 1;
-                match listing {
-                    Ok(listing) if view.theme_generation == generation => {
-                        view.show_listed_themes(listing, window, cx);
-                    }
-                    Ok(_) => return view.reload_themes_then(then, window, cx),
-                    Err(error) => tracing::error!(error = %error_chain(&error), "theme.list"),
-                }
-                then(view, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.read_files(
+            Read::Themes,
+            move || Ok::<_, Infallible>(store.list()),
+            |view, listing, window, cx| match listing {
+                Ok(listing) => view.show_listed_themes(listing, window, cx),
+                Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "theme.list"),
+            },
+            cx,
+        );
     }
 
-    /// Reads the themes folder again off the foreground and shows it, as
-    /// [`Self::reload_themes_then`] does with nothing to run after.
-    pub(super) fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload_themes_then(Box::new(|_, _, _| {}), window, cx);
-    }
-
-    /// Runs `write` against the theme store off the foreground, then gives `done` its outcome,
-    /// or why the worker did not return, on the foreground.
-    fn write_themes<T: Send + 'static>(
+    /// Changes the themes folder with `write` as `asked`, then gives `done` its outcome and the
+    /// folder as the write left it, for [`Self::show_written_themes`].
+    fn write_themes<T: Send + 'static, E: Into<anyhow::Error>>(
         &mut self,
-        write: impl FnOnce(&ThemeStore) -> T + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, TokioBridgeError>, &mut Window, &mut Context<Self>)
+        asked: ThemeWrite,
+        write: impl FnOnce(&ThemeStore) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, Option<Listed>, &mut Window, &mut Context<Self>)
         + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let store = self.theme_store.clone();
-        let writing = tokio_bridge::spawn_blocking(cx, move || write(&store));
-        self.theme_tasks += 1;
-        cx.spawn_in(window, async move |view, cx| {
-            let written = writing.await;
-            view.update_in(cx, |view, window, cx| {
-                view.theme_tasks -= 1;
-                done(view, written, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.write_files(
+            asked,
+            move || {
+                let written = write(&store).map_err(Into::into);
+                Ok::<_, Infallible>((written, store.list()))
+            },
+            move |view, outcome, window, cx| match outcome {
+                Ok((written, listing)) => done(view, written, Some(listing), window, cx),
+                Err(error) => done(view, Err(error), None, window, cx),
+            },
+            cx,
+        );
+    }
+
+    /// Shows `listing`, the themes folder as a write left it, at once, so that what follows the
+    /// write finds the new list, and reads the folder again in place of a read under way, which
+    /// may be older than the write.
+    fn show_written_themes(
+        &mut self,
+        listing: Option<Listed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(listing) = listing {
+            self.show_listed_themes(listing, window, cx);
+        }
+        self.reload_themes(cx);
     }
 
     /// Shows `listing`, the themes folder as just read, wherever themes appear:
@@ -222,12 +173,7 @@ impl AppView {
     /// - It raises the "could not be loaded" toast again whenever the number of invalid files
     ///   changes, so the toast shows the new count, and withdraws it once none is left. An
     ///   unchanged count leaves the toast as it is, so a dismissed one stays dismissed.
-    fn show_listed_themes(
-        &mut self,
-        listing: Result<ThemeListing, ThemeStoreError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_listed_themes(&mut self, listing: Listed, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::take(&mut self.themes);
         let previous_invalid = previous.invalid().len();
         self.themes = theme::load_custom(listing, cx);
@@ -271,7 +217,7 @@ impl AppView {
     ) {
         match request {
             ThemeRequest::Export { name, source } => {
-                self.export_theme(name.clone(), source.clone(), window, cx);
+                self.export_theme(name.clone(), source.clone(), cx);
             }
             // Revealing the file opens its parent, the themes folder, on each platform.
             ThemeRequest::ShowInFolder(path) => feedback::reveal(path, cx),
@@ -350,11 +296,21 @@ impl AppView {
         let library = library.clone();
         let name = draft.edit.name.clone();
         self.write_themes(
+            ThemeWrite::Save(Box::new(draft.clone())),
             move |store| write_theme(store, draft),
-            move |view, written, window, cx| {
-                view.theme_written(&library, name, moved, written, window, cx);
+            move |view, written, listing, window, cx| match written {
+                Ok(leftover) => view.theme_written(&library, name, leftover, listing, window, cx),
+                Err(error) => {
+                    let error = match moved.map(|before| view.settings.save_appearance(before)) {
+                        Some(Err(rollback)) => ThemeSaveError::Rollback {
+                            save: error,
+                            rollback,
+                        },
+                        None | Some(Ok(())) => ThemeSaveError::Write(error),
+                    };
+                    view.theme_not_written(&library, &name, error, listing, window, cx);
+                }
             },
-            window,
             cx,
         );
     }
@@ -389,105 +345,59 @@ impl AppView {
         Ok(Some(before))
     }
 
-    /// Shows how the save of the theme draft called `name` went. `moved` is the appearance to put
-    /// back should it have failed, when the save moved a slot.
+    /// Shows `listing`, the themes folder with the draft called `name` saved in it, and closes its
+    /// editor. `leftover` is the old file of a renamed theme that could not be removed.
     fn theme_written(
         &mut self,
         library: &Entity<Library>,
         name: String,
-        moved: Option<AppearanceConfig>,
-        written: Result<Result<Option<LeftoverThemeFile>, ThemeWriteError>, TokioBridgeError>,
+        leftover: Option<LeftoverThemeFile>,
+        listing: Option<Listed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let leftover = match written {
-            Ok(Ok(leftover)) => leftover,
-            Ok(Err(error)) => {
-                self.theme_not_written(
-                    library,
-                    name,
-                    moved,
-                    ThemeWorkError::Store(error),
-                    window,
-                    cx,
-                );
-                return;
-            }
-            Err(error) => {
-                self.theme_not_written(
-                    library,
-                    name,
-                    moved,
-                    ThemeWorkError::Worker(error),
-                    window,
-                    cx,
-                );
-                return;
-            }
-        };
-        let library = library.clone();
-        self.reload_themes_then(
-            Box::new(move |view, window, cx| {
-                // The preview ends with the editor; the window shows the configured theme, which
-                // now reads the saved file.
-                view.theme_preview = None;
-                library.update(cx, |library, cx| library.theme_saved(&name, window, cx));
-                view.apply_theme(window, cx);
-                if let Some(LeftoverThemeFile { path, error }) = leftover {
-                    tracing::warn!(
-                        name = %name,
-                        path = %path.display(),
-                        error = %error_chain(&error),
-                        "theme.save.leftover"
-                    );
-                    feedback::theme_file_left_over(path, window, cx);
-                }
-            }),
-            window,
-            cx,
-        );
+        self.show_written_themes(listing, window, cx);
+        // The preview ends with the editor; the window shows the configured theme, which now
+        // reads the saved file.
+        self.theme_preview = None;
+        library.update(cx, |library, cx| library.theme_saved(&name, window, cx));
+        self.apply_theme(window, cx);
+        if let Some(LeftoverThemeFile { path, error }) = leftover {
+            tracing::warn!(
+                name = %name,
+                path = %path.display(),
+                error = %error_chain(&error),
+                "theme.save.leftover"
+            );
+            feedback::theme_file_left_over(path, window, cx);
+        }
     }
 
-    /// Puts back the choice a failed save of the draft called `name` moved, and says in the editor
-    /// why it was not saved. A save refused because the file changed under the draft shows the
-    /// editor's notice about what the file holds now, once the folder is read again.
+    /// Says in the editor why the draft called `name` was not saved, with the choice its save moved
+    /// put back. A save refused because the file changed under the draft shows the editor's
+    /// notice about what the file holds now, as `listing` has it.
     fn theme_not_written(
         &mut self,
         library: &Entity<Library>,
-        name: String,
-        moved: Option<AppearanceConfig>,
-        error: ThemeWorkError<ThemeWriteError>,
+        name: &str,
+        error: ThemeSaveError,
+        listing: Option<Listed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changed = matches!(
-            error,
-            ThemeWorkError::Store(ThemeWriteError::Changed { .. })
-        );
-        let error = match moved.map(|before| self.settings.save_appearance(before)) {
-            Some(Err(rollback)) => ThemeSaveError::Rollback {
-                save: Box::new(error),
-                rollback,
-            },
-            None | Some(Ok(())) => ThemeSaveError::Write(error),
-        };
-        let rolled_back = !matches!(error, ThemeSaveError::Rollback { .. });
-        if changed && rolled_back {
-            tracing::info!(name = %name, error = %error_chain(&error), "theme.save");
-            let library = library.clone();
-            self.reload_themes_then(
-                Box::new(move |_, window, cx| {
-                    library.update(cx, |library, cx| library.theme_file_changed(window, cx));
-                }),
-                window,
-                cx,
-            );
-            return;
+        match &error {
+            ThemeSaveError::Write(cause)
+                if matches!(cause.downcast_ref(), Some(ThemeWriteError::Changed { .. })) =>
+            {
+                tracing::info!(name = %name, error = %error_chain(&error), "theme.save");
+                self.show_written_themes(listing, window, cx);
+                library.update(cx, |library, cx| library.theme_file_changed(window, cx));
+                return;
+            }
+            ThemeSaveError::Rollback { .. } => self.show_written_themes(listing, window, cx),
+            ThemeSaveError::Write(_) | ThemeSaveError::Config(_) => {}
         }
-        if !rolled_back {
-            self.reload_themes(window, cx);
-        }
-        self.theme_save_failed(library, &name, error, window, cx);
+        self.theme_save_failed(library, name, error, window, cx);
     }
 
     fn theme_save_failed(
@@ -572,39 +482,33 @@ impl AppView {
                 return;
             }
         }
-        let moved = resets;
-        let target = path.to_owned();
         let path = path.to_owned();
+        let target = path.clone();
         self.write_themes(
+            ThemeWrite::Delete(path.clone()),
             move |store| store.delete(&target),
-            move |view, deleted, window, cx| {
-                let error = match ThemeWorkError::of(deleted) {
+            move |view, deleted, listing, window, cx| {
+                let error = match deleted {
                     Ok(()) => {
-                        view.reload_themes_then(
-                            Box::new(move |view, window, cx| {
-                                reported.finish(window, cx);
-                                if let Some(library) = view.library.clone() {
-                                    library.update(cx, |library, cx| {
-                                        library.return_to_themes_after_delete(window, cx);
-                                    });
-                                }
-                            }),
-                            window,
-                            cx,
-                        );
+                        view.show_written_themes(listing, window, cx);
+                        reported.finish(window, cx);
+                        if let Some(library) = view.library.clone() {
+                            library.update(cx, |library, cx| {
+                                library.return_to_themes_after_delete(window, cx);
+                            });
+                        }
                         return;
                     }
-                    Err(deletion) => match moved.then(|| view.settings.save_appearance(before)) {
+                    Err(deletion) => match resets.then(|| view.settings.save_appearance(before)) {
                         Some(Err(rollback)) => ThemeDeletionError::Rollback { deletion, rollback },
                         None | Some(Ok(())) => ThemeDeletionError::Delete(deletion),
                     },
                 };
                 if matches!(error, ThemeDeletionError::Rollback { .. }) {
-                    view.reload_themes(window, cx);
+                    view.show_written_themes(listing, window, cx);
                 }
                 view.theme_not_deleted(&path, &error, &reported, window, cx);
             },
-            window,
             cx,
         );
     }
@@ -623,30 +527,23 @@ impl AppView {
 
     /// Reads the theme's bytes off the foreground, then saves them through
     /// [`Self::save_export`].
-    fn export_theme(
-        &self,
-        name: String,
-        source: ThemeSource,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn export_theme(&mut self, name: String, source: ThemeSource, cx: &mut Context<Self>) {
         let stem = slugify(&name);
         let file_name = if stem.is_empty() {
             "theme.json".to_owned()
         } else {
             format!("{stem}.json")
         };
-        let reading = run_blocking(cx, move || -> anyhow::Result<Vec<u8>> {
-            match source {
-                ThemeSource::BuiltIn(mode) => Ok(theme::bundled_bytes(mode).to_vec()),
-                ThemeSource::File(path) => {
-                    fs::read(&path).with_context(|| format!("Could not read {}", path.display()))
+        self.read_files(
+            Read::Export(Exported::Theme(name.clone())),
+            move || -> anyhow::Result<Vec<u8>> {
+                match source {
+                    ThemeSource::BuiltIn(mode) => Ok(theme::bundled_bytes(mode).to_vec()),
+                    ThemeSource::File(path) => fs::read(&path)
+                        .with_context(|| format!("Could not read {}", path.display())),
                 }
-            }
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let read = reading.await;
-            view.update_in(cx, |view, window, cx| match read {
+            },
+            move |view, read, window, cx| match read {
                 Ok(contents) => {
                     let export = ExportFile {
                         name,
@@ -657,10 +554,9 @@ impl AppView {
                     view.save_export(export, THEME_EXPORT_FAILED, None, window, cx);
                 }
                 Err(error) => report_export_failure(THEME_EXPORT_FAILED, &error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 }
 

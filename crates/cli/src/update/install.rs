@@ -84,8 +84,8 @@ pub(super) async fn download_and_replace(client: &reqwest::Client, asset: &Asset
     let install_start = Instant::now();
     let exe_path =
         std::env::current_exe().context("failed to determine current executable path")?;
-    let tmp_path = crate::paths::append_suffix(&exe_path, ".tmp");
-    let old_path = crate::paths::append_suffix(&exe_path, ".old");
+    let tmp_path = adamantine_app::data_dir::with_suffix(&exe_path, ".tmp");
+    let old_path = adamantine_app::data_dir::with_suffix(&exe_path, ".old");
 
     std::fs::write(&tmp_path, &bytes).context("failed to write temporary file")?;
 

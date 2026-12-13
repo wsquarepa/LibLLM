@@ -759,7 +759,7 @@ pub(crate) fn sidecar_paths(database: &Path) -> [PathBuf; 2] {
 
 /// `path` with `suffix` appended to its last component verbatim: `data.db` and `-wal` make
 /// `data.db-wal`.
-pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)

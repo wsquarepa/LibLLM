@@ -1114,9 +1114,9 @@ impl ChatView {
 
     /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
     /// Once it is stored the owner shows it with the session; a reply that still cannot be
-    /// stored stays on screen and says why. Nothing is saved while condensing runs, which may
-    /// store a Summary on the same branch; Save is disabled until it ends.
-    pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
+    /// stored stays on screen and says why. A request made meanwhile waits, since it would take the
+    /// reply off the screen. Save is disabled while condensing runs.
+    pub fn save_unsaved_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_save_unsaved_reply() {
             return;
         }
@@ -1129,13 +1129,15 @@ impl ChatView {
             let context = connection.read_context()?;
             chat::store_unsaved_reply(&context, &saving)
         });
-        self.reply_save = Some(cx.spawn(async move |this, cx| {
+        self.reply_save = Some(cx.spawn_in(window, async move |this, cx| {
             let saved = match saved.await {
                 Ok(saved) => saved.map_err(anyhow::Error::from),
                 Err(error) => Err(anyhow::Error::from(error)),
             };
-            this.update(cx, |view, cx| view.finish_reply_save(&reply, saved, cx))
-                .ok();
+            this.update_in(cx, |view, window, cx| {
+                view.finish_reply_save(&reply, saved, window, cx);
+            })
+            .ok();
         }));
         cx.notify();
     }
@@ -1144,23 +1146,29 @@ impl ChatView {
         &mut self,
         reply: &UnsavedReply,
         saved: anyhow::Result<NodeId>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.reply_save = None;
         let still_shown = self.unsaved_reply.as_ref() == Some(reply);
         match saved {
-            Ok(_) if still_shown => {
-                self.forget_draft();
-                self.failure = None;
+            Ok(_) => {
+                if still_shown {
+                    self.forget_draft();
+                    self.failure = None;
+                }
+                self.awaiting_reload = true;
                 cx.emit(ChatViewEvent::Settled);
             }
-            Ok(_) => cx.emit(ChatViewEvent::Settled),
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "chat_view.save_unsaved_reply");
                 if still_shown {
                     let retry = self.failure.take().and_then(|failure| failure.retry);
                     let reason = format!("The reply could not be saved: {error:#}");
                     self.failure = Some(Failure::plain(reason, retry));
+                }
+                if let Some(request) = self.queued.take() {
+                    self.give_back(request, window, cx);
                 }
             }
         }
@@ -1593,9 +1601,8 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.generation.is_some()
+        if self.is_busy()
             || self.attachments.is_reading()
-            || self.awaiting_reload
             || self.path_writes > 0
             || self.connection.is_none()
             || self.character_deleted(cx)
@@ -1726,17 +1733,23 @@ impl ChatView {
             .failure
             .as_ref()
             .and_then(|failure| failure.retry.clone())
-            .filter(|_| self.generation.is_none() && !self.awaiting_reload)
+            .filter(|_| !self.is_busy())
         else {
             return;
         };
         self.start(ask.into(), window, cx);
     }
 
+    /// Whether a request has to wait: for the generation in progress, for what it stored to be
+    /// shown, or for the unsaved reply on screen to be saved.
+    fn is_busy(&self) -> bool {
+        self.generation.is_some() || self.awaiting_reload || self.reply_save.is_some()
+    }
+
     /// Runs `request`, after ending the generation in progress. What that one posted stays stored,
     /// and so does what it had received, as a branch.
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() || self.awaiting_reload {
+        if self.is_busy() {
             self.end_generation();
             self.queued = Some(request);
         } else {
@@ -1932,11 +1945,7 @@ impl ChatView {
     }
 
     /// The request never reached storage, so there is no stored message to retry. The messages
-    /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer with its attachments (to the draft set aside, during an edit), an edited
-    /// user message back to the composer as an edit, and an edited reply or Summary back to its
-    /// row's editor, instead of being lost. While another edit is open where it would go back to,
-    /// it waits for that one to be closed.
+    /// are shown as they were before the request.
     fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_mut() else {
             return;
@@ -1945,6 +1954,16 @@ impl ChatView {
         if let Some(shown) = self.shown.as_mut() {
             shown.messages = std::mem::take(&mut generation.before);
         }
+        self.give_back(request, window, cx);
+        self.failure = Some(Failure::plain(message, None));
+        self.finish_generation(cx);
+    }
+
+    /// Puts what the user wrote for a `request` that was not stored back where it was, instead of
+    /// losing it: a message in the composer with its attachments (in the draft set aside, during
+    /// an edit), an edited user message in the composer as an edit, and an edited reply or Summary
+    /// in its row's editor. While another edit is open there, it waits for that one to be closed.
+    fn give_back(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             Request::Ask {
                 ask:
@@ -1993,8 +2012,6 @@ impl ChatView {
                 self.return_refused_row_edit(held, window, cx);
             }
         }
-        self.failure = Some(Failure::plain(message, None));
-        self.finish_generation(cx);
     }
 
     /// Puts a refused message back in the composer with its files, ahead of those attached

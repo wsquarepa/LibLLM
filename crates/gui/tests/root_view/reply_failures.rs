@@ -209,6 +209,62 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
     );
 }
 
+/// Presses Save and then Enter while another writer holds the write lock, whose `writes` land just
+/// before the Save's.
+fn save_and_press_enter(visual: &mut VisualTestContext, writes: &str) {
+    let (release, holder) = hold_write_lock_then(writes.to_owned());
+    click(visual, SAVE_UNSAVED_SELECTOR);
+    press_enter(visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+}
+
+#[gpui::test]
+async fn enter_while_a_reply_is_saved_costs_neither_the_reply_nor_the_message(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &["Whole"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    refuse_replies();
+    send_message(&view, &mut visual, "Hello");
+    type_message(&mut visual, "And then");
+
+    save_and_press_enter(
+        &mut visual,
+        "DROP TRIGGER refuse_replies;
+         CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'refused again'); END;",
+    );
+    wait_until(&mut visual, |visual| {
+        chat_error(&view, visual).is_some_and(|shown| shown.contains("refused again"))
+    });
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+    assert_eq!(composer_text(&view, &visual), "And then");
+
+    // The other writer's message takes the id that comes next.
+    save_and_press_enter(
+        &mut visual,
+        "DROP TRIGGER refuse_replies;
+         INSERT INTO messages (id, session_id, parent_id, role, content, timestamp)
+         SELECT COUNT(*), session_id, 0, 'system', 'Elsewhere', timestamp FROM messages;",
+    );
+    wait_until(&mut visual, |visual| draft(&view, visual).is_none());
+    settle_stored_work(&mut visual);
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    let tree = stored_session(&id).tree;
+    let branch: Vec<_> = tree
+        .branch_path()
+        .iter()
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(branch, ["Hello", "Half a", "And then", "Whole"]);
+}
+
 #[gpui::test]
 async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

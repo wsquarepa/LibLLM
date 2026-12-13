@@ -18,7 +18,7 @@ use super::editor::{
     BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
 };
 use super::regex_list::{scope_label, target_label};
-use super::{Kind, LibraryEvent, RegexRequest};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -441,7 +441,7 @@ impl LibraryEditor for RegexEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
-            .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(editor, draft)))
+            .map(|draft| LibraryRequest::save(editor, Draft::RegexRule(draft)).into())
             .map_err(|error| match error {
                 RuleError::EmptyName => Refusal::Name(BadName::Missing, error.to_string()),
                 RuleError::InvalidPattern(_) | RuleError::NoScope | RuleError::NoTarget => {

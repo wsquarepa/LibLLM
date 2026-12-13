@@ -1,24 +1,18 @@
-//! Database work behind the System prompts Library view.
+//! The work behind the Prompt chip: what it offers the open session, and the Library editor it
+//! opens.
 
 use std::rc::Rc;
 
-use adamantine_app::system_prompts::PromptEntry;
-use adamantine_app::{session_prompt, system_prompts};
+use adamantine_app::session_prompt;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::Database;
-use adamantine_storage::error::DbError;
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, Context, Window};
 use uuid::Uuid;
 
-use super::library::refusal;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{
-    EditorRefused, Library, SystemPromptDraft, SystemPromptEditorStart, SystemPromptRequest,
-    SystemPromptSaved,
-};
+use crate::library::{EditorRefused, SystemPromptEditorStart};
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
@@ -134,152 +128,6 @@ impl AppView {
             cx,
         );
     }
-
-    /// Lists the stored prompts in the Library, read off the foreground, then opens the editor
-    /// `start` asks for.
-    pub(super) fn show_library_system_prompts(
-        &mut self,
-        library: &Entity<Library>,
-        start: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.session.open.is_none() {
-            return;
-        }
-        let waited = start.is_some();
-        // A later listing with no editor to open does not take the place of one that has.
-        let key = if waited {
-            Read::NextSystemPrompt
-        } else {
-            Read::LibrarySystemPrompts
-        };
-        let library = library.clone();
-        self.read(
-            key,
-            system_prompts::list,
-            move |view, listed, window, cx| {
-                library.update(cx, |library, cx| {
-                    show_listed(library, listed, start, window, cx)
-                });
-                if waited {
-                    view.reveal_library(&library, window, cx);
-                }
-            },
-            cx,
-        );
-    }
-
-    /// Stores `request`, then shows the Library what it left stored, or why it failed.
-    pub(super) fn library_system_prompt_request(
-        &mut self,
-        library: &Entity<Library>,
-        request: SystemPromptRequest,
-        cx: &mut Context<Self>,
-    ) {
-        let asked = request.clone();
-        let library = library.clone();
-        match request {
-            SystemPromptRequest::Save(editor, draft) => self.write_system_prompts(
-                asked,
-                {
-                    let SystemPromptDraft { id, name, content } = draft.clone();
-                    move |db| match id {
-                        Some(id) => db.update_system_prompt(id, &name, &content).map(|()| id),
-                        None => system_prompts::create(db, &name, &content),
-                    }
-                },
-                move |saved, window, cx| {
-                    library.update(cx, |library, cx| match saved {
-                        Ok(id) => library.system_prompt_saved(editor, id, draft, window, cx),
-                        Err(error) => library.refused(editor, refusal(&error), window, cx),
-                    });
-                },
-                cx,
-            ),
-            SystemPromptRequest::Delete(id) => self.write_system_prompts(
-                asked,
-                move |db| db.delete_system_prompt(id),
-                move |deleted, window, cx| {
-                    library.update(cx, |library, cx| library.system_prompt_delete_finished(cx));
-                    if let Err(error) = deleted {
-                        let report = error_chain(error.as_ref());
-                        feedback::failure("Could not delete the system prompt", report, window, cx);
-                    }
-                },
-                cx,
-            ),
-        }
-    }
-
-    /// Runs `write`, shows the prompts it left in the Library, then gives `answer` its outcome.
-    fn write_system_prompts<T: Send + 'static>(
-        &mut self,
-        asked: SystemPromptRequest,
-        write: impl FnOnce(&Database) -> Result<T, DbError> + Send + 'static,
-        answer: impl FnOnce(anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.write(
-            asked,
-            move |db| write(db).map(|written| (written, system_prompts::list(db))),
-            move |view, written, window, cx| {
-                let written = written.map(|(written, listed)| {
-                    view.system_prompts_changed(listed.map_err(Into::into), cx);
-                    written
-                });
-                answer(written, window, cx);
-            },
-            cx,
-        );
-    }
-
-    /// Shows the prompts as a change left them in the Library.
-    fn system_prompts_changed(
-        &mut self,
-        listed: anyhow::Result<Vec<PromptEntry>>,
-        cx: &mut Context<Self>,
-    ) {
-        log_unlisted(&listed);
-        // A reading still under way may predate the change.
-        self.work.forget_read(&Read::LibrarySystemPrompts);
-        if let Some(library) = self.library() {
-            library.update(cx, |library, cx| library.show_system_prompts(listed, cx));
-        }
-    }
-}
-
-fn log_unlisted(listed: &anyhow::Result<Vec<PromptEntry>>) {
-    if let Err(error) = listed {
-        tracing::error!(error = %error_chain(error.as_ref()), "app_view.system_prompt_list");
-    }
-}
-
-/// Shows `listed` in the Library and opens the editor `start` asks for, or says why it could not.
-fn show_listed(
-    library: &mut Library,
-    listed: anyhow::Result<Vec<PromptEntry>>,
-    start: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
-    window: &mut Window,
-    cx: &mut Context<Library>,
-) {
-    log_unlisted(&listed);
-    let failed = listed.is_err();
-    library.show_system_prompts(listed, cx);
-    let Some((start, on_saved)) = start else {
-        return;
-    };
-    if failed {
-        feedback::failure(
-            "Could not open the system prompt editor",
-            "The system prompts could not be listed.",
-            window,
-            cx,
-        );
-    } else if let Err(refused) =
-        library.edit_system_prompt_from_outside(start, on_saved, window, cx)
-    {
-        prompt_editor_refused(refused, window, cx);
-    }
 }
 
 /// Says why a system prompt editor asked for from outside the Library did not open.
@@ -288,6 +136,12 @@ pub(super) fn prompt_editor_refused(refused: EditorRefused, window: &mut Window,
         EditorRefused::Busy => feedback::failure(
             "Could not open the system prompt editor",
             "The Library has an editor or an import open.",
+            window,
+            cx,
+        ),
+        EditorRefused::NotListed => feedback::failure(
+            "Could not open the system prompt editor",
+            "The system prompts could not be listed.",
             window,
             cx,
         ),

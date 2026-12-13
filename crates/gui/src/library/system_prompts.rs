@@ -11,13 +11,9 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::editing::open_once_stored;
-use super::editor::EditorId;
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
-use super::system_prompt_editor::{
-    EditorDraft, SystemPromptDraft, SystemPromptEditor, SystemPromptEditorStart,
-};
-use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
-use crate::confirm;
+use super::system_prompt_editor::{EditorDraft, SystemPromptDraft, SystemPromptEditorStart};
+use super::{Arrival, ItemId, Kind, Layout, Library, LibraryRequest, usage_label};
 use crate::detail_panel;
 use crate::dialog_controls::labelled_button;
 use crate::keyboard::CursorDirection;
@@ -26,22 +22,6 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_kit_assets::IconName;
 
 const ROW_HEIGHT: Pixels = px(36.);
-
-#[derive(Clone, PartialEq)]
-pub(crate) enum SystemPromptRequest {
-    Save(EditorId, SystemPromptDraft),
-    Delete(Uuid),
-}
-
-/// What a delete confirmation says: the prompt, and what happens to the sessions that link it.
-fn deletion_consequence(name: &str, sessions: usize) -> String {
-    let moved = match sessions {
-        0 => "",
-        1 => "; it moves to Assistant or Roleplay",
-        _ => "; they move to Assistant or Roleplay",
-    };
-    format!("Delete “{name}”? {}{moved}", usage_label(sessions))
-}
 
 impl Row for PromptEntry {
     fn id(&self) -> Uuid {
@@ -57,7 +37,6 @@ pub(super) struct SystemPromptList {
     pub(super) rows: RowList<PromptEntry>,
     /// The selected prompt's body, rendered as the cursor moves to it.
     markdown: Option<Entity<TextViewState>>,
-    pub(super) deleting: bool,
 }
 
 impl SystemPromptList {
@@ -65,7 +44,6 @@ impl SystemPromptList {
         Self {
             rows: RowList::new(cx),
             markdown: None,
-            deleting: false,
         }
     }
 
@@ -176,35 +154,6 @@ impl Library {
         cx.notify();
     }
 
-    /// Answers `editor`, whose draft was stored as prompt `id` and reads `stored`, as
-    /// [`Self::saved`] does, then tells whoever asked for the prompt from outside the Library.
-    pub(crate) fn system_prompt_saved(
-        &mut self,
-        editor: EditorId,
-        id: Uuid,
-        stored: SystemPromptDraft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let on_saved = self
-            .editor::<SystemPromptEditor>()
-            .filter(|_| self.holds_editor(editor))
-            .and_then(|form| form.read(cx).on_saved.clone());
-        self.saved::<SystemPromptEditor>(
-            editor,
-            SystemPromptDraft {
-                id: Some(id),
-                ..stored
-            },
-            |library, _, cx| library.select_system_prompt(id, cx),
-            window,
-            cx,
-        );
-        if let Some(on_saved) = on_saved {
-            window.defer(cx, move |window, cx| on_saved(id, window, cx));
-        }
-    }
-
     pub(super) fn new_system_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_system_prompt_draft(
             SystemPromptEditorStart::New,
@@ -239,39 +188,14 @@ impl Library {
         open_listed(SystemPromptEditorStart::Duplicate(id), cx);
     }
 
-    fn delete_system_prompt(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.system_prompts.deleting {
-            return;
-        }
-        let Some(entry) = self
+    fn delete_system_prompt(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
+        if self
             .system_prompts
             .find(id)
-            .filter(|entry| !entry.prompt.builtin)
-        else {
-            return;
-        };
-        let library = cx.weak_entity();
-        confirm::destructive(
-            "Delete system prompt",
-            deletion_consequence(&entry.prompt.name, entry.usage),
-            "Delete system prompt",
-            window,
-            cx,
-            move |_, cx| {
-                library
-                    .update(cx, |library, cx| {
-                        library.system_prompts.deleting = true;
-                        cx.emit(LibraryEvent::SystemPrompt(SystemPromptRequest::Delete(id)));
-                        cx.notify();
-                    })
-                    .ok();
-            },
-        );
-    }
-
-    pub(crate) fn system_prompt_delete_finished(&mut self, cx: &mut Context<Self>) {
-        self.system_prompts.deleting = false;
-        cx.notify();
+            .is_some_and(|entry| !entry.prompt.builtin)
+        {
+            cx.emit(LibraryRequest::Delete(ItemId::SystemPrompt(id)).into());
+        }
     }
 
     fn open_system_prompt_row(
@@ -448,22 +372,5 @@ impl Library {
             .into_any_element(),
             actions.into_any_element(),
         ])
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::deletion_consequence;
-
-    #[test]
-    fn a_delete_confirmation_counts_the_sessions_and_says_where_they_move() {
-        assert_eq!(
-            [0, 1, 2].map(|count| deletion_consequence("Muse", count)),
-            [
-                "Delete “Muse”? Used by no sessions",
-                "Delete “Muse”? Used by 1 session; it moves to Assistant or Roleplay",
-                "Delete “Muse”? Used by 2 sessions; they move to Assistant or Roleplay",
-            ]
-        );
     }
 }

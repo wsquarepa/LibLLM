@@ -7,14 +7,12 @@ use adamantine_app::server_template::{
 };
 use adamantine_app::settings::SettingChange;
 use adamantine_core::config::{Config, ServerTemplateMatch};
-use adamantine_core::preset::InstructPreset;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
 use super::backend::ModelStatus;
-use super::global_presets::PendingEditor;
 use super::library::LibraryStart;
 use super::work::Read;
 use super::{AppView, feedback};
@@ -281,8 +279,12 @@ impl AppView {
                 let Some(preset) = suggested_preset(&suggestion) else {
                     return;
                 };
-                let pending = PendingEditor::new::<InstructPreset>(preset, Arrival::Outside);
-                self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
+                let start = LibraryStart::GlobalPreset {
+                    kind: PresetKind::Instruct,
+                    id: preset,
+                    arrival: Arrival::Outside,
+                };
+                self.open_library_editing(start, window, cx);
             }
             TemplateBannerAction::OpenInstructPresets => {
                 if let Some(library) = self.open_library(window, cx) {

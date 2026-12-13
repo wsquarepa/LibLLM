@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use adamantine_app::characters::{self, PictureError};
+use adamantine_app::characters::{self, PictureError, RoleId, RoleSaveError};
 use adamantine_app::preset_store::PresetSaveError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, StoredPicture};
@@ -16,20 +17,41 @@ use anyhow::Context as _;
 use gpui::{App, Context, Entity, Image, PathPromptOptions, Window, prelude::*};
 use uuid::Uuid;
 
-use super::characters::CardWrite;
-use super::global_presets::PendingEditor;
 use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
-use super::{AppView, feedback, system_prompts};
+use super::{AppView, feedback, global_presets, system_prompts};
 use crate::library::{
-    Arrival, BadName, CardGridHost, EditorStart, Library, LibraryEvent, PictureRequest, Refusal,
-    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
+    Arrival, BadName, CardGridHost, EditorStart, Kind, Library, LibraryEvent, LibraryRequest,
+    PictureRequest, Refusal, StoredList, SystemPromptEditorStart, SystemPromptSaved,
+    ThemeEditorStart, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
 use crate::settings_modal::Section;
 
+/// Why the name of a character or persona kept it from being stored, when `error` is about that.
+fn role_name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Option<Refusal> {
+    match error.downcast_ref::<RoleSaveError<Id>>()? {
+        RoleSaveError::NameRequired => Some(Refusal::Name(
+            BadName::Missing,
+            "Name is required".to_owned(),
+        )),
+        RoleSaveError::NameTaken { name } => {
+            let reason = format!("A {} named {name} already exists", Id::KIND);
+            Some(Refusal::Name(BadName::Taken, reason))
+        }
+        RoleSaveError::NotFound { .. }
+        | RoleSaveError::Storage { .. }
+        | RoleSaveError::NotStored { .. } => None,
+    }
+}
+
 /// What an editor says about its draft, which `error` kept from being stored.
 pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
+    let of_a_role =
+        role_name_refusal::<CharacterId>(error).or_else(|| role_name_refusal::<PersonaId>(error));
+    if let Some(refusal) = of_a_role {
+        return refusal;
+    }
     let stored = match error.downcast_ref() {
         Some(PresetSaveError::Database(error)) => Some(error),
         Some(PresetSaveError::Blocked { .. }) | None => error.downcast_ref(),
@@ -50,7 +72,11 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
 pub(super) enum LibraryStart {
     Preset(EditorStart),
     /// The editor of an instruct, context or reasoning preset.
-    GlobalPreset(PendingEditor),
+    GlobalPreset {
+        kind: PresetKind,
+        id: Uuid,
+        arrival: Arrival,
+    },
     /// The editor of a system prompt: see [`AppView::open_system_prompt_editor`].
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     /// The theme editor, from Settings.
@@ -120,19 +146,6 @@ fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
     })
 }
 
-/// Stores `png` as the picture of `target` and returns it as stored.
-fn replace_picture(
-    db: &Database,
-    target: &PortraitId,
-    png: &[u8],
-) -> anyhow::Result<StoredPicture> {
-    match target {
-        PortraitId::Character(id) => db.set_character_picture(id, png),
-        PortraitId::Persona(id) => db.set_persona_picture(id, png),
-    }
-    .context("Could not store the picture")
-}
-
 /// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
 /// application crate decides which files it accepts. Resolves to `None` when the user chose
 /// none.
@@ -176,6 +189,15 @@ impl AppView {
         Some(library)
     }
 
+    /// Opens the Library on its Regex rules.
+    pub(super) fn open_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(library) = self.open_library(window, cx) {
+            library.update(cx, |library, cx| {
+                library.switch_kind(Kind::RegexRule, window, cx)
+            });
+        }
+    }
+
     /// Opens the Library at a system prompt editor. Every save passes the stored UUID to
     /// `on_saved`, with the editor still open when the form changed meanwhile. Cancelling drops the
     /// callback.
@@ -213,12 +235,25 @@ impl AppView {
                 false
             }
             LibraryStart::Preset(stored @ EditorStart::Stored(_)) => {
-                self.show_library_presets(&library, Some(stored), cx);
+                let list = StoredList::SamplingPresets;
+                let open =
+                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
+                        library.edit_preset_from_outside(stored, window, cx);
+                    };
+                self.open_from_list(&library, list, open, cx);
                 true
             }
-            LibraryStart::GlobalPreset(pending) => {
-                self.pending_global_editor = Some(pending);
-                self.show_library_global_presets(&library, cx);
+            LibraryStart::GlobalPreset { kind, id, arrival } => {
+                let open =
+                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
+                        let opened = with_preset_kind!(kind, T => {
+                            library.edit_global_from_outside::<T>(id, arrival, window, cx)
+                        });
+                        if let Err(refused) = opened {
+                            global_presets::editor_refused(refused, window, cx);
+                        }
+                    };
+                self.open_from_list(&library, StoredList::GlobalPresets(kind), open, cx);
                 true
             }
             LibraryStart::Prompt(start @ SystemPromptEditorStart::New, on_saved) => {
@@ -231,7 +266,15 @@ impl AppView {
                 false
             }
             LibraryStart::Prompt(stored, on_saved) => {
-                self.show_library_system_prompts(&library, Some((stored, on_saved)), cx);
+                let open =
+                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
+                        let opened =
+                            library.edit_system_prompt_from_outside(stored, on_saved, window, cx);
+                        if let Err(refused) = opened {
+                            system_prompts::prompt_editor_refused(refused, window, cx);
+                        }
+                    };
+                self.open_from_list(&library, StoredList::SystemPrompts, open, cx);
                 true
             }
             LibraryStart::Theme(start) => {
@@ -271,6 +314,22 @@ impl AppView {
         }
     }
 
+    /// Lists `list` again in `library`, then opens there the editor `open` fills from its rows.
+    fn open_from_list(
+        &mut self,
+        library: &Entity<Library>,
+        list: StoredList,
+        open: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        let then = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            library.update(cx, |library, cx| open(library, window, cx));
+            view.reveal_library(&library, window, cx);
+        };
+        self.read_library_list(Read::OpensNext, list, then, cx);
+    }
+
     /// Takes a new Library into the slot, over the new-chat wizard or in place of any other modal,
     /// and lists in it what is stored. [`Self::reveal_library`] shows it. `None` when it cannot
     /// open now: see [`Self::make_way`].
@@ -292,7 +351,7 @@ impl AppView {
                     let library = library.downgrade();
                     let open = Rc::clone(open);
                     view.read_files(
-                        Read::NextRow,
+                        Read::OpensNext,
                         || anyhow::Ok(()),
                         move |_, _, window, cx| {
                             library
@@ -302,15 +361,14 @@ impl AppView {
                         cx,
                     );
                 }
-                LibraryEvent::SectionChosen => view.work.forget_what_opens_next(),
+                LibraryEvent::SectionChosen => {
+                    view.work.forget_read(&Read::OpensNext);
+                }
                 LibraryEvent::LoadPictures(requests) => {
                     view.load_card_pictures(library, requests.clone(), cx);
                 }
                 LibraryEvent::ChangePicture(target) => {
-                    view.change_picture(target.clone(), cx);
-                }
-                LibraryEvent::DeleteCard(card) => {
-                    view.confirm_card_deletion(library, card.clone(), cx);
+                    view.change_picture(library, target.clone(), cx);
                 }
                 LibraryEvent::ChooseDraftPicture(requester) => {
                     view.choose_draft_picture(library, *requester, cx);
@@ -321,30 +379,11 @@ impl AppView {
                 LibraryEvent::Persona(request) => {
                     view.library_persona_request(library, request, cx);
                 }
-                LibraryEvent::SamplingPreset(request) => {
-                    view.library_preset_request(library, request, cx);
+                LibraryEvent::EditWorldBook(id) => {
+                    view.edit_world_book(library, *id, None, Arrival::List, cx);
                 }
-                LibraryEvent::InstructPreset(change) => {
-                    view.library_global_preset_request(library, change, window, cx);
-                }
-                LibraryEvent::ContextPreset(change) => {
-                    view.library_global_preset_request(library, change, window, cx);
-                }
-                LibraryEvent::ReasoningPreset(change) => {
-                    view.library_global_preset_request(library, change, window, cx);
-                }
-                LibraryEvent::SystemPrompt(request) => {
-                    view.library_system_prompt_request(library, request.clone(), cx);
-                }
-                LibraryEvent::RegexRule(request) => {
-                    view.library_regex_request(library, request, window, cx);
-                }
-                LibraryEvent::Macro(request) => {
-                    view.library_macro_request(library, request, window, cx);
-                }
-                LibraryEvent::WorldBook(request) => {
-                    view.library_world_book_request(library, request, cx);
-                }
+                LibraryEvent::Change(request) => view.change_library(library, request.clone(), cx),
+                LibraryEvent::Export(request) => view.export_from_library(request.clone(), cx),
                 LibraryEvent::Theme(request) => view.library_theme_request(request, window, cx),
                 LibraryEvent::ThemeDraft(request) => {
                     view.theme_draft_request(library, request, window, cx);
@@ -368,15 +407,8 @@ impl AppView {
             },
         );
         self.hold_modal(Modal::Library(library.clone()), returns_focus, events);
-        self.show_library_presets(&library, None, cx);
-        self.pending_global_editor = None;
-        self.show_library_global_presets(&library, cx);
-        self.show_library_system_prompts(&library, None, cx);
-        self.show_library_regex_rules(&library, cx);
-        self.show_library_macros(&library, cx);
-        self.show_library_world_books(&library, cx);
+        self.read_library_lists(StoredList::ALL, cx);
         self.show_library_themes(&library, cx);
-        self.reload_library_entries(cx);
         Some(library)
     }
 
@@ -408,30 +440,6 @@ impl AppView {
         if !self.library_shown() {
             self.close_modal(library.entity_id(), window, cx);
         }
-    }
-
-    /// Reads the characters and personas that the open Library and the wizard list, off the
-    /// foreground thread.
-    pub(super) fn reload_library_entries(&mut self, cx: &mut Context<Self>) {
-        if self.library().is_none() && self.new_chat_wizard().is_none()
-            || self.session.open.is_none()
-        {
-            return;
-        }
-        self.read(
-            Read::LibraryCards,
-            characters::list_library,
-            |view, entries, window, cx| {
-                if let Err(error) = &entries {
-                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
-                }
-                view.relist_new_chat(&entries, window, cx);
-                if let Some(library) = view.library() {
-                    library.update(cx, |library, cx| library.load(entries, cx));
-                }
-            },
-            cx,
-        );
     }
 
     /// Shows the requested pictures that another view already holds, and reads the others off
@@ -515,13 +523,26 @@ impl AppView {
     }
 
     /// Asks for a picture file and stores it for `target` at once.
-    fn change_picture(&mut self, target: PortraitId, cx: &mut Context<Self>) {
+    fn change_picture(
+        &mut self,
+        library: &Entity<Library>,
+        target: PortraitId,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
         self.choose_picture(
             Read::CardPicture(target.clone()),
             move |view, chosen, window, cx| match chosen {
-                Ok(Some(png)) => view.store_picture(target, png, cx),
-                Ok(None) => view.finish_picture_change(target, Ok(None), window, cx),
-                Err(error) => view.finish_picture_change(target, Err(error), window, cx),
+                Ok(Some(png)) => {
+                    let request = LibraryRequest::ChangePicture(target, png);
+                    view.store_library_change(library, request, None, cx);
+                }
+                Ok(None) => {
+                    if let Some(library) = view.library() {
+                        library.update(cx, |library, cx| library.cancel_picture_change(cx));
+                    }
+                }
+                Err(error) => view.picture_change_failed(target, &error, window, cx),
             },
             cx,
         );
@@ -540,59 +561,74 @@ impl AppView {
         }
     }
 
-    fn store_picture(&mut self, target: PortraitId, png: Vec<u8>, cx: &mut Context<Self>) {
-        let stored = target.clone();
-        self.write(
-            CardWrite::ChangePicture(target.clone(), png.clone()),
-            move |db| replace_picture(db, &target, &png),
-            move |view, outcome, window, cx| {
-                view.finish_picture_change(stored, outcome.map(Some), window, cx);
-            },
-            cx,
-        );
+    /// Shows `picture` as the one of `card` now in the open Library.
+    pub(super) fn show_stored_picture(
+        &mut self,
+        card: PortraitId,
+        picture: StoredPicture,
+        cx: &mut Context<Self>,
+    ) {
+        let StoredPicture { key, png } = picture;
+        let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
+        if let Some(library) = self.library() {
+            library.update(cx, |library, cx| {
+                library.show_changed_picture(card, picture, cx);
+            });
+        }
     }
 
-    /// Shows the outcome of a picture change: `None` when the user chose no file. A failure
-    /// whose Library has been closed is a toast.
-    fn finish_picture_change(
+    /// Says in the open Library why the picture of `card` was not changed, or in a toast when none
+    /// is open.
+    pub(super) fn picture_change_failed(
         &mut self,
-        target: PortraitId,
-        outcome: anyhow::Result<Option<StoredPicture>>,
+        card: PortraitId,
+        error: &anyhow::Error,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let library = self.library().cloned();
-        match outcome {
-            Ok(Some(StoredPicture { key, png })) => {
-                let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
-                if let Some(library) = library {
-                    library.update(cx, |library, cx| {
-                        library.show_changed_picture(target, picture, cx);
-                    });
-                }
-                self.relist_sessions(cx);
-            }
-            Ok(None) => {
-                if let Some(library) = library {
-                    library.update(cx, |library, cx| library.cancel_picture_change(cx));
-                }
-            }
-            Err(error) => {
-                tracing::warn!(
-                    id = %target.uuid(),
-                    error = %error_chain(error.as_ref()),
-                    "app_view.change_picture"
-                );
-                let message = format!("{error:#}");
-                match library {
-                    Some(library) => library.update(cx, |library, cx| {
-                        library.fail_picture_change(target, message, cx);
-                    }),
-                    None => {
-                        feedback::failure("Could not change the picture", message, window, cx);
-                    }
-                }
-            }
+        let message = format!("{error:#}");
+        match self.library() {
+            Some(library) => library.update(cx, |library, cx| {
+                library.fail_picture_change(card, message, cx);
+            }),
+            None => feedback::failure("Could not change the picture", message, window, cx),
         }
+    }
+
+    /// Reads the book and opens the editor on it at the entry in position `entry` of its list
+    /// (its first when that is past its end, or not given), leaving for where `arrival` says.
+    pub(super) fn edit_world_book(
+        &mut self,
+        library: &Entity<Library>,
+        id: Uuid,
+        entry: Option<usize>,
+        arrival: Arrival,
+        cx: &mut Context<Self>,
+    ) {
+        let library = library.clone();
+        self.read(
+            Read::OpensNext,
+            move |db| db.get_worldbook(id),
+            move |view, loaded, window, cx| match loaded {
+                Ok(book) => {
+                    library.update(cx, |library, cx| {
+                        let draft = WorldBookDraft::stored(id, book);
+                        library.open_world_book_editor(draft, arrival, entry, window, cx);
+                    });
+                    view.reveal_library(&library, window, cx);
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
+                    feedback::failure(
+                        "Could not open the World book",
+                        format!("{error:#}"),
+                        window,
+                        cx,
+                    );
+                    view.abandon_hidden_library(&library, window, cx);
+                }
+            },
+            cx,
+        );
     }
 }

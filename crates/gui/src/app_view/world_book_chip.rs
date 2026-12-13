@@ -86,16 +86,13 @@ impl AppView {
         let Some(library) = self.open_library(window, cx) else {
             return;
         };
-        let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
-        let opened = library.update(cx, |library, cx| {
-            library.open_world_book_editor(draft, Arrival::Outside, None, window, cx)
+        let draft = WorldBookDraft {
+            attach_to: Some(session_id.to_owned()),
+            ..WorldBookDraft::blank(names.iter().map(String::as_str))
+        };
+        library.update(cx, |library, cx| {
+            library.open_world_book_editor(draft, Arrival::Outside, None, window, cx);
         });
-        if opened {
-            self.world_book_for_chat = library
-                .read(cx)
-                .editor_id()
-                .map(|editor| (editor, session_id.to_owned()));
-        }
     }
 
     /// Tells the user that a book was stored but not attached to the chat it was made from.

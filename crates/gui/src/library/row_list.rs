@@ -17,10 +17,9 @@ use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtua
 use uuid::Uuid;
 
 use super::{
-    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RenameItem, ShowItemMenu,
-    name_matches,
+    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryRequest, OpenCard, RenameItem, RowItem,
+    ShowItemMenu, name_matches,
 };
-use crate::app_view::feedback;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
@@ -394,14 +393,9 @@ impl<T: Row> RenamableList<T> {
 
 /// An object whose name is changed in its row of the Library's list.
 pub(crate) trait Renamable: Row + Sized + 'static {
-    /// The title of the toast about a name that was not stored once its row is left.
-    const NOT_RENAMED: &'static str;
-
     fn list_mut(library: &mut Library) -> &mut RenamableList<Self>;
 
-    /// The request that names the object `id` `name`. Answered by [`Library::renamed`] or
-    /// [`Library::rename_refused`].
-    fn rename(id: Uuid, name: String) -> LibraryEvent;
+    fn item(id: Uuid) -> RowItem;
 }
 
 impl Library {
@@ -429,7 +423,7 @@ impl Library {
         let enter_subscription = cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let name = input.read(cx).value().to_string();
-                cx.emit(R::rename(id, name));
+                cx.emit(LibraryRequest::Rename(R::item(id), name).into());
             }
         });
         list.settle(cx);
@@ -453,36 +447,29 @@ impl Library {
         }
     }
 
-    /// Ends the rename of the object `id` to `name`, which was stored, with the cursor on it. A
-    /// name typed since stays as it is.
-    pub(crate) fn renamed<R: Renamable>(
+    /// Ends the rename of the object `id` to `name`, with the cursor on it, or says at its row why
+    /// `name` was refused. Returns `false`, and leaves the row as it is, when its input no longer
+    /// holds that name.
+    pub(super) fn renamed<R: Renamable>(
         &mut self,
         id: Uuid,
         name: &str,
+        answer: Result<(), &str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if R::list_mut(self).renaming_to(id, name, cx).is_some() {
-            self.end_rename::<R>(window, cx);
-            R::list_mut(self).select_id(id);
-        }
-    }
-
-    /// Says at the row `id` why `name` was refused, or, once its input no longer holds that name,
-    /// in a toast.
-    pub(crate) fn rename_refused<R: Renamable>(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match R::list_mut(self).renaming_to(id, name, cx) {
-            Some(renaming) => renaming.error = Some(reason.into()),
-            None => feedback::failure(R::NOT_RENAMED, reason, window, cx),
+    ) -> bool {
+        let Some(renaming) = R::list_mut(self).renaming_to(id, name, cx) else {
+            return false;
+        };
+        match answer {
+            Ok(()) => {
+                self.end_rename::<R>(window, cx);
+                R::list_mut(self).select_id(id);
+            }
+            Err(reason) => renaming.error = Some(reason.to_owned().into()),
         }
         cx.notify();
+        true
     }
 }
 

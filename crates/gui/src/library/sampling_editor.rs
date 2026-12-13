@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::{Kind, LibraryEvent, PresetRequest};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::dialog_controls::pointer_slider;
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
@@ -262,7 +262,7 @@ impl LibraryEditor for SamplingEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
-            .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(editor, draft)))
+            .map(|draft| LibraryRequest::save(editor, Draft::SamplingPreset(draft)).into())
             .map_err(|error| Refusal::Form(error_chain(&error)))
     }
 

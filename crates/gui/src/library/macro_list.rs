@@ -12,21 +12,13 @@ use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, h_flex};
 
 use super::editing::{Arrival, open_once_stored};
-use super::editor::EditorId;
 use super::macro_editor::{MacroDraft, MacroEditor};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
-use super::{Kind, Layout, Library, LibraryEvent};
+use super::{ExportRequest, ItemId, Kind, Layout, Library, LibraryEvent, LibraryRequest};
 use crate::keyboard::CursorDirection;
 use crate::markdown::prepare;
 
 const ROW_HEIGHT: Pixels = px(52.);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MacroRequest {
-    Save(EditorId, MacroDraft),
-    Export(String),
-    Delete(String),
-}
 
 pub(super) struct ListedMacro {
     pub(super) stored: Macro,
@@ -183,18 +175,6 @@ impl Library {
         }
     }
 
-    pub(crate) fn return_after_macro_delete(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.macros.rows.shown_count() == 0 {
-            self.focus_filter(window, cx);
-        } else {
-            self.close_detail_view(window, cx);
-        }
-    }
-
     pub(super) fn duplicate_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
         open_once_stored(cx, move |library, window, cx| {
             let Some(row) = library.macros.rows.get(key.clone()) else {
@@ -230,17 +210,15 @@ impl Library {
 
     pub(super) fn export_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.macros.rows.get(key) {
-            cx.emit(LibraryEvent::Macro(MacroRequest::Export(
-                row.stored.name.clone(),
-            )));
+            let name = row.stored.name.clone();
+            cx.emit(LibraryEvent::Export(ExportRequest::Macro(name)));
         }
     }
 
     pub(super) fn delete_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.macros.rows.get(key) {
-            cx.emit(LibraryEvent::Macro(MacroRequest::Delete(
-                row.stored.name.clone(),
-            )));
+            let name = row.stored.name.clone();
+            cx.emit(LibraryRequest::Delete(ItemId::Macro(name)).into());
         }
     }
 

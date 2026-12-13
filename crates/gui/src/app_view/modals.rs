@@ -278,7 +278,7 @@ impl AppView {
     fn modal_closed(&mut self, modal: &Modal, window: &mut Window, cx: &mut Context<Self>) {
         match modal {
             Modal::Library(library) => {
-                self.work.forget_what_opens_next();
+                self.work.forget_read(&Read::OpensNext);
                 library.update(cx, |library, cx| library.put_away(cx));
                 self.publish_prompt_chip(cx);
                 self.chat.update(cx, |chat, cx| chat.relist_macros(cx));

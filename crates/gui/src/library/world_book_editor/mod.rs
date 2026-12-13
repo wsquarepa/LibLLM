@@ -23,7 +23,7 @@ use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, ed
 use super::world_book_draft::{
     NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, never_activates_hint,
 };
-use super::{Kind, LibraryEvent, NewItem, WorldBookRequest};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest, NewItem};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
 use crate::long_text::{LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
@@ -352,6 +352,7 @@ impl WorldBookEditor {
             id: self.original.id,
             name: self.head.name(cx),
             entries: self.entries(),
+            attach_to: self.original.attach_to.clone(),
         })
     }
 
@@ -535,7 +536,7 @@ impl LibraryEditor for WorldBookEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         self.draft(window, cx)
-            .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(editor, draft)))
+            .map(|draft| LibraryRequest::save(editor, Draft::WorldBook(draft)).into())
             .map_err(|error| Refusal::Form(error.to_string()))
     }
 

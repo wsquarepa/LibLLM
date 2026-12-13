@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::row_list::{Row, RowList, menu_item};
 use super::{
-    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RegexRequest, RenameItem,
+    DeleteItem, EMPTY_SELECTOR, ItemId, Layout, Library, LibraryRequest, OpenCard, RenameItem,
     ShowItemMenu, ToggleItem,
 };
 use crate::feedback_line::{Tone, feedback_line, kept_line};
@@ -159,16 +159,6 @@ impl RegexList {
         self.rows.get(id).map(|listed| listed.stored.clone())
     }
 
-    /// The rule's place in the order the rules run, counting from 1, whatever the filter hides.
-    fn number_of(&self, id: Uuid) -> Option<usize> {
-        let index = self
-            .rows
-            .all()
-            .iter()
-            .position(|listed| listed.id() == id)?;
-        Some(index + 1)
-    }
-
     /// Closes the row menu and dismisses why the last change failed, as the user moves on.
     pub(super) fn settle(&mut self, cx: &mut App) {
         self.rows.close_menu(cx);
@@ -250,11 +240,11 @@ impl Library {
     /// move. The list is put right by [`Self::show_regex_rules`].
     pub(crate) fn regex_change_failed(
         &mut self,
-        request: &RegexRequest,
+        request: &LibraryRequest,
         message: String,
         cx: &mut Context<Self>,
     ) {
-        if let RegexRequest::Move { .. } = request {
+        if let LibraryRequest::MoveRule { .. } = request {
             self.regex
                 .order
                 .update(cx, |order, cx| order.clear_status(cx));
@@ -321,7 +311,7 @@ impl Library {
             .skip(to + 1)
             .map(Row::id)
             .collect();
-        self.request_regex_change(RegexRequest::Move { id, followers }, cx);
+        self.request_regex_change(LibraryRequest::MoveRule { id, followers }, cx);
     }
 
     /// Enter on the list shows the details where they are not already on screen.
@@ -346,16 +336,16 @@ impl Library {
     }
 
     /// Asks for a change to the rules, dismissing why the last one failed.
-    fn request_regex_change(&mut self, request: RegexRequest, cx: &mut Context<Self>) {
+    fn request_regex_change(&mut self, request: LibraryRequest, cx: &mut Context<Self>) {
         self.regex.error = None;
-        cx.emit(LibraryEvent::RegexRule(request));
+        cx.emit(request.into());
         cx.notify();
     }
 
     /// Shows the rule turned on or off at once, and asks for that to be stored.
     fn set_regex_rule_enabled(&mut self, id: Uuid, enabled: bool, cx: &mut Context<Self>) {
         self.regex.set_enabled(id, enabled);
-        self.request_regex_change(RegexRequest::SetEnabled { id, enabled }, cx);
+        self.request_regex_change(LibraryRequest::SetRuleEnabled { id, enabled }, cx);
     }
 
     fn toggle_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -366,16 +356,11 @@ impl Library {
     }
 
     pub(super) fn duplicate_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.request_regex_change(RegexRequest::Duplicate(id), cx);
+        self.request_regex_change(LibraryRequest::DuplicateRule(id), cx);
     }
 
     pub(super) fn delete_regex_rule(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let (Some(number), Some(listed)) = (self.regex.number_of(id), self.regex.rows.get(id))
-        else {
-            return;
-        };
-        let name = listed.stored.rule.name.clone();
-        self.request_regex_change(RegexRequest::Delete { id, number, name }, cx);
+        self.request_regex_change(LibraryRequest::Delete(ItemId::RegexRule(id)), cx);
     }
 
     fn show_regex_menu(

@@ -12,10 +12,10 @@ use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
 use super::context_editor::ContextEditor;
-use super::editor::{EditorId, LibraryEditor};
+use super::editor::LibraryEditor;
 use super::instruct_editor::InstructEditor;
-use super::preset_list::PRESET_NOT_RENAMED;
 use super::reasoning_editor::ReasoningEditor;
+use super::request::{Draft, ExportRequest, ItemId, LibraryRequest, Listing, RowItem};
 use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{
     Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
@@ -43,14 +43,12 @@ impl<T: NamedPreset> Row for PresetEntry<T> {
 }
 
 impl<T: LibraryPreset> Renamable for PresetEntry<T> {
-    const NOT_RENAMED: &'static str = PRESET_NOT_RENAMED;
-
     fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
         T::shelf_mut(library)
     }
 
-    fn rename(id: Uuid, name: String) -> LibraryEvent {
-        T::request(GlobalPresetChange::Rename { id, name })
+    fn item(id: Uuid) -> RowItem {
+        RowItem::GlobalPreset(T::KIND, id)
     }
 }
 
@@ -63,26 +61,11 @@ pub(crate) struct GlobalDraft<T> {
     pub(crate) preset: T,
 }
 
-/// A change to the stored presets of one kind that the user asked for.
-#[derive(PartialEq)]
-pub(crate) enum GlobalPresetChange<T> {
-    /// Answered by [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, GlobalDraft<T>),
-    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
-    Rename {
-        id: Uuid,
-        name: String,
-    },
-    Duplicate(Uuid),
-    /// Delete the preset once the user confirms it.
-    Delete(Uuid),
-    /// Reset the built-in to its bundled copy once the user confirms it. Answered by
-    /// [`Library::show_global_note`].
-    Restore(Uuid),
-    /// Store every deleted built-in again. Answered by [`Library::show_global_note`].
-    RestoreDeleted,
-    /// Write the preset to a file the user chooses.
-    Export(Uuid),
+impl<T: LibraryPreset> GlobalDraft<T> {
+    /// The stored preset the draft is of.
+    pub(super) fn item(&self) -> Option<ItemId> {
+        Some(ItemId::Row(RowItem::GlobalPreset(T::KIND, self.id?)))
+    }
 }
 
 /// A global preset kind (ADR-0029) the Library lists and edits.
@@ -93,7 +76,8 @@ pub(crate) trait LibraryPreset: GlobalPreset + Default + Send + 'static {
 
     fn shelf(library: &Library) -> &PresetShelf<Self>;
     fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self>;
-    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent;
+    fn draft(draft: GlobalDraft<Self>) -> Draft;
+    fn listing(listed: anyhow::Result<Vec<PresetEntry<Self>>>) -> Listing;
     type Editor: LibraryEditor<Stored = GlobalDraft<Self>>;
 
     /// The kind's editor, starting as `draft`.
@@ -116,8 +100,12 @@ impl LibraryPreset for InstructPreset {
         &mut library.instruct
     }
 
-    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent {
-        LibraryEvent::InstructPreset(change)
+    fn draft(draft: GlobalDraft<Self>) -> Draft {
+        Draft::InstructPreset(draft)
+    }
+
+    fn listing(listed: anyhow::Result<Vec<PresetEntry<Self>>>) -> Listing {
+        Listing::InstructPresets(listed)
     }
 
     type Editor = InstructEditor;
@@ -143,8 +131,12 @@ impl LibraryPreset for ContextPreset {
         &mut library.context
     }
 
-    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent {
-        LibraryEvent::ContextPreset(change)
+    fn draft(draft: GlobalDraft<Self>) -> Draft {
+        Draft::ContextPreset(draft)
+    }
+
+    fn listing(listed: anyhow::Result<Vec<PresetEntry<Self>>>) -> Listing {
+        Listing::ContextPresets(listed)
     }
 
     type Editor = ContextEditor;
@@ -170,8 +162,12 @@ impl LibraryPreset for ReasoningPreset {
         &mut library.reasoning
     }
 
-    fn request(change: GlobalPresetChange<Self>) -> LibraryEvent {
-        LibraryEvent::ReasoningPreset(change)
+    fn draft(draft: GlobalDraft<Self>) -> Draft {
+        Draft::ReasoningPreset(draft)
+    }
+
+    fn listing(listed: anyhow::Result<Vec<PresetEntry<Self>>>) -> Listing {
+        Listing::ReasoningPresets(listed)
     }
 
     type Editor = ReasoningEditor;
@@ -327,7 +323,7 @@ impl Library {
     }
 
     fn restore_deleted_built_ins<T: LibraryPreset>(&mut self, cx: &mut Context<Self>) {
-        cx.emit(T::request(GlobalPresetChange::RestoreDeleted));
+        cx.emit(LibraryRequest::RestoreDeleted(T::KIND).into());
     }
 
     /// Asks to reset built-in preset `id` to its bundled copy.
@@ -336,7 +332,7 @@ impl Library {
         id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(T::request(GlobalPresetChange::Restore(id)));
+        cx.emit(LibraryRequest::Restore(T::KIND, id).into());
     }
 
     /// Says under the list of kind `T` why a restore left presets as they were, or, with `None`,
@@ -348,28 +344,6 @@ impl Library {
     ) {
         T::shelf_mut(self).note = note.map(Into::into);
         cx.notify();
-    }
-
-    /// The name of preset `id` of kind `T`. `None` while it is not listed.
-    pub(crate) fn global_preset_name<T: LibraryPreset>(&self, id: Uuid) -> Option<String> {
-        let entry = T::shelf(self).rows.get(id)?;
-        Some(entry.preset.name().to_owned())
-    }
-
-    /// The name of preset `id` of kind `T`, and, when it is the one Settings uses, the name of the
-    /// kind's default that takes its place once it is deleted. `None` while it is not listed.
-    pub(crate) fn global_preset_deletion<T: LibraryPreset>(
-        &self,
-        id: Uuid,
-        cx: &App,
-    ) -> Option<(String, Option<String>)> {
-        let rows = &T::shelf(self).rows;
-        let entry = rows.get(id)?;
-        let fallback = (id == self.settings_default::<T>(cx))
-            .then(|| rows.get(T::DEFAULT_ID))
-            .flatten()
-            .map(|default| default.preset.name().to_owned());
-        Some((entry.preset.name().to_owned(), fallback))
     }
 
     /// Shows the stored presets of kind `T`, or why they could not be read, and keeps the
@@ -508,7 +482,7 @@ impl Library {
         id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(T::request(GlobalPresetChange::Duplicate(id)));
+        cx.emit(LibraryRequest::Duplicate(PresetEntry::<T>::item(id)).into());
     }
 
     pub(super) fn export_global_preset<T: LibraryPreset>(
@@ -516,7 +490,10 @@ impl Library {
         id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(T::request(GlobalPresetChange::Export(id)));
+        cx.emit(LibraryEvent::Export(ExportRequest::GlobalPreset(
+            T::KIND,
+            id,
+        )));
     }
 
     /// Asks to delete the preset, or says on the row why it cannot be.
@@ -531,7 +508,7 @@ impl Library {
             cx.notify();
             return;
         }
-        cx.emit(T::request(GlobalPresetChange::Delete(id)));
+        cx.emit(LibraryRequest::Delete(ItemId::Row(PresetEntry::<T>::item(id))).into());
     }
 
     fn show_global_menu<T: LibraryPreset>(

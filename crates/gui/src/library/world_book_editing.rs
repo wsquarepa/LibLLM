@@ -5,12 +5,12 @@ use uuid::Uuid;
 
 use super::world_book_draft::WorldBookDraft;
 use super::world_book_editor::WorldBookEditor;
-use super::{Arrival, Library, LibraryEvent, WorldBookRequest};
+use super::{Arrival, Library, LibraryEvent};
 
 impl Library {
     /// Asks for the stored book `id` to be read and opened in the editor.
     pub(super) fn edit_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Edit(id)));
+        cx.emit(LibraryEvent::EditWorldBook(id));
     }
 
     /// Opens an editor on an unsaved empty book, which only a save stores.

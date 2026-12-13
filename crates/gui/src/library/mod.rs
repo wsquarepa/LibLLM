@@ -6,6 +6,7 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod answers;
 mod card_deleting;
 mod cards;
 mod character_editing;
@@ -34,6 +35,7 @@ mod reasoning_editor;
 mod regex_detail;
 mod regex_editor;
 mod regex_list;
+mod request;
 mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
@@ -71,7 +73,6 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
-pub(crate) use self::character_editor::CharacterSave;
 pub use self::character_editor::{
     CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
     CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
@@ -89,9 +90,9 @@ pub use self::context_editor::{
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 pub(crate) use self::draft_identity::RoleSave;
 use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
+pub(crate) use self::editing::{Arrival, DRAFT_NOT_SAVED, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
-pub(crate) use self::editor::{BadName, EditorId, LibraryEditor, Refusal};
+pub(crate) use self::editor::{BadName, EditorId, Refusal};
 pub use self::editor::{
     DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
@@ -104,7 +105,7 @@ use self::global_preset_list::PresetShelf;
 pub use self::global_preset_list::{
     GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, global_preset_row_selector,
 };
-pub(crate) use self::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
+pub(crate) use self::global_preset_list::{GlobalDraft, LibraryPreset};
 pub(crate) use self::grid::{
     CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,
     moved, name_matches, render_card_grid,
@@ -116,11 +117,8 @@ pub use self::instruct_editor::{
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
     InstructField, instruct_field_selector, instruct_stop_remove_selector, instruct_stop_selector,
 };
-pub(crate) use self::macro_editor::MacroDraft;
 pub use self::macro_editor::MacroEditor;
 use self::macro_list::MacroList;
-pub(crate) use self::macro_list::MacroRequest;
-pub(crate) use self::persona_editor::PersonaSave;
 pub use self::persona_editor::{
     PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
     PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SELECTOR, PersonaEditor,
@@ -148,6 +146,9 @@ use self::regex_list::RegexList;
 pub use self::regex_list::{
     REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
 };
+pub(crate) use self::request::{
+    Draft, ExportRequest, ItemId, LibraryRequest, Listing, RowItem, StoredList, with_preset_kind,
+};
 pub use self::row_list::RENAME_ERROR_SELECTOR;
 pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
@@ -156,7 +157,6 @@ pub use self::sampling_editor::{
 pub(crate) use self::system_prompt_editor::SystemPromptDraft;
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
-pub(crate) use self::system_prompts::SystemPromptRequest;
 pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
 pub(crate) use self::theme_editor::{StoredThemeDraft, ThemeDraft};
@@ -449,19 +449,14 @@ pub(crate) enum LibraryEvent {
     ChooseDraftPicture(EntityId),
     Character(CharacterRequest),
     Persona(PersonaRequest),
-    /// Delete this character or persona once the user confirms it. Answered by
-    /// [`Library::card_deleted`].
-    DeleteCard(PortraitId),
-    SamplingPreset(PresetRequest),
-    InstructPreset(GlobalPresetChange<InstructPreset>),
-    ContextPreset(GlobalPresetChange<ContextPreset>),
-    ReasoningPreset(GlobalPresetChange<ReasoningPreset>),
-    SystemPrompt(SystemPromptRequest),
-    RegexRule(RegexRequest),
-    Macro(MacroRequest),
+    /// Read the stored World book and open the editor on it. Answered by
+    /// [`Library::open_world_book_editor`], or by a toast when the book cannot be read.
+    EditWorldBook(Uuid),
+    Change(LibraryRequest),
+    /// Write a stored object to a file the user chooses, then toast its path.
+    Export(ExportRequest),
     Theme(ThemeRequest),
     ThemeDraft(ThemeDraftRequest),
-    WorldBook(WorldBookRequest),
     /// The user is done with what brought them into the Library.
     Close,
     /// A window close that was held back for a draft may go ahead.
@@ -477,6 +472,12 @@ pub(crate) enum LibraryEvent {
     TurnPromptPreview(PreviewWanted),
 }
 
+impl From<LibraryRequest> for LibraryEvent {
+    fn from(request: LibraryRequest) -> Self {
+        Self::Change(request)
+    }
+}
+
 /// What the user asked of the stored characters.
 pub(crate) enum CharacterRequest {
     /// Read the stored card and open the editor on it. Answered by
@@ -485,9 +486,6 @@ pub(crate) enum CharacterRequest {
     /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
     /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
     Duplicate(CharacterId),
-    /// Store the editor's draft, as a new character when it has no id. Answered by
-    /// [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, Box<CharacterSave>),
 }
 
 /// What the user asked of the stored personas.
@@ -499,24 +497,6 @@ pub(crate) enum PersonaRequest {
     /// Read the stored persona and its picture and open the editor on an unsaved copy. Answered
     /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
     Duplicate(PersonaId),
-    /// Store the editor's draft, as a new persona when it has no id. Answered by
-    /// [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, Box<PersonaSave>),
-}
-
-/// A change to the stored sampling presets that the user asked for.
-#[derive(PartialEq)]
-pub(crate) enum PresetRequest {
-    /// Answered by [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, PresetDraft),
-    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
-    Rename {
-        id: Uuid,
-        name: String,
-    },
-    Duplicate(Uuid),
-    /// Delete the preset once the user confirms it.
-    Delete(Uuid),
 }
 
 /// What the theme editor's draft asks of the window and the themes folder.
@@ -527,59 +507,6 @@ pub(crate) enum ThemeDraftRequest {
     EndPreview,
     /// Store the draft. Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, ThemeDraft),
-}
-
-/// A change to the stored regex rules that the user asked for. Answered by
-/// [`Library::show_regex_rules`] or [`Library::regex_change_failed`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RegexRequest {
-    SetEnabled {
-        id: Uuid,
-        enabled: bool,
-    },
-    /// Store the editor's draft. Answered by [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, RegexDraft),
-    Duplicate(Uuid),
-    /// Move the rule to just before `followers`, the rules the list already shows after it, in
-    /// their order. Names the rules because a place in the list no longer holds once a change
-    /// asked for earlier is stored.
-    Move {
-        id: Uuid,
-        followers: Vec<Uuid>,
-    },
-    /// Delete the rule once the user confirms it. `number` is its place in the order the rules
-    /// run, counting from 1, and `name` its name, as the list shows them.
-    Delete {
-        id: Uuid,
-        number: usize,
-        name: String,
-    },
-}
-
-/// A change to the stored World books that the user asked for.
-#[derive(Clone, PartialEq)]
-pub(crate) enum WorldBookRequest {
-    /// Open the editor on the stored book. Answered by [`Library::open_world_book_editor`], or
-    /// by a toast when the book cannot be read.
-    Edit(Uuid),
-    /// Answered by [`Library::saved`] or [`Library::refused`].
-    Save(EditorId, WorldBookDraft),
-    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
-    Rename {
-        id: Uuid,
-        name: String,
-    },
-    Duplicate(Uuid),
-    /// Write the book to a file the user chooses, then toast its path.
-    Export(Uuid),
-    /// Attach the book to every session, or stop. A failure is answered by
-    /// [`Library::note_world_book_switch`].
-    SetGlobal {
-        id: Uuid,
-        global: bool,
-    },
-    /// Delete the book once the user confirms it.
-    Delete(Uuid),
 }
 
 struct PictureFailure {
@@ -752,8 +679,10 @@ impl Library {
         self.filter.read(cx).focus_handle(cx)
     }
 
-    /// Shows the stored objects, or why they could not be read.
-    pub(crate) fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
+    /// Shows the stored characters and personas, or why they could not be read, and closes a card
+    /// menu, whose card may be gone.
+    fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
+        self.close_card_menu(cx);
         self.entries = Some(
             entries
                 .map(PortraitEntries::of)

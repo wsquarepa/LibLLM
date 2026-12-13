@@ -6,10 +6,10 @@ use adamantine_app::turn_prompt_preview::PresetDraft;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::TextareaState;
 
-use super::LibraryEvent;
 use super::editor::{DraftHead, EditorId, LibraryEditor};
-use super::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
+use super::global_preset_list::{GlobalDraft, LibraryPreset};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
+use super::{LibraryEvent, LibraryRequest};
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.
@@ -66,13 +66,11 @@ impl<T: GlobalPreset + Into<PresetDraft>> PresetForm<T> {
     where
         T: LibraryPreset,
     {
-        T::request(GlobalPresetChange::Save(
-            editor,
-            GlobalDraft {
-                id: self.original.id,
-                preset,
-            },
-        ))
+        let draft = GlobalDraft {
+            id: self.original.id,
+            preset,
+        };
+        LibraryRequest::save(editor, T::draft(draft)).into()
     }
 
     /// Takes `stored` for the draft the form is compared with and the next save overwrites.

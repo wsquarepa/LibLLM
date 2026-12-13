@@ -1,11 +1,10 @@
 //! Deleting a character or persona from its details, its card's menu or Delete on the grid. The
 //! owner asks the user and deletes it; the Library then lists what the deletion left.
 
-use adamantine_app::characters::LibraryEntries;
 use gpui::Context;
 use gpui_component::menu::PopupMenuItem;
 
-use super::{Library, LibraryEvent};
+use super::{ItemId, Library, LibraryRequest};
 use crate::portrait::PortraitId;
 
 impl Library {
@@ -14,7 +13,7 @@ impl Library {
     pub(super) fn delete_card(&mut self, card: PortraitId, cx: &mut Context<Self>) {
         if !self.holds_editor_or_import() {
             self.close_card_menu(cx);
-            cx.emit(LibraryEvent::DeleteCard(card));
+            cx.emit(LibraryRequest::Delete(ItemId::Card(card)).into());
         }
     }
 
@@ -33,16 +32,5 @@ impl Library {
                 .update(cx, |library, cx| library.delete_card(card.clone(), cx))
                 .ok();
         })
-    }
-
-    /// Lists `entries`, which a deletion left, and closes a card menu still open for the card
-    /// that is gone.
-    pub(crate) fn card_deleted(
-        &mut self,
-        entries: anyhow::Result<LibraryEntries>,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_card_menu(cx);
-        self.load(entries, cx);
     }
 }

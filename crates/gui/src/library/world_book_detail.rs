@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::world_book_list::entry_count;
-use super::{Layout, Library, LibraryEvent, WorldBookRequest, usage_label};
+use super::{Layout, Library, LibraryRequest, usage_label};
 use crate::detail_panel;
 use crate::dialog_controls::{icon_button, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -53,27 +53,14 @@ impl Library {
     /// change asked of it failed.
     fn set_world_book_global(&mut self, id: Uuid, global: bool, cx: &mut Context<Self>) {
         self.world_books.note = None;
-        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::SetGlobal {
-            id,
-            global,
-        }));
+        cx.emit(LibraryRequest::SetGlobal { id, global }.into());
         cx.notify();
     }
 
-    /// Shows at the switch why the configuration could not be changed for the book `id`. Returns
-    /// whether it did: only while that book is the one at the cursor.
-    pub(crate) fn note_world_book_switch(
-        &mut self,
-        id: Uuid,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let at_cursor = self.selected_world_book() == Some(id);
-        if at_cursor {
-            self.world_books.note = Some(reason.into());
-            cx.notify();
-        }
-        at_cursor
+    /// Shows at the switch why the configuration could not be changed for the book at the cursor.
+    pub(crate) fn note_world_book_switch(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.world_books.note = Some(reason.into());
+        cx.notify();
     }
 
     /// What the panel holds for the World book at the cursor: its details, and below them its

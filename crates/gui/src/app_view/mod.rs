@@ -19,6 +19,8 @@ mod hourly_backup;
 mod import;
 mod layout;
 mod library;
+mod library_changes;
+mod library_questions;
 mod macros;
 mod message_search;
 mod modals;
@@ -28,7 +30,6 @@ mod passkey_change;
 mod personas;
 mod presets;
 mod rebuild_index;
-mod regex_rules;
 mod remembered_device;
 mod restore;
 mod roles;
@@ -47,7 +48,6 @@ mod verify;
 mod window_geometry;
 mod work;
 mod world_book_chip;
-mod world_books;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,7 +87,6 @@ pub use self::feedback::{
     REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
     observe_path_reveals,
 };
-use self::global_presets::PendingEditor;
 use self::hourly_backup::HourlyBackupTimer;
 use self::message_search::MessageToReveal;
 use self::modals::OpenModal;
@@ -104,7 +103,7 @@ use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorId, EditorStart, TurnPromptPreviewPane};
+use crate::library::{EditorId, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
@@ -269,22 +268,14 @@ pub struct AppView {
     message_to_reveal: Option<MessageToReveal>,
     /// The session created for the composer's draft, which is sent once that session is shown.
     session_for_draft: Option<String>,
-    /// The editor the Library opens once the instruct, context or reasoning presets of its kind are
-    /// listed, by whichever listing lands.
-    pending_global_editor: Option<PendingEditor>,
     /// The session whose preset the Sampling preset chip was last asked to show.
     sampling_chip_session: Option<String>,
     /// The session whose prompts the Prompt chip was last asked to show.
     prompt_chip_session: Option<String>,
     /// Keeps a Macro submission's lookup waiting while a test holds it.
     macro_lookup_gate: Option<macros::LookupGate>,
-    /// The editor the Library opens once its presets are listed, by whichever listing lands.
-    pending_preset_editor: Option<EditorStart>,
     /// The session whose attached books the World books chip was last asked to show.
     world_book_chip_session: Option<String>,
-    /// The editor that a session's "+ New World book…" opened, and that session, which attaches
-    /// the book the editor creates.
-    world_book_for_chat: Option<(EditorId, String)>,
     /// The folder of the last export saved in this run, where every export's dialog opens.
     last_export_folder: Option<PathBuf>,
     display: Arc<DisplaySettings>,
@@ -469,13 +460,10 @@ impl AppView {
             deleted_row: None,
             message_to_reveal: None,
             session_for_draft: None,
-            pending_global_editor: None,
             sampling_chip_session: None,
             prompt_chip_session: None,
             macro_lookup_gate: None,
-            pending_preset_editor: None,
             world_book_chip_session: None,
-            world_book_for_chat: None,
             sidebar,
             portraits: PortraitCache::default(),
             chat,

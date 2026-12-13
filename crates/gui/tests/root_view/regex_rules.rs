@@ -703,10 +703,10 @@ async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppCo
     assert_eq!(stored_names(), ["broken", "shout"]);
 
     click(&mut visual, rule_row(ids[1]));
+    press(&mut visual, "delete");
     stored_database()
         .delete_regex_rule(ids[1])
         .expect("the rule is deleted behind the app");
-    press(&mut visual, "delete");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     let error = list_error(&view, &visual).expect("the failure is shown");

@@ -10,12 +10,10 @@ use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{
     Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
 };
-use super::{Layout, Library, LibraryEvent, PresetRequest};
+use super::{ItemId, Layout, Library, LibraryRequest, RowItem};
 use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
 
-/// The title of the toast about a name that was not stored once its row is left.
-pub(super) const PRESET_NOT_RENAMED: &str = "Could not rename the preset";
 pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be deleted";
 
 /// What the list holds, as its status line names it.
@@ -37,14 +35,12 @@ impl Row for SamplingPreset {
 }
 
 impl Renamable for SamplingPreset {
-    const NOT_RENAMED: &'static str = PRESET_NOT_RENAMED;
-
     fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
         &mut library.presets
     }
 
-    fn rename(id: Uuid, name: String) -> LibraryEvent {
-        LibraryEvent::SamplingPreset(PresetRequest::Rename { id, name })
+    fn item(id: Uuid) -> RowItem {
+        RowItem::SamplingPreset(id)
     }
 }
 
@@ -154,7 +150,7 @@ impl Library {
     }
 
     pub(super) fn duplicate_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Duplicate(id)));
+        cx.emit(LibraryRequest::Duplicate(RowItem::SamplingPreset(id)).into());
     }
 
     pub(super) fn delete_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -163,7 +159,7 @@ impl Library {
             cx.notify();
             return;
         }
-        cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Delete(id)));
+        cx.emit(LibraryRequest::Delete(ItemId::Row(RowItem::SamplingPreset(id))).into());
     }
 
     fn show_row_menu(

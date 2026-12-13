@@ -28,7 +28,7 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 
 /// The title of the toast about a draft that was not stored after its editor is gone, which it only
 /// is when the Library was closed under a running save: every way out of an editor waits for one.
-const DRAFT_NOT_SAVED: &str = "Could not save the draft";
+pub(crate) const DRAFT_NOT_SAVED: &str = "Could not save the draft";
 
 /// Opens an editor with `open`, which fills it from the rows, once they show every change asked
 /// for before: a draft of a row that a change under way replaces would put the old one back.
@@ -84,8 +84,10 @@ pub(crate) enum EditorStart {
 /// Why an editor asked for from outside the Library did not open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditorRefused {
-    /// The Library holds an editor, an import or a delete that the request must not replace.
+    /// The Library holds an editor or an import that the request must not replace.
     Busy,
+    /// The list the object is in could not be read.
+    NotListed,
     /// The object the request names is no longer stored.
     NotStored,
 }
@@ -319,8 +321,13 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditorRefused> {
-        if self.holds_editor_or_import() || self.system_prompts.deleting {
+        if self.holds_editor_or_import() {
             return Err(EditorRefused::Busy);
+        }
+        if self.system_prompts.rows.count().is_none()
+            && !matches!(start, SystemPromptEditorStart::New)
+        {
+            return Err(EditorRefused::NotListed);
         }
         let draft = self
             .system_prompts

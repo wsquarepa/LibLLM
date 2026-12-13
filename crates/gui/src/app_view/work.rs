@@ -8,7 +8,7 @@
 //!   changed before asking for it: an editor never opens on what a write still under way replaces,
 //!   which its Save would put back.
 //!   The reads that do not wait are the ones [`Read::overtakes_writes`] names. An editor filled
-//!   from rows that are already listed needs the same wait: [`Read::NextRow`].
+//!   from rows that are already listed needs the same wait: [`Read::OpensNext`].
 //! - [`AppView::write`] changes the open database and [`AppView::write_files`] what is kept in
 //!   files, `config.toml` and the themes folder. Both join one queue: writes run one at a time in
 //!   the order they were asked for, whatever they change, and their outcomes are handed over in
@@ -35,7 +35,6 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::preset::PresetKind;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
 use anyhow::Context as _;
@@ -43,7 +42,7 @@ use gpui::{AnyWindowHandle, App, AppContext, Context, EntityId, Task, WeakEntity
 
 use super::AppView;
 use crate::chat_view::PendingWrite;
-use crate::library::PictureRequest;
+use crate::library::{ExportRequest, PictureRequest, StoredList};
 use crate::portrait::PortraitId;
 use crate::tokio_bridge;
 
@@ -71,25 +70,10 @@ pub(super) enum Read {
     UnreadableCards,
     /// What Edit group… opens with.
     EditGroup,
-    /// The characters and personas of the Library and the wizard.
-    LibraryCards,
-    LibraryPresets,
-    LibraryGlobalPresets(PresetKind),
-    LibrarySystemPrompts,
-    LibraryRegexRules,
-    LibraryMacros,
-    LibraryWorldBooks,
-    /// The character or persona whose editor or delete question opens next.
-    NextCard,
-    /// The sampling preset whose editor or delete question opens next.
-    NextPreset,
-    /// The prompts listed before the editor of one opens.
-    NextSystemPrompt,
-    /// The World book whose editor or delete question opens next.
-    NextWorldBook,
-    /// The row of the Library whose editor opens next. Nothing is read: the rows show everything
-    /// changed before once this is handed over.
-    NextRow,
+    /// What the Library lists, and for the characters and personas the wizard too.
+    LibraryList(StoredList),
+    /// The editor or question of the Library that opens next: the last one asked for.
+    OpensNext,
     /// The pictures a view shows its cards with.
     Pictures(EntityId, Vec<PictureRequest>),
     /// The picture file chosen for the draft of an editor form.
@@ -120,18 +104,6 @@ impl Read {
         matches!(self, Self::Export(_))
     }
 
-    /// Whether an editor or a delete question opens from what a read of this key found.
-    fn opens_next(&self) -> bool {
-        matches!(
-            self,
-            Self::NextCard
-                | Self::NextPreset
-                | Self::NextSystemPrompt
-                | Self::NextWorldBook
-                | Self::NextRow
-        )
-    }
-
     /// Whether what a read of this key shows still holds once another database took the place of
     /// the one open now: settings, themes and a chosen picture are files, and an export holds what
     /// was stored when it was asked for.
@@ -158,10 +130,8 @@ impl Read {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Exported {
     Conversation(String),
-    GlobalPreset(uuid::Uuid),
-    Macro(String),
     Theme(String),
-    WorldBook(uuid::Uuid),
+    FromLibrary(ExportRequest),
 }
 
 /// What became of a write asked for.
@@ -208,24 +178,20 @@ impl Work {
         !self.writes.is_empty() || self.reads.keys().any(Read::is_stored_next)
     }
 
+    /// What the writes asked for as a `W` that are still under way were asked for, oldest first.
+    pub(super) fn asked<W: 'static>(&self) -> impl DoubleEndedIterator<Item = &W> {
+        self.writes.iter().filter_map(|asked| asked.downcast_ref())
+    }
+
     /// What the last write asked for as a `W` that is still under way was asked for.
     pub(super) fn last_asked<W: 'static>(&self) -> Option<&W> {
-        self.writes
-            .iter()
-            .rev()
-            .find_map(|asked| asked.downcast_ref())
+        self.asked().next_back()
     }
 
     /// Drops the read of `key` under way, if any, so that it shows nothing: what it read may be
     /// older than what is shown now. Returns whether there was one.
     pub(super) fn forget_read(&mut self, key: &Read) -> bool {
         self.reads.remove(key).is_some()
-    }
-
-    /// Drops the reads under way that an editor or a delete question would open from, once the
-    /// user has gone elsewhere.
-    pub(super) fn forget_what_opens_next(&mut self) {
-        self.reads.retain(|read, _| !read.opens_next());
     }
 
     /// Drops every read of the open database under way, before it is lent. What takes the

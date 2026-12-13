@@ -6,10 +6,9 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity};
 
-use super::characters::CardWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, EditorId, Library, PersonaEditor, PersonaRequest, PersonaSave};
+use crate::library::{Arrival, Library, PersonaRequest};
 
 impl AppView {
     pub(super) fn library_persona_request(
@@ -21,9 +20,6 @@ impl AppView {
         match request {
             PersonaRequest::Edit(id) => self.edit_persona(library, id.clone(), Arrival::List, cx),
             PersonaRequest::Duplicate(id) => self.duplicate_persona(library, id.clone(), cx),
-            PersonaRequest::Save(editor, draft) => {
-                self.save_persona(library, *editor, (**draft).clone(), cx);
-            }
         }
     }
 
@@ -39,7 +35,7 @@ impl AppView {
         let library = library.clone();
         let read = id.clone();
         self.read(
-            Read::NextCard,
+            Read::OpensNext,
             move |db| characters::to_edit(db, &read),
             move |view, loaded, window, cx| match loaded {
                 Ok(RoleDraft {
@@ -76,7 +72,7 @@ impl AppView {
         let library = library.clone();
         let source = id.clone();
         self.read(
-            Read::NextCard,
+            Read::OpensNext,
             move |db| characters::duplicate(db, &source),
             move |_, copy, window, cx| match copy {
                 Ok(RoleDraft {
@@ -97,20 +93,5 @@ impl AppView {
             },
             cx,
         );
-    }
-
-    /// Stores the draft: over its stored persona, or as a new one when it has none. The Library
-    /// then lists the personas as the save left them, with the cursor on the persona, and the
-    /// sidebar its sessions and the chips their choices. A refused name is shown at the editor's
-    /// Name field, and the editor stays open.
-    fn save_persona(
-        &mut self,
-        library: &Entity<Library>,
-        editor: EditorId,
-        draft: PersonaSave,
-        cx: &mut Context<Self>,
-    ) {
-        let asked = CardWrite::SavePersona(editor, draft.clone());
-        self.save_role::<PersonaEditor, _>(library, editor, asked, draft, cx);
     }
 }

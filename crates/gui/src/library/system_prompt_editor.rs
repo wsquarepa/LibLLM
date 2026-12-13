@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::editor::{
     DraftHead, EDITOR_ERROR_SELECTOR, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
 };
-use super::{Kind, LibraryEvent, SystemPromptRequest, usage_label};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest, usage_label};
 use crate::feedback_line::{Tone, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -147,9 +147,7 @@ impl LibraryEditor for SystemPromptEditor {
             name: self.head.name(cx),
             content: self.body.read(cx).value(cx),
         };
-        Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save(
-            editor, draft,
-        )))
+        Ok(LibraryRequest::save(editor, Draft::SystemPrompt(draft)).into())
     }
 
     fn continue_on(&mut self, stored: SystemPromptDraft) {

@@ -25,7 +25,7 @@ use super::draft_identity::{
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
 };
-use super::{CharacterRequest, Kind, LibraryEvent};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::dialog_controls::icon_button;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -733,10 +733,7 @@ impl LibraryEditor for CharacterEditor {
             document: card,
             picture_png: self.picture.png_to_store(),
         };
-        Ok(LibraryEvent::Character(CharacterRequest::Save(
-            editor,
-            Box::new(save),
-        )))
+        Ok(LibraryRequest::save(editor, Draft::Character(save)).into())
     }
 
     fn continue_on(&mut self, stored: CharacterSave) {

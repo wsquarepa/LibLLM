@@ -9,7 +9,7 @@ use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{
     Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
 };
-use super::{Layout, Library, LibraryEvent, WorldBookRequest};
+use super::{ExportRequest, ItemId, Layout, Library, LibraryEvent, LibraryRequest, RowItem};
 use crate::keyboard::CursorDirection;
 
 /// What the list holds, as its status line names it.
@@ -33,14 +33,12 @@ impl Row for WorldBookSummary {
 }
 
 impl Renamable for WorldBookSummary {
-    const NOT_RENAMED: &'static str = "Could not rename the World book";
-
     fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
         &mut library.world_books
     }
 
-    fn rename(id: Uuid, name: String) -> LibraryEvent {
-        LibraryEvent::WorldBook(WorldBookRequest::Rename { id, name })
+    fn item(id: Uuid) -> RowItem {
+        RowItem::WorldBook(id)
     }
 }
 
@@ -149,15 +147,15 @@ impl Library {
     }
 
     pub(super) fn duplicate_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Duplicate(id)));
+        cx.emit(LibraryRequest::Duplicate(RowItem::WorldBook(id)).into());
     }
 
     pub(super) fn export_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Export(id)));
+        cx.emit(LibraryEvent::Export(ExportRequest::WorldBook(id)));
     }
 
     pub(super) fn delete_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Delete(id)));
+        cx.emit(LibraryRequest::Delete(ItemId::Row(RowItem::WorldBook(id))).into());
     }
 
     fn show_world_book_menu(

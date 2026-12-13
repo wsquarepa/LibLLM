@@ -12,7 +12,7 @@ use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::{Kind, LibraryEvent, MacroRequest};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -126,7 +126,7 @@ impl MacroEditor {
 impl LibraryEditor for MacroEditor {
     const KIND: Kind = Kind::Macro;
 
-    type Stored = Macro;
+    type Stored = MacroDraft;
 
     fn head(&self) -> &DraftHead {
         &self.head
@@ -155,15 +155,12 @@ impl LibraryEditor for MacroEditor {
             original_name: self.original.original_name.clone(),
             stored: Macro { name, template },
         };
-        Ok(LibraryEvent::Macro(MacroRequest::Save(editor, draft)))
+        Ok(LibraryRequest::save(editor, Draft::Macro(draft)).into())
     }
 
-    fn continue_on(&mut self, stored: Macro) {
-        self.head.stored_as(&stored.name);
-        self.original = MacroDraft {
-            original_name: Some(stored.name.clone()),
-            stored,
-        };
+    fn continue_on(&mut self, stored: MacroDraft) {
+        self.head.stored_as(&stored.stored.name);
+        self.original = stored;
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

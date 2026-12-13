@@ -1,0 +1,320 @@
+//! What the Library asks to be changed, asked about or written to a file, as one request for every
+//! kind the database stores, and the lists that show what a change left. Themes are files, which
+//! [`ThemeRequest`](super::ThemeRequest) and [`ThemeDraftRequest`](super::ThemeDraftRequest) change.
+
+use adamantine_app::characters::LibraryEntries;
+use adamantine_app::preset_store::PresetEntry;
+use adamantine_app::system_prompts::PromptEntry;
+use adamantine_app::worldbooks::WorldBookSummary;
+use adamantine_core::macros::Macro;
+use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
+use adamantine_core::regex_rules::StoredRegexRule;
+use adamantine_core::sampling::SamplingPreset;
+use uuid::Uuid;
+
+use super::character_editor::CharacterSave;
+use super::editor::EditorId;
+use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
+use super::macro_editor::MacroDraft;
+use super::persona_editor::PersonaSave;
+use super::regex_editor::RegexDraft;
+use super::sampling_editor::PresetDraft;
+use super::system_prompt_editor::SystemPromptDraft;
+use super::world_book_draft::WorldBookDraft;
+use crate::portrait::PortraitId;
+
+/// Evaluates `$body` with `$T` naming the preset type of the [`PresetKind`] `$kind`.
+macro_rules! with_preset_kind {
+    ($kind:expr, $T:ident => $body:expr) => {
+        match $kind {
+            adamantine_core::preset::PresetKind::Instruct => {
+                type $T = adamantine_core::preset::InstructPreset;
+                $body
+            }
+            adamantine_core::preset::PresetKind::Context => {
+                type $T = adamantine_core::preset::ContextPreset;
+                $body
+            }
+            adamantine_core::preset::PresetKind::Reasoning => {
+                type $T = adamantine_core::preset::ReasoningPreset;
+                $body
+            }
+        }
+    };
+}
+pub(crate) use with_preset_kind;
+
+/// A stored object that is renamed in its row, and whose copy is stored as soon as it is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RowItem {
+    WorldBook(Uuid),
+    SamplingPreset(Uuid),
+    GlobalPreset(PresetKind, Uuid),
+}
+
+/// A stored object of any kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ItemId {
+    Card(PortraitId),
+    Row(RowItem),
+    SystemPrompt(Uuid),
+    RegexRule(Uuid),
+    /// The macro of this name, however it is capitalised.
+    Macro(String),
+}
+
+impl ItemId {
+    pub(crate) fn list(&self) -> StoredList {
+        match self {
+            Self::Card(_) => StoredList::Cards,
+            Self::Row(row) => row.list(),
+            Self::SystemPrompt(_) => StoredList::SystemPrompts,
+            Self::RegexRule(_) => StoredList::RegexRules,
+            Self::Macro(_) => StoredList::Macros,
+        }
+    }
+}
+
+impl RowItem {
+    fn list(self) -> StoredList {
+        match self {
+            Self::WorldBook(_) => StoredList::WorldBooks,
+            Self::SamplingPreset(_) => StoredList::SamplingPresets,
+            Self::GlobalPreset(kind, _) => StoredList::GlobalPresets(kind),
+        }
+    }
+}
+
+/// What an editor stores: over the object its draft names, or as a new one when it names none.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Draft {
+    Character(CharacterSave),
+    Persona(PersonaSave),
+    WorldBook(WorldBookDraft),
+    SamplingPreset(PresetDraft),
+    InstructPreset(GlobalDraft<InstructPreset>),
+    ContextPreset(GlobalDraft<ContextPreset>),
+    ReasoningPreset(GlobalDraft<ReasoningPreset>),
+    SystemPrompt(SystemPromptDraft),
+    RegexRule(RegexDraft),
+    Macro(MacroDraft),
+}
+
+impl Draft {
+    /// The stored card whose picture the draft replaces, if it does.
+    pub(crate) fn replaces_picture_of(&self) -> Option<PortraitId> {
+        match self {
+            Self::Character(draft) => {
+                draft.picture_png.as_ref()?;
+                draft.id.clone().map(Into::into)
+            }
+            Self::Persona(draft) => {
+                draft.picture_png.as_ref()?;
+                draft.id.clone().map(Into::into)
+            }
+            _ => None,
+        }
+    }
+
+    /// The object the draft is stored over, once it is stored.
+    pub(crate) fn item(&self) -> Option<ItemId> {
+        Some(match self {
+            Self::Character(draft) => ItemId::Card(draft.id.clone()?.into()),
+            Self::Persona(draft) => ItemId::Card(draft.id.clone()?.into()),
+            Self::WorldBook(draft) => ItemId::Row(RowItem::WorldBook(draft.id?)),
+            Self::SamplingPreset(draft) => ItemId::Row(RowItem::SamplingPreset(draft.id?)),
+            Self::InstructPreset(draft) => draft.item()?,
+            Self::ContextPreset(draft) => draft.item()?,
+            Self::ReasoningPreset(draft) => draft.item()?,
+            Self::SystemPrompt(draft) => ItemId::SystemPrompt(draft.id?),
+            Self::RegexRule(draft) => ItemId::RegexRule(draft.id?),
+            Self::Macro(draft) => ItemId::Macro(draft.original_name.clone()?),
+        })
+    }
+
+    fn list(&self) -> StoredList {
+        match self {
+            Self::Character(_) | Self::Persona(_) => StoredList::Cards,
+            Self::WorldBook(_) => StoredList::WorldBooks,
+            Self::SamplingPreset(_) => StoredList::SamplingPresets,
+            Self::InstructPreset(_) => StoredList::GlobalPresets(PresetKind::Instruct),
+            Self::ContextPreset(_) => StoredList::GlobalPresets(PresetKind::Context),
+            Self::ReasoningPreset(_) => StoredList::GlobalPresets(PresetKind::Reasoning),
+            Self::SystemPrompt(_) => StoredList::SystemPrompts,
+            Self::RegexRule(_) => StoredList::RegexRules,
+            Self::Macro(_) => StoredList::Macros,
+        }
+    }
+}
+
+/// A change to what the database stores. Its outcome reaches the Library that asked, or a toast
+/// where nothing of that Library shows it any more.
+#[derive(Clone, PartialEq)]
+pub(crate) enum LibraryRequest {
+    /// Answered by [`Library::draft_saved`](super::Library::draft_saved) or
+    /// [`Library::refused`](super::Library::refused).
+    Save(EditorId, Box<Draft>),
+    /// Answered by [`Library::rename_answered`](super::Library::rename_answered).
+    Rename(RowItem, String),
+    Duplicate(RowItem),
+    /// Delete the object once the user confirms it. Answered by
+    /// [`Library::deleted`](super::Library::deleted).
+    Delete(ItemId),
+    /// Reset the built-in to its bundled copy once the user confirms it.
+    Restore(PresetKind, Uuid),
+    /// Store every deleted built-in of the kind again.
+    RestoreDeleted(PresetKind),
+    /// Store this PNG as the card's picture.
+    ChangePicture(PortraitId, Vec<u8>),
+    /// Attach the World book to every session, or stop.
+    SetGlobal {
+        id: Uuid,
+        global: bool,
+    },
+    SetRuleEnabled {
+        id: Uuid,
+        enabled: bool,
+    },
+    DuplicateRule(Uuid),
+    /// Move the rule to just before `followers`, the rules the list already shows after it, in
+    /// their order. Names the rules because a place in the list no longer holds once a change
+    /// asked for earlier is stored.
+    MoveRule {
+        id: Uuid,
+        followers: Vec<Uuid>,
+    },
+}
+
+impl LibraryRequest {
+    pub(super) fn save(editor: EditorId, draft: Draft) -> Self {
+        Self::Save(editor, Box::new(draft))
+    }
+
+    /// The list that shows what the change leaves.
+    pub(crate) fn list(&self) -> StoredList {
+        match self {
+            Self::Save(_, draft) => draft.list(),
+            Self::Rename(row, _) | Self::Duplicate(row) => row.list(),
+            Self::Delete(item) => item.list(),
+            Self::Restore(kind, _) | Self::RestoreDeleted(kind) => StoredList::GlobalPresets(*kind),
+            Self::ChangePicture(..) => StoredList::Cards,
+            Self::SetGlobal { .. } => StoredList::WorldBooks,
+            Self::SetRuleEnabled { .. } | Self::DuplicateRule(_) | Self::MoveRule { .. } => {
+                StoredList::RegexRules
+            }
+        }
+    }
+
+    /// Whether the Library shows the change as made as soon as it is asked for, rather than once
+    /// the list is read again.
+    pub(crate) fn is_shown_at_once(&self) -> bool {
+        matches!(self, Self::SetRuleEnabled { .. } | Self::MoveRule { .. })
+    }
+
+    /// Whether the list is read again after the change, which was `stored` or failed. A failed one
+    /// may have left a part of itself stored, or be undone in a list that shows it already. A new
+    /// picture changes nothing the list holds.
+    pub(crate) fn relists(&self, stored: bool) -> bool {
+        match self {
+            Self::Delete(_) | Self::SetRuleEnabled { .. } | Self::MoveRule { .. } => true,
+            Self::ChangePicture(..) => false,
+            Self::Save(..)
+            | Self::Rename(..)
+            | Self::Duplicate(_)
+            | Self::Restore(..)
+            | Self::RestoreDeleted(_)
+            | Self::SetGlobal { .. }
+            | Self::DuplicateRule(_) => stored,
+        }
+    }
+
+    /// Whether the change can write `config.toml` too, which names the global World books, the
+    /// default persona and the presets in use.
+    pub(crate) fn writes_settings(&self) -> bool {
+        matches!(
+            self,
+            Self::SetGlobal { .. }
+                | Self::Delete(
+                    ItemId::Card(PortraitId::Persona(_))
+                        | ItemId::Row(RowItem::WorldBook(_) | RowItem::GlobalPreset(..))
+                )
+        )
+    }
+
+    /// The change as a log names it.
+    pub(crate) fn operation(&self) -> &'static str {
+        match self {
+            Self::Save(..) => "save",
+            Self::Rename(..) => "rename",
+            Self::Duplicate(_) | Self::DuplicateRule(_) => "duplicate",
+            Self::Delete(_) => "delete",
+            Self::Restore(..) => "restore",
+            Self::RestoreDeleted(_) => "restore_deleted",
+            Self::ChangePicture(..) => "change_picture",
+            Self::SetGlobal { .. } => "set_global",
+            Self::SetRuleEnabled { .. } => "set_enabled",
+            Self::MoveRule { .. } => "move",
+        }
+    }
+}
+
+/// A stored object to write to a file the user chooses.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ExportRequest {
+    WorldBook(Uuid),
+    GlobalPreset(PresetKind, Uuid),
+    Macro(String),
+}
+
+/// What the Library lists with one reading of the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StoredList {
+    /// The characters and personas.
+    Cards,
+    WorldBooks,
+    SamplingPresets,
+    GlobalPresets(PresetKind),
+    SystemPrompts,
+    RegexRules,
+    Macros,
+}
+
+impl StoredList {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Cards,
+        Self::WorldBooks,
+        Self::SamplingPresets,
+        Self::GlobalPresets(PresetKind::Instruct),
+        Self::GlobalPresets(PresetKind::Context),
+        Self::GlobalPresets(PresetKind::Reasoning),
+        Self::SystemPrompts,
+        Self::RegexRules,
+        Self::Macros,
+    ];
+
+    /// The list as one that could not be read because of `error`.
+    pub(crate) fn unread(self, error: anyhow::Error) -> Listing {
+        match self {
+            Self::Cards => Listing::Cards(Err(error)),
+            Self::WorldBooks => Listing::WorldBooks(Err(error)),
+            Self::SamplingPresets => Listing::SamplingPresets(Err(error)),
+            Self::GlobalPresets(kind) => with_preset_kind!(kind, T => T::listing(Err(error))),
+            Self::SystemPrompts => Listing::SystemPrompts(Err(error)),
+            Self::RegexRules => Listing::RegexRules(Err(error)),
+            Self::Macros => Listing::Macros(Err(error)),
+        }
+    }
+}
+
+/// A [`StoredList`] as it was read, or why it could not be.
+pub(crate) enum Listing {
+    Cards(anyhow::Result<LibraryEntries>),
+    WorldBooks(anyhow::Result<Vec<WorldBookSummary>>),
+    SamplingPresets(anyhow::Result<Vec<SamplingPreset>>),
+    InstructPresets(anyhow::Result<Vec<PresetEntry<InstructPreset>>>),
+    ContextPresets(anyhow::Result<Vec<PresetEntry<ContextPreset>>>),
+    ReasoningPresets(anyhow::Result<Vec<PresetEntry<ReasoningPreset>>>),
+    SystemPrompts(anyhow::Result<Vec<PromptEntry>>),
+    RegexRules(anyhow::Result<Vec<StoredRegexRule>>),
+    Macros(anyhow::Result<Vec<Macro>>),
+}

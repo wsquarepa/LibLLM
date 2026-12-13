@@ -15,7 +15,7 @@ use super::draft_identity::{
     DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
 };
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::{Kind, LibraryEvent, PersonaRequest};
+use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
@@ -179,8 +179,8 @@ impl LibraryEditor for PersonaEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        let request = PersonaRequest::Save(editor, Box::new(self.draft(cx)));
-        Ok(LibraryEvent::Persona(request))
+        let draft = Draft::Persona(self.draft(cx));
+        Ok(LibraryRequest::save(editor, draft).into())
     }
 
     fn continue_on(&mut self, stored: PersonaSave) {

@@ -196,7 +196,11 @@ impl AppView {
 
     /// Reads the stored personas off the foreground and offers them in the default persona
     /// select of `modal`.
-    fn publish_personas(&mut self, modal: &Entity<SettingsModal>, cx: &mut Context<Self>) {
+    pub(super) fn publish_personas(
+        &mut self,
+        modal: &Entity<SettingsModal>,
+        cx: &mut Context<Self>,
+    ) {
         if self.session.open.is_none() {
             return;
         }

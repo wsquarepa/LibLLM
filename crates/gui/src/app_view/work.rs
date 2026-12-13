@@ -19,6 +19,8 @@
 //!   changed: closing, backing up, lending the database, changing the passkey. It needs no list of
 //!   the kinds of write, so a new kind is waited for as soon as it is queued.
 //!
+//! A read under way when the database is lent shows nothing: [`Work::forget_stored_reads`].
+//!
 //! A long operation on the data directory (a restore, an import, a backup, a passkey change) is no
 //! write but a [`DataOperation`], which is refused while another runs. One that must hold what the
 //! user changed starts through `after_writes`. Work that waits for the user or the operating
@@ -108,6 +110,13 @@ impl Read {
     fn overtakes_writes(&self) -> bool {
         matches!(self, Self::Export(_))
     }
+
+    /// Whether what a read of this key shows still holds once another database took the place of
+    /// the one open now: themes are files, and an export holds what was stored when it was asked
+    /// for.
+    fn outlives_the_database(&self) -> bool {
+        matches!(self, Self::Themes | Self::Export(_))
+    }
 }
 
 /// What an export reads. Exports of two things run side by side.
@@ -175,6 +184,12 @@ impl Work {
     /// older than what is shown now.
     pub(super) fn forget_read(&mut self, key: &Read) {
         self.reads.remove(key);
+    }
+
+    /// Drops every read of the open database under way, before it is lent. What takes the
+    /// database back reads again what is on screen: [`AppView::reload_after_loan`].
+    pub(super) fn forget_stored_reads(&mut self) {
+        self.reads.retain(|read, _| read.outlives_the_database());
     }
 }
 

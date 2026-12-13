@@ -108,6 +108,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.block_input(progress, window, cx);
+        self.work.forget_stored_reads();
         self.after_writes(
             move |view, window, cx| view.lend_now(operation, work, finished, window, cx),
             cx,
@@ -135,6 +136,8 @@ impl AppView {
             self.release_held_close(window, cx);
             return;
         };
+        // The writes waited for may have asked for reads of their own.
+        self.work.forget_stored_reads();
         // Takes the chat's connection away while the database is gone.
         self.connect_chat(cx);
         let worker = tokio_bridge::spawn_blocking(cx, move || {
@@ -253,15 +256,22 @@ impl AppView {
         None
     }
 
-    /// Shows the reopened database: its presets and reasoning display, the chat's connection,
-    /// the sidebar, and the session that was open if it still exists, otherwise none. The
-    /// composer's draft is left as it is.
-    fn reload_after_loan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the database that is back on the session: its presets and reasoning display, the
+    /// chat's connection, the sidebar, and the session that was open if it still exists, otherwise
+    /// none, and reads again whatever else is on screen and lost its read to
+    /// [`Work::forget_stored_reads`]. The composer's draft is left as it is.
+    ///
+    /// [`Work::forget_stored_reads`]: super::work::Work::forget_stored_reads
+    pub(super) fn reload_after_loan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_display(cx);
         self.connect_chat(cx);
         self.relist_sessions_after_loan(cx);
+        self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
+        self.resume_template_decision(cx);
         if let Some(modal) = self.settings_modal.clone() {
             self.publish_presets(&modal, window, cx);
+            self.publish_personas(&modal, cx);
+            self.read_dismissed_templates(cx);
         }
         self.report_skipped_imports(window, cx);
     }

@@ -39,6 +39,8 @@ pub(super) struct ServerTemplate {
     fetched: Option<String>,
     /// Replacing it drops what the replaced probe would still have shown.
     fetch: Option<Task<()>>,
+    /// Which outcomes the decision under way leads to.
+    deciding: Option<Outcomes>,
 }
 
 /// Which outcomes of a template decision are acted on.
@@ -89,6 +91,12 @@ impl AppView {
         let state = &mut self.server_template;
         state.fetched = None;
         state.fetch = None;
+        self.forget_template_decision(cx);
+    }
+
+    /// Drops the decision under way and takes the banner away.
+    fn forget_template_decision(&mut self, cx: &mut Context<Self>) {
+        self.server_template.deciding = None;
         self.work.forget_read(&Read::TemplateDecision);
         self.show_template_suggestion(None, cx);
     }
@@ -171,16 +179,17 @@ impl AppView {
     fn decide_server_template(&mut self, outcomes: Outcomes, cx: &mut Context<Self>) {
         let template = self.server_template.fetched.clone();
         let Some(template) = template.filter(|_| self.session.open.is_some()) else {
-            self.work.forget_read(&Read::TemplateDecision);
-            self.show_template_suggestion(None, cx);
+            self.forget_template_decision(cx);
             return;
         };
+        self.server_template.deciding = Some(outcomes);
         let decided = self.saved_config.clone();
         let config = decided.clone();
         self.read(
             Read::TemplateDecision,
             move |db| server_template::decide(db, &config, &template),
             move |view, decision, _, cx| {
+                view.server_template.deciding = None;
                 if same_choices(&decided, &view.saved_config) {
                     view.apply_template_decision(decision, outcomes, cx);
                 } else {
@@ -189,6 +198,13 @@ impl AppView {
             },
             cx,
         );
+    }
+
+    /// Makes the decision again that was under way when the database was lent, if one was.
+    pub(super) fn resume_template_decision(&mut self, cx: &mut Context<Self>) {
+        if let Some(outcomes) = self.server_template.deciding {
+            self.decide_server_template(outcomes, cx);
+        }
     }
 
     fn apply_template_decision(

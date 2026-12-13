@@ -400,6 +400,64 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     assert_eq!(session_count(&db), 2);
 }
 
+#[gpui::test]
+async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    store_macro("greet", "Hello {{1}}!");
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let invocation = "/macro greet Ada";
+    paste_into_composer(&mut visual, invocation);
+    let hold = view.update(&mut visual, |view, _| view.hold_macro_lookups());
+    press_enter(&mut visual);
+
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        !input_blocked(&view, visual) && toast_count(visual) > 0
+    });
+    drop(hold);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(composer_text(&view, &visual), invocation);
+}
+
+#[gpui::test]
+async fn a_list_still_being_read_when_the_database_is_lent_is_read_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    store_macro("greet", "Hello {{1}}!");
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    Write::RegexRule.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::RegexRule.ask(&mut visual);
+    press_unsettled(&mut visual, "escape");
+    click_unsettled(&mut visual, COMPOSER_SELECTOR);
+    type_into_focus(&mut visual, "/macro gr");
+
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        !input_blocked(&view, visual) && toast_count(visual) > 0
+    });
+    settle_stored_work(&mut visual);
+
+    let listed = drawer_macros(&view, &visual);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
 fn encrypted_database() -> Database {
     Database::open(
         &adamantine_config::data_dir().join("data.db"),

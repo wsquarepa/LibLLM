@@ -133,6 +133,7 @@ impl AppView {
         };
         let (current_passkey, new_passkey) =
             form.update(cx, |form, cx| form.take_entries(window, cx));
+        self.work.forget_stored_reads();
         // Takes the chat's connection away while the database is gone, so that no count holds a
         // connection across the re-key. `finish_passkey_change` connects it again.
         self.chat.update(cx, |chat, cx| {
@@ -210,7 +211,7 @@ impl AppView {
             }) => {
                 open.keys = Some(keys);
                 self.session.open = Some(open);
-                self.connect_chat(cx);
+                self.reload_after_loan(window, cx);
                 let problems = self.finish_passkey_cleanup(&cleanup_failures);
                 self.publish_security(cx);
                 // The chains of the old passkey are archived now.
@@ -233,7 +234,7 @@ impl AppView {
             }
             Err(error) => {
                 self.session.open = Some(open);
-                self.connect_chat(cx);
+                self.reload_after_loan(window, cx);
                 tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
                 self.fail_passkey_dialog(error_chain(&error), window, cx);
             }

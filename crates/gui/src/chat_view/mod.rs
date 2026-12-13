@@ -437,11 +437,11 @@ pub enum ChatViewEvent {
     StartSession,
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
-    /// A reply or Summary was edited in its row. The owner stores the edit, answers with
-    /// [`ChatView::edit_stored`] or [`ChatView::edit_refused`], and shows the session again.
+    /// A reply or Summary was edited in its row. The owner stores the edit, tells the chat what
+    /// came of it, and shows the session again.
     SaveEdit(RowEdit),
-    /// A reply that could not be stored is to be stored now. The owner answers with
-    /// [`ChatView::reply_save_ended`] and shows the session again.
+    /// A reply that could not be stored is to be stored now. The owner stores it, tells the chat
+    /// what came of it, and shows the session again.
     SaveReply(UnsavedReply),
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),

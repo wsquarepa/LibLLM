@@ -551,7 +551,7 @@ impl AppView {
             |view, written, window, cx| match written {
                 Ok(()) => then(view, window, cx),
                 Err(error) => {
-                    let message = format!("Not started, as a setting was not saved: {error:#}");
+                    let message = format!("Not started: {error:#}");
                     view.show_settings_error(message, cx);
                 }
             },

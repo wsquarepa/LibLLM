@@ -14,7 +14,8 @@ use crate::dialog_controls::close_button;
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
-const ERROR_SELECTOR: &str = "settings-error";
+/// Names the line of the header that says why something did not happen.
+pub const ERROR_SELECTOR: &str = "settings-error";
 const HEADER_HEIGHT: Pixels = px(56.);
 const HEADER_GAP: Pixels = px(8.);
 /// Between a heading and its rows, and between rows.
@@ -56,7 +57,9 @@ impl SettingsModal {
             ),
         ];
         h_flex()
+            .relative()
             .flex_shrink_0()
+            .justify_between()
             .h(HEADER_HEIGHT)
             .px(PAGE_PADDING_X)
             .gap(HEADER_GAP)
@@ -72,16 +75,6 @@ impl SettingsModal {
                             .child(StyledText::new(trail).with_highlights(highlights)),
                     ),
             )
-            // Why something that no row owns did not happen, in room the header has, so that the
-            // page stays.
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .children(self.shown_error().cloned().map(|message| {
-                        feedback_line(ERROR_SELECTOR, "Settings", message, Tone::Failed, cx)
-                    })),
-            )
             .child(div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
                 close_button("settings-close", cx.theme().foreground).on_click(cx.listener(
                     |_, _, window, cx| {
@@ -89,6 +82,22 @@ impl SettingsModal {
                     },
                 )),
             ))
+            // Why something that no row owns did not happen, in the room below the breadcrumb,
+            // which is as wide as the page, so that the page stays.
+            .children(self.shown_error().cloned().map(|message| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(PAGE_PADDING_X)
+                    .right(PAGE_PADDING_X)
+                    .child(feedback_line(
+                        ERROR_SELECTOR,
+                        "Settings",
+                        message,
+                        Tone::Failed,
+                        cx,
+                    ))
+            }))
     }
 
     /// Rows that share a heading, under it. `rows` must not be empty.

@@ -63,6 +63,7 @@ use self::database_export::DatabaseExportRow;
 pub use self::database_export::EXPORT_DATABASE_SELECTOR;
 pub(crate) use self::database_export::ExportStopped;
 pub use self::field::{Field, FieldView};
+pub use self::page::ERROR_SELECTOR;
 pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
 use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;

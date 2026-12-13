@@ -99,10 +99,8 @@ impl ChatView {
         self.end_composer_edit(window, cx);
         self.end_paste_offer(window, cx);
         let original = self
-            .messages()
-            .iter()
-            .find(|message| message.node_id == Some(node_id))
-            .map_or_else(String::new, |message| message.stored_text.clone());
+            .row_of(node_id)
+            .map_or_else(String::new, |row| self.messages()[row].stored_text.clone());
         let set_aside_text = self.composer.read(cx).value().to_string();
         let set_aside_files = self.attachments.set_aside();
         self.composer_edit = Some(ComposerEdit {

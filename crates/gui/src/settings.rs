@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::settings::{
-    Connection, ConnectionFlags, Environment, SettingChange, apply_changes, resolve_connection,
+    Connection, ConnectionFlags, Environment, SettingChange, SettingRefusal, apply_changes,
+    resolve_connection,
 };
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, WindowConfig};
@@ -146,11 +147,22 @@ impl SettingsStore {
     }
 
     /// Takes up `changes`, whose write is asked for along with this, and returns the settings they
-    /// replace. Those that the write will refuse change nothing. [`Self::written`] must follow
-    /// once that write is over.
-    pub fn ask(&mut self, changes: Vec<SettingChange>, cx: &mut Context<Self>) -> Config {
+    /// replace, with why some change nothing: the write will refuse those, unless the file was
+    /// edited meanwhile. [`Self::written`] must follow once that write is over.
+    pub fn ask(
+        &mut self,
+        changes: Vec<SettingChange>,
+        cx: &mut Context<Self>,
+    ) -> (Config, Vec<SettingRefusal>) {
+        let refusals = apply_changes(&mut self.saved.clone(), &self.environment, &changes);
         self.asked.push_back(changes);
-        self.take_effect(cx)
+        (self.take_effect(cx), refusals)
+    }
+
+    /// Whether a write under way changes the setting called `field`.
+    pub fn is_asked(&self, field: &str) -> bool {
+        let mut asked = self.asked.iter().flatten();
+        asked.any(|change| change.field() == field)
     }
 
     /// The oldest write asked for is over and left `file`, or `None` when that cannot be read.

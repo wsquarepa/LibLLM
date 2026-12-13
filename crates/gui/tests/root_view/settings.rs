@@ -3,7 +3,7 @@
 
 use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::settings::{Environment, NumberSetting, PromptKind};
+use adamantine_app::settings::{Environment, NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::{
     Auth, AuthKind, ChatWidth, Config, FilesConfig, SummarizationConfig, ThemeChoice,
 };
@@ -1498,10 +1498,6 @@ async fn the_tls_switch_keeps_an_api_url_still_being_typed(cx: &mut TestAppConte
     );
 }
 
-fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |s, _| s.error().map(str::to_owned))
-}
-
 #[gpui::test]
 async fn the_attachments_switch_and_limits_are_saved_to_config(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -2686,4 +2682,88 @@ async fn text_typed_on_after_it_was_entered_survives_the_write_of_what_was_enter
         shown_field(&view, &visual, Field::ApiUrl),
         "http://a.test/v1/more"
     );
+}
+
+#[gpui::test]
+async fn an_entered_text_shows_as_it_was_saved_and_is_not_written_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let url = Field::ApiUrl.selector();
+    let default = input_text(&mut visual, url);
+    let kept = number_selector(NumberSetting::KeptMessages);
+
+    type_into(&mut visual, url, " http://a.test/v1 ");
+    assert_eq!(
+        shown_field(&view, &visual, Field::ApiUrl),
+        "http://a.test/v1"
+    );
+    type_into(&mut visual, url, "");
+    assert_eq!(shown_field(&view, &visual, Field::ApiUrl), default);
+    find_setting(&mut visual, "kept verbatim");
+    type_into(&mut visual, kept, "007");
+    assert_eq!(input_text(&mut visual, kept), "7");
+
+    let edited_by_hand = format!("{}# by hand\n", saved_config_text());
+    std::fs::write(adamantine_config::config_path(), &edited_by_hand).expect("config is written");
+    keys(&mut visual, "escape");
+    assert_eq!(saved_config_text(), edited_by_hand);
+}
+
+#[gpui::test]
+async fn text_typed_back_to_what_failed_to_be_written_is_kept(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Basic);
+    let readable = saved_config_text();
+    let held = HeldConfigWrite::new();
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "http://a.test/v1");
+    press_unsettled(&mut visual, "enter");
+    visual.simulate_input("/more");
+    visual.run_until_parked();
+    std::fs::write(adamantine_config::config_path(), "api_url = nope").expect("config is broken");
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+    std::fs::write(adamantine_config::config_path(), readable).expect("config is repaired");
+
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "http://a.test/v1");
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change_setting(SettingChange::Theme(ThemeChoice::Dark), window, cx);
+        });
+    });
+    settle_stored_work(&mut visual);
+
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
+    assert_eq!(
+        shown_field(&view, &visual, Field::ApiUrl),
+        "http://a.test/v1"
+    );
+}
+
+#[gpui::test]
+async fn only_the_text_entered_last_is_answered_beside_its_row(cx: &mut TestAppContext) {
+    const REFUSED: &str = "localhost 8080";
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let saved = shown_field(&view, &visual, Field::ApiUrl);
+    for (first, last) in [(REFUSED, saved.as_str()), ("http://a.test/v1", REFUSED)] {
+        let held = HeldConfigWrite::new();
+
+        for text in [first, last] {
+            type_unsettled(&mut visual, Field::ApiUrl.selector(), text);
+            press_unsettled(&mut visual, "enter");
+        }
+        assert!(held.release());
+        settle_stored_work(&mut visual);
+
+        assert_eq!(shown_field(&view, &visual, Field::ApiUrl), last);
+        assert_eq!(
+            refusal(&view, &visual, Row::ApiUrl).is_some(),
+            last == REFUSED,
+            "{first:?}, then {last:?}"
+        );
+    }
 }

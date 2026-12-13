@@ -8,9 +8,9 @@
 //! [`SettingsEvent`]. The saved settings are read from the [`SettingsStore`] wherever they are
 //! shown. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the change, has the
 //! store take up the file that results and calls `SettingsModal::show`, so the controls hold what
-//! was saved, except an input with text typed since it last showed a setting. Text that a write
-//! refused stays in its input, with the reason beside its row. Values forced by the environment
-//! are locked with their source.
+//! was saved, except an input with text typed since it was last committed, or with text that was
+//! refused, which stays with the reason beside its row. Values forced by the environment are locked
+//! with their source.
 
 mod backups;
 mod catalog;
@@ -955,21 +955,14 @@ impl SettingsModal {
         Some(format!("Set by {variable}"))
     }
 
-    /// Puts the saved settings back into every control. An input that holds text typed since it
-    /// last showed a setting keeps it.
+    /// Puts the saved settings back into every control, except an input that holds text of the
+    /// user's own.
     pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.settings.read(cx);
-        let saved = settings.saved().clone();
-        let followed: Vec<_> = self
-            .texts
-            .iter()
-            .map(|entry| entry.follow(settings, cx))
-            .collect();
-        for (entry, saved) in self.texts.iter_mut().zip(followed) {
-            if let Some(saved) = saved {
-                entry.follow_to(saved, window, cx);
-            }
+        for entry in self.texts.iter_mut().filter(|entry| !entry.is_unsaved()) {
+            let saved = entry.setting.saved(self.settings.read(cx));
+            entry.show(saved, window, cx);
         }
+        let saved = self.saved(cx).clone();
         self.show_chosen_persona(window, cx);
         self.show_chosen_theme(window, cx);
         self.show_presets_in_use(window, cx);
@@ -1163,47 +1156,58 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows how the write of the settings called `asked` went: a refusal beside the row of its
-    /// setting, which a write of that setting ends, and any other failure in the header, which any
-    /// write ends.
+    /// Takes up that a write of the settings called `asked` is asked for, `refusals` being what it
+    /// will refuse. Their inputs hold committed text from now on.
+    pub(crate) fn settings_asked(
+        &mut self,
+        asked: &[&'static str],
+        refusals: &[SettingRefusal],
+        cx: &mut Context<Self>,
+    ) {
+        for entry in &mut self.texts {
+            let name = entry.setting.name();
+            if asked.contains(&name) {
+                let refusal = refusals.iter().find(|refusal| refusal.field() == name);
+                entry.typed = false;
+                entry.refusal = refusal.map(|refusal| refusal.to_string().into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows how the write of the settings called `asked` went. A setting asked for again since
+    /// is answered by that later write alone.
     pub(crate) fn settings_written(
         &mut self,
         asked: &[&'static str],
         outcome: &anyhow::Result<()>,
         cx: &mut Context<Self>,
     ) {
+        cx.notify();
         self.error = None;
-        for entry in &mut self.texts {
-            if asked.contains(&entry.setting.name()) {
-                entry.refusal = None;
-            }
-        }
-        match outcome {
-            Ok(()) => {}
+        let refusals: &[SettingRefusal] = match outcome {
+            Ok(()) => &[],
             Err(error) => match error.downcast_ref() {
-                Some(SettingsWriteError::Refused(refusals)) => {
-                    for refusal in refusals {
-                        self.refuse(refusal);
-                    }
-                }
+                Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
                     self.error = Some(format!("{error:#}").into());
+                    return;
                 }
             },
-        }
-        cx.notify();
-    }
-
-    /// Says beside its row why `refusal` was made, or in the header for a setting with no text row.
-    fn refuse(&mut self, refusal: &SettingRefusal) {
-        let message = SharedString::from(refusal.to_string());
-        match self
-            .texts
-            .iter_mut()
-            .find(|entry| entry.setting.name() == refusal.field())
-        {
-            Some(entry) => entry.refusal = Some(message),
-            None => self.error = Some(message),
+        };
+        let settings = self.settings.read(cx);
+        for name in asked.iter().filter(|name| !settings.is_asked(name)) {
+            let refusal = refusals.iter().find(|refusal| refusal.field() == *name);
+            let refusal = refusal.map(|refusal| SharedString::from(refusal.to_string()));
+            let mut entries = self.texts.iter_mut();
+            if let Some(entry) = entries.find(|entry| entry.setting.name() == *name) {
+                entry.refusal = None;
+                if entry.text(cx) != entry.setting.saved(settings) {
+                    entry.refusal = refusal;
+                    continue;
+                }
+            }
+            self.error = refusal.or(self.error.take());
         }
     }
 
@@ -1227,25 +1231,21 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// The changes typed into the inputs on offer but not yet committed.
+    /// The changes that save the inputs on offer that hold text of the user's own.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
         let kind = self.auth_kind(cx);
-        let settings = self.settings.read(cx);
         self.texts
             .iter()
-            .filter(|entry| entry.setting.is_offered(kind))
-            .filter_map(|entry| entry.setting.change(&entry.text(cx), settings))
+            .filter(|entry| entry.is_unsaved() && entry.setting.is_offered(kind))
+            .map(|entry| entry.setting.change(entry.text(cx)))
             .collect()
     }
 
+    /// Asks to save what was typed into the input of `setting`, if anything was.
     fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
-        let text = self.entry(setting).text(cx);
-        match setting.change(&text, self.settings.read(cx)) {
-            Some(change) => cx.emit(SettingsEvent::Change(change)),
-            None => {
-                self.entry_mut(setting).refusal = None;
-                cx.notify();
-            }
+        let entry = self.entry(setting);
+        if entry.typed {
+            cx.emit(SettingsEvent::Change(setting.change(entry.text(cx))));
         }
     }
 

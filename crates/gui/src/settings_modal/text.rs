@@ -58,7 +58,7 @@ impl TextSetting {
 
     /// The setting's name in the refusal of a change of it.
     pub(super) fn name(self) -> &'static str {
-        self.edit(String::new()).field()
+        self.change(String::new()).field()
     }
 
     pub(super) fn selector(self) -> &'static str {
@@ -90,29 +90,14 @@ impl TextSetting {
         }
     }
 
-    /// The change that sets the setting to `text`, whether or not it is what is saved.
-    pub(super) fn edit(self, text: String) -> SettingChange {
+    /// The change that sets the setting to `text`.
+    pub(super) fn change(self, text: String) -> SettingChange {
         match self {
             Self::Field(field) => field.change(text),
             Self::Number(number) => SettingChange::Number(number, text),
             Self::SummaryUrl => SettingChange::SummaryApiUrl(text),
             Self::Prompt(kind) => SettingChange::Prompt(kind, text),
         }
-    }
-
-    /// The change that saves `text`, or `None` if it reads as what `settings` say or the
-    /// environment sets the setting.
-    pub(super) fn change(self, text: &str, settings: &SettingsStore) -> Option<SettingChange> {
-        let saved = self.saved(settings);
-        let (editable, unchanged) = match self {
-            Self::Field(field) => (
-                field.set_by(settings.environment()).is_none(),
-                text == saved,
-            ),
-            Self::Number(_) | Self::SummaryUrl => (true, text.trim() == saved),
-            Self::Prompt(_) => (true, text == saved),
-        };
-        (editable && !unchanged).then(|| self.edit(text.to_owned()))
     }
 }
 
@@ -128,10 +113,10 @@ pub(super) struct TextEntry {
     input: TextInput,
     /// Whether the text area of a prompt is drawn at its full height.
     pub(super) expanded: bool,
-    /// The text last put into the input from the settings. Text that differs from it, and from
-    /// what the settings say, was typed since, and is not replaced.
-    shown: String,
-    /// Why the last change of the setting was refused, until the next write of it.
+    /// Whether the user typed into the input since its text was last committed, or set from the
+    /// settings.
+    pub(super) typed: bool,
+    /// Why the text last committed was refused, until the next one is.
     pub(super) refusal: Option<SharedString>,
     _events: Subscription,
 }
@@ -147,20 +132,20 @@ impl TextEntry {
         let (input, events) = match setting {
             TextSetting::Prompt(_) => {
                 let state = cx.new(|cx| TextareaState::new(window, cx));
-                let events = cx.subscribe(&state, move |view, _, event, cx| {
-                    if matches!(event, InputEvent::Blur) {
-                        view.commit(setting, cx);
-                    }
+                let events = cx.subscribe(&state, move |view, _, event, cx| match event {
+                    InputEvent::Change => view.entry_mut(setting).typed = true,
+                    InputEvent::Blur => view.commit(setting, cx),
+                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 });
                 (TextInput::Area(state), events)
             }
             TextSetting::Field(_) | TextSetting::Number(_) | TextSetting::SummaryUrl => {
                 let secret = matches!(setting, TextSetting::Field(field) if field.is_secret());
                 let state = cx.new(|cx| InputState::new(window, cx).masked(secret));
-                let events = cx.subscribe(&state, move |view, _, event, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        view.commit(setting, cx);
-                    }
+                let events = cx.subscribe(&state, move |view, _, event, cx| match event {
+                    InputEvent::Change => view.entry_mut(setting).typed = true,
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => view.commit(setting, cx),
+                    InputEvent::Focus => {}
                 });
                 (TextInput::Line(state), events)
             }
@@ -169,7 +154,7 @@ impl TextEntry {
             setting,
             input,
             expanded: false,
-            shown: String::new(),
+            typed: false,
             refusal: None,
             _events: events,
         }
@@ -200,21 +185,20 @@ impl TextEntry {
         }
     }
 
-    /// What the input is to hold now that `settings` say what they do, or `None` to leave it as
-    /// it is: the user typed text of their own since the input was last set, and not what the
-    /// settings say.
-    pub(super) fn follow(&self, settings: &SettingsStore, cx: &App) -> Option<String> {
-        let text = self.text(cx);
-        let follows = text == self.shown || self.setting.change(&text, settings).is_none();
-        follows.then(|| self.setting.saved(settings))
+    /// Whether the input holds text of the user's own: typed and not committed yet, or refused.
+    /// Any other input shows what the settings say.
+    pub(super) fn is_unsaved(&self) -> bool {
+        self.typed || self.refusal.is_some()
     }
 
-    /// Sets the input to `saved`, which [`Self::follow`] returned.
-    pub(super) fn follow_to(&mut self, saved: String, window: &mut Window, cx: &mut App) {
+    /// Sets the input to `saved`, what the settings say.
+    pub(super) fn show(&mut self, saved: String, window: &mut Window, cx: &mut App) {
+        self.typed = false;
+        self.refusal = None;
+        // Setting the text moves the caret, so an input that holds it already is left alone.
         if self.text(cx) != saved {
-            self.set_text(saved.clone(), window, cx);
+            self.set_text(saved, window, cx);
         }
-        self.shown = saved;
     }
 
     /// The input, `read_only` when it cannot be edited, which `label` names for assistive

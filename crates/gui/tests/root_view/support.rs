@@ -1333,6 +1333,7 @@ pub(crate) fn settings_has_focus(view: &Entity<AppView>, visual: &mut VisualTest
 pub(crate) fn type_into(visual: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(visual, selector);
     visual.simulate_keystrokes(SELECT_ALL_KEYS);
+    visual.simulate_keystrokes("backspace");
     visual.simulate_input(text);
     visual.simulate_keystrokes("enter");
     settle_stored_work(visual);

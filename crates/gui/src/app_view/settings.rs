@@ -307,9 +307,8 @@ impl AppView {
     }
 
     /// Shows `changes` and writes them in order, in one write off the foreground, in the order of
-    /// the other writes. Each stands alone: one refused does not keep the others from being saved,
-    /// since showing the refusal puts the saved values back into the inputs, and text typed with
-    /// it would be lost. Then takes up the file that resulted, which undoes what was not written,
+    /// the other writes. Each stands alone: one refused does not keep the others from being saved.
+    /// Then takes up the file that resulted, which undoes what was not written,
     /// shows why in Settings, and hands `then` what came of it. Nothing is shown or written unless
     /// the directory is open.
     pub(super) fn apply_settings(
@@ -327,9 +326,12 @@ impl AppView {
         };
         let environment = settings.environment().clone();
         let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
-        let previous = self
+        let (previous, refusals) = self
             .settings
             .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
+        if let Some(modal) = self.settings_modal() {
+            modal.update(cx, |modal, cx| modal.settings_asked(&asked, &refusals, cx));
+        }
         self.write_files(
             EveryTime,
             move || -> Result<_, ConfigError> {
@@ -361,10 +363,10 @@ impl AppView {
         let previous = self
             .settings
             .update(cx, |settings, cx| settings.written(file, cx));
-        self.show_changed_settings(&previous, window, cx);
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
         }
+        self.show_changed_settings(&previous, window, cx);
         let Err(error) = outcome else {
             return SettingsWrite::Saved;
         };

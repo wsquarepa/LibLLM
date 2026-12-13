@@ -11,7 +11,6 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::group_chat::{ActionValueChange, CharacterAttachment, ChatMode};
-use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, Node, NodeId, SaveMode, Session};
 use adamantine_core::text::error_chain;
 
@@ -632,91 +631,6 @@ impl Database {
         picture_png: Option<&[u8]>,
     ) -> Result<()> {
         characters::replace_character(&mut self.conn, id, card, picture_png)
-    }
-
-    /// Stores `persona` as a new persona under a new UUIDv4 and returns its id.
-    ///
-    /// Errors when the name is blank or another persona has it case-insensitively.
-    pub fn insert_persona(&self, persona: &PersonaFile) -> Result<PersonaId> {
-        personas::insert_persona(&self.conn, persona)
-    }
-
-    /// Stores `persona` as [`Self::insert_persona`] does, with the uncropped PNG `picture_png` in
-    /// the same write.
-    pub fn insert_persona_with_picture(
-        &self,
-        persona: &PersonaFile,
-        picture_png: Option<&[u8]>,
-    ) -> Result<PersonaId> {
-        personas::insert_persona_with_picture(&self.conn, persona, picture_png)
-    }
-
-    pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
-        personas::load_persona(&self.conn, id)
-    }
-
-    /// The persona whose name equals `name` case-insensitively, ignoring surrounding whitespace, with
-    /// its stored name.
-    pub fn find_persona(&self, name: &str) -> Result<Option<(PersonaId, String)>> {
-        personas::find_persona(&self.conn, name)
-    }
-
-    /// Loads a persona's optional PNG bytes. Returns an error for an unknown id or read failure.
-    pub fn load_persona_picture(&self, id: &PersonaId) -> Result<Option<Vec<u8>>> {
-        personas::load_picture(&self.conn, id, None)
-    }
-
-    /// Returns the stored content key for a persona's picture, if present.
-    pub fn load_persona_picture_key(&self, id: &PersonaId) -> Result<Option<String>> {
-        personas::load_picture_key(&self.conn, id)
-    }
-
-    /// Loads PNG bytes only if the picture still matches the supplied content key.
-    pub fn load_persona_picture_for_key(
-        &self,
-        id: &PersonaId,
-        key: &str,
-    ) -> Result<Option<Vec<u8>>> {
-        personas::load_picture(&self.conn, id, Some(key))
-    }
-
-    /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
-    pub fn set_persona_picture(&self, id: &PersonaId, png: &[u8]) -> Result<()> {
-        personas::set_picture(&self.conn, id, png)
-    }
-
-    /// Every persona's id and name, ordered by name case-insensitively.
-    pub fn list_personas(&self) -> Result<Vec<(PersonaId, String)>> {
-        personas::list_personas(&self.conn)
-    }
-
-    /// Overwrites every field of the persona `id` in place, keeping its UUID. A persona file carries
-    /// no picture, so the stored picture is cleared.
-    ///
-    /// Errors when the name is blank, another persona has it case-insensitively, or there is no
-    /// persona `id`; nothing changes then.
-    pub fn replace_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
-        personas::replace_persona(&self.conn, id, persona)
-    }
-
-    /// Overwrites the name and text of the persona `id` in place, keeping its UUID. A
-    /// `picture_png` of `None` keeps the stored picture, and a `Some` replaces it in the same
-    /// write.
-    ///
-    /// Errors as [`Self::replace_persona`] does, and then changes nothing.
-    pub fn update_persona(
-        &self,
-        id: &PersonaId,
-        persona: &PersonaFile,
-        picture_png: Option<&[u8]>,
-    ) -> Result<()> {
-        personas::update_persona(&self.conn, id, persona, picture_png)
-    }
-
-    /// Removes the persona `id`; every session that used it is left without a persona. Returns
-    /// how many sessions used it. Errors with [`DbError::PersonaNotFound`] when there is none.
-    pub fn delete_persona(&mut self, id: &PersonaId) -> Result<usize> {
-        personas::delete_persona(&mut self.conn, id)
     }
 
     /// Re-encrypts the database from `old_key`, which opened this connection, to `new_key` in one

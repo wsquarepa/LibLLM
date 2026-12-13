@@ -14,7 +14,7 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
-use adamantine_core::session::{Message, Role, SaveMode, Session, generate_session_id};
+use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_core::system_prompt::built_in_for;
 use adamantine_core::text::folded_name;
 use adamantine_protocol::ApiError;
@@ -45,6 +45,32 @@ use crate::sessions_store::ChatRole;
 use crate::settings::Connection;
 use crate::{regex_rules, sampling_presets};
 use adamantine_core::system_block::SystemBlockInputs;
+
+/// Whether a turn is stored, and as which session.
+pub enum SaveMode {
+    /// The run has no database of its own, so the turn is not stored.
+    None,
+    /// The turn is stored in the session with this id.
+    Database { id: String },
+    /// The turn is not stored, because the database is encrypted and no passkey was given.
+    PendingPasskey { id: String },
+}
+
+impl SaveMode {
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Database { id } | Self::PendingPasskey { id } => Some(id),
+        }
+    }
+
+    fn set_id(&mut self, new_id: String) {
+        match self {
+            Self::None => {}
+            Self::Database { id } | Self::PendingPasskey { id } => *id = new_id,
+        }
+    }
+}
 
 pub struct OneShotRequest<'a> {
     pub text: String,
@@ -210,6 +236,11 @@ pub enum OneShotError {
 /// turn, invalid inputs, a refused attachment, request and writer failures, empty replies, and
 /// database errors store none of the turn's messages; a Summary that condensing stored before
 /// such a failure stays stored. A group keeps what it stored, as below.
+///
+/// A continued solo turn adds its messages, its `--scenario` and a first persona to the session as
+/// it is stored by then, and writes nothing else of it. When another writer added a message or
+/// deleted the session while the reply arrived, the turn fails with [`DbError::MessageIdTaken`]
+/// or [`DbError::SessionNotFound`] and that writer's change stays.
 ///
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first

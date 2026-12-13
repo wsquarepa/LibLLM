@@ -1,7 +1,7 @@
 //! Application entry point and startup orchestration for the Adamantine Chat client.
 
 use adamantine_app::askpass;
-use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
+use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, send_one_shot};
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
@@ -48,7 +48,6 @@ use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetFor
 use zeroize::Zeroizing;
 
 use cli::Args;
-use session::SaveMode;
 
 pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();

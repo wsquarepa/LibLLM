@@ -12,39 +12,6 @@ use crate::character::CharacterId;
 use crate::persona::PersonaId;
 use crate::system_prompt::CharacterPresence;
 
-/// Controls whether and how a session is persisted to the database.
-#[derive(Clone)]
-pub enum SaveMode {
-    /// Session is ephemeral and will not be saved.
-    None,
-    /// Session is actively persisted to the database under the given ID.
-    Database { id: String },
-    /// Session has a database ID but cannot be saved until a passkey is provided.
-    PendingPasskey { id: String },
-}
-
-impl SaveMode {
-    pub fn id(&self) -> Option<&str> {
-        match self {
-            Self::None => None,
-            Self::Database { id } => Some(id),
-            Self::PendingPasskey { id } => Some(id),
-        }
-    }
-
-    pub fn set_id(&mut self, new_id: String) {
-        match self {
-            Self::None => {}
-            Self::Database { id } => *id = new_id,
-            Self::PendingPasskey { id } => *id = new_id,
-        }
-    }
-
-    pub fn needs_passkey(&self) -> bool {
-        matches!(self, Self::PendingPasskey { .. })
-    }
-}
-
 /// A conversation session: a message tree plus metadata (model, character, worldbooks, etc.).
 #[derive(Debug, Default)]
 pub struct Session {
@@ -84,27 +51,6 @@ pub fn generate_session_id() -> String {
 mod tests {
     use super::*;
     use crate::character::CharacterId;
-
-    #[test]
-    fn save_mode_set_id_updates_database() {
-        let mut mode = SaveMode::Database { id: "old".into() };
-        mode.set_id("new".into());
-        assert_eq!(mode.id(), Some("new"));
-    }
-
-    #[test]
-    fn save_mode_set_id_noop_for_none() {
-        let mut mode = SaveMode::None;
-        mode.set_id("ignored".into());
-        assert_eq!(mode.id(), None);
-    }
-
-    #[test]
-    fn save_mode_needs_passkey() {
-        assert!(SaveMode::PendingPasskey { id: "x".into() }.needs_passkey());
-        assert!(!SaveMode::None.needs_passkey());
-        assert!(!SaveMode::Database { id: "x".into() }.needs_passkey());
-    }
 
     #[test]
     fn a_session_is_a_group_from_its_second_character() {

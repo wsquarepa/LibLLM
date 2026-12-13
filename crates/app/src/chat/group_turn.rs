@@ -118,14 +118,14 @@ mod tests {
     use adamantine_core::config::{CliOverrides, Config, GroupChatConfig};
     use adamantine_core::group_chat::{ActionValueSnapshot, CharacterAttachment};
     use adamantine_core::persona::PersonaFile;
-    use adamantine_core::session::{Message, Role, SaveMode, Session};
+    use adamantine_core::session::{Message, Role, Session};
     use adamantine_core::worldinfo::{Entry, WorldBook};
     use adamantine_storage::db::Database;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use crate::chat::next_prompt;
-    use crate::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
+    use crate::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, send_one_shot};
     use crate::chat::tests::{api_url, context_at, sse_body};
     use crate::presets::PresetLibrary;
     use crate::settings::{ConnectionFlags, Environment, resolve_connection};

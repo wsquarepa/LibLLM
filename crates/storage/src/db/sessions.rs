@@ -88,8 +88,7 @@ fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
 }
 
 /// Gives every session whose character or cast holds the card `id` the name [`derived_name`]
-/// would derive now, so that a renamed card's sessions are listed under its new name before they
-/// are next saved. A name the user chose stays in front of it, and the activity time is kept.
+/// would derive now, so that a renamed card's sessions are listed under its new name. A name the user chose stays in front of it, and the activity time is kept.
 pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) -> Result<()> {
     let failed = |context: &str| {
         query_error(format!(
@@ -268,7 +267,7 @@ pub(super) const HAS_CHARACTER: &str = "(character_id IS NOT NULL OR EXISTS (
 ))";
 
 /// The system prompt a new row for `session` links: its type's built-in (ADR-0028). A stored
-/// session's link changes only through its own operations, never through a save.
+/// session's link changes only through its own operations, never through a turn.
 fn default_system_prompt(session: &Session) -> Uuid {
     built_in_for(session.character_presence())
 }
@@ -1231,8 +1230,8 @@ impl Database {
         })
     }
 
-    /// Sets the name the user chose for the session, which saves never overwrite and which takes
-    /// the place of the derived name in listings and searches. Leaves the activity time alone.
+    /// Sets the name the user chose for the session, which takes the place of the derived name in
+    /// listings and searches. Leaves the activity time alone.
     pub fn rename_session(&self, id: &str, name: &str) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
             let affected = self.conn

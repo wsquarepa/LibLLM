@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use adamantine_app::characters::RoleId;
+use adamantine_app::characters::{RoleDraft, RoleId};
 use gpui::{Context, Div, Image, Pixels, SharedString, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -26,8 +26,49 @@ pub(crate) struct RoleSave<Id: RoleId> {
     pub(crate) picture_png: Option<Vec<u8>>,
 }
 
+/// What the character and persona editors open on: the content, and the picture shown for it. `id`
+/// is the stored one the editor edits, or `None` for a new one that only a save stores, with its
+/// `picture`.
+pub(crate) struct RoleStart<Id: RoleId> {
+    pub(super) id: Option<Id>,
+    pub(super) document: Id::Document,
+    pub(super) picture: Option<StartingPicture>,
+}
+
+impl<Id: RoleId> RoleStart<Id> {
+    pub(super) fn blank(document: Id::Document) -> Self {
+        Self {
+            id: None,
+            document,
+            picture: None,
+        }
+    }
+
+    /// The stored `id`, which reads as `draft`.
+    pub(crate) fn stored(id: Id, draft: RoleDraft<Id::Document>) -> Self {
+        Self {
+            id: Some(id),
+            document: draft.document,
+            picture: draft
+                .picture_png
+                .map(|png| StartingPicture::Stored(shown_picture(png))),
+        }
+    }
+
+    /// An unsaved copy, which `draft` holds.
+    pub(crate) fn copy(draft: RoleDraft<Id::Document>) -> Self {
+        Self {
+            id: None,
+            document: draft.document,
+            picture: draft
+                .picture_png
+                .map(|png| StartingPicture::Unstored(shown_picture(png))),
+        }
+    }
+}
+
 /// The picture a draft opens with.
-pub(crate) enum StartingPicture {
+pub(super) enum StartingPicture {
     /// The stored character's or persona's own, which a save keeps without storing it again.
     Stored(Arc<Image>),
     /// A copy's, which nothing stores until the copy is saved.

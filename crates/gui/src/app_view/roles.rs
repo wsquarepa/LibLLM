@@ -19,7 +19,7 @@ use super::library::LibraryStart;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
-use crate::library::{EditorStart, PresetDraft, SystemPromptEditorStart};
+use crate::library::{Arrival, EditorStart, PresetDraft, SystemPromptEditorStart};
 use crate::portrait::PortraitId;
 
 /// A stored picture read off the foreground: what it is shown for (a character, a persona, or a
@@ -147,7 +147,11 @@ impl AppView {
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             ChipEvent::EditStoredCharacter(character) => {
-                self.open_library_editing(LibraryStart::Character(character), window, cx);
+                self.open_library_editing(
+                    LibraryStart::Card(character.into(), Arrival::Outside),
+                    window,
+                    cx,
+                );
             }
             ChipEvent::NewCharacter => {
                 self.open_library_editing(LibraryStart::NewCharacter, window, cx);

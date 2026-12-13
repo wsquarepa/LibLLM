@@ -1,13 +1,30 @@
-//! What character and persona cards share: the card's menu, the cursor's Edit and Duplicate,
-//! which hand each card to its own editor, and the picture chosen for a draft.
+//! What character and persona cards share: the card's menu, opening the editor on a stored card, a
+//! copy or a new one, and the picture chosen for a draft.
 
+use adamantine_core::character::{CharacterCard, CharacterId};
+use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{Context, EntityId, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
 use super::character_editor::CharacterEditor;
+use super::draft_identity::RoleStart;
 use super::persona_editor::PersonaEditor;
-use super::{CardGridHost as _, Library};
+use super::{Arrival, CardGridHost as _, Library, LibraryEvent};
 use crate::portrait::PortraitId;
+
+/// The stored card an editor is filled from.
+#[derive(Clone)]
+pub(crate) enum CardSource {
+    Stored(PortraitId),
+    /// The editor opens on an unsaved copy.
+    CopyOf(PortraitId),
+}
+
+/// What the editor of a character or persona opens on.
+pub(crate) enum CardStart {
+    Character(Box<RoleStart<CharacterId>>),
+    Persona(RoleStart<PersonaId>),
+}
 
 impl Library {
     /// The card at the cursor, while the Library shows Characters or Personas.
@@ -16,33 +33,64 @@ impl Library {
         self.selected_portrait().cloned()
     }
 
-    /// Asks for the stored card `target` to be read and opened in its editor.
-    fn edit_card(&mut self, target: PortraitId, cx: &mut Context<Self>) {
-        match target {
-            PortraitId::Character(id) => self.edit_character(id, cx),
-            PortraitId::Persona(id) => self.edit_persona(id, cx),
+    /// Asks for `source` to be read and opened in its editor.
+    fn ask_for_card(&mut self, source: CardSource, cx: &mut Context<Self>) {
+        if !self.holds_editor_or_import() {
+            cx.emit(LibraryEvent::OpenCard(source));
         }
     }
 
-    /// Asks for a copy of the stored card `target` to be read and opened in its editor.
-    fn duplicate_card(&mut self, target: PortraitId, cx: &mut Context<Self>) {
-        match target {
-            PortraitId::Character(id) => self.duplicate_character(id, cx),
-            PortraitId::Persona(id) => self.duplicate_persona(id, cx),
-        }
+    /// Opens the editor on an empty new character, which nothing stores until it is saved.
+    pub(crate) fn new_character(
+        &mut self,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let blank = RoleStart::blank(CharacterCard::default());
+        self.open_card(CardStart::Character(Box::new(blank)), arrival, window, cx);
+    }
+
+    /// Opens the editor on an empty new persona, which nothing stores until it is saved.
+    pub(super) fn new_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = RoleStart::blank(PersonaFile {
+            name: String::new(),
+            persona: String::new(),
+        });
+        self.open_card(CardStart::Persona(blank), Arrival::List, window, cx);
+    }
+
+    /// Opens the editor on `start` with the Name field ready. Finishing leads where `arrival` says:
+    /// back to the list, or out of the Library. Does nothing while another editor or an import is
+    /// open.
+    pub(crate) fn open_card(
+        &mut self,
+        start: CardStart,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match start {
+            CardStart::Character(start) => self.open_editor(arrival, window, cx, |window, cx| {
+                CharacterEditor::new(*start, window, cx)
+            }),
+            CardStart::Persona(start) => self.open_editor(arrival, window, cx, |window, cx| {
+                PersonaEditor::new(start, window, cx)
+            }),
+        };
     }
 
     /// Opens the editor on the card at the cursor, as F2 asks.
     pub(super) fn edit_card_at_cursor(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.card_at_cursor() {
-            self.edit_card(target, cx);
+            self.ask_for_card(CardSource::Stored(target), cx);
         }
     }
 
     /// Opens the editor on a copy of the card at the cursor, as Ctrl/Cmd+D asks.
     pub(super) fn duplicate_card_at_cursor(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.card_at_cursor() {
-            self.duplicate_card(target, cx);
+            self.ask_for_card(CardSource::CopyOf(target), cx);
         }
     }
 
@@ -86,7 +134,9 @@ impl Library {
             let (library, target) = (library.clone(), target.clone());
             move |_, _, cx| {
                 library
-                    .update(cx, |library, cx| library.edit_card(target.clone(), cx))
+                    .update(cx, |library, cx| {
+                        library.ask_for_card(CardSource::Stored(target.clone()), cx)
+                    })
                     .ok();
             }
         });
@@ -94,7 +144,9 @@ impl Library {
             let target = target.clone();
             move |_, _, cx| {
                 library
-                    .update(cx, |library, cx| library.duplicate_card(target.clone(), cx))
+                    .update(cx, |library, cx| {
+                        library.ask_for_card(CardSource::CopyOf(target.clone()), cx)
+                    })
                     .ok();
             }
         });

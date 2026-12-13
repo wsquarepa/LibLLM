@@ -21,9 +21,9 @@ use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
 use super::{AppView, feedback, global_presets, system_prompts};
 use crate::library::{
-    Arrival, BadName, CardGridHost, EditorStart, Kind, Library, LibraryEvent, LibraryRequest,
-    PictureRequest, Refusal, StoredList, SystemPromptEditorStart, SystemPromptSaved,
-    ThemeEditorStart, WorldBookDraft, with_preset_kind,
+    Arrival, BadName, CardGridHost, CardSource, EditorStart, Kind, Library, LibraryEvent,
+    LibraryRequest, PictureRequest, Refusal, StoredList, SystemPromptEditorStart,
+    SystemPromptSaved, ThemeEditorStart, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
 use crate::settings_modal::Section;
@@ -81,10 +81,8 @@ pub(super) enum LibraryStart {
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     /// The theme editor, from Settings.
     Theme(ThemeEditorStart),
-    Character(CharacterId),
+    Card(PortraitId, Arrival),
     NewCharacter,
-    /// The editor of the default persona, from Settings.
-    DefaultPersona(PersonaId),
     NewMacro,
     /// The editor of a stored World book at the entry in position `entry` of its list.
     WorldBook {
@@ -284,19 +282,15 @@ impl AppView {
                 });
                 false
             }
-            LibraryStart::Character(id) => {
-                self.edit_character(&library, id, Arrival::Outside, cx);
+            LibraryStart::Card(card, arrival) => {
+                self.open_card(&library, CardSource::Stored(card), arrival, cx);
                 true
             }
             LibraryStart::NewCharacter => {
                 library.update(cx, |library, cx| {
-                    library.open_new_character(Arrival::Outside, window, cx);
+                    library.new_character(Arrival::Outside, window, cx);
                 });
                 false
-            }
-            LibraryStart::DefaultPersona(id) => {
-                self.edit_persona(&library, id, Arrival::Settings(Section::General), cx);
-                true
             }
             LibraryStart::NewMacro => {
                 library.update(cx, |library, cx| {
@@ -373,11 +367,8 @@ impl AppView {
                 LibraryEvent::ChooseDraftPicture(requester) => {
                     view.choose_draft_picture(library, *requester, cx);
                 }
-                LibraryEvent::Character(request) => {
-                    view.library_character_request(library, request, cx);
-                }
-                LibraryEvent::Persona(request) => {
-                    view.library_persona_request(library, request, cx);
+                LibraryEvent::OpenCard(source) => {
+                    view.open_card(library, source.clone(), Arrival::List, cx);
                 }
                 LibraryEvent::EditWorldBook(id) => {
                     view.edit_world_book(library, *id, None, Arrival::List, cx);

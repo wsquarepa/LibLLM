@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::v_flex;
 
 use super::draft_identity::{
-    DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
+    DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
 use super::{Draft, Kind, LibraryEvent, LibraryRequest};
@@ -35,14 +35,6 @@ const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
 };
 const NEW_PERSONA_TITLE: &str = "New persona";
 
-/// What the editor opens on: a persona and the picture shown for it. `id` is the stored persona
-/// it edits, or `None` for a new one that only a save stores, with its `picture`.
-pub(crate) struct PersonaDraft {
-    pub(crate) id: Option<PersonaId>,
-    pub(crate) persona: PersonaFile,
-    pub(crate) picture: Option<StartingPicture>,
-}
-
 pub(crate) type PersonaSave = RoleSave<PersonaId>;
 
 pub struct PersonaEditor {
@@ -60,10 +52,14 @@ impl EventEmitter<EditorEvent> for PersonaEditor {}
 
 impl PersonaEditor {
     /// A form that starts as `draft` and is unchanged until the user changes it.
-    pub(super) fn new(draft: PersonaDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let PersonaDraft {
+    pub(super) fn new(
+        draft: RoleStart<PersonaId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let RoleStart {
             id,
-            persona,
+            document: persona,
             picture,
         } = draft;
         let head = DraftHead::new(&persona.name, NEW_PERSONA_TITLE, "Persona name", window, cx);

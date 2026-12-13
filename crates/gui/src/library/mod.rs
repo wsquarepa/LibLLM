@@ -9,7 +9,6 @@
 mod answers;
 mod card_deleting;
 mod cards;
-mod character_editing;
 mod character_editor;
 mod colour_field;
 mod context_editor;
@@ -25,7 +24,6 @@ mod instruct_editor;
 mod macro_detail;
 mod macro_editor;
 mod macro_list;
-mod persona_editing;
 mod persona_editor;
 mod preset_detail;
 mod preset_form;
@@ -61,8 +59,6 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
-use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
@@ -73,6 +69,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
+pub(crate) use self::cards::{CardSource, CardStart};
 pub use self::character_editor::{
     CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
     CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
@@ -88,7 +85,7 @@ pub use self::context_editor::{
     ContextEditor,
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
-pub(crate) use self::draft_identity::RoleSave;
+pub(crate) use self::draft_identity::{RoleSave, RoleStart};
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, DRAFT_NOT_SAVED, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
@@ -447,8 +444,9 @@ pub(crate) enum LibraryEvent {
     /// entity with the platform's dialog. Answered by [`Library::draft_picture_chosen`] with the
     /// same entity, as the user may have left that draft for another before the picture is read.
     ChooseDraftPicture(EntityId),
-    Character(CharacterRequest),
-    Persona(PersonaRequest),
+    /// Read the card and open the editor on it. Answered by [`Library::open_card`], or by a toast
+    /// when the card cannot be read.
+    OpenCard(CardSource),
     /// Read the stored World book and open the editor on it. Answered by
     /// [`Library::open_world_book_editor`], or by a toast when the book cannot be read.
     EditWorldBook(Uuid),
@@ -476,27 +474,6 @@ impl From<LibraryRequest> for LibraryEvent {
     fn from(request: LibraryRequest) -> Self {
         Self::Change(request)
     }
-}
-
-/// What the user asked of the stored characters.
-pub(crate) enum CharacterRequest {
-    /// Read the stored card and open the editor on it. Answered by
-    /// [`Library::open_character_editor`], or by a toast when the card cannot be read.
-    Edit(CharacterId),
-    /// Read the stored card and its picture and open the editor on an unsaved copy. Answered by
-    /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
-    Duplicate(CharacterId),
-}
-
-/// What the user asked of the stored personas.
-pub(crate) enum PersonaRequest {
-    /// Read the stored persona and its picture and open the editor on it, reached from the list.
-    /// Answered by [`Library::open_persona_editor`], or by a toast when the persona cannot be
-    /// read.
-    Edit(PersonaId),
-    /// Read the stored persona and its picture and open the editor on an unsaved copy. Answered
-    /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
-    Duplicate(PersonaId),
 }
 
 /// What the theme editor's draft asks of the window and the themes folder.
@@ -802,7 +779,7 @@ impl Library {
     /// Makes a new object of the kind on show, as the New button and its key ask.
     fn new_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.kind {
-            Kind::Character => self.new_character(window, cx),
+            Kind::Character => self.new_character(Arrival::List, window, cx),
             Kind::Persona => self.new_persona(window, cx),
             Kind::WorldBook => self.new_world_book(window, cx),
             Kind::SamplingPreset => self.new_preset(window, cx),

@@ -1,98 +1,67 @@
-//! The database work behind the Library's characters and personas: reading a card into the
-//! editor, duplicating one, the picture chosen for its draft, storing the draft as a new or
-//! changed card, and deleting a card.
+//! The work behind the editors of the Library's characters and personas: the card one opens on, and
+//! the picture chosen for its draft.
 
-use adamantine_app::characters::{self, RoleDraft};
-use adamantine_core::character::CharacterId;
+use adamantine_app::characters;
+use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use gpui::{Context, Entity, EntityId};
 
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, CharacterRequest, Library};
+use crate::library::{Arrival, CardSource, CardStart, Library, RoleStart};
+use crate::portrait::PortraitId;
+
+fn read_card(db: &Database, source: &CardSource) -> Result<CardStart, SessionStoreError> {
+    Ok(match source {
+        CardSource::Stored(PortraitId::Character(id)) => {
+            let start = RoleStart::stored(id.clone(), characters::to_edit(db, id)?);
+            CardStart::Character(Box::new(start))
+        }
+        CardSource::Stored(PortraitId::Persona(id)) => {
+            CardStart::Persona(RoleStart::stored(id.clone(), characters::to_edit(db, id)?))
+        }
+        CardSource::CopyOf(PortraitId::Character(id)) => {
+            let start = RoleStart::copy(characters::duplicate(db, id)?);
+            CardStart::Character(Box::new(start))
+        }
+        CardSource::CopyOf(PortraitId::Persona(id)) => {
+            CardStart::Persona(RoleStart::copy(characters::duplicate(db, id)?))
+        }
+    })
+}
 
 impl AppView {
-    pub(super) fn library_character_request(
+    /// Reads `source` with its picture and opens the editor on it, leaving for where `arrival`
+    /// says.
+    pub(super) fn open_card(
         &mut self,
         library: &Entity<Library>,
-        request: &CharacterRequest,
-        cx: &mut Context<Self>,
-    ) {
-        match request {
-            CharacterRequest::Edit(id) => {
-                self.edit_character(library, id.clone(), Arrival::List, cx)
-            }
-            CharacterRequest::Duplicate(id) => self.duplicate_character(library, id.clone(), cx),
-        }
-    }
-
-    /// Reads the card `id` and its picture and opens the editor on them, leaving for where `arrival` says.
-    pub(super) fn edit_character(
-        &mut self,
-        library: &Entity<Library>,
-        id: CharacterId,
+        source: CardSource,
         arrival: Arrival,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let read = id.clone();
+        let failed = match &source {
+            CardSource::Stored(PortraitId::Character(_)) => "Could not open the character",
+            CardSource::Stored(PortraitId::Persona(_)) => "Could not open the persona",
+            CardSource::CopyOf(PortraitId::Character(_)) => "Could not duplicate the character",
+            CardSource::CopyOf(PortraitId::Persona(_)) => "Could not duplicate the persona",
+        };
         self.read(
             Read::OpensNext,
-            move |db| characters::to_edit(db, &read),
-            move |view, loaded, window, cx| match loaded {
-                Ok(RoleDraft {
-                    document: card,
-                    picture_png,
-                }) => {
+            move |db| read_card(db, &source),
+            move |view, start, window, cx| match start {
+                Ok(start) => {
                     library.update(cx, |library, cx| {
-                        library.open_character_editor(id, card, picture_png, arrival, window, cx);
+                        library.open_card(start, arrival, window, cx);
                     });
                     view.reveal_library(&library, window, cx);
                 }
                 Err(error) => {
-                    tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_edit");
-                    feedback::failure(
-                        "Could not open the character",
-                        format!("{error:#}"),
-                        window,
-                        cx,
-                    );
+                    tracing::warn!(failed, error = %error_chain(error.as_ref()), "app_view.open_card");
+                    feedback::failure(failed, format!("{error:#}"), window, cx);
                     view.abandon_hidden_library(&library, window, cx);
-                }
-            },
-            cx,
-        );
-    }
-
-    /// Reads the card `id` and its picture and opens the editor on an unsaved copy of them.
-    fn duplicate_character(
-        &mut self,
-        library: &Entity<Library>,
-        id: CharacterId,
-        cx: &mut Context<Self>,
-    ) {
-        let library = library.clone();
-        let source = id.clone();
-        self.read(
-            Read::OpensNext,
-            move |db| characters::duplicate(db, &source),
-            move |_, copy, window, cx| match copy {
-                Ok(RoleDraft {
-                    document: card,
-                    picture_png,
-                }) => {
-                    library.update(cx, |library, cx| {
-                        library.open_duplicate_editor(card, picture_png, window, cx);
-                    })
-                }
-                Err(error) => {
-                    tracing::warn!(%id, error = %error_chain(error.as_ref()), "app_view.character_duplicate");
-                    feedback::failure(
-                        "Could not duplicate the character",
-                        format!("{error:#}"),
-                        window,
-                        cx,
-                    );
                 }
             },
             cx,

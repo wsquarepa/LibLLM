@@ -20,7 +20,7 @@ use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::draft_identity::{
-    DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
+    DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
@@ -198,14 +198,6 @@ impl CharacterField {
     }
 }
 
-/// What the editor opens on: a card and the picture shown for it. `id` is the stored card it
-/// edits, or `None` for a new one that only a save stores, with its `picture`.
-pub(crate) struct CharacterDraft {
-    pub(crate) id: Option<CharacterId>,
-    pub(crate) card: CharacterCard,
-    pub(crate) picture: Option<StartingPicture>,
-}
-
 pub(crate) type CharacterSave = RoleSave<CharacterId>;
 
 /// An alternate greeting's row: the focus the ordered list moves with it, and its text.
@@ -267,8 +259,16 @@ impl EventEmitter<EditorEvent> for CharacterEditor {}
 
 impl CharacterEditor {
     /// A form that starts as `draft` and is unchanged until the user changes it.
-    pub(super) fn new(draft: CharacterDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let CharacterDraft { id, card, picture } = draft;
+    pub(super) fn new(
+        draft: RoleStart<CharacterId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let RoleStart {
+            id,
+            document: card,
+            picture,
+        } = draft;
         let head = DraftHead::new(
             &card.name,
             NEW_CHARACTER_TITLE,

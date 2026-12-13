@@ -27,7 +27,6 @@ mod modals;
 mod new_chat;
 mod os_sign_in;
 mod passkey_change;
-mod personas;
 mod presets;
 mod rebuild_index;
 mod remembered_device;

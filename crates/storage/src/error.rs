@@ -1,13 +1,51 @@
 //! Typed error type for the storage layer.
 
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::path::PathBuf;
 
-use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::session::NodeId;
 use uuid::Uuid;
+
+/// A kind of stored object the user names. Shown as a sentence names one of the kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    Character,
+    Persona,
+    Worldbook,
+    SystemPrompt,
+    Preset(PresetKind),
+    SamplingPreset,
+    Macro,
+}
+
+impl Display for ObjectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Character => f.write_str("character"),
+            Self::Persona => f.write_str("persona"),
+            Self::Worldbook => f.write_str("World book"),
+            Self::SystemPrompt => f.write_str("system prompt"),
+            Self::Preset(kind) => write!(f, "{kind} preset"),
+            Self::SamplingPreset => f.write_str("sampling preset"),
+            Self::Macro => f.write_str("macro"),
+        }
+    }
+}
+
+fn name_in_use(kind: &ObjectKind, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match kind {
+        ObjectKind::Preset(_) => write!(f, "another {kind} is named {name:?}"),
+        _ => write!(f, "a {kind} named {name:?} already exists"),
+    }
+}
+
+fn blank_name(kind: &ObjectKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match kind {
+        ObjectKind::Preset(_) => write!(f, "the {kind} needs a name"),
+        _ => write!(f, "a {kind} needs a name"),
+    }
+}
 
 /// All errors produced by the storage layer.
 #[derive(Debug, thiserror::Error)]
@@ -36,17 +74,19 @@ pub enum DbError {
     #[error("message {node_id} already exists in session {session_id}")]
     MessageIdTaken { session_id: String, node_id: NodeId },
 
-    /// The sampling preset ID does not exist.
-    #[error("sampling preset not found: {id}")]
-    SamplingPresetNotFound { id: Uuid },
+    /// No object of the kind has this id. A deleted character can be read by its id, but counts
+    /// as not found for a change.
+    #[error("{kind} not found: {id}")]
+    NotFound { kind: ObjectKind, id: Uuid },
 
-    /// Another sampling preset already uses this exact name.
-    #[error("a sampling preset named {name:?} already exists")]
-    SamplingPresetNameInUse { name: String },
+    /// Another object of the kind has this name, ignoring case; a deleted character's name is
+    /// free. `name` is the name asked for, and for a character or persona the holder's, as stored.
+    #[error(fmt = name_in_use)]
+    NameInUse { kind: ObjectKind, name: String },
 
     /// The name is empty or holds only whitespace.
-    #[error("a sampling preset needs a name")]
-    BlankSamplingPresetName,
+    #[error(fmt = blank_name)]
+    BlankName { kind: ObjectKind },
 
     /// Default must always be available to new sessions.
     #[error("the built-in Default sampling preset cannot be deleted")]
@@ -59,18 +99,6 @@ pub enum DbError {
         field: &'static str,
         value: f64,
     },
-
-    /// No instruct, context or reasoning preset of this kind has this UUID.
-    #[error("{kind} preset not found: {id}")]
-    PresetNotFound { kind: PresetKind, id: Uuid },
-
-    /// Another preset of the kind has this name, ignoring case.
-    #[error("another {kind} preset is named {name:?}")]
-    PresetNameInUse { kind: PresetKind, name: String },
-
-    /// The name is empty or holds only whitespace.
-    #[error("the {kind} preset needs a name")]
-    BlankPresetName { kind: PresetKind },
 
     /// Raw and Off mean "nothing", so they are never changed (ADR-0029).
     #[error("the {kind} preset {name} is locked and cannot be changed")]
@@ -96,10 +124,6 @@ pub enum DbError {
     #[error("no macro named {name:?}")]
     MacroNotFound { name: String },
 
-    /// Another Macro's name equals this one ignoring case.
-    #[error("a macro named {name:?} already exists")]
-    MacroNameInUse { name: String },
-
     /// The name breaks the Macro name rule.
     #[error("{name:?} cannot be a macro name")]
     InvalidMacroName {
@@ -108,45 +132,6 @@ pub enum DbError {
         reason: adamantine_core::macros::MacroNameError,
     },
 
-    /// No Character card has this id, or the card is a deleted character, which can be read
-    /// but not changed.
-    #[error("character not found: {id}")]
-    CharacterNotFound { id: CharacterId },
-
-    /// Another live Character card's name equals this one case-insensitively. `name` is that
-    /// card's name as stored.
-    #[error("a character named {name:?} already exists")]
-    CharacterNameInUse { name: String },
-
-    /// The name is empty or holds only whitespace.
-    #[error("a character needs a name")]
-    BlankCharacterName,
-
-    /// No Persona has this id.
-    #[error("persona not found: {id}")]
-    PersonaNotFound { id: PersonaId },
-
-    /// Another Persona's name equals this one case-insensitively. `name` is that persona's name
-    /// as stored.
-    #[error("a persona named {name:?} already exists")]
-    PersonaNameInUse { name: String },
-
-    /// The name is empty or holds only whitespace.
-    #[error("a persona needs a name")]
-    BlankPersonaName,
-
-    /// No system prompt has this ID.
-    #[error("system prompt not found: {id}")]
-    SystemPromptNotFound { id: Uuid },
-
-    /// Another system prompt has this name, ignoring case.
-    #[error("a system prompt named {name:?} already exists")]
-    SystemPromptNameInUse { name: String },
-
-    /// The name is empty or holds only whitespace.
-    #[error("a system prompt needs a name")]
-    BlankSystemPromptName,
-
     /// The built-ins Assistant and Roleplay keep their names.
     #[error("the built-in system prompt {id} cannot be renamed")]
     RenameBuiltinSystemPrompt { id: Uuid },
@@ -154,18 +139,6 @@ pub enum DbError {
     /// The built-ins Assistant and Roleplay are the prompts sessions fall back on.
     #[error("the built-in system prompt {id} cannot be deleted")]
     DeleteBuiltinSystemPrompt { id: Uuid },
-
-    /// No World book has this UUID.
-    #[error("World book not found: {id}")]
-    WorldbookNotFound { id: Uuid },
-
-    /// Another World book's name equals this one case-insensitively.
-    #[error("a World book named {name:?} already exists")]
-    WorldbookNameInUse { name: String },
-
-    /// The name is empty or holds only whitespace.
-    #[error("a World book needs a name")]
-    BlankWorldbookName,
 
     /// `operation` needs the database, and this run has no handle to it (e.g. a session saved
     /// or a group turn read in a mode without one).
@@ -258,13 +231,7 @@ pub(crate) fn query_error(context: impl Display) -> impl Fn(rusqlite::Error) -> 
 pub fn optional<T>(loaded: Result<T>) -> Result<Option<T>> {
     match loaded {
         Ok(value) => Ok(Some(value)),
-        Err(
-            DbError::SessionNotFound { .. }
-            | DbError::CharacterNotFound { .. }
-            | DbError::PersonaNotFound { .. }
-            | DbError::SystemPromptNotFound { .. }
-            | DbError::WorldbookNotFound { .. },
-        ) => Ok(None),
+        Err(DbError::SessionNotFound { .. } | DbError::NotFound { .. }) => Ok(None),
         Err(error) => Err(error),
     }
 }

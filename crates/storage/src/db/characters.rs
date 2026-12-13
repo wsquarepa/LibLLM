@@ -1,17 +1,30 @@
 //! Character card rows keyed by UUID (ADR-0018).
 //!
-//! A name is stored trimmed and must not be empty. Names are unique case-insensitively among live
-//! cards: the folded name is stored beside the name under a unique index that leaves out deleted
-//! characters. A deleted character keeps its UUID and name so that the sessions and messages
+//! Names are unique among live cards: their unique index leaves out deleted characters. A deleted character keeps its UUID and name so that the sessions and messages
 //! naming it still read; it can be loaded by id but is never listed, found by name or changed.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::{Database, is_constraint, picture_key, read_uuid};
-use crate::error::{DbError, Result, query_error};
+use super::named_rows::{NamedTable, require_row, stored_name};
+use super::{Database, picture_key, pictures};
+use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
 use adamantine_core::text::folded_name;
+
+const CHARACTERS: NamedTable<(CharacterId, String)> = NamedTable {
+    kind: ObjectKind::Character,
+    table: "characters",
+    live: "deleted_at IS NULL",
+    entry: |id, name| (CharacterId::from_uuid(id), name),
+};
+
+fn not_found(id: &CharacterId) -> DbError {
+    DbError::NotFound {
+        kind: CHARACTERS.kind,
+        id: id.uuid(),
+    }
+}
 
 /// Column tuple selected by `load_character`, in `SELECT` order.
 type CharacterRow = (
@@ -41,47 +54,11 @@ fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
     }
 }
 
-/// The trimmed `name`. Errors with [`DbError::BlankCharacterName`] when nothing is left.
-fn stored_name(name: &str) -> Result<&str> {
-    match name.trim() {
-        "" => Err(DbError::BlankCharacterName),
-        trimmed => Ok(trimmed),
-    }
-}
-
 fn alternate_greetings_json(card: &CharacterCard) -> Result<String> {
     serde_json::to_string(&card.alternate_greetings).map_err(|source| DbError::Json {
         context: "failed to serialize alternate_greetings".to_owned(),
         source: source.into(),
     })
-}
-
-/// The error for a write of a card named `name` that `source` refused: the live card already
-/// holding the name when the refusal is the name index's, else a query error saying `operation`.
-fn named_write_error(
-    conn: &Connection,
-    source: rusqlite::Error,
-    id: &CharacterId,
-    name: &str,
-    operation: &str,
-) -> DbError {
-    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        match find_character(conn, name) {
-            Ok(Some((_, holder))) => return DbError::CharacterNameInUse { name: holder },
-            Ok(None) => {}
-            Err(error) => return error,
-        }
-    }
-    query_error(format_args!(
-        "failed to {operation} character {id} named {name:?}"
-    ))(source)
-}
-
-fn require_live(changed: usize, id: &CharacterId) -> Result<()> {
-    if changed == 0 {
-        return Err(DbError::CharacterNotFound { id: id.clone() });
-    }
-    Ok(())
 }
 
 /// A stored character as a reference to it resolves: its name, and whether it is a deleted
@@ -93,7 +70,7 @@ pub struct ResolvedCharacter {
 }
 
 /// The character `id`, live or deleted, as a reference to it resolves. Errors with
-/// [`DbError::CharacterNotFound`] when none is stored.
+/// [`DbError::NotFound`] when none is stored.
 fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
     conn.query_row(
         "SELECT name, deleted_at IS NOT NULL FROM characters WHERE id = ?1",
@@ -109,23 +86,11 @@ fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedChar
     .map_err(query_error(format_args!(
         "failed to resolve character {id}"
     )))?
-    .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
+    .ok_or_else(|| not_found(id))
 }
 
 pub(super) fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
     resolve_character(conn, id).map(|resolved| resolved.name)
-}
-
-fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, String)>> {
-    conn.query_row(
-        "SELECT id, name FROM characters WHERE name_key = ?1 AND deleted_at IS NULL",
-        [folded_name(name)],
-        |row| Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
-    )
-    .optional()
-    .map_err(query_error(format_args!(
-        "failed to look up the character named {name:?}"
-    )))
 }
 
 /// Overwrites every field of the live card `id` but its picture, and, when the name changes,
@@ -140,7 +105,7 @@ fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -
         id = tracing::field::display(id),
         alternate_greetings_count = alternate_greetings_count
         ; {
-            let name = stored_name(&card.name)?;
+            let name = stored_name(CHARACTERS.kind, &card.name)?;
             let alternate_greetings = alternate_greetings_json(card)?;
             let (note_text, note_depth, note_at_top) = author_note_columns(card);
             let renamed = load_character_name(conn, id)? != name;
@@ -167,9 +132,9 @@ fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -
                         id.to_string(),
                     ],
                 )
-                .map_err(|source| named_write_error(conn, source, id, name, "update"))?;
+                .map_err(CHARACTERS.write_error(conn, id.uuid(), name, "update"))?;
             tracing::debug!(id = %id, changed, renamed, "db.character.update");
-            require_live(changed, id)?;
+            require_row(changed, CHARACTERS.kind, id.uuid())?;
             if renamed {
                 super::sessions::rename_sessions_of_character(conn, id)?;
             }
@@ -198,20 +163,20 @@ fn commit(tx: Transaction<'_>, id: &CharacterId, operation: &str) -> Result<()> 
 
 impl Database {
     /// Stores `card` as a new card under a new UUIDv4 and returns its id. Errors with
-    /// [`DbError::BlankCharacterName`] or [`DbError::CharacterNameInUse`] for a name a live card
+    /// [`DbError::BlankName`] or [`DbError::NameInUse`] for a name a live card
     /// cannot take.
     pub fn insert_character(&self, card: &CharacterCard) -> Result<CharacterId> {
         self.insert_character_with_picture(card, None)
     }
 
     /// The character `id`, live or deleted, as a reference to it resolves: its name and whether
-    /// it is a deleted character. Errors with [`DbError::CharacterNotFound`] when there is none.
+    /// it is a deleted character. Errors with [`DbError::NotFound`] when there is none.
     pub fn resolve_character(&self, id: &CharacterId) -> Result<ResolvedCharacter> {
         resolve_character(&self.conn, id)
     }
 
     /// The stored name of the character `id`, live or deleted, without reading its content.
-    /// Errors with [`DbError::CharacterNotFound`] when there is none.
+    /// Errors with [`DbError::NotFound`] when there is none.
     pub fn load_character_name(&self, id: &CharacterId) -> Result<String> {
         load_character_name(&self.conn, id)
     }
@@ -219,30 +184,12 @@ impl Database {
     /// The live card whose name equals `name` case-insensitively, ignoring surrounding whitespace,
     /// with its stored name.
     pub fn find_character(&self, name: &str) -> Result<Option<(CharacterId, String)>> {
-        find_character(&self.conn, name)
-    }
-
-    /// The picture of the character `id`, which must match `key` when there is one.
-    fn character_picture(&self, id: &CharacterId, key: Option<&str>) -> Result<Option<Vec<u8>>> {
-        match self.conn.query_row(
-            "SELECT picture_png FROM characters WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
-            params![id.to_string(), key],
-            |row| row.get(0),
-        ) {
-            Ok(png) => Ok(png),
-            Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                Err(DbError::CharacterNotFound { id: id.clone() })
-            }
-            Err(source) => Err(query_error(format_args!(
-                "failed to load the picture of character {id}"
-            ))(source)),
-        }
+        CHARACTERS.find(&self.conn, name)
     }
 
     /// Loads a character's optional PNG bytes. Returns an error for an unknown id or read failure.
     pub fn load_character_picture(&self, id: &CharacterId) -> Result<Option<Vec<u8>>> {
-        self.character_picture(id, None)
+        pictures::load(&self.conn, &CHARACTERS, id.uuid())
     }
 
     /// Loads PNG bytes only if the picture still matches the supplied content key.
@@ -251,7 +198,7 @@ impl Database {
         id: &CharacterId,
         key: &str,
     ) -> Result<Option<Vec<u8>>> {
-        self.character_picture(id, Some(key))
+        pictures::load_for_key(&self.conn, &CHARACTERS, id.uuid(), key)
     }
 
     /// Stores `card` and its optional PNG bytes as a new card under a new UUIDv4 and returns its id.
@@ -270,7 +217,7 @@ impl Database {
             id = tracing::field::display(&id),
             alternate_greetings_count = alternate_greetings_count
             ; {
-                let name = stored_name(&card.name)?;
+                let name = stored_name(CHARACTERS.kind, &card.name)?;
                 let now = now_iso8601();
                 let alternate_greetings = alternate_greetings_json(card)?;
                 let (note_text, note_depth, note_at_top) = author_note_columns(card);
@@ -299,14 +246,14 @@ impl Database {
                         picture_key,
                     ],
                 )
-                .map_err(|source| named_write_error(&self.conn, source, &id, name, "insert"))?;
+                .map_err(CHARACTERS.write_error(&self.conn, id.uuid(), name, "insert"))?;
                 Ok(id.clone())
             }
         )
     }
 
     /// The card `id`, live or deleted; a deleted character reads with its name and empty content.
-    /// Errors with [`DbError::CharacterNotFound`] when there is none.
+    /// Errors with [`DbError::NotFound`] when there is none.
     pub fn load_character(&self, id: &CharacterId) -> Result<CharacterCard> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", id = tracing::field::display(id) ; {
             let (
@@ -348,7 +295,7 @@ impl Database {
                 },
             )
             .map_err(|source| match source {
-                rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound { id: id.clone() },
+                rusqlite::Error::QueryReturnedNoRows => not_found(id),
                 source => query_error(format_args!("failed to load character {id}"))(source),
             })?;
 
@@ -391,32 +338,13 @@ impl Database {
     /// Stores validated PNG bytes for a live card. Returns an error for an unknown or deleted
     /// card, or a write failure.
     pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<()> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3
-                 WHERE id = ?4 AND deleted_at IS NULL",
-                params![png, now_iso8601(), picture_key(png), id.to_string()],
-            )
-            .map_err(query_error(format_args!(
-                "failed to set the picture of character {id}"
-            )))?;
-        require_live(changed, id)
+        pictures::set(&self.conn, &CHARACTERS, id.uuid(), png)
     }
 
     /// Every live card's id and name, ordered by name case-insensitively.
     pub fn list_characters(&self) -> Result<Vec<(CharacterId, String)>> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
-            let query = || {
-                self.conn.prepare(
-                    "SELECT id, name FROM characters WHERE deleted_at IS NULL ORDER BY name_key, name",
-                )?
-                .query_map([], |row| {
-                    Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()
-            };
-            let entries = query().map_err(query_error("failed to list characters"))?;
+            let entries = CHARACTERS.list(&self.conn)?;
             tracing::debug!(count = entries.len(), "db.character.list");
             Ok(entries)
         })
@@ -424,17 +352,7 @@ impl Database {
 
     /// Returns the stored content key for a character's picture, if present.
     pub fn load_character_picture_key(&self, id: &CharacterId) -> Result<Option<String>> {
-        self.conn
-            .query_row(
-                "SELECT picture_key FROM characters WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(Option::flatten)
-            .map_err(query_error(format_args!(
-                "failed to load the picture key of character {id}"
-            )))
+        pictures::load_key(&self.conn, &CHARACTERS, id.uuid())
     }
 
     /// Overwrites every field of the live card `id` but its picture, in place, so a changed name
@@ -476,7 +394,7 @@ impl Database {
     /// leaves every group cast, and a group left with one member becomes that member's
     /// one-character session. Returns how many sessions linked it.
     ///
-    /// Errors with [`DbError::CharacterNotFound`] when there is no live card `id`; nothing
+    /// Errors with [`DbError::NotFound`] when there is no live card `id`; nothing
     /// changes then.
     pub fn delete_character(&mut self, id: &CharacterId) -> Result<usize> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", id = tracing::field::display(id) ; {
@@ -498,7 +416,7 @@ impl Database {
                     ],
                 )
                 .map_err(query_error(format_args!("failed to delete character {id}")))?;
-            require_live(changed, id)?;
+            require_row(changed, CHARACTERS.kind, id.uuid())?;
             let sessions = super::sessions::release_deleted_character(&tx, id)?;
             commit(tx, id, "deleting")?;
             tracing::debug!(id = %id, sessions, "db.character.delete");
@@ -528,7 +446,7 @@ mod tests {
         let error = db.load_character(&ghost).unwrap_err();
 
         assert!(
-            matches!(&error, DbError::CharacterNotFound { id } if *id == ghost),
+            matches!(&error, DbError::NotFound { kind: ObjectKind::Character, id } if *id == ghost.uuid()),
             "{error:?}"
         );
     }
@@ -563,7 +481,7 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            matches!(&error, DbError::CharacterNameInUse { name } if name == "Other Card"),
+            matches!(&error, DbError::NameInUse { kind: ObjectKind::Character, name } if name == "Other Card"),
             "{error:?}"
         );
         assert_eq!(db.load_character(&aria).unwrap().name, "Aria");
@@ -571,12 +489,14 @@ mod tests {
             .insert_character_with_picture(&named("ARIA"), None)
             .unwrap_err();
         assert!(
-            matches!(&error, DbError::CharacterNameInUse { name } if name == "Aria"),
+            matches!(&error, DbError::NameInUse { kind: ObjectKind::Character, name } if name == "Aria"),
             "{error:?}"
         );
         assert!(matches!(
             db.insert_character_with_picture(&named("   "), None),
-            Err(DbError::BlankCharacterName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::Character
+            })
         ));
     }
 
@@ -634,7 +554,10 @@ mod tests {
         assert_eq!(db.load_character(&gone).unwrap().name, "Gone");
         assert!(matches!(
             db.update_character(&gone, &named("Back")),
-            Err(DbError::CharacterNotFound { .. })
+            Err(DbError::NotFound {
+                kind: ObjectKind::Character,
+                ..
+            })
         ));
         db.insert_character_with_picture(&named("GONE"), None)
             .unwrap();
@@ -673,7 +596,7 @@ mod tests {
         assert!(db.list_characters().unwrap().is_empty());
         assert!(matches!(
             db.delete_character(&aria),
-            Err(DbError::CharacterNotFound { id }) if id == aria
+            Err(DbError::NotFound { kind: ObjectKind::Character, id }) if id == aria.uuid()
         ));
         let again = db
             .insert_character_with_picture(&named("aria"), None)

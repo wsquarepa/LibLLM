@@ -159,7 +159,7 @@ pub enum PresetExportError {
 
 pub(crate) const FALLBACK_EXPORT_STEM: &str = "preset";
 
-/// Preset `id` as the file the Library exports. Errors with [`DbError::PresetNotFound`] or a
+/// Preset `id` as the file the Library exports. Errors with [`DbError::NotFound`] or a
 /// serialization failure.
 pub fn export<T: GlobalPreset>(
     db: &Database,
@@ -174,7 +174,7 @@ pub fn export<T: GlobalPreset>(
 }
 
 /// Stores `preset` under a new UUID, its name trimmed, and returns the UUID. Errors with
-/// [`DbError::BlankPresetName`] or [`DbError::PresetNameInUse`].
+/// [`DbError::BlankName`] or [`DbError::NameInUse`].
 pub fn create<T: GlobalPreset>(db: &Database, preset: &T) -> Result<Uuid> {
     let id = Uuid::new_v4();
     db.insert_preset(id, preset)?;
@@ -184,8 +184,8 @@ pub fn create<T: GlobalPreset>(db: &Database, preset: &T) -> Result<Uuid> {
 /// Stores `preset`, written in an editor, under a new UUID as [`create`] does, and returns the
 /// UUID. Unlike [`create`], which keeps what an import was given, it refuses content whose
 /// diagnostics block saving. Errors with [`PresetSaveError::Blocked`], or
-/// [`PresetSaveError::Database`] holding [`DbError::BlankPresetName`] or
-/// [`DbError::PresetNameInUse`].
+/// [`PresetSaveError::Database`] holding [`DbError::BlankName`] or
+/// [`DbError::NameInUse`].
 pub fn create_checked<T: GlobalPreset>(
     db: &Database,
     preset: &T,
@@ -214,8 +214,8 @@ fn ensure_savable<T: GlobalPreset>(preset: &T) -> std::result::Result<(), Preset
 
 /// Replaces the name and content of preset `id` together, or neither. Errors with
 /// [`PresetSaveError::Blocked`] as [`create_checked`] does, or [`PresetSaveError::Database`]
-/// holding [`DbError::LockedPreset`], [`DbError::BlankPresetName`], [`DbError::PresetNameInUse`]
-/// or [`DbError::PresetNotFound`].
+/// holding [`DbError::LockedPreset`], [`DbError::BlankName`], [`DbError::NameInUse`]
+/// or [`DbError::NotFound`].
 pub fn save<T: GlobalPreset>(
     db: &Database,
     id: Uuid,
@@ -227,7 +227,7 @@ pub fn save<T: GlobalPreset>(
 
 /// Stores a copy of preset `id` at once, under the first of "`name` copy", "`name` copy 2" and so
 /// on that no preset of the kind has in any case, and returns its UUID. A copy of a locked preset
-/// is an ordinary one. Errors with [`DbError::PresetNotFound`].
+/// is an ordinary one. Errors with [`DbError::NotFound`].
 pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
     let mut copy = db.get_preset::<T>(id)?.preset;
     let taken: Vec<String> = db
@@ -252,7 +252,7 @@ pub enum SettingsDefault {
 /// Deletes preset `id`. When `config.toml` at `config_path` names it as the Settings default, the
 /// file is pointed at the kind's default in the same operation: the preset is kept when the file
 /// cannot be rewritten. A missing file is left missing. Errors with [`DbError::KeptPreset`] for
-/// the kind's default and its locked preset, [`DbError::PresetNotFound`], or
+/// the kind's default and its locked preset, [`DbError::NotFound`], or
 /// [`PresetDeleteError::Config`].
 pub fn delete<T: GlobalPreset>(
     db: &mut Database,
@@ -284,7 +284,7 @@ fn name_taken<R>(
 ) -> std::result::Result<std::result::Result<R, NameTaken>, DbError> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(DbError::PresetNameInUse { name, .. }) => Ok(Err(NameTaken { name })),
+        Err(DbError::NameInUse { name, .. }) => Ok(Err(NameTaken { name })),
         Err(error) => Err(error),
     }
 }
@@ -292,7 +292,7 @@ fn name_taken<R>(
 /// Resets the name and content of built-in preset `id` to the bundled copy. Errors with
 /// [`PresetRestoreError::NotEdited`] for a preset that is not a built-in or is as bundled,
 /// [`PresetRestoreError::NameTaken`] when another preset of the kind has the bundled name in any
-/// case, or [`DbError::PresetNotFound`] for a built-in that is not stored (see
+/// case, or [`DbError::NotFound`] for a built-in that is not stored (see
 /// [`restore_deleted`]).
 pub fn restore<T: GlobalPreset>(
     db: &Database,

@@ -30,7 +30,7 @@ pub fn list(db: &Database) -> Result<Vec<PromptEntry>> {
 }
 
 /// Stores a prompt that is not a built-in under a new UUID, with `name` trimmed, and returns the
-/// UUID. Returns `BlankSystemPromptName` or `SystemPromptNameInUse`.
+/// UUID. Returns `BlankName` or `NameInUse`.
 pub fn create(db: &Database, name: &str, content: &str) -> Result<Uuid> {
     let id = Uuid::new_v4();
     db.insert_system_prompt(id, name, content)?;
@@ -38,14 +38,13 @@ pub fn create(db: &Database, name: &str, content: &str) -> Result<Uuid> {
 }
 
 /// Replaces the name, trimmed, and the content of the prompt `id`. Returns
-/// `SystemPromptNotFound`, `RenameBuiltinSystemPrompt`, `BlankSystemPromptName` or
-/// `SystemPromptNameInUse`.
+/// `NotFound`, `RenameBuiltinSystemPrompt`, `BlankName` or `NameInUse`.
 pub fn save(db: &Database, id: Uuid, name: &str, content: &str) -> Result<()> {
     db.update_system_prompt(id, name, content)
 }
 
 /// Moves the sessions linking `id` to their type's built-in and deletes the prompt. Returns
-/// `SystemPromptNotFound` or `DeleteBuiltinSystemPrompt`.
+/// `NotFound` or `DeleteBuiltinSystemPrompt`.
 pub fn delete(db: &Database, id: Uuid) -> Result<()> {
     db.delete_system_prompt(id)
 }

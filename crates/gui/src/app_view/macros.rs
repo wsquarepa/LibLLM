@@ -135,7 +135,7 @@ impl AppView {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_save");
                     let at_name = matches!(
                         error.downcast_ref::<DbError>(),
-                        Some(DbError::MacroNameInUse { .. } | DbError::InvalidMacroName { .. })
+                        Some(DbError::NameInUse { .. } | DbError::InvalidMacroName { .. })
                     );
                     library.update(cx, |library, cx| {
                         library.macro_save_refused(format!("{error:#}"), at_name, window, cx);

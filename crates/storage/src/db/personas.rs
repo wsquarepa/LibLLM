@@ -1,75 +1,26 @@
-//! Persona rows keyed by UUID (ADR-0018).
-//!
-//! A name is stored trimmed and must not be empty. Names are unique case-insensitively: the
-//! folded name is stored beside the name under a unique index. Deleting a persona removes its row,
-//! and the database sets every session's link to it to null.
+//! Persona rows keyed by UUID (ADR-0018). Deleting a persona removes its row, and the database
+//! sets every session's link to it to null.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, ffi, params};
+use rusqlite::{TransactionBehavior, params};
 
-use super::{Database, is_constraint, picture_key, read_uuid};
-use crate::error::{DbError, Result, query_error};
+use super::named_rows::{NamedTable, require_row, stored_name};
+use super::{Database, picture_key, pictures};
+use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::now_iso8601;
 use adamantine_core::text::folded_name;
 
-/// The trimmed `name`. Errors with [`DbError::BlankPersonaName`] when nothing is left.
-fn stored_name(name: &str) -> Result<&str> {
-    match name.trim() {
-        "" => Err(DbError::BlankPersonaName),
-        trimmed => Ok(trimmed),
-    }
-}
-
-/// The error for a write of a persona named `name` that `source` refused: the persona already
-/// holding the name when the refusal is the name index's, else a query error saying `operation`.
-fn named_write_error(
-    db: &Database,
-    source: rusqlite::Error,
-    id: &PersonaId,
-    name: &str,
-    operation: &str,
-) -> DbError {
-    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        match db.find_persona(name) {
-            Ok(Some((_, holder))) => return DbError::PersonaNameInUse { name: holder },
-            Ok(None) => {}
-            Err(error) => return error,
-        }
-    }
-    query_error(format_args!(
-        "failed to {operation} persona {id} named {name:?}"
-    ))(source)
-}
-
-fn require_persona(changed: usize, id: &PersonaId) -> Result<()> {
-    if changed == 0 {
-        return Err(DbError::PersonaNotFound { id: id.clone() });
-    }
-    Ok(())
-}
+const PERSONAS: NamedTable<(PersonaId, String)> = NamedTable {
+    kind: ObjectKind::Persona,
+    table: "personas",
+    live: "TRUE",
+    entry: |id, name| (PersonaId::from_uuid(id), name),
+};
 
 impl Database {
-    /// The picture of the persona `id`, which must match `key` when there is one.
-    fn persona_picture(&self, id: &PersonaId, key: Option<&str>) -> Result<Option<Vec<u8>>> {
-        match self.conn.query_row(
-            "SELECT picture_png FROM personas WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
-            params![id.to_string(), key],
-            |row| row.get(0),
-        ) {
-            Ok(png) => Ok(png),
-            Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                Err(DbError::PersonaNotFound { id: id.clone() })
-            }
-            Err(source) => Err(query_error(format_args!(
-                "failed to load the picture of persona {id}"
-            ))(source)),
-        }
-    }
-
     /// Loads a persona's optional PNG bytes. Returns an error for an unknown id or read failure.
     pub fn load_persona_picture(&self, id: &PersonaId) -> Result<Option<Vec<u8>>> {
-        self.persona_picture(id, None)
+        pictures::load(&self.conn, &PERSONAS, id.uuid())
     }
 
     /// Loads PNG bytes only if the picture still matches the supplied content key.
@@ -78,7 +29,7 @@ impl Database {
         id: &PersonaId,
         key: &str,
     ) -> Result<Option<Vec<u8>>> {
-        self.persona_picture(id, Some(key))
+        pictures::load_for_key(&self.conn, &PERSONAS, id.uuid(), key)
     }
 
     /// Stores `persona` as a new persona under a new UUIDv4 and returns its id.
@@ -97,7 +48,7 @@ impl Database {
     ) -> Result<PersonaId> {
         let id = PersonaId::generate();
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.insert", id = tracing::field::display(&id) ; {
-            let name = stored_name(&persona.name)?;
+            let name = stored_name(PERSONAS.kind, &persona.name)?;
             self.conn.execute(
                 "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at, picture_png, picture_key)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
@@ -111,12 +62,12 @@ impl Database {
                     picture_png.map(picture_key),
                 ],
             )
-            .map_err(|source| named_write_error(self, source, &id, name, "insert"))?;
+            .map_err(PERSONAS.write_error(&self.conn, id.uuid(), name, "insert"))?;
             Ok(id.clone())
         })
     }
 
-    /// The persona `id`. Errors with [`DbError::PersonaNotFound`] when there is none.
+    /// The persona `id`. Errors with [`DbError::NotFound`] when there is none.
     pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.load", id = tracing::field::display(id) ; {
             self.conn.query_row(
@@ -130,7 +81,7 @@ impl Database {
                 },
             )
             .map_err(|source| match source {
-                rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound { id: id.clone() },
+                rusqlite::Error::QueryReturnedNoRows => DbError::NotFound { kind: PERSONAS.kind, id: id.uuid() },
                 source => query_error(format_args!("failed to load persona {id}"))(source),
             })
         })
@@ -139,55 +90,23 @@ impl Database {
     /// The persona whose name equals `name` case-insensitively, ignoring surrounding whitespace, with
     /// its stored name.
     pub fn find_persona(&self, name: &str) -> Result<Option<(PersonaId, String)>> {
-        self.conn
-            .query_row(
-                "SELECT id, name FROM personas WHERE name_key = ?1",
-                [folded_name(name)],
-                |row| Ok((PersonaId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
-            )
-            .optional()
-            .map_err(query_error(format_args!(
-                "failed to look up the persona named {name:?}"
-            )))
+        PERSONAS.find(&self.conn, name)
     }
 
     /// Returns the stored content key for a persona's picture, if present.
     pub fn load_persona_picture_key(&self, id: &PersonaId) -> Result<Option<String>> {
-        self.conn
-            .query_row(
-                "SELECT picture_key FROM personas WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(Option::flatten)
-            .map_err(query_error(format_args!(
-                "failed to load the picture key of persona {id}"
-            )))
+        pictures::load_key(&self.conn, &PERSONAS, id.uuid())
     }
 
     /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
     pub fn set_persona_picture(&self, id: &PersonaId, png: &[u8]) -> Result<()> {
-        let changed = self.conn
-            .execute(
-                "UPDATE personas SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE id = ?4",
-                params![png, now_iso8601(), picture_key(png), id.to_string()],
-            )
-            .map_err(query_error(format_args!("failed to set the picture of persona {id}")))?;
-        require_persona(changed, id)
+        pictures::set(&self.conn, &PERSONAS, id.uuid(), png)
     }
 
     /// Every persona's id and name, ordered by name case-insensitively.
     pub fn list_personas(&self) -> Result<Vec<(PersonaId, String)>> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.list", ; {
-            let query = || {
-                self.conn.prepare("SELECT id, name FROM personas ORDER BY name_key, name")?
-                    .query_map([], |row| {
-                        Ok((PersonaId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            };
-            let entries = query().map_err(query_error("failed to list personas"))?;
+            let entries = PERSONAS.list(&self.conn)?;
             tracing::debug!(count = entries.len(), "db.persona.list");
             Ok(entries)
         })
@@ -200,7 +119,7 @@ impl Database {
     /// persona `id`; nothing changes then.
     pub fn replace_persona(&self, id: &PersonaId, persona: &PersonaFile) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.replace", id = tracing::field::display(id) ; {
-            let name = stored_name(&persona.name)?;
+            let name = stored_name(PERSONAS.kind, &persona.name)?;
             let changed = self.conn
                 .execute(
                     "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, picture_png = NULL,
@@ -208,8 +127,8 @@ impl Database {
                      WHERE id = ?5",
                     params![name, folded_name(name), persona.persona, now_iso8601(), id.to_string()],
                 )
-                .map_err(|source| named_write_error(self, source, id, name, "replace"))?;
-            require_persona(changed, id)
+                .map_err(PERSONAS.write_error(&self.conn, id.uuid(), name, "replace"))?;
+            require_row(changed, PERSONAS.kind, id.uuid())
         })
     }
 
@@ -225,7 +144,7 @@ impl Database {
         picture_png: Option<&[u8]>,
     ) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.update", id = tracing::field::display(id) ; {
-            let name = stored_name(&persona.name)?;
+            let name = stored_name(PERSONAS.kind, &persona.name)?;
             let changed = self.conn
                 .execute(
                     "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, updated_at = ?4,
@@ -242,13 +161,13 @@ impl Database {
                         id.to_string(),
                     ],
                 )
-                .map_err(|source| named_write_error(self, source, id, name, "update"))?;
-            require_persona(changed, id)
+                .map_err(PERSONAS.write_error(&self.conn, id.uuid(), name, "update"))?;
+            require_row(changed, PERSONAS.kind, id.uuid())
         })
     }
 
     /// Removes the persona `id`; every session that used it is left without a persona. Returns
-    /// how many sessions used it. Errors with [`DbError::PersonaNotFound`] when there is none.
+    /// how many sessions used it. Errors with [`DbError::NotFound`] when there is none.
     pub fn delete_persona(&mut self, id: &PersonaId) -> Result<usize> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
             let failed = |operation: &str| query_error(format!("failed to {operation} persona {id}"));
@@ -259,7 +178,7 @@ impl Database {
             let changed = tx
                 .execute("DELETE FROM personas WHERE id = ?1", params![id.to_string()])
                 .map_err(failed("delete"))?;
-            require_persona(changed, id)?;
+            require_row(changed, PERSONAS.kind, id.uuid())?;
             tx.commit().map_err(failed("commit deleting"))?;
             tracing::debug!(id = %id, sessions, "db.persona.delete");
             Ok(sessions)
@@ -288,7 +207,7 @@ mod tests {
         let error = db.load_persona(&ghost).unwrap_err();
 
         assert!(
-            matches!(&error, DbError::PersonaNotFound { id } if *id == ghost),
+            matches!(&error, DbError::NotFound { kind: ObjectKind::Persona, id } if *id == ghost.uuid()),
             "{error:?}"
         );
     }
@@ -327,12 +246,14 @@ mod tests {
         );
         let error = db.insert_persona(&persona("ZARA", "")).unwrap_err();
         assert!(
-            matches!(&error, DbError::PersonaNameInUse { name } if name == "Zara"),
+            matches!(&error, DbError::NameInUse { kind: ObjectKind::Persona, name } if name == "Zara"),
             "{error:?}"
         );
         assert!(matches!(
             db.insert_persona(&persona(" ", "")),
-            Err(DbError::BlankPersonaName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::Persona
+            })
         ));
     }
 
@@ -368,7 +289,7 @@ mod tests {
         assert_eq!(db.load_persona_picture_key(&ghost).unwrap(), None);
         assert!(matches!(
             db.load_persona_picture(&ghost),
-            Err(DbError::PersonaNotFound { id }) if id == ghost
+            Err(DbError::NotFound { kind: ObjectKind::Persona, id }) if id == ghost.uuid()
         ));
     }
 
@@ -411,13 +332,15 @@ mod tests {
 
         assert!(matches!(
             db.update_persona(&alice, &persona("  ", "x"), Some(b"png")),
-            Err(DbError::BlankPersonaName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::Persona
+            })
         ));
         let taken = db
             .update_persona(&alice, &persona("BOB", "x"), Some(b"png"))
             .unwrap_err();
         assert!(
-            matches!(&taken, DbError::PersonaNameInUse { name } if name == "Bob"),
+            matches!(&taken, DbError::NameInUse { kind: ObjectKind::Persona, name } if name == "Bob"),
             "{taken:?}"
         );
         db.update_persona(&alice, &persona("ALICE", "Again."), None)
@@ -425,7 +348,7 @@ mod tests {
         let ghost = PersonaId::generate();
         assert!(matches!(
             db.update_persona(&ghost, &persona("Ghost", ""), None),
-            Err(DbError::PersonaNotFound { id }) if id == ghost
+            Err(DbError::NotFound { kind: ObjectKind::Persona, id }) if id == ghost.uuid()
         ));
 
         assert_eq!(db.load_persona(&alice).unwrap().name, "ALICE");
@@ -470,7 +393,7 @@ mod tests {
         );
         assert!(matches!(
             db.delete_persona(&alice),
-            Err(DbError::PersonaNotFound { id }) if id == alice
+            Err(DbError::NotFound { kind: ObjectKind::Persona, id }) if id == alice.uuid()
         ));
     }
 }

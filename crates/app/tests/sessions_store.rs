@@ -31,9 +31,9 @@ use adamantine_core::sampling::{
 };
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::db::migrations::rewind::rewind_schema;
+use adamantine_storage::{DbError, ObjectKind};
 use tempfile::TempDir;
 
 /// Display settings with no rules and no reasoning preset.
@@ -580,7 +580,7 @@ fn migrating_an_encrypted_v12_directory_links_sessions_and_keeps_foreign_keys_en
     let missing = uuid::Uuid::new_v4();
     assert!(matches!(
         sampling_presets::set_for_session(&db, "legacy", missing),
-        Err(DbError::SamplingPresetNotFound { id }) if id == missing,
+        Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == missing,
     ));
 }
 
@@ -892,7 +892,7 @@ fn deleting_a_preset_in_use_moves_its_sessions_to_default() {
     assert_eq!(sampling_presets::delete(&mut db, preset).unwrap(), 2);
     assert!(matches!(
         sampling_presets::get(&db, preset),
-        Err(DbError::SamplingPresetNotFound { id }) if id == preset,
+        Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == preset,
     ));
     for session in [first, second] {
         assert_eq!(
@@ -926,7 +926,7 @@ fn renaming_and_duplicating_sampling_presets_preserves_identity_and_values() {
     ] {
         assert!(matches!(
             duplicate_name,
-            Err(DbError::SamplingPresetNameInUse { name }) if name == "Second name",
+            Err(DbError::NameInUse { kind: ObjectKind::SamplingPreset, name }) if name == "Second name",
         ));
     }
 }
@@ -963,7 +963,7 @@ fn sampling_resolution_uses_the_link_with_run_only_overrides() {
     let absent = uuid::Uuid::new_v4();
     assert!(matches!(
         sampling_presets::set_for_session(&db, &id, absent),
-        Err(DbError::SamplingPresetNotFound { id }) if id == absent,
+        Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == absent,
     ));
     assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, preset);
 }

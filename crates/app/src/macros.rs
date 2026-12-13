@@ -125,13 +125,13 @@ pub fn find(db: &Database, name: &str) -> Result<Option<Macro>> {
 }
 
 /// Stores `stored` as a new Macro. Returns `InvalidMacroName` when its name breaks the name rule,
-/// or `MacroNameInUse` when another Macro has the name ignoring case.
+/// or `NameInUse` when another Macro has the name ignoring case.
 pub fn create(db: &Database, stored: &Macro) -> Result<()> {
     db.insert_macro(stored)
 }
 
 /// Replaces the Macro named `name` (ignoring case) with `stored`, which may rename it. Returns
-/// `MacroNotFound`, `InvalidMacroName`, or `MacroNameInUse` when another Macro has the new name
+/// `MacroNotFound`, `InvalidMacroName`, or `NameInUse` when another Macro has the new name
 /// ignoring case; nothing changes then.
 pub fn update(db: &Database, name: &str, stored: &Macro) -> Result<()> {
     db.update_macro(name, stored)
@@ -145,7 +145,7 @@ pub fn delete(db: &Database, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use adamantine_core::macros::MacroNameError;
-    use adamantine_storage::DbError;
+    use adamantine_storage::{DbError, ObjectKind};
     use tempfile::TempDir;
 
     use super::*;
@@ -337,7 +337,7 @@ mod tests {
 
         for result in [created, renamed] {
             assert!(
-                matches!(&result, Err(DbError::MacroNameInUse { name }) if name.eq_ignore_ascii_case("one")),
+                matches!(&result, Err(DbError::NameInUse { kind: ObjectKind::Macro, name }) if name.eq_ignore_ascii_case("one")),
                 "{result:?}"
             );
         }

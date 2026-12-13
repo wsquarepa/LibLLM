@@ -9,8 +9,9 @@ use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, MessageTree, Role, Session};
 use adamantine_core::text::{error_chain, first_free_name, folded_name};
-use adamantine_storage::DbError;
 use adamantine_storage::db::{CharacterBinding, Database};
+use adamantine_storage::{DbError, ObjectKind};
+use uuid::Uuid;
 
 pub use adamantine_storage::db::LibraryEntry;
 
@@ -166,37 +167,39 @@ pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
 
 /// The id of a character or persona, which a save of either refuses alike.
 pub trait RoleId: Clone + std::fmt::Display + std::fmt::Debug {
-    /// What the user calls an object of this kind: `character` or `persona`.
-    const NOUN: &'static str;
+    const KIND: ObjectKind;
 
-    /// The refusal `error` is when a save of this kind returns it: a blank name, a name in use,
-    /// or no such object. Any other error comes back as it was.
-    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError>;
+    fn from_uuid(id: Uuid) -> Self;
 }
 
 impl RoleId for CharacterId {
-    const NOUN: &'static str = "character";
+    const KIND: ObjectKind = ObjectKind::Character;
 
-    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError> {
-        match error {
-            DbError::BlankCharacterName => Ok(RoleSaveError::NameRequired),
-            DbError::CharacterNameInUse { name } => Ok(RoleSaveError::NameTaken { name }),
-            DbError::CharacterNotFound { id } => Ok(RoleSaveError::NotFound { id }),
-            other => Err(other),
-        }
+    fn from_uuid(id: Uuid) -> Self {
+        Self::from_uuid(id)
     }
 }
 
 impl RoleId for PersonaId {
-    const NOUN: &'static str = "persona";
+    const KIND: ObjectKind = ObjectKind::Persona;
 
-    fn refusal(error: DbError) -> Result<RoleSaveError<Self>, DbError> {
-        match error {
-            DbError::BlankPersonaName => Ok(RoleSaveError::NameRequired),
-            DbError::PersonaNameInUse { name } => Ok(RoleSaveError::NameTaken { name }),
-            DbError::PersonaNotFound { id } => Ok(RoleSaveError::NotFound { id }),
-            other => Err(other),
+    fn from_uuid(id: Uuid) -> Self {
+        Self::from_uuid(id)
+    }
+}
+
+/// The refusal `error` is when a save of an `Id` object returns it: a blank name, a name in use,
+/// or no such object. Any other error comes back as it was.
+fn refusal<Id: RoleId>(error: DbError) -> Result<RoleSaveError<Id>, DbError> {
+    match error {
+        DbError::BlankName { kind } if kind == Id::KIND => Ok(RoleSaveError::NameRequired),
+        DbError::NameInUse { kind, name } if kind == Id::KIND => {
+            Ok(RoleSaveError::NameTaken { name })
         }
+        DbError::NotFound { kind, id } if kind == Id::KIND => Ok(RoleSaveError::NotFound {
+            id: Id::from_uuid(id),
+        }),
+        other => Err(other),
     }
 }
 
@@ -204,26 +207,26 @@ impl RoleId for PersonaId {
 #[derive(Debug, thiserror::Error)]
 pub enum RoleSaveError<Id: RoleId> {
     /// The name is empty or holds only whitespace.
-    #[error("a {} needs a name", Id::NOUN)]
+    #[error("a {} needs a name", Id::KIND)]
     NameRequired,
     /// Another one's name equals this one case-insensitively: a live card for a character.
     /// `name` is that one's name as stored.
-    #[error("a {} named {name:?} already exists", Id::NOUN)]
+    #[error("a {} named {name:?} already exists", Id::KIND)]
     NameTaken { name: String },
     /// None has this id; for a character, no live card.
     #[error(
         "this {} no longer exists, so the changes cannot be saved to it",
-        Id::NOUN
+        Id::KIND
     )]
     NotFound { id: Id },
-    #[error("failed to store {} {id}", Id::NOUN)]
+    #[error("failed to store {} {id}", Id::KIND)]
     Storage {
         id: Id,
         #[source]
         source: DbError,
     },
     /// The database failed while storing a new one.
-    #[error("failed to store the new {}", Id::NOUN)]
+    #[error("failed to store the new {}", Id::KIND)]
     NotStored {
         #[source]
         source: DbError,
@@ -233,12 +236,12 @@ pub enum RoleSaveError<Id: RoleId> {
 impl<Id: RoleId> RoleSaveError<Id> {
     /// The error a database write creating a new one returned.
     fn of_create(error: DbError) -> Self {
-        Id::refusal(error).unwrap_or_else(|source| Self::NotStored { source })
+        refusal(error).unwrap_or_else(|source| Self::NotStored { source })
     }
 
     /// The error a database write changing the stored `id` returned.
     fn of_update(id: &Id, error: DbError) -> Self {
-        Id::refusal(error).unwrap_or_else(|source| Self::Storage {
+        refusal(error).unwrap_or_else(|source| Self::Storage {
             id: id.clone(),
             source,
         })

@@ -68,7 +68,7 @@ pub fn validate_cast(
     let mut names = Vec::with_capacity(members.len());
     for id in members {
         let card = db.resolve_character(id).map_err(|error| match error {
-            DbError::CharacterNotFound { id } => CastError::UnknownCharacter { id },
+            DbError::NotFound { .. } => CastError::UnknownCharacter { id: id.clone() },
             other => CastError::Storage(other),
         })?;
         if card.deleted {

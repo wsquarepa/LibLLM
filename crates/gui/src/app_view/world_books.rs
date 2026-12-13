@@ -39,7 +39,7 @@ pub(super) enum WorldBookWork {
 fn refuses_the_name(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<DbError>(),
-        Some(DbError::WorldbookNameInUse { .. } | DbError::BlankWorldbookName)
+        Some(DbError::NameInUse { .. } | DbError::BlankName { .. })
     )
 }
 

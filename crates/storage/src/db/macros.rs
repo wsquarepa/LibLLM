@@ -8,7 +8,7 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
 
 use super::{Database, is_constraint};
-use crate::error::{DbError, Result, query_error};
+use crate::error::{DbError, ObjectKind, Result, query_error};
 
 fn valid_name(name: &str) -> Result<&str> {
     check_macro_name(name).map_err(|reason| DbError::InvalidMacroName {
@@ -27,7 +27,8 @@ fn read_macro(row: &Row<'_>) -> rusqlite::Result<Macro> {
 
 fn named_write_error(source: rusqlite::Error, name: &str, operation: &str) -> DbError {
     if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        DbError::MacroNameInUse {
+        DbError::NameInUse {
+            kind: ObjectKind::Macro,
             name: name.to_owned(),
         }
     } else {
@@ -85,7 +86,7 @@ impl Database {
     /// Stores `stored` as a new Macro.
     ///
     /// Errors with [`DbError::InvalidMacroName`] when the name breaks [`check_macro_name`], and
-    /// with [`DbError::MacroNameInUse`] when another Macro has it ignoring case.
+    /// with [`DbError::NameInUse`] when another Macro has it ignoring case.
     pub fn insert_macro(&self, stored: &Macro) -> Result<()> {
         valid_name(&stored.name)?;
         insert(&self.conn, stored)
@@ -94,7 +95,7 @@ impl Database {
     /// Replaces the Macro named `name`, ignoring case, with `stored`, which may rename it.
     ///
     /// Errors with [`DbError::InvalidMacroName`] when the new name breaks [`check_macro_name`],
-    /// [`DbError::MacroNameInUse`] when another Macro has it ignoring case, and
+    /// [`DbError::NameInUse`] when another Macro has it ignoring case, and
     /// [`DbError::MacroNotFound`] when no Macro is named `name`; nothing changes then.
     pub fn update_macro(&self, name: &str, stored: &Macro) -> Result<()> {
         let new_name = valid_name(&stored.name)?;

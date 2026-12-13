@@ -8,8 +8,11 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, params, types::Type};
 use uuid::Uuid;
 
+use super::named_rows::{named_write_error, require_row, stored_name};
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result, query_error};
+use crate::error::{DbError, ObjectKind, Result, query_error};
+
+const KIND: ObjectKind = ObjectKind::SamplingPreset;
 
 const SELECT_PRESET: &str = "SELECT id, name, temperature, top_k, top_p, min_p,
                                    repeat_last_n, repeat_penalty, max_tokens
@@ -45,34 +48,6 @@ fn validate_parameters(id: Uuid, sampling: &SamplingParams) -> Result<()> {
     Ok(())
 }
 
-/// The trimmed `name`. Errors with [`DbError::BlankSamplingPresetName`] when nothing is left.
-fn stored_name(name: &str) -> Result<&str> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(DbError::BlankSamplingPresetName);
-    }
-    Ok(trimmed)
-}
-
-fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {
-    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        DbError::SamplingPresetNameInUse {
-            name: name.to_owned(),
-        }
-    } else {
-        query_error(format_args!(
-            "failed to {operation} sampling preset {id} named {name:?}"
-        ))(source)
-    }
-}
-
-fn require_preset(changed: usize, id: Uuid) -> Result<()> {
-    if changed == 0 {
-        return Err(DbError::SamplingPresetNotFound { id });
-    }
-    Ok(())
-}
-
 impl Database {
     pub fn list_sampling_presets(&self) -> Result<Vec<SamplingPreset>> {
         let mut statement = self
@@ -91,11 +66,11 @@ impl Database {
                 read_preset,
             )
             .optional()?
-            .ok_or(DbError::SamplingPresetNotFound { id })
+            .ok_or(DbError::NotFound { kind: KIND, id })
     }
 
     /// Stores a preset as `id`, its name trimmed. Errors with
-    /// [`DbError::BlankSamplingPresetName`], [`DbError::SamplingPresetNameInUse`] when another
+    /// [`DbError::BlankName`], [`DbError::NameInUse`] when another
     /// preset has the name in any case, or [`DbError::NonFiniteSamplingParameter`].
     pub fn insert_sampling_preset(
         &self,
@@ -103,7 +78,7 @@ impl Database {
         name: &str,
         sampling: &SamplingParams,
     ) -> Result<()> {
-        let name = stored_name(name)?;
+        let name = stored_name(KIND, name)?;
         validate_parameters(id, sampling)?;
         self.conn
             .execute(
@@ -123,34 +98,34 @@ impl Database {
                     sampling.max_tokens,
                 ],
             )
-            .map_err(|source| named_write_error(source, id, name, "insert"))?;
+            .map_err(named_write_error(KIND, id, name, "insert"))?;
         Ok(())
     }
 
     /// Changes only the name of preset `id`, trimmed. Errors as
     /// [`Database::save_sampling_preset`] does.
     pub fn rename_sampling_preset(&self, id: Uuid, name: &str) -> Result<()> {
-        let name = stored_name(name)?;
+        let name = stored_name(KIND, name)?;
         let changed = self
             .conn
             .execute(
                 "UPDATE sampling_presets SET name = ?1, name_key = ?2 WHERE id = ?3",
                 params![name, folded_name(name), id.to_string()],
             )
-            .map_err(|source| named_write_error(source, id, name, "rename"))?;
-        require_preset(changed, id)
+            .map_err(named_write_error(KIND, id, name, "rename"))?;
+        require_row(changed, KIND, id)
     }
 
     /// Replaces the name, trimmed, and every parameter in one statement. Errors with
-    /// [`DbError::BlankSamplingPresetName`], [`DbError::SamplingPresetNameInUse`],
-    /// [`DbError::NonFiniteSamplingParameter`] or [`DbError::SamplingPresetNotFound`].
+    /// [`DbError::BlankName`], [`DbError::NameInUse`],
+    /// [`DbError::NonFiniteSamplingParameter`] or [`DbError::NotFound`].
     pub fn save_sampling_preset(
         &self,
         id: Uuid,
         name: &str,
         sampling: &SamplingParams,
     ) -> Result<()> {
-        let name = stored_name(name)?;
+        let name = stored_name(KIND, name)?;
         validate_parameters(id, sampling)?;
         let changed = self
             .conn
@@ -172,8 +147,8 @@ impl Database {
                     id.to_string(),
                 ],
             )
-            .map_err(|source| named_write_error(source, id, name, "save"))?;
-        require_preset(changed, id)
+            .map_err(named_write_error(KIND, id, name, "save"))?;
+        require_row(changed, KIND, id)
     }
 
     pub fn count_sessions_using_sampling_preset(&self, id: Uuid) -> Result<usize> {
@@ -207,7 +182,7 @@ impl Database {
         )?;
         let deleted =
             transaction.execute("DELETE FROM sampling_presets WHERE id = ?1", [id_text])?;
-        require_preset(deleted, id)?;
+        require_row(deleted, KIND, id)?;
         transaction.commit()?;
         Ok(moved)
     }
@@ -241,7 +216,10 @@ pub(super) fn link_session(conn: &Connection, session_id: &str, preset_id: Uuid)
         )
         .map_err(|source| {
             if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
-                DbError::SamplingPresetNotFound { id: preset_id }
+                DbError::NotFound {
+                    kind: KIND,
+                    id: preset_id,
+                }
             } else {
                 query_error(format_args!(
                     "failed to link session {session_id} to sampling preset {preset_id}"
@@ -262,7 +240,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::db::Database;
-    use crate::error::DbError;
+    use crate::error::{DbError, ObjectKind};
 
     fn database() -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();
@@ -283,7 +261,12 @@ mod tests {
             db.save_sampling_preset(id, "  ", &params),
         ] {
             assert!(
-                matches!(result, Err(DbError::BlankSamplingPresetName)),
+                matches!(
+                    result,
+                    Err(DbError::BlankName {
+                        kind: ObjectKind::SamplingPreset
+                    })
+                ),
                 "{result:?}"
             );
         }
@@ -307,7 +290,13 @@ mod tests {
         assert_eq!(db.get_sampling_preset(id).unwrap().name, "Warm");
         for result in taken {
             assert!(
-                matches!(result, Err(DbError::SamplingPresetNameInUse { .. })),
+                matches!(
+                    result,
+                    Err(DbError::NameInUse {
+                        kind: ObjectKind::SamplingPreset,
+                        ..
+                    })
+                ),
                 "{result:?}"
             );
         }
@@ -344,7 +333,7 @@ mod tests {
 
         let taken = db.save_sampling_preset(id, "Default", &edited);
         assert!(
-            matches!(&taken, Err(DbError::SamplingPresetNameInUse { name }) if name == "Default"),
+            matches!(&taken, Err(DbError::NameInUse { kind: ObjectKind::SamplingPreset, name }) if name == "Default"),
             "{taken:?}"
         );
         let unchanged = db.get_sampling_preset(id).unwrap();
@@ -358,7 +347,10 @@ mod tests {
         assert_eq!((saved.name.as_str(), &saved.params), ("Final", &edited));
         assert!(matches!(
             db.save_sampling_preset(Uuid::new_v4(), "Other", &edited),
-            Err(DbError::SamplingPresetNotFound { .. })
+            Err(DbError::NotFound {
+                kind: ObjectKind::SamplingPreset,
+                ..
+            })
         ));
     }
 

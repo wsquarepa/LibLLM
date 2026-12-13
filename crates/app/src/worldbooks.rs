@@ -11,8 +11,8 @@ use std::path::Path;
 use adamantine_config::ConfigError;
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::{DbError, ObjectKind};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -139,7 +139,7 @@ pub fn for_session(
 }
 
 /// Attaches the World book `id` to the Session, or detaches it, from its next turn. A global
-/// book stays global. Errors with [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
+/// book stays global. Errors with [`DbError::SessionNotFound`] and [`DbError::NotFound`].
 pub fn set_attached(
     db: &Database,
     session_id: &str,
@@ -151,7 +151,7 @@ pub fn set_attached(
     Ok(())
 }
 
-/// The World book `id` as [`list`] describes it. Errors with [`DbError::WorldbookNotFound`] when
+/// The World book `id` as [`list`] describes it. Errors with [`DbError::NotFound`] when
 /// there is none.
 pub fn summary(
     db: &Database,
@@ -161,17 +161,20 @@ pub fn summary(
     list(db, config_path)?
         .into_iter()
         .find(|summary| summary.id == id)
-        .ok_or(WorldBookError::Database(DbError::WorldbookNotFound { id }))
+        .ok_or(WorldBookError::Database(DbError::NotFound {
+            kind: ObjectKind::Worldbook,
+            id,
+        }))
 }
 
 /// Renames the World book `id`, keeping every attachment, which refers to its UUID. Errors with
-/// [`DbError::WorldbookNameInUse`] when another book has the name in any capitalisation, and
-/// with [`DbError::BlankWorldbookName`] for a blank name.
+/// [`DbError::NameInUse`] when another book has the name in any capitalisation, and
+/// with [`DbError::BlankName`] for a blank name.
 pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<(), DbError> {
     db.rename_worldbook(id, name)
 }
 
-/// The stored World book `id`, for the editor. Errors with [`DbError::WorldbookNotFound`] when
+/// The stored World book `id`, for the editor. Errors with [`DbError::NotFound`] when
 /// there is none.
 pub fn load(db: &Database, id: Uuid) -> Result<WorldBook, DbError> {
     db.get_worldbook(id)
@@ -179,8 +182,8 @@ pub fn load(db: &Database, id: Uuid) -> Result<WorldBook, DbError> {
 
 /// Stores `book` as the World book `id`, keeping its UUID and every attachment, or as a new book
 /// under a new UUID when `id` is `None`. Returns the book's UUID. Errors with
-/// [`DbError::WorldbookNameInUse`] when another book has the name in any capitalisation, and
-/// with [`DbError::BlankWorldbookName`] for a blank name; nothing is stored then.
+/// [`DbError::NameInUse`] when another book has the name in any capitalisation, and
+/// with [`DbError::BlankName`] for a blank name; nothing is stored then.
 pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, DbError> {
     match id {
         Some(id) => db.save_worldbook(id, book).map(|()| id),
@@ -189,7 +192,7 @@ pub fn save(db: &Database, id: Option<Uuid>, book: &WorldBook) -> Result<Uuid, D
 }
 
 /// The World book `id` as the file the Library exports: its normalized JSON and the file name to
-/// suggest. Errors with [`DbError::WorldbookNotFound`] when there is none.
+/// suggest. Errors with [`DbError::NotFound`] when there is none.
 pub fn export(db: &Database, id: Uuid) -> Result<ExportFile, ExportError> {
     let book = db.get_worldbook(id)?;
     let json = serialize_worldbook_json(&book)?;
@@ -323,7 +326,10 @@ mod tests {
         assert!(!json.contains(&id.to_string()));
         assert!(matches!(
             export(&db, Uuid::new_v4()),
-            Err(ExportError::Database(DbError::WorldbookNotFound { .. }))
+            Err(ExportError::Database(DbError::NotFound {
+                kind: ObjectKind::Worldbook,
+                ..
+            }))
         ));
     }
 
@@ -346,11 +352,16 @@ mod tests {
         let other = save(&db, None, &book("Other")).expect("a second book is stored");
         assert!(matches!(
             save(&db, Some(other), &book("LEGENDS")),
-            Err(DbError::WorldbookNameInUse { .. })
+            Err(DbError::NameInUse {
+                kind: ObjectKind::Worldbook,
+                ..
+            })
         ));
         assert!(matches!(
             save(&db, None, &book("  ")),
-            Err(DbError::BlankWorldbookName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::Worldbook
+            })
         ));
     }
 

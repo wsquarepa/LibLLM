@@ -626,9 +626,7 @@ mod tests {
         "to restore it anyway, run `admc recover restore the-id --discard-newer-data`";
 
     fn unreadable() -> DbError {
-        DbError::SamplingPresetNameInUse {
-            name: "any storage error".to_owned(),
-        }
+        DbError::SystemTimeBeforeEpoch
     }
 
     #[test]

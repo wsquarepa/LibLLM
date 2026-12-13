@@ -6,9 +6,12 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, ffi, params};
 use uuid::Uuid;
 
+use super::named_rows::{named_write_error, require_row, stored_name};
 use super::sessions::HAS_CHARACTER;
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result, query_error};
+use crate::error::{DbError, ObjectKind, Result, query_error};
+
+const KIND: ObjectKind = ObjectKind::SystemPrompt;
 
 const SELECT_PROMPT: &str = "SELECT id, name, content, builtin FROM system_prompts";
 
@@ -35,34 +38,6 @@ pub(super) fn list(conn: &Connection) -> Result<Vec<SystemPrompt>> {
     Ok(prompts)
 }
 
-/// The name trimmed. Errors with [`DbError::BlankSystemPromptName`] when nothing is left.
-fn trimmed_name(name: &str) -> Result<&str> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(DbError::BlankSystemPromptName);
-    }
-    Ok(name)
-}
-
-fn write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {
-    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        DbError::SystemPromptNameInUse {
-            name: name.to_owned(),
-        }
-    } else {
-        query_error(format_args!(
-            "failed to {operation} system prompt {id} named {name:?}"
-        ))(source)
-    }
-}
-
-fn require_prompt(changed: usize, id: Uuid) -> Result<()> {
-    if changed == 0 {
-        return Err(DbError::SystemPromptNotFound { id });
-    }
-    Ok(())
-}
-
 fn load(conn: &Connection, id: Uuid) -> Result<SystemPrompt> {
     conn.query_row(
         &format!("{SELECT_PROMPT} WHERE id = ?1"),
@@ -73,7 +48,7 @@ fn load(conn: &Connection, id: Uuid) -> Result<SystemPrompt> {
     .map_err(query_error(format_args!(
         "failed to load system prompt {id}"
     )))?
-    .ok_or(DbError::SystemPromptNotFound { id })
+    .ok_or(DbError::NotFound { kind: KIND, id })
 }
 
 impl Database {
@@ -82,7 +57,7 @@ impl Database {
         list(&self.conn)
     }
 
-    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`.
+    /// Errors with [`DbError::NotFound`] when no prompt has `id`.
     pub fn load_system_prompt(&self, id: Uuid) -> Result<SystemPrompt> {
         load(&self.conn, id)
     }
@@ -110,7 +85,7 @@ impl Database {
 
     /// Links the session `session_id` to the prompt `prompt_id`. Errors with
     /// [`DbError::SessionNotFound`] when no session has that id and with
-    /// [`DbError::SystemPromptNotFound`] when no prompt has `prompt_id`, which leaves the link as
+    /// [`DbError::NotFound`] when no prompt has `prompt_id`, which leaves the link as
     /// it was.
     pub fn set_session_system_prompt(&self, session_id: &str, prompt_id: Uuid) -> Result<()> {
         let changed = self
@@ -121,7 +96,10 @@ impl Database {
             )
             .map_err(|source| {
                 if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
-                    DbError::SystemPromptNotFound { id: prompt_id }
+                    DbError::NotFound {
+                        kind: KIND,
+                        id: prompt_id,
+                    }
                 } else {
                     query_error(format_args!(
                         "failed to link session {session_id} to system prompt {prompt_id}"
@@ -138,10 +116,10 @@ impl Database {
 
     /// Stores a prompt that is not a built-in under `id`, with `name` trimmed.
     ///
-    /// Errors with [`DbError::BlankSystemPromptName`] when the trimmed name is empty, and with
-    /// [`DbError::SystemPromptNameInUse`] when another prompt has it, ignoring case.
+    /// Errors with [`DbError::BlankName`] when the trimmed name is empty, and with
+    /// [`DbError::NameInUse`] when another prompt has it, ignoring case.
     pub fn insert_system_prompt(&self, id: Uuid, name: &str, content: &str) -> Result<()> {
-        let name = trimmed_name(name)?;
+        let name = stored_name(KIND, name)?;
         let now = now_iso8601();
         self.conn
             .execute(
@@ -150,18 +128,18 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
                 params![id.to_string(), name, folded_name(name), content, now],
             )
-            .map_err(|source| write_error(source, id, name, "insert"))?;
+            .map_err(named_write_error(KIND, id, name, "insert"))?;
         Ok(())
     }
 
     /// Replaces the name, trimmed, and the content of the prompt `id`.
     ///
-    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`,
+    /// Errors with [`DbError::NotFound`] when no prompt has `id`,
     /// [`DbError::RenameBuiltinSystemPrompt`] when it is a built-in and the trimmed name differs
-    /// from its own in any way, [`DbError::BlankSystemPromptName`] when the trimmed name is empty,
-    /// and [`DbError::SystemPromptNameInUse`] when another prompt has it, ignoring case.
+    /// from its own in any way, [`DbError::BlankName`] when the trimmed name is empty,
+    /// and [`DbError::NameInUse`] when another prompt has it, ignoring case.
     pub fn update_system_prompt(&self, id: Uuid, name: &str, content: &str) -> Result<()> {
-        let name = trimmed_name(name)?;
+        let name = stored_name(KIND, name)?;
         let stored = self.load_system_prompt(id)?;
         if stored.builtin && stored.name != name {
             return Err(DbError::RenameBuiltinSystemPrompt { id });
@@ -173,12 +151,12 @@ impl Database {
                  WHERE id = ?5",
                 params![name, folded_name(name), content, now_iso8601(), id.to_string()],
             )
-            .map_err(|source| write_error(source, id, name, "update"))?;
-        require_prompt(changed, id)
+            .map_err(named_write_error(KIND, id, name, "update"))?;
+        require_row(changed, KIND, id)
     }
 
     /// Moves linked sessions to their type's built-in and deletes the prompt in one transaction.
-    /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`, and with
+    /// Errors with [`DbError::NotFound`] when no prompt has `id`, and with
     /// [`DbError::DeleteBuiltinSystemPrompt`] when it is a built-in.
     pub fn delete_system_prompt(&self, id: Uuid) -> Result<()> {
         let deletion_error =
@@ -207,7 +185,7 @@ impl Database {
         let changed = transaction
             .execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
             .map_err(deletion_error)?;
-        require_prompt(changed, id)?;
+        require_row(changed, KIND, id)?;
         transaction.commit().map_err(deletion_error)
     }
 }
@@ -224,7 +202,7 @@ mod tests {
     use crate::db::Database;
     use crate::db::sessions::CharacterBinding;
     use crate::db::test_rows::{character, store_characters};
-    use crate::error::DbError;
+    use crate::error::{DbError, ObjectKind};
 
     #[test]
     fn deleting_a_linked_prompt_relinks_each_session_to_its_types_built_in() {
@@ -293,7 +271,10 @@ mod tests {
         }
         assert!(matches!(
             db.load_system_prompt(id),
-            Err(DbError::SystemPromptNotFound { .. })
+            Err(DbError::NotFound {
+                kind: ObjectKind::SystemPrompt,
+                ..
+            })
         ));
     }
 
@@ -317,7 +298,7 @@ mod tests {
         let absent = Uuid::new_v4();
         assert!(matches!(
             db.set_session_system_prompt("chat", absent),
-            Err(DbError::SystemPromptNotFound { id }) if id == absent
+            Err(DbError::NotFound { kind: ObjectKind::SystemPrompt, id }) if id == absent
         ));
         assert_eq!(db.session_system_prompt("chat").unwrap().id, muse);
         assert!(matches!(
@@ -433,11 +414,11 @@ mod tests {
 
         assert!(matches!(
             db.load_system_prompt(zeal),
-            Err(DbError::SystemPromptNotFound { id }) if id == zeal
+            Err(DbError::NotFound { kind: ObjectKind::SystemPrompt, id }) if id == zeal
         ));
         assert!(matches!(
             db.delete_system_prompt(zeal),
-            Err(DbError::SystemPromptNotFound { id }) if id == zeal
+            Err(DbError::NotFound { kind: ObjectKind::SystemPrompt, id }) if id == zeal
         ));
     }
 
@@ -451,7 +432,7 @@ mod tests {
 
         let taken = |result| {
             assert!(
-                matches!(&result, Err(DbError::SystemPromptNameInUse { name }) if name == "MUSE"),
+                matches!(&result, Err(DbError::NameInUse { kind: ObjectKind::SystemPrompt, name }) if name == "MUSE"),
                 "{result:?}"
             );
         };
@@ -459,15 +440,22 @@ mod tests {
         taken(db.update_system_prompt(zeal, " MUSE ", "Be keen."));
         assert!(matches!(
             db.update_system_prompt(zeal, "ASSISTANT", "Be keen."),
-            Err(DbError::SystemPromptNameInUse { .. })
+            Err(DbError::NameInUse {
+                kind: ObjectKind::SystemPrompt,
+                ..
+            })
         ));
         assert!(matches!(
             db.insert_system_prompt(Uuid::new_v4(), "  ", ""),
-            Err(DbError::BlankSystemPromptName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::SystemPrompt
+            })
         ));
         assert!(matches!(
             db.update_system_prompt(zeal, "", "Be keen."),
-            Err(DbError::BlankSystemPromptName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::SystemPrompt
+            })
         ));
 
         db.update_system_prompt(muse, "MUSE", "Be poetic.").unwrap();

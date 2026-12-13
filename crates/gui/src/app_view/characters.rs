@@ -103,7 +103,7 @@ fn name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Op
     match error.downcast_ref::<RoleSaveError<Id>>()? {
         RoleSaveError::NameRequired => Some("Name is required".to_owned()),
         RoleSaveError::NameTaken { name } => {
-            Some(format!("A {} named {name} already exists", Id::NOUN))
+            Some(format!("A {} named {name} already exists", Id::KIND))
         }
         RoleSaveError::NotFound { .. }
         | RoleSaveError::Storage { .. }
@@ -479,7 +479,7 @@ pub(super) fn role_save_refused<Id: RoleId + Send + Sync + 'static>(
     cx: &mut gpui::App,
 ) {
     tracing::warn!(
-        kind = Id::NOUN,
+        kind = %Id::KIND,
         id = ?saving,
         error = %error_chain(error.as_ref()),
         "app_view.role_save"

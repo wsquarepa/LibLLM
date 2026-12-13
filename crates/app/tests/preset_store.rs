@@ -19,8 +19,8 @@ use adamantine_core::preset::{
     PresetKind, RAW_INSTRUCT_PRESET_ID, ReasoningPreset, Severity, StopSequence, blocks_save,
     builtin_context_presets, builtin_instruct_presets, builtin_reasoning_presets,
 };
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::{DbError, ObjectKind};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -125,7 +125,7 @@ fn assert_name_in_use<T: std::fmt::Debug>(result: Result<T, DbError>, taken: &st
     assert!(
         matches!(
             &result,
-            Err(DbError::PresetNameInUse { kind: PresetKind::Instruct, name }) if name == taken
+            Err(DbError::NameInUse { kind: ObjectKind::Preset(PresetKind::Instruct), name }) if name == taken
         ),
         "{result:?}"
     );
@@ -233,8 +233,8 @@ fn a_name_must_be_given_and_unique_regardless_of_case() {
         assert!(
             matches!(
                 result,
-                Err(DbError::BlankPresetName {
-                    kind: PresetKind::Instruct
+                Err(DbError::BlankName {
+                    kind: ObjectKind::Preset(PresetKind::Instruct)
                 })
             ),
             "{result:?}"
@@ -273,8 +273,8 @@ fn saving_replaces_every_field_and_renaming_changes_only_the_name() {
     assert!(
         matches!(
             missing,
-            Err(DbError::PresetNotFound {
-                kind: PresetKind::Instruct,
+            Err(DbError::NotFound {
+                kind: ObjectKind::Preset(PresetKind::Instruct),
                 ..
             })
         ),
@@ -491,15 +491,15 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
     );
     let clash = preset_store::create(&data.db, &story("DEFAULT", ""));
     assert!(
-        matches!(&clash, Err(DbError::PresetNameInUse { kind: PresetKind::Context, name }) if name == "DEFAULT"),
+        matches!(&clash, Err(DbError::NameInUse { kind: ObjectKind::Preset(PresetKind::Context), name }) if name == "DEFAULT"),
         "{clash:?}"
     );
     let blank = preset_store::create(&data.db, &story(" ", ""));
     assert!(
         matches!(
             blank,
-            Err(DbError::BlankPresetName {
-                kind: PresetKind::Context
+            Err(DbError::BlankName {
+                kind: ObjectKind::Preset(PresetKind::Context)
             })
         ),
         "{blank:?}"
@@ -559,8 +559,8 @@ fn the_context_default_cannot_be_deleted_and_deleting_the_chosen_one_restores_it
     assert!(
         matches!(
             missing,
-            Err(DbError::PresetNotFound {
-                kind: PresetKind::Context,
+            Err(DbError::NotFound {
+                kind: ObjectKind::Preset(PresetKind::Context),
                 ..
             })
         ),
@@ -695,8 +695,8 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
     assert!(
         matches!(
             missing,
-            Err(PresetSaveError::Database(DbError::PresetNotFound {
-                kind: PresetKind::Context,
+            Err(PresetSaveError::Database(DbError::NotFound {
+                kind: ObjectKind::Preset(PresetKind::Context),
                 ..
             }))
         ),
@@ -825,7 +825,10 @@ fn restoring_a_built_in_that_is_not_stored_is_not_found() {
     assert!(
         matches!(
             result,
-            Err(PresetRestoreError::Database(DbError::PresetNotFound { .. }))
+            Err(PresetRestoreError::Database(DbError::NotFound {
+                kind: ObjectKind::Preset(_),
+                ..
+            }))
         ),
         "{result:?}"
     );

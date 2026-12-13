@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use super::{Database, sampling_presets};
-use crate::error::{DbError, Result, query_error};
+use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{
@@ -57,8 +57,8 @@ const BLANK_SESSION_NAME: &str = "Assistant";
 
 /// The name `session` is listed under until the user names it: its one character's name, its
 /// cast's names joined, or the blank session's name. A deleted character keeps its name, so
-/// every stored character has one. Errors with [`DbError::CharacterNotFound`] for a character
-/// that is not stored.
+/// every stored character has one. Errors with [`DbError::NotFound`] for a character that is
+/// not stored.
 fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
     if session.characters.is_empty() {
         return Ok(BLANK_SESSION_NAME.to_owned());
@@ -770,8 +770,8 @@ impl Database {
 
     /// Stores `session` as the new session `id`, listed under the name derived from its
     /// characters' names and linked to the sampling preset `sampling_preset`, or to Default. All
-    /// or nothing. Errors with [`DbError::SamplingPresetNotFound`] for a preset that is not stored
-    /// and [`DbError::CharacterNotFound`] for a character that is not.
+    /// or nothing. Errors with [`DbError::NotFound`] for a preset or a character that is not
+    /// stored.
     pub fn insert_session(
         &mut self,
         id: &str,
@@ -898,7 +898,7 @@ impl Database {
     /// Attaches the World book `worldbook` to the session, or detaches it. Attaching a book already
     /// attached keeps its place in the order, and detaching one that is not attached changes nothing.
     /// The messages are not touched, so it is safe while a reply is being stored. Errors with
-    /// [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
+    /// [`DbError::SessionNotFound`] and [`DbError::NotFound`].
     pub fn set_session_worldbook(&self, id: &str, worldbook: Uuid, attached: bool) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_worldbook", session_id = id ; {
             if !self.session_exists(id)? {
@@ -913,7 +913,7 @@ impl Database {
             self.conn.execute(sql, params![id, worldbook.to_string()])
                 .map_err(query_error("failed to set a session World book"))?;
             if attached && !load_session_worldbooks(&self.conn, id)?.contains(&worldbook) {
-                return Err(DbError::WorldbookNotFound { id: worldbook });
+                return Err(DbError::NotFound { kind: ObjectKind::Worldbook, id: worldbook });
             }
             Ok(())
         })
@@ -1685,7 +1685,7 @@ mod tests {
         let missing = Uuid::nil();
         assert!(matches!(
             db.set_session_worldbook("s", missing, true),
-            Err(DbError::WorldbookNotFound { id }) if id == missing
+            Err(DbError::NotFound { kind: ObjectKind::Worldbook, id }) if id == missing
         ));
         assert!(matches!(
             db.set_session_worldbook("gone", BOOK_ONE, true),

@@ -9,8 +9,8 @@ use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
-use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, LastMessage};
+use adamantine_storage::{DbError, ObjectKind};
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
@@ -83,8 +83,18 @@ impl From<DbError> for SessionStoreError {
                 session_id,
                 node_id,
             },
-            DbError::CharacterNotFound { id } => Self::CharacterNotFound { id },
-            DbError::PersonaNotFound { id } => Self::PersonaNotFound { id },
+            DbError::NotFound {
+                kind: ObjectKind::Character,
+                id,
+            } => Self::CharacterNotFound {
+                id: CharacterId::from_uuid(id),
+            },
+            DbError::NotFound {
+                kind: ObjectKind::Persona,
+                id,
+            } => Self::PersonaNotFound {
+                id: PersonaId::from_uuid(id),
+            },
             other => Self::Storage(other),
         }
     }
@@ -1206,7 +1216,10 @@ mod tests {
         assert!(
             matches!(
                 error,
-                SessionStoreError::Storage(DbError::SamplingPresetNotFound { .. })
+                SessionStoreError::Storage(DbError::NotFound {
+                    kind: ObjectKind::SamplingPreset,
+                    ..
+                })
             ),
             "{error:?}"
         );

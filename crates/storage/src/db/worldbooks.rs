@@ -1,17 +1,15 @@
 //! World book rows keyed by UUID, with their entries stored as JSON in list order.
-//!
-//! A name is stored trimmed and must not be empty. Names are unique case-insensitively: the
-//! folded name (ADR-0018) is stored beside the name under a unique index.
 
 use adamantine_core::session::now_iso8601;
 use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use rusqlite::types::Type;
-use rusqlite::{OptionalExtension, ffi, params};
+use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result, query_error};
+use super::named_rows::{NamedTable, named_write_error, require_row, stored_name};
+use super::{Database, read_uuid};
+use crate::error::{DbError, ObjectKind, Result, query_error};
 
 /// A stored World book's identity and name, as lists and lookups by name return it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,15 +30,6 @@ pub struct WorldBookCounts {
     pub sessions: usize,
 }
 
-/// The trimmed `name`. Errors with [`DbError::BlankWorldbookName`] when nothing is left.
-fn stored_name(name: &str) -> Result<&str> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(DbError::BlankWorldbookName);
-    }
-    Ok(trimmed)
-}
-
 fn entries_json(id: Uuid, entries: &[Entry]) -> Result<String> {
     serde_json::to_string(entries).map_err(|source| DbError::Json {
         context: format!("failed to encode the entries of World book {id}"),
@@ -48,24 +37,12 @@ fn entries_json(id: Uuid, entries: &[Entry]) -> Result<String> {
     })
 }
 
-fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -> DbError {
-    if is_constraint(&source, ffi::SQLITE_CONSTRAINT_UNIQUE) {
-        DbError::WorldbookNameInUse {
-            name: name.to_owned(),
-        }
-    } else {
-        query_error(format_args!(
-            "failed to {operation} World book {id} named {name:?}"
-        ))(source)
-    }
-}
-
-fn require_book(changed: usize, id: Uuid) -> Result<()> {
-    if changed == 0 {
-        return Err(DbError::WorldbookNotFound { id });
-    }
-    Ok(())
-}
+const WORLDBOOKS: NamedTable<WorldBookListing> = NamedTable {
+    kind: ObjectKind::Worldbook,
+    table: "worldbooks",
+    live: "TRUE",
+    entry: |id, name| WorldBookListing { id, name },
+};
 
 impl Database {
     /// Stores `book` as a new World book under a new UUIDv4 and returns the UUID.
@@ -73,7 +50,7 @@ impl Database {
     /// Errors when the name is blank or another book has it case-insensitively.
     pub fn insert_worldbook(&self, book: &WorldBook) -> Result<Uuid> {
         let id = Uuid::new_v4();
-        let name = stored_name(&book.name)?;
+        let name = stored_name(WORLDBOOKS.kind, &book.name)?;
         let entries = entries_json(id, &book.entries)?;
         let now = now_iso8601();
         self.conn
@@ -82,12 +59,12 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
                 params![id.to_string(), name, folded_name(name), entries, now],
             )
-            .map_err(|source| named_write_error(source, id, name, "insert"))?;
+            .map_err(named_write_error(WORLDBOOKS.kind, id, name, "insert"))?;
         tracing::debug!(%id, entry_count = book.entries.len(), "db.worldbook.insert");
         Ok(id)
     }
 
-    /// The World book `id`. Errors with [`DbError::WorldbookNotFound`] when there is none, and
+    /// The World book `id`. Errors with [`DbError::NotFound`] when there is none, and
     /// with [`DbError::Json`] when its entries cannot be read.
     pub fn get_worldbook(&self, id: Uuid) -> Result<WorldBook> {
         let (name, entries) = self
@@ -99,7 +76,10 @@ impl Database {
             )
             .optional()
             .map_err(query_error(format_args!("failed to load World book {id}")))?
-            .ok_or(DbError::WorldbookNotFound { id })?;
+            .ok_or(DbError::NotFound {
+                kind: WORLDBOOKS.kind,
+                id,
+            })?;
         let entries = serde_json::from_str(&entries).map_err(|source| DbError::Json {
             context: format!("failed to decode the entries of World book {id}"),
             source: source.into(),
@@ -110,37 +90,12 @@ impl Database {
     /// The World book whose name equals `name` case-insensitively, ignoring surrounding
     /// whitespace, if there is one.
     pub fn find_worldbook(&self, name: &str) -> Result<Option<WorldBookListing>> {
-        self.conn
-            .query_row(
-                "SELECT id, name FROM worldbooks WHERE name_key = ?1",
-                [folded_name(name)],
-                |row| {
-                    Ok(WorldBookListing {
-                        id: read_uuid(row, 0)?,
-                        name: row.get(1)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(query_error(format_args!(
-                "failed to look up the World book named {name:?}"
-            )))
+        WORLDBOOKS.find(&self.conn, name)
     }
 
     /// Every World book, ordered by name case-insensitively.
     pub fn list_worldbooks(&self) -> Result<Vec<WorldBookListing>> {
-        let query = || {
-            self.conn
-                .prepare("SELECT id, name FROM worldbooks ORDER BY name_key, name")?
-                .query_map([], |row| {
-                    Ok(WorldBookListing {
-                        id: read_uuid(row, 0)?,
-                        name: row.get(1)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()
-        };
-        query().map_err(query_error("failed to list World books"))
+        WORLDBOOKS.list(&self.conn)
     }
 
     /// Every World book in the order [`Self::list_worldbooks`] gives, with its entry, enabled
@@ -187,7 +142,7 @@ impl Database {
     /// Errors when the name is blank, another book has it case-insensitively, or there is no
     /// book `id`; nothing changes then.
     pub fn save_worldbook(&self, id: Uuid, book: &WorldBook) -> Result<()> {
-        let name = stored_name(&book.name)?;
+        let name = stored_name(WORLDBOOKS.kind, &book.name)?;
         let entries = entries_json(id, &book.entries)?;
         let changed = self
             .conn
@@ -202,9 +157,9 @@ impl Database {
                     id.to_string()
                 ],
             )
-            .map_err(|source| named_write_error(source, id, name, "save"))?;
+            .map_err(named_write_error(WORLDBOOKS.kind, id, name, "save"))?;
         tracing::debug!(%id, entry_count = book.entries.len(), changed, "db.worldbook.save");
-        require_book(changed, id)
+        require_row(changed, WORLDBOOKS.kind, id)
     }
 
     /// Renames the World book `id`, changing nothing else.
@@ -212,20 +167,20 @@ impl Database {
     /// Errors when the name is blank, another book has it case-insensitively, or there is no
     /// book `id`; nothing changes then.
     pub fn rename_worldbook(&self, id: Uuid, name: &str) -> Result<()> {
-        let name = stored_name(name)?;
+        let name = stored_name(WORLDBOOKS.kind, name)?;
         let changed = self
             .conn
             .execute(
                 "UPDATE worldbooks SET name = ?1, name_key = ?2, updated_at = ?3 WHERE id = ?4",
                 params![name, folded_name(name), now_iso8601(), id.to_string()],
             )
-            .map_err(|source| named_write_error(source, id, name, "rename"))?;
-        require_book(changed, id)
+            .map_err(named_write_error(WORLDBOOKS.kind, id, name, "rename"))?;
+        require_row(changed, WORLDBOOKS.kind, id)
     }
 
     /// Deletes the World book `id`; its session attachments go with it.
     ///
-    /// Errors with [`DbError::WorldbookNotFound`] when there is no book `id`.
+    /// Errors with [`DbError::NotFound`] when there is no book `id`.
     pub fn delete_worldbook(&self, id: Uuid) -> Result<()> {
         let changed = self
             .conn
@@ -234,7 +189,7 @@ impl Database {
                 "failed to delete World book {id}"
             )))?;
         tracing::debug!(%id, changed, "db.worldbook.delete");
-        require_book(changed, id)
+        require_row(changed, WORLDBOOKS.kind, id)
     }
 }
 
@@ -342,13 +297,15 @@ mod tests {
         let ada = db.insert_worldbook(&book("Ada")).unwrap();
         let bea = db.insert_worldbook(&book("Bea")).unwrap();
 
-        let taken = |result: Result<_>| matches!(result, Err(DbError::WorldbookNameInUse { name }) if name == "ADA");
+        let taken = |result: Result<_>| matches!(result, Err(DbError::NameInUse { kind: ObjectKind::Worldbook, name }) if name == "ADA");
         assert!(taken(db.insert_worldbook(&book("ADA")).map(drop)));
         assert!(taken(db.save_worldbook(bea, &book("ADA"))));
         assert!(taken(db.rename_worldbook(bea, "ADA")));
         assert!(matches!(
             db.rename_worldbook(ada, "  "),
-            Err(DbError::BlankWorldbookName)
+            Err(DbError::BlankName {
+                kind: ObjectKind::Worldbook
+            })
         ));
         assert_eq!(db.get_worldbook(bea).unwrap().name, "Bea");
         assert_eq!(db.get_worldbook(ada).unwrap().name, "Ada");
@@ -412,11 +369,14 @@ mod tests {
         assert_eq!(db.load_session("s").unwrap().worldbooks, [kept]);
         assert!(matches!(
             db.get_worldbook(gone),
-            Err(DbError::WorldbookNotFound { id }) if id == gone
+            Err(DbError::NotFound { kind: ObjectKind::Worldbook, id }) if id == gone
         ));
         assert!(matches!(
             db.delete_worldbook(gone),
-            Err(DbError::WorldbookNotFound { .. })
+            Err(DbError::NotFound {
+                kind: ObjectKind::Worldbook,
+                ..
+            })
         ));
     }
 }

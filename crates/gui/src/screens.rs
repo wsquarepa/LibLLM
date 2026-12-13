@@ -20,6 +20,7 @@ use crate::feedback_line::{Tone, feedback_line, kept_line};
 pub const UNLOCK_SELECTOR: &str = "unlock-screen";
 pub const UNLOCK_ERROR_SELECTOR: &str = "unlock-error";
 pub const FIRST_RUN_SELECTOR: &str = "first-run-screen";
+pub const FIRST_RUN_FORM_SELECTOR: &str = "first-run-form";
 pub const FIRST_RUN_ERROR_SELECTOR: &str = "first-run-error";
 pub const ERROR_SELECTOR: &str = "error-screen";
 pub const REMEMBER_SELECTOR: &str = "remember-device";
@@ -37,8 +38,7 @@ pub const REMEMBER_NOTE: &str = if cfg!(target_os = "linux") {
 };
 
 pub const WRONG_PASSKEY_MESSAGE: &str = "Wrong passkey";
-pub const PLAINTEXT_WARNING: &str =
-    "Your sessions are stored unencrypted; anyone with access to this device can read them.";
+pub const PLAINTEXT_WARNING: &str = "Anyone with access to this device can read your chats.";
 
 const FORM_WIDTH: gpui::Pixels = px(380.);
 
@@ -450,66 +450,72 @@ impl FirstRunScreen {
 impl Render for FirstRunScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        centred_form(FIRST_RUN_SELECTOR, cx).child(
-            v_flex()
-                .w(FORM_WIDTH)
-                .gap_3()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .child("Welcome to Adamantine Chat"),
-                )
-                .child(
-                    "Set a passkey to encrypt your sessions. It cannot be recovered if you forget it.",
-                )
-                .child(Input::new(&self.passkey))
-                .child(Input::new(&self.confirmation))
-                .children(self.can_remember.then(|| {
-                    remember_option(
-                        self.remember,
-                        move |_, cx| {
-                            this.update(cx, |screen, cx| {
-                                screen.remember = !screen.remember;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                        cx,
-                    )
-                }))
-                .child(error_line(
-                    self.error.as_ref(),
-                    "Set a passkey", FIRST_RUN_ERROR_SELECTOR,
-                    cx,
-                ))
-                .child(
-                    Button::new("set-passkey")
-                        .primary()
-                        .label("Set a passkey")
-                        .loading(self.busy)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|screen, _, _, cx| screen.set_passkey_requested(cx))),
-                )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("use-plaintext")
-                                .label("Use without encryption")
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|screen, _, _, cx| {
-                                    screen.use_plaintext_requested(cx)
-                                })),
+        centred_form(FIRST_RUN_SELECTOR, cx)
+            .id("first-run-screen")
+            .role(gpui::Role::Form)
+            .aria_label("Set up Adamantine Chat")
+            .justify_start()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .debug_selector(|| FIRST_RUN_FORM_SELECTOR.to_owned())
+                    .my_auto()
+                    .flex_shrink_0()
+                    .w(px(420.))
+                    .max_w_full()
+                    .gap_1p5()
+                    .child(div().text_xl().font_semibold().child("Encrypt your chats"))
+                    .child("A lost passkey can’t be recovered.")
+                    .child(Input::new(&self.passkey).aria_label("Passkey"))
+                    .child(Input::new(&self.confirmation).aria_label("Confirm passkey"))
+                    .children(self.can_remember.then(|| {
+                        remember_option(
+                            self.remember,
+                            move |_, cx| {
+                                this.update(cx, |screen, cx| {
+                                    screen.remember = !screen.remember;
+                                    cx.notify();
+                                })
+                                .ok();
+                            },
+                            cx,
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(PLAINTEXT_WARNING),
-                        ),
-                ),
-        )
+                    }))
+                    .child(error_line(
+                        self.error.as_ref(),
+                        "Set a passkey",
+                        FIRST_RUN_ERROR_SELECTOR,
+                        cx,
+                    ))
+                    .child(
+                        Button::new("set-passkey")
+                            .primary()
+                            .label("Set a passkey")
+                            .loading(self.busy)
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.set_passkey_requested(cx)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("use-plaintext")
+                                    .label("Use without encryption")
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                        screen.use_plaintext_requested(cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(PLAINTEXT_WARNING),
+                            ),
+                    ),
+            )
     }
 }
 

@@ -25,12 +25,14 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::screens::TYPE_PASSKEY_SELECTOR;
 use adamantine_gui::screens::{
-    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_SELECTOR, ScreenEvent,
-    UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
+    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR, FIRST_RUN_SELECTOR,
+    ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
-use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
+use adamantine_gui::startup::{
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
+};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 #[cfg(unix)]
 use tempfile::TempDir;
@@ -165,6 +167,28 @@ async fn a_wrong_askpass_passkey_falls_through_and_says_so(cx: &mut TestAppConte
         Some("Askpass passkey was wrong".to_owned())
     );
     assert!(!showing_layout(&view, &visual));
+}
+
+#[gpui::test]
+async fn first_run_fits_below_the_title_bar_with_the_keyring_warning(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) =
+        open_with_store(cx, first_run_startup(), &in_memory_store(), None);
+    // A floating Linux window uses 20 px on each side for its shadow.
+    for frame in [0., 40.] {
+        visual.simulate_resize(size(
+            px(MIN_WINDOW_WIDTH - frame),
+            px(MIN_WINDOW_HEIGHT - frame),
+        ));
+        visual.run_until_parked();
+
+        let screen = bounds_of(&mut visual, FIRST_RUN_SELECTOR);
+        let form = bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR);
+        assert!(
+            screen.contains(&form.origin) && screen.contains(&form.bottom_right()),
+            "{form:?} outside {screen:?}"
+        );
+    }
 }
 
 #[gpui::test]

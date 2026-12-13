@@ -392,7 +392,9 @@ impl ChatView {
     }
 
     fn thumbnail(&self, index: usize, entry: &PendingEntry, cx: &mut Context<Self>) -> AnyElement {
-        let [crossed_out, opened, deleted] = [(); 3].map(|()| entry.focus.clone());
+        let crossed_out = entry.focus.clone();
+        let opened = entry.focus.clone();
+        let deleted = entry.focus.clone();
         let label: SharedString = entry.label().into();
         let theme = cx.theme();
         let remove = Button::new(("chat-attachment-remove", index))

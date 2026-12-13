@@ -81,6 +81,7 @@ pub(super) struct Menu {
     /// The placeholder of the filter, in a menu that may grow long enough to need one.
     pub(super) filter: Option<&'static str>,
     /// Whether the menu picks any number of its rows, and so stays open when one is picked.
+    /// F2, Ctrl/Cmd+D and Ctrl/Cmd+N do nothing in such a menu.
     pub(super) multi_select: bool,
     pub(super) rows: Vec<Row>,
     /// The "New …" row under the others.

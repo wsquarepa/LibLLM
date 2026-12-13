@@ -19,7 +19,7 @@ use crate::index::{BackupEntry, BackupIndex, BackupType, FingerprintField};
 pub(super) fn migrate(index: &mut BackupIndex, backups_dir: &Path, kek: &[u8; 32]) -> Result<()> {
     let mut chain_deks = HashMap::new();
     for base in &mut index.entries {
-        if base.entry_type == BackupType::Base {
+        if base.entry_type == BackupType::Base && base.encrypted {
             let dek = migrate_base(base, backups_dir, kek)?;
             chain_deks.insert(base.id.clone(), dek);
         }

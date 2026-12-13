@@ -245,6 +245,32 @@ mod tests {
     }
 
     #[test]
+    fn a_plaintext_chain_beside_encrypted_ones_is_left_as_it_is() {
+        let (dir, keys) = old_directory(1);
+        let index_path = dir.path().join("backups/index.json");
+        let mut index = load_index(&index_path).unwrap();
+        let content = compress(b"from before the passkey").unwrap();
+        let mut plaintext = index.entries[0].clone();
+        plaintext.id = "20260420T000000.000Z".to_owned();
+        plaintext.filename = backup_filename(&plaintext.id, &BackupFileKind::Base);
+        plaintext.encrypted = false;
+        plaintext.plaintext_hash = hash_bytes(b"from before the passkey");
+        plaintext.file_hash = hash_bytes(&content);
+        plaintext.stored_size = content.len() as u64;
+        let path = dir.path().join("backups").join(&plaintext.filename);
+        std::fs::write(&path, &content).unwrap();
+        index.entries.insert(0, plaintext);
+        save_index(&index_path, &index).unwrap();
+
+        let migrated = open(dir.path(), &keys).unwrap();
+
+        assert_eq!(std::fs::read(path).unwrap(), content);
+        assert!(migrated.entries[0].wrapped_dek.is_none());
+        let verified = verify_chain(dir.path(), Some(&keys), None, true).unwrap();
+        assert_eq!(verified.errors, Vec::<String>::new());
+    }
+
+    #[test]
     fn an_index_of_encrypted_points_needs_the_key_and_one_of_plaintext_points_does_not() {
         for version in [1, 2] {
             let (dir, _keys) = old_directory(version);

@@ -134,6 +134,23 @@ fn create_ci_log(path: &Path) -> Result<File, String> {
         .map_err(|err| format!("failed to create {}: {err}", path.display()))
 }
 
+fn cargo_command() -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    // ring fingerprints these inherited values before Cargo supplies its own package
+    // metadata. Leaving xtask's values here invalidates direct builds and other worktrees.
+    for key in [
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_NAME",
+        "CARGO_PKG_VERSION_MAJOR",
+        "CARGO_PKG_VERSION_MINOR",
+        "CARGO_PKG_VERSION_PATCH",
+        "CARGO_PKG_VERSION_PRE",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
 /// Spawns `cargo <args>` in the workspace root with `envs` added to its environment,
 /// streaming its stdout and stderr to both this process's terminal and the shared log.
 /// Errors if the command cannot be spawned or exits non-zero.
@@ -143,7 +160,6 @@ fn run_step(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<(), String> {
-    let program = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let env_prefix: String = envs
         .iter()
         .map(|(key, value)| format!("{key}=\"{value}\" "))
@@ -153,7 +169,7 @@ fn run_step(
     io::stdout().flush().ok();
     write_log(log, banner.as_bytes())?;
 
-    let mut child = Command::new(program)
+    let mut child = cargo_command()
         .args(args)
         .envs(envs.iter().copied())
         .current_dir(workspace_root())
@@ -293,7 +309,32 @@ fn replace_workspace_version(contents: &str, version: &str) -> Result<String, St
 
 #[cfg(test)]
 mod tests {
-    use super::{ci_log_path, create_ci_log, replace_workspace_version, validate_version};
+    use super::{
+        cargo_command, ci_log_path, create_ci_log, replace_workspace_version, validate_version,
+    };
+
+    #[test]
+    fn nested_cargo_drops_xtask_metadata_and_inherits_build_settings() {
+        let command = cargo_command();
+        for key in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION_MAJOR",
+            "CARGO_PKG_VERSION_MINOR",
+            "CARGO_PKG_VERSION_PATCH",
+            "CARGO_PKG_VERSION_PRE",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_none()),
+                "{key}"
+            );
+        }
+        for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "RUSTFLAGS"] {
+            assert!(!command.get_envs().any(|(name, _)| name == key), "{key}");
+        }
+    }
 
     #[test]
     fn ci_log_path_is_a_timestamped_temp_log() {

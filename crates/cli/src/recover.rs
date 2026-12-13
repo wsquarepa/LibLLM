@@ -655,6 +655,7 @@ mod tests {
     fn a_failure_that_is_not_about_discarding_newer_data_does_not_offer_to_discard_it() {
         let io_error = || io::Error::other("disk full");
         for failure in [
+            RestoreError::NewerBackup { found: 99 },
             RestoreError::StageBackup(io_error()),
             RestoreError::BackupVersion(unreadable()),
             RestoreError::FindLiveDatabase(io_error()),

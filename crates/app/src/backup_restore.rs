@@ -11,7 +11,9 @@ use adamantine_backup::BackupError;
 use adamantine_backup::restore::replay_point;
 use adamantine_core::crypto::{DerivedKey, KeySet};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{CONTENT_TABLES, ContentTable, Database, QueryRows, migrations};
+use adamantine_storage::db::{
+    CONTENT_TABLES, CURRENT_VERSION, ContentTable, Database, QueryRows, migrations,
+};
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
@@ -19,7 +21,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewerDataLoss {
     Refuse,
-    /// Restore without looking at either database.
+    /// Restore without looking at the live database.
     Accept,
 }
 
@@ -49,6 +51,12 @@ impl fmt::Display for Counts<'_> {
 
 #[derive(Debug, Error)]
 pub enum RestoreError {
+    /// The database the restore would put in place is one this build cannot open.
+    #[error(
+        "this backup has schema version {found}, newer than the {CURRENT_VERSION} this version \
+         of the app knows; update the app to restore it"
+    )]
+    NewerBackup { found: i64 },
     /// `predated` holds every content table the live database has and the backup predates, in
     /// [`CONTENT_TABLES`] order, and at least one of them counts a row.
     #[error(
@@ -86,6 +94,9 @@ pub enum RestoreError {
 /// the replaced database. The caller must hold the writer lock. `keys` and `archived_keys` are
 /// those of [`adamantine_backup::restore::replay_point`].
 ///
+/// Errors with [`RestoreError::NewerBackup`], before anything on disk is replaced, when a newer
+/// build made the backup.
+///
 /// With [`NewerDataLoss::Refuse`], errors with [`RestoreError::WouldDiscardNewerData`] when a
 /// content table the backup predates holds a live row a new database would not have, and with
 /// [`RestoreError::LiveDataUnreadable`] when the backup predates a content table and the live
@@ -100,9 +111,15 @@ pub fn restore_backup(
     newer_data_loss: NewerDataLoss,
 ) -> Result<(), RestoreError> {
     let point = replay_point(data_dir, target_id, keys, archived_keys)?;
+    let backup_version = backup_schema_version(point.plaintext())?;
+    if backup_version > CURRENT_VERSION {
+        return Err(RestoreError::NewerBackup {
+            found: backup_version,
+        });
+    }
     if newer_data_loss == NewerDataLoss::Refuse {
         refuse_newer_data_loss(
-            backup_schema_version(point.plaintext())?,
+            backup_version,
             &data_dir.join("data.db"),
             keys.map(KeySet::db_key),
         )?;
@@ -202,7 +219,7 @@ mod tests {
     use adamantine_core::sampling::{
         DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
     };
-    use adamantine_storage::db::migrations::rewind::rewind_schema;
+    use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
     use tempfile::TempDir;
     use uuid::Uuid;
     use zeroize::Zeroizing;
@@ -324,6 +341,34 @@ mod tests {
         assert!(!dir.path().join("pre_restore").exists());
         restore_backup(dir.path(), &id, None, None, NewerDataLoss::Accept).unwrap();
         assert!(Database::open(&database, None).is_ok());
+    }
+
+    #[test]
+    fn a_backup_from_a_newer_build_is_refused_before_anything_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        drop(Database::open(&path, None).unwrap());
+        stamp_newer_schema(&Connection::open(&path).unwrap()).unwrap();
+        let id = only_backup(dir.path(), None);
+        rewind(&path, None, CURRENT_VERSION);
+        let live = std::fs::read(&path).unwrap();
+
+        for newer_data_loss in [NewerDataLoss::Refuse, NewerDataLoss::Accept] {
+            let error = restore_backup(dir.path(), &id, None, None, newer_data_loss)
+                .expect_err("a newer backup is refused");
+
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "this backup has schema version {}, newer than the {CURRENT_VERSION} this \
+                     version of the app knows; update the app to restore it",
+                    CURRENT_VERSION + 1
+                ),
+                "{newer_data_loss:?}"
+            );
+            assert!(std::fs::read(&path).unwrap() == live, "{newer_data_loss:?}");
+            assert!(!dir.path().join("pre_restore").exists());
+        }
     }
 
     #[test]

@@ -36,8 +36,8 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::sidebar::row_selector;
 #[cfg(unix)]
 use adamantine_gui::startup::answer_quit_signal;
-use adamantine_storage::db::Database;
-use adamantine_storage::db::migrations::rewind::rewind_schema;
+use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
+use adamantine_storage::db::{CURRENT_VERSION, Database};
 #[cfg(unix)]
 use gpui::Modifiers;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -578,6 +578,36 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
     assert_eq!(safety_copies(), 1);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_toast_text(&shown, RESTORED_TOAST);
+}
+
+#[gpui::test]
+async fn a_backup_from_a_newer_build_is_refused_inline_and_the_database_stays_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let database = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("database opens");
+    stamp_newer_schema(&database).expect("the newer version is stored");
+    take_points(1);
+    rewind_schema(&database, CURRENT_VERSION).expect("the newer version is removed");
+    drop(database);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let message = settings_error(&view, &visual).expect("Settings says why");
+    assert!(
+        message.contains("update the app to restore it"),
+        "{message}"
+    );
+    assert!(view.read_with(&visual, |view, _| view.database().is_some()));
+    assert_eq!(safety_copies(), 0);
 }
 
 #[gpui::test]

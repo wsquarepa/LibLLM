@@ -658,6 +658,7 @@ impl Render for NewChatWizard {
                 }
             }))
             .when(self.creating, |wizard| {
+                // Tab would take the focus from the wizard itself into the step.
                 wizard.capture_key_down(|_, _, cx| cx.stop_propagation())
             })
             .w_full()
@@ -675,7 +676,6 @@ impl Render for NewChatWizard {
                     .min_h_0()
                     .child(self.body(content_width, window, cx))
                     .when(self.creating, |step| {
-                        // The wizard itself has the focus, which Tab would take into the step.
                         step.child(div().absolute().inset_0().occlude())
                     }),
             )

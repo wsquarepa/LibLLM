@@ -286,8 +286,6 @@ const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
-const CLOSE_LOSES_REPLY: &str =
-    "The reply is not saved. Close the window again to quit without it.";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -1951,14 +1949,13 @@ impl ChatView {
     }
 
     /// Whether a reply that could not be stored is on screen for which closing the window was not
-    /// refused yet. From then on it was, and a note says how to close.
-    pub(crate) fn refuse_close_for_unsaved_reply(&mut self, cx: &mut Context<Self>) -> bool {
-        let refused = self.unsaved_reply.is_some() && !self.unsaved_reply_refused_close;
-        if refused {
-            self.unsaved_reply_refused_close = true;
-            self.show_note(CLOSE_LOSES_REPLY, cx);
-        }
-        refused
+    /// refused yet.
+    pub(crate) fn refuses_close(&self) -> bool {
+        self.unsaved_reply.is_some() && !self.unsaved_reply_refused_close
+    }
+
+    pub(crate) fn close_was_refused(&mut self) {
+        self.unsaved_reply_refused_close = true;
     }
 
     /// [`Self::finish_for_close`] for an app that quits without waiting for the window, whose

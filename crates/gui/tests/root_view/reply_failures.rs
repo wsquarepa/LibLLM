@@ -1,19 +1,21 @@
 //! A reply that fails: what is kept of it, what the line over the composer says, and where Retry
 //! and Continue go from there.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
     MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, previous_selector,
     retry_row_selector,
 };
-use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_component::Root;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
@@ -42,6 +44,16 @@ fn backend_that_fails_once(
     );
     mount_replies(runtime, &server, replies);
     server
+}
+
+/// Has the database refuse every reply from now on.
+fn refuse_replies() {
+    stored_database()
+        .execute_batch(
+            "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+             BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+        )
+        .expect("the trigger is created");
 }
 
 fn shown_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
@@ -173,13 +185,7 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
-    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
-        .expect("the database opens");
-    db.execute_batch(
-        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
-         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
-    )
-    .expect("the trigger is created");
+    refuse_replies();
 
     send_message(&view, &mut visual, "Hello");
 
@@ -188,7 +194,8 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
     for said in ["injected reply failure", "Model disconnected"] {
         assert!(shown.contains(said), "{shown}");
     }
-    db.execute_batch("DROP TRIGGER refuse_replies;")
+    stored_database()
+        .execute_batch("DROP TRIGGER refuse_replies;")
         .expect("the trigger is dropped");
     click(&mut visual, SAVE_UNSAVED_SELECTOR);
     wait_until(&mut visual, |visual| draft(&view, visual).is_none());
@@ -450,28 +457,51 @@ async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_sav
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
     cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Hello");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Half a");
-    let db = stored_database();
-    db.execute_batch(
-        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
-         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
-    )
-    .expect("the trigger is created");
+    refuse_replies();
+    open_settings(&mut visual);
 
     assert!(!visual.simulate_close(), "the window waits for the reply");
     wait_until(&mut visual, |visual| {
-        rendered(visual, SAVE_UNSAVED_SELECTOR).is_some()
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
     });
-    settle_stored_work(&mut visual);
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
     assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
     assert!(shown_failure(&view, &visual).contains("injected reply failure"));
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
+    assert_report_text(
+        &feedback,
+        "The reply is not saved",
+        &["choose Save", "Closing the window again does not save it."],
+    );
 
     assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn a_quit_signal_closes_over_a_reply_that_cannot_be_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+    refuse_replies();
+    let window = visual.windows()[0]
+        .downcast::<Root>()
+        .expect("the window shows the app");
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, ControlFlow::Continue(()));
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }

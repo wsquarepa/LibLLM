@@ -5,7 +5,7 @@ use std::path::Path;
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use adamantine_core::text::error_chain;
-use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui::{App, Context, Div, ParentElement as _, SharedString, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
@@ -62,7 +62,8 @@ impl AppView {
     /// arrived of a reply, which is stopped: before the backup is taken, or, when none is, before
     /// the window closes, which then waits for the writes under way. A further request while it
     /// waits closes at once. An interactive request that finds a reply that could not be stored on
-    /// screen keeps the window open once, so that its Save can be used, and the next closes.
+    /// screen keeps the window open once, so that its Save can be used, and the next goes on
+    /// without it.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
@@ -117,11 +118,15 @@ impl AppView {
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_unstored(cx);
-                if !self.work.is_writing() {
-                    return !self.kept_open_for_reply(request, cx);
+                if self.work.is_writing() {
+                    self.finish_after_writes(request, cx);
+                    return false;
                 }
-                self.finish_after_writes(request, cx);
-                false
+                if self.refused_for_reply(request, cx) {
+                    self.stay_open_for_reply(window, cx);
+                    return false;
+                }
+                true
             }
         }
     }
@@ -142,27 +147,48 @@ impl AppView {
         }
     }
 
-    /// Whether `request` ends here, with the window open, because a reply that could not be
-    /// stored is on screen and no request was refused for it yet. The next request starts over.
-    fn kept_open_for_reply(&mut self, request: CloseRequest, cx: &mut Context<Self>) -> bool {
-        if request == CloseRequest::Signal
-            || !self
-                .chat
-                .update(cx, ChatView::refuse_close_for_unsaved_reply)
-        {
-            return false;
-        }
+    /// Whether `request` must not close the window yet, because a reply that could not be stored
+    /// is on screen and no request was refused for it.
+    fn refused_for_reply(&self, request: CloseRequest, cx: &App) -> bool {
+        request == CloseRequest::Interactive && self.chat.read(cx).refuses_close()
+    }
+
+    /// Refuses the close once for the reply that could not be stored. The next request starts
+    /// over.
+    fn stay_open_for_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(
             result = "refused",
             reason = "reply_unsaved",
             "app_view.close"
         );
+        self.chat.update(cx, |chat, _| chat.close_was_refused());
         self.close_progress = CloseProgress::NotStarted;
+        self.stay_open(
+            "The reply is not saved",
+            "To keep the reply, choose Save under it in the chat. Closing the window again does \
+             not save it."
+                .into(),
+            window,
+            cx,
+        );
+    }
+
+    /// Takes back a close that cannot go through, and reports why. Call it with no data operation
+    /// held, since it reads the backup points again.
+    fn stay_open(
+        &mut self,
+        title: &'static str,
+        report: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(availability) = &self.focus_availability {
             availability.resume();
         }
+        // A Settings opened while the close waited left the point list unread.
+        self.load_backup_points(cx);
+        feedback::show_report(title, report, window, cx);
         cx.notify();
-        true
     }
 
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
@@ -246,7 +272,9 @@ impl AppView {
             move |view, window, cx| {
                 if view.input_blocked() {
                     view.hold_close(request);
-                } else if !view.kept_open_for_reply(request, cx) {
+                } else if view.refused_for_reply(request, cx) {
+                    view.stay_open_for_reply(window, cx);
+                } else {
                     view.close_progress = CloseProgress::BackupAttempted;
                     view.finish_close(request, window, cx);
                 }
@@ -335,7 +363,9 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
-        if self.kept_open_for_reply(request, cx) {
+        if self.refused_for_reply(request, cx) {
+            drop(operation);
+            self.stay_open_for_reply(window, cx);
             return;
         }
         if self.backup_index_unavailable() {
@@ -404,19 +434,13 @@ impl AppView {
                     "app_view.close_backup"
                 );
                 if request == CloseRequest::Interactive {
-                    if let Some(availability) = &self.focus_availability {
-                        availability.resume();
-                    }
-                    // A Settings opened while the close waited left the point list unread.
-                    self.load_backup_points(cx);
-                    feedback::show_report(
+                    self.stay_open(
                         "The backup taken on closing failed",
                         format!("{error:#}\n\nClose the window again to quit without a backup.")
                             .into(),
                         window,
                         cx,
                     );
-                    cx.notify();
                     return;
                 }
             }

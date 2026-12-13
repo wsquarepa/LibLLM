@@ -955,12 +955,15 @@ impl SettingsModal {
         Some(format!("Set by {variable}"))
     }
 
-    /// Puts the saved settings back into every control, except an input that holds text of the
-    /// user's own.
+    /// Puts the saved settings back into every control, except an input on offer that holds text
+    /// of the user's own.
     pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for entry in self.texts.iter_mut().filter(|entry| !entry.is_unsaved()) {
-            let saved = entry.setting.saved(self.settings.read(cx));
-            entry.show(saved, window, cx);
+        let auth_kind = self.auth_kind(cx);
+        for entry in &mut self.texts {
+            if !(entry.is_unsaved() && entry.setting.is_offered(auth_kind)) {
+                let saved = entry.setting.saved(self.settings.read(cx));
+                entry.show(saved, window, cx);
+            }
         }
         let saved = self.saved(cx).clone();
         self.show_chosen_persona(window, cx);
@@ -968,7 +971,7 @@ impl SettingsModal {
         self.show_presets_in_use(window, cx);
         let match_mode = saved.server_template_match;
         let width = saved.appearance.chat_width;
-        show_choice(&self.auth_select, &self.auth_kind(cx), window, cx);
+        show_choice(&self.auth_select, &auth_kind, window, cx);
         show_choice(&self.template_match_select, &match_mode, window, cx);
         show_choice(&self.chat_width_select, &width, window, cx);
         cx.notify();
@@ -1175,8 +1178,9 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows how the write of the settings called `asked` went. A setting asked for again since
-    /// is answered by that later write alone.
+    /// Shows how the write of the settings called `asked` went: a refusal beside the text it is
+    /// about, or in the header once that is not on offer or not what the input holds. A setting
+    /// asked for again since is answered by that later write alone.
     pub(crate) fn settings_written(
         &mut self,
         asked: &[&'static str],
@@ -1195,6 +1199,7 @@ impl SettingsModal {
                 }
             },
         };
+        let auth_kind = self.auth_kind(cx);
         let settings = self.settings.read(cx);
         for name in asked.iter().filter(|name| !settings.is_asked(name)) {
             let refusal = refusals.iter().find(|refusal| refusal.field() == *name);
@@ -1202,7 +1207,8 @@ impl SettingsModal {
             let mut entries = self.texts.iter_mut();
             if let Some(entry) = entries.find(|entry| entry.setting.name() == *name) {
                 entry.refusal = None;
-                if entry.text(cx) != entry.setting.saved(settings) {
+                let setting = entry.setting;
+                if setting.is_offered(auth_kind) && entry.text(cx) != setting.saved(settings) {
                     entry.refusal = refusal;
                     continue;
                 }
@@ -1231,12 +1237,10 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// The changes that save the inputs on offer that hold text of the user's own.
+    /// The changes that save the inputs that hold text of the user's own.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
-        let kind = self.auth_kind(cx);
-        self.texts
-            .iter()
-            .filter(|entry| entry.is_unsaved() && entry.setting.is_offered(kind))
+        let unsaved = self.texts.iter().filter(|entry| entry.is_unsaved());
+        unsaved
             .map(|entry| entry.setting.change(entry.text(cx)))
             .collect()
     }

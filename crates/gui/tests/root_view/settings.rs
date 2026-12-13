@@ -2767,3 +2767,25 @@ async fn only_the_text_entered_last_is_answered_beside_its_row(cx: &mut TestAppC
         );
     }
 }
+
+#[gpui::test]
+async fn a_refusal_for_a_row_no_longer_offered_shows_in_the_header(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let basic = Auth::Basic {
+        username: String::new(),
+        password: String::new(),
+    };
+    let (view, mut visual) = open_with_saved_auth(cx, basic);
+    adamantine_config::save(&Config {
+        auth: Auth::Bearer {
+            token: String::new(),
+        },
+        ..Config::default()
+    })
+    .expect("config is saved");
+
+    type_into(&mut visual, Field::BasicUsername.selector(), "ada");
+
+    let error = settings_error(&view, &visual).expect("the header says why");
+    assert!(error.contains("auth.basic_username"), "{error}");
+}

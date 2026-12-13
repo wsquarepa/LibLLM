@@ -116,7 +116,7 @@ pub(super) struct TextEntry {
     /// Whether the user typed into the input since its text was last committed, or set from the
     /// settings.
     pub(super) typed: bool,
-    /// Why the text last committed was refused, until the next one is.
+    /// Why the text last committed was refused, until text is committed again.
     pub(super) refusal: Option<SharedString>,
     _events: Subscription,
 }

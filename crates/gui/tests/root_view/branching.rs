@@ -501,30 +501,11 @@ async fn a_refused_edit_goes_back_to_the_composer_with_its_typed_text(cx: &mut T
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
 }
 
-/// Holds the write lock while another writer stores a message under `taken` in session `id`, at
-/// the end of its current branch, so the next message stored under that id is refused once the
-/// lock is released.
-fn take_message_id(
-    id: &str,
-    taken: usize,
-) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    hold_write_lock_then(format!(
-        "INSERT INTO messages (id, session_id, parent_id, role, content, timestamp) \
-         SELECT {taken}, session_id, id, 'system', 'Stored elsewhere', timestamp FROM messages \
-         WHERE session_id = '{id}' AND id = {taken} - 1"
-    ))
-}
-
 /// Sends an edit of the message in row 2 that is refused, and opens the message in row 0 in the
 /// composer while it waits.
-fn refuse_an_edit_while_another_is_open(
-    view: &Entity<AppView>,
-    visual: &mut VisualTestContext,
-    id: &str,
-    taken: usize,
-) {
+fn refuse_an_edit_while_another_is_open(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     open_editor_and_append(visual, 2, " too");
-    let (release, holder) = take_message_id(id, taken);
+    let (release, holder) = hold_write_lock_then(refusing_message("And then too"));
     press_enter(visual);
     click(visual, leak(edit_selector(0)));
     release.send(()).expect("the lock holder is waiting");
@@ -544,10 +525,10 @@ async fn an_edit_refused_while_another_is_in_the_composer_opens_once_that_one_is
     mount_replies(&runtime, &server, &["alpha", "beta"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
     send_message(&view, &mut visual, "And then");
-    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+    refuse_an_edit_while_another_is_open(&view, &mut visual);
 
     keys(&mut visual, "escape");
 
@@ -564,10 +545,10 @@ async fn an_edit_refused_while_another_is_in_the_composer_is_dropped_when_that_o
     mount_replies(&runtime, &server, &["alpha", "beta", "gamma"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
     send_message(&view, &mut visual, "And then");
-    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+    refuse_an_edit_while_another_is_open(&view, &mut visual);
 
     visual.simulate_input(" a story");
     press_enter(&mut visual);
@@ -597,10 +578,10 @@ async fn opening_the_library_drops_an_edit_refused_while_another_is_in_the_compo
     mount_replies(&runtime, &server, &["alpha", "beta"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
     send_message(&view, &mut visual, "And then");
-    refuse_an_edit_while_another_is_open(&view, &mut visual, &id, 4);
+    refuse_an_edit_while_another_is_open(&view, &mut visual);
 
     click(&mut visual, LIBRARY_BUTTON_SELECTOR);
 
@@ -617,9 +598,9 @@ async fn a_message_refused_while_an_edit_is_in_the_composer_goes_back_to_the_dra
     mount_replies(&runtime, &server, &["alpha"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
+    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
-    let (release, holder) = take_message_id(&id, 2);
+    let (release, holder) = hold_write_lock_then(refusing_message("Next question"));
     type_message(&mut visual, "Next question");
     press_enter(&mut visual);
     click(&mut visual, leak(edit_selector(0)));

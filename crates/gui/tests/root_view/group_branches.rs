@@ -181,9 +181,9 @@ async fn a_group_retry_heads_its_reply_row_with_the_speaker_as_soon_as_it_starts
         None,
     );
 
-    // A bare click, not `click`, so that the header is read before the chain announces Bob.
-    let retry = rendered(&mut visual, leak(retry_row_selector(2))).expect("Retry is rendered");
-    visual.simulate_click(retry.center(), Modifiers::none());
+    // Posting waits for the write lock, so the header is read before the chain announces Bob.
+    let (release, holder) = hold_write_lock();
+    click(&mut visual, leak(retry_row_selector(2)));
 
     assert_eq!(
         chat_value(&view, &visual, |chat, _| chat.draft().map(str::to_owned)),
@@ -192,6 +192,8 @@ async fn a_group_retry_heads_its_reply_row_with_the_speaker_as_soon_as_it_starts
     );
     assert_eq!(author(&view, &visual, 2), BOB);
 
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
         replies.release();
         !is_generating(&view, visual)

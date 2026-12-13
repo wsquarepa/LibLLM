@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use adamantine_app::sessions_store;
+use adamantine_core::config::Config;
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
@@ -18,6 +19,7 @@ use adamantine_gui::chat_view::{
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -241,61 +243,177 @@ async fn escape_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestApp
     cancelling_a_waiting_send_sends_without_a_summary(cx, |visual| keys(visual, "escape"));
 }
 
-/// Sends while condensing after a reply waits on its summary, closes the window once
-/// `before_close` has run, and checks that the message is stored and answered by nobody.
-fn closing_stores_the_waiting_message(
-    cx: &mut TestAppContext,
-    before_close: impl FnOnce(&HeldSummaries, &str),
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = streaming_backend(&runtime, &long("story").repeat(3));
-    let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat_configured(
-        cx,
-        condensing_at(&held),
-        &mock_backend_url(&server),
-        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
-    );
-    send(&mut visual, "Tell me a story");
-    wait_until(&mut visual, |_| held.prompts().len() == 1);
-    send(&mut visual, "Another");
-    wait_until(&mut visual, |visual| {
-        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
-    });
+/// A chat whose second message waits for the condensing after the first reply, held on its
+/// summary.
+struct WaitingSend {
+    runtime: Runtime,
+    server: MockServer,
+    held: HeldSummaries,
+    view: Entity<AppView>,
+    visual: VisualTestContext,
+    id: String,
+    _data_dir: TempDir,
+}
 
-    before_close(&held, &id);
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+impl WaitingSend {
+    /// Waits with the message "Another".
+    fn start(cx: &mut TestAppContext) -> Self {
+        let mut waiting = Self::condensing(cx);
+        send(&mut waiting.visual, "Another");
+        wait_until(&mut waiting.visual, |visual| {
+            status(&waiting.view, visual).as_deref() == Some(CONDENSING_STATUS)
+        });
+        waiting
+    }
 
-    let stored = stored_messages(&id);
-    assert_eq!(stored.last(), Some(&(Role::User, "Another".to_owned())));
-    assert_eq!(
-        prompts(&runtime, &server, true).len(),
-        1,
-        "no reply is asked for"
-    );
+    /// The chat before the second message, while the summary is asked for.
+    fn condensing(cx: &mut TestAppContext) -> Self {
+        let runtime = Runtime::new().expect("test runtime starts");
+        let server = streaming_backend(&runtime, &long("story").repeat(3));
+        let held = HeldSummaries::start(&runtime);
+        cx.executor().allow_parking();
+        let data_dir = isolated_data_dir();
+        let (view, mut visual, id) = open_chat_configured(
+            cx,
+            condensing_at(&held),
+            &mock_backend_url(&server),
+            &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+        );
+        send(&mut visual, "Tell me a story");
+        wait_until(&mut visual, |_| held.prompts().len() == 1);
+        Self {
+            runtime,
+            server,
+            held,
+            view,
+            visual,
+            id,
+            _data_dir: data_dir,
+        }
+    }
+
+    /// Opens another session, a fork of this one at its first message.
+    fn open_another_session(&mut self) {
+        focus_message(&mut self.visual, 0);
+        keys(&mut self.visual, "f");
+        wait_until(&mut self.visual, |visual| {
+            open_id(&self.view, visual).is_some_and(|open| open != self.id)
+        });
+    }
+
+    /// The message ends the stored branch, and no reply to it was asked for.
+    fn assert_stored_and_not_answered(&self) {
+        let session = stored_session(&self.id);
+        let last = session.tree.branch_path().last().copied();
+        assert_eq!(
+            last.map(|message| message.content.as_str()),
+            Some("Another")
+        );
+        assert_eq!(
+            prompts(&self.runtime, &self.server, true).len(),
+            1,
+            "no reply is asked for"
+        );
+    }
 }
 
 #[gpui::test]
 async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
-    closing_stores_the_waiting_message(cx, |_, _| {});
+    let mut waiting = WaitingSend::start(cx);
+
+    assert!(
+        !waiting.visual.simulate_close(),
+        "the window waits for the backup"
+    );
+    wait_until(&mut waiting.visual, |_| {
+        cx.update(|cx| cx.windows().is_empty())
+    });
+
+    waiting.assert_stored_and_not_answered();
 }
 
 #[gpui::test]
 async fn closing_the_window_just_after_condensing_ends_stores_the_waiting_message(
     cx: &mut TestAppContext,
 ) {
-    closing_stores_the_waiting_message(cx, |held, id| {
-        held.release();
-        // Without running a task, so that the close comes while the view has not heard yet that
-        // condensing ended.
-        while stored_summaries(id).is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let mut waiting = WaitingSend::start(cx);
+    waiting.held.release();
+    // Without running a task, so that the close comes while the view has not heard yet that
+    // condensing ended.
+    while stored_summaries(&waiting.id).is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+
+    assert!(
+        !waiting.visual.simulate_close(),
+        "the window waits for the backup"
+    );
+    wait_until(&mut waiting.visual, |_| {
+        cx.update(|cx| cx.windows().is_empty())
     });
+
+    waiting.assert_stored_and_not_answered();
+}
+
+#[gpui::test]
+async fn opening_another_session_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
+    let mut waiting = WaitingSend::start(cx);
+
+    waiting.open_another_session();
+    wait_until(&mut waiting.visual, |_| {
+        stored_messages(&waiting.id).len() == 5
+    });
+
+    waiting.assert_stored_and_not_answered();
+}
+
+#[gpui::test]
+async fn a_quit_from_the_platform_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
+    let waiting = WaitingSend::start(cx);
+
+    cx.quit();
+
+    waiting.assert_stored_and_not_answered();
+}
+
+#[gpui::test]
+async fn a_reply_edited_during_condensing_is_stored_though_another_session_is_opened(
+    cx: &mut TestAppContext,
+) {
+    let mut waiting = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&waiting.view, &mut waiting.visual);
+
+    focus_message(&mut waiting.visual, 1);
+    keys(&mut waiting.visual, "e");
+    waiting.visual.simulate_input(" there");
+    press_enter(&mut waiting.visual);
+    waiting.open_another_session();
+
+    wait_until(&mut waiting.visual, |_| {
+        stored_messages(&waiting.id).contains(&(Role::Assistant, "Hi there".to_owned()))
+    });
+}
+
+#[gpui::test]
+async fn a_request_made_while_a_send_waits_takes_its_place(cx: &mut TestAppContext) {
+    let mut waiting = WaitingSend::start(cx);
+
+    focus_message(&mut waiting.visual, 1);
+    keys(&mut waiting.visual, "r");
+    waiting.held.release();
+    wait_until(&mut waiting.visual, |_| {
+        !prompts(&waiting.runtime, &waiting.server, true)
+            .split_at(1)
+            .1
+            .is_empty()
+    });
+    wait_for_idle_chat(&waiting.view, &mut waiting.visual);
+
+    let asked = prompts(&waiting.runtime, &waiting.server, true);
+    assert_eq!(asked.len(), 2, "the waiting send asks for no reply");
+    assert!(!asked[1].contains("Another"), "{}", asked[1]);
+    assert!(stored_messages(&waiting.id).contains(&(Role::User, "Another".to_owned())));
 }
 
 #[gpui::test]
@@ -303,12 +421,15 @@ async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestA
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     let held = HeldSummaries::start(&runtime);
+    let reply = HeldReplies::start(&runtime, &server, |request| {
+        asks_for_a_reply(request) && request.contains("Another")
+    });
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing_at(&held),
-        &mock_backend_url(&server),
+        &reply.api_url,
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
     send(&mut visual, "Tell me a story");
@@ -319,9 +440,8 @@ async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestA
     });
 
     held.release();
-    // One task at a time, so Escape lands after condensing has ended and before the waiting send
-    // has gone on. A click would not: the test context runs every task between its mouse down
-    // and mouse up.
+    // One task at a time, so Escape lands as soon as the view has heard that condensing ended. A
+    // click would not: the test context runs every task between its mouse down and mouse up.
     while chat_value(&view, &visual, |chat, cx| chat.writing_status(cx)).as_deref()
         == Some(CONDENSING_STATUS)
     {
@@ -741,23 +861,12 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
     stream_replies(&runtime, &server, "Fine.");
-    let held = HeldSummaries::start(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let words = format!("{COUNTED_WORD} ").repeat(700);
-    let mut config = condensing_at(&held);
+    let mut config = Config::default();
     config.files.per_message_bytes = words.len() + 5;
-    let (view, mut visual, _) = open_chat_configured(
-        cx,
-        config,
-        &mock_backend_url(&server),
-        &[
-            (Role::User, "Hello"),
-            (Role::Assistant, "Hi"),
-            (Role::User, "How are you"),
-            (Role::Assistant, "Well"),
-        ],
-    );
+    let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
     let (_files, paths) = files_on_disk(&[("zebras.txt", &words), ("notes.md", "NOTES TEXT")]);
     attach(&mut visual, &paths[..1]);
     wait_until(&mut visual, |visual| {
@@ -765,19 +874,16 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
             .iter()
             .any(|label| label.ends_with("700 tokens"))
     });
+    let (release, holder) = hold_write_lock_then(refusing_message("Go on"));
     send(&mut visual, "Go on");
-    wait_until(&mut visual, |visual| {
-        status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
-    });
     attach(&mut visual, &paths[1..]);
     wait_until(&mut visual, |visual| {
         thumbnails(&view, visual)
             .iter()
             .any(|label| label.ends_with("tokens"))
     });
-    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
-        .expect("config.toml is writable");
-    held.release();
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
 
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 

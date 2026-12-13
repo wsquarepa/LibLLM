@@ -2,9 +2,10 @@
 //! in a group.
 //!
 //! A [`Turn`] says what is asked. [`read_prompt`] reads the prompt it would send first, to count
-//! or show it, and [`run_turn`] stores what it posts, then streams and stores the replies,
-//! reported as [`TurnEvent`]s whose last is [`TurnEvent::Ended`]. Both apply the [`Ask`] to the
-//! stored session with the same code, so the prompt that is counted is the one that is sent.
+//! or show it, and [`run_turn`] stores what it posts, condenses the older part of the branch when
+//! that is due (ADR-0031), then streams and stores the replies, reported as [`TurnEvent`]s whose
+//! last is [`TurnEvent::Ended`]. All of them apply the [`Ask`] to the stored session with the same
+//! code, so the prompt that is counted is the one that is sent.
 //!
 //! In a group an ask that names no member runs a turn chain: members reply one at a time, each
 //! chosen by the session's speaker mode, until the chain ends for a reason it reports. The cast,
@@ -30,11 +31,13 @@ use crate::attachments::Attachment;
 use crate::branches::{self, UserEdit};
 use crate::characters::deleted_cast;
 use crate::chat::failure::ReplyFailure;
+use crate::chat::lane::{LaneGuard, SessionLane};
 use crate::chat::{
     ChatContext, ChatError, GroupReply, NextPrompt, Outcome, ReplyStorage, ReplyStream, StopHandle,
     TurnOverrides, UnsavedReply, append_nodes, load_turn_prompt, open_session, push_nodes,
-    sent_messages,
+    sent_messages, stored_after_condensing,
 };
+use crate::condensing::{self, CondenseError, Condensed};
 use crate::prompt::{Activation, TurnPrompt};
 use crate::sampling_presets;
 
@@ -98,6 +101,12 @@ pub struct Turn {
 /// What a turn reports, in order.
 #[derive(Debug)]
 pub enum TurnEvent {
+    /// The older part of the branch is being condensed, and the Summary is asked for. What the
+    /// turn posts is stored already, and a stop now cancels only the Summary.
+    Condensing,
+    /// That ended, with the Summary stored or not; or condensing failed before one was asked for.
+    /// The turn goes on either way.
+    Condensed(Result<Condensed, CondenseError>),
     /// Group member `speaker`, named `name`, is about to reply. Never reported for a reply that
     /// records no speaker.
     SpeakerStarted { speaker: CharacterId, name: String },
@@ -148,8 +157,8 @@ pub enum TurnEnd {
     ReplyRemovedByRules,
     /// What was asked cannot be done, or could not be read or posted. Nothing is stored or sent.
     Refused(ChatError),
-    /// The session could not be read to choose the next speaker of the chain, or the chosen
-    /// speaker's turn could not be read. What the chain posted and stored before stays stored.
+    /// What was asked is posted, and then the session could not be read to choose the next speaker
+    /// of the chain, or to have the one asked for reply. What the turn stored before stays stored.
     Unreadable(ChatError),
     /// The reply could not be stored. What had streamed so far is not saved, and `reply` can
     /// store it later (see [`super::store_unsaved_reply`]). `message` also says why the request
@@ -173,13 +182,7 @@ pub enum TurnEnd {
 /// the database, or a card, persona or world book the prompt names, cannot be read.
 pub fn read_prompt(ctx: &ChatContext, turn: &Turn) -> Result<NextPrompt, ChatError> {
     let (db, session) = open_session(ctx, &turn.session_id)?;
-    let Asked {
-        session,
-        speaker,
-        placement,
-        ..
-    } = asked(session, &turn.ask)?;
-    let prompt = reply_prompt(ctx, &db, turn, &session, speaker.as_ref(), &placement)?;
+    let prompt = asked(session, &turn.ask)?.prompt(ctx, &db, turn)?;
     Ok(NextPrompt::new(ctx, prompt))
 }
 
@@ -187,20 +190,30 @@ pub fn read_prompt(ctx: &ChatContext, turn: &Turn) -> Result<NextPrompt, ChatErr
 /// is over once nothing is left to store. The prompt of a chain of one is read before its message
 /// is posted, and posting is all or nothing.
 ///
-/// Stopping through `stop` keeps what arrived of the reply that streams and starts no other; a
-/// stop asked for before the turn gets that far still posts the message, then ends the turn
-/// before anyone replies. Dropping the events does the same at the next event.
+/// Posting comes first, so that nothing that happens to the turn later loses the message. The turn
+/// then waits for `lane`, which condensing may hold, and holds it to its end. It condenses the
+/// branch above what it posted when that is due, counting the prompt of the reply it is about to
+/// ask for. Condensing that fails or is cancelled holds nothing back: the oldest messages are left
+/// out of the prompt instead.
+///
+/// A stop through `stop` acts on what is under way. While the turn waits for a Summary, its own or
+/// that of the condensing that holds `lane`, it cancels the Summary and the turn goes on without
+/// one. At any other time it ends the turn: what arrived of the reply that streams is kept and no
+/// other starts, and a turn that has not asked for a reply yet still posts its message.
+/// [`StopHandle::end`] ends the turn at any time. Dropping the events does so at the next event.
 pub fn run_turn(
     ctx: ChatContext,
     turn: Turn,
+    lane: SessionLane,
     stop: StopHandle,
 ) -> (
     impl Future<Output = ()> + Send + 'static,
     mpsc::Receiver<TurnEvent>,
 ) {
     let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
-    let runner = Runner {
+    let mut runner = Runner {
         source: Arc::new(TurnSource { ctx, turn }),
+        lane,
         stop,
         events: events_tx,
     };
@@ -213,19 +226,32 @@ pub fn run_turn(
 }
 
 /// A stored session with an [`Ask`] applied to it, in memory only.
-struct Asked {
+pub(crate) struct Asked {
     /// Its branch is the history the reply is written after.
-    session: Session,
+    pub(crate) session: Session,
     /// The messages the ask posts, pushed to `session` and not yet stored.
-    posted: Vec<Node>,
+    pub(crate) posted: Vec<Node>,
     /// The group member who replies: the one the ask names, or who the reply it writes again
     /// records. `None` leaves it to the chat.
     speaker: Option<CharacterId>,
     placement: Placement,
 }
 
+impl Asked {
+    /// The prompt of the first reply of `turn`, whose ask this is.
+    pub(crate) fn prompt(
+        &self,
+        ctx: &ChatContext,
+        db: &Database,
+        turn: &Turn,
+    ) -> Result<TurnPrompt, ChatError> {
+        let speaker = self.speaker.as_ref();
+        reply_prompt(ctx, db, turn, &self.session, speaker, &self.placement)
+    }
+}
+
 /// Where a reply goes and what it is stored with.
-enum Placement {
+pub(crate) enum Placement {
     /// A new reply under the session's head. A group's records the action values as they stand
     /// and is stored with this change.
     Next(Option<ActionValueChange>),
@@ -243,7 +269,7 @@ enum Placement {
 
 /// Applies `ask` to `session`. Errors as [`read_prompt`] does for an ask that does not fit the
 /// session.
-fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError> {
+pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError> {
     let (parent, messages, speaker, placement) = match ask {
         Ask::Send {
             text,
@@ -393,10 +419,10 @@ struct PreparedReply {
     sampling: SamplingParams,
 }
 
-/// What a turn starts with, once its message is stored.
+/// Who answers what is asked.
 enum Start {
     /// The speaker mode chooses who replies, until it ends the chain.
-    Chain,
+    Chain(Database),
     /// This one reply.
     One(Box<PreparedReply>),
 }
@@ -480,28 +506,49 @@ struct TurnSource {
 impl TurnSource {
     /// Checks what is asked and stores what it posts, all or nothing: an error stores nothing.
     /// The message a chain answers starts a new round, so the action values are renormalised
-    /// with it and the lowest is zero.
-    fn start(&self) -> Result<Start, ChatError> {
+    /// with it and the lowest is zero. Returns what is then left to ask, and how many messages
+    /// were stored.
+    fn post(&self) -> Result<(Ask, usize), ChatError> {
         if let Ask::Send { text, .. } | Ask::Edit { text, .. } = &self.turn.ask
             && text.trim().is_empty()
         {
             return Err(ChatError::EmptyMessage);
         }
         let session_id = &self.turn.session_id;
-        let (mut db, session) = open_session(&self.ctx, session_id)?;
-        let Asked {
-            session,
-            posted,
-            speaker,
-            placement,
-        } = asked(session, &self.turn.ask)?;
-        if let (true, None, Placement::Next(_)) = (session.is_group(), &speaker, &placement) {
-            if !posted.is_empty() {
+        let (db, session) = open_session(&self.ctx, session_id)?;
+        let asked = asked(session, &self.turn.ask)?;
+        let posted = asked.posted.clone();
+        match self.start(db, asked)? {
+            Start::Chain(mut db) if !posted.is_empty() => {
                 let renormalise = Some(&ActionValueChange::Renormalise);
                 append_nodes(&mut db, session_id, &posted, renormalise)?;
             }
-            return Ok(Start::Chain);
+            Start::Chain(_) => {}
+            Start::One(mut reply) => {
+                append_nodes(&mut reply.storage.db, session_id, &posted, None)?;
+            }
         }
+        Ok((self.turn.ask.after_failure(None), posted.len()))
+    }
+
+    /// Reads who answers the session as it is stored now.
+    fn answer(&self) -> Result<Start, ChatError> {
+        let (db, session) = open_session(&self.ctx, &self.turn.session_id)?;
+        self.start(db, asked(session, &self.turn.ask)?)
+    }
+
+    /// Who answers `asked`, with the one reply read when the chat leaves no choice.
+    fn start(&self, db: Database, asked: Asked) -> Result<Start, ChatError> {
+        let Asked {
+            session,
+            speaker,
+            placement,
+            ..
+        } = asked;
+        if let (true, None, Placement::Next(_)) = (session.is_group(), &speaker, &placement) {
+            return Ok(Start::Chain(db));
+        }
+        let session_id = &self.turn.session_id;
         refuse_unavailable(&db, session_id, &session, speaker.as_ref(), &placement)?;
         let answers_user = session
             .tree
@@ -511,8 +558,7 @@ impl TurnSource {
         if let (None, Placement::Next(_), false) = (&speaker, &placement, answers_user) {
             return Err(ChatError::NothingToRetry);
         }
-        let mut reply = self.reply(db, &session, speaker, placement)?;
-        append_nodes(&mut reply.storage.db, session_id, &posted, None)?;
+        let reply = self.reply(db, &session, speaker, placement)?;
         Ok(Start::One(Box::new(reply)))
     }
 
@@ -588,22 +634,83 @@ impl TurnSource {
 
 struct Runner {
     source: Arc<TurnSource>,
+    lane: SessionLane,
     stop: StopHandle,
     events: mpsc::Sender<TurnEvent>,
 }
 
 impl Runner {
-    async fn run(&self) -> TurnEnd {
+    async fn run(&mut self) -> TurnEnd {
         let source = Arc::clone(&self.source);
-        let started = tokio::task::spawn_blocking(move || source.start()).await;
-        match started.unwrap_or_else(|error| Err(ChatError::Interrupted(error))) {
-            Ok(Start::Chain) => self.chain().await,
+        let posting = move || stored_after_condensing(|| source.post());
+        let (ask, posted) = match reading(posting).await {
+            Ok(left) => left,
+            Err(error) => return TurnEnd::Refused(error),
+        };
+        let TurnSource { ctx, turn } = &*self.source;
+        let turn = Turn {
+            ask,
+            ..turn.clone()
+        };
+        self.source = Arc::new(TurnSource {
+            ctx: ctx.clone(),
+            turn,
+        });
+        let _lane = match self.condense(posted).await {
+            Ok(lane) => lane,
+            Err(end) => return end,
+        };
+        let source = Arc::clone(&self.source);
+        match reading(move || source.answer()).await {
+            Ok(Start::Chain(_)) => self.chain().await,
             Ok(Start::One(reply)) => match self.reply(*reply).await {
                 Ok(()) => TurnEnd::HandedBack,
                 Err(end) => end,
             },
-            Err(error) => TurnEnd::Refused(error),
+            Err(error) => TurnEnd::Unreadable(error),
         }
+    }
+
+    /// Waits for the lane, then condenses the branch when the reply's prompt makes that due,
+    /// leaving the last `posted` messages out of the Summary. A stop while the lane is taken or
+    /// the Summary is asked for cancels that condensing. Returns the lane, or the end of the turn
+    /// for any other stop.
+    async fn condense(&self, posted: usize) -> Result<LaneGuard, TurnEnd> {
+        const STOPPED: TurnEnd = TurnEnd::Stopped { node_id: None };
+        let mut wanted = true;
+        let lane = loop {
+            tokio::select! {
+                biased;
+                lane = self.lane.hold_for_turn() => break lane,
+                () = self.stop.stopped() => {
+                    if !wanted || self.stop.has_ended() {
+                        return Err(STOPPED);
+                    }
+                    wanted = false;
+                    self.lane.cancel_condensing();
+                }
+            }
+        };
+        if !wanted {
+            return Ok(lane);
+        }
+        let TurnSource { ctx, turn } = &*self.source;
+        let planned = tokio::select! {
+            biased;
+            () = self.stop.stopped() => return Err(STOPPED),
+            planned = condensing::plan_above(ctx, turn, posted) => planned,
+        };
+        let outcome = match planned {
+            Ok(None) => return Ok(lane),
+            Ok(Some(plan)) => {
+                // That nobody follows the turn any more is noticed as the reply starts.
+                self.events.send(TurnEvent::Condensing).await.ok();
+                plan.run(ctx, &self.stop).await
+            }
+            Err(error) => Err(error),
+        };
+        self.events.send(TurnEvent::Condensed(outcome)).await.ok();
+        Ok(lane)
     }
 
     /// Replies chosen by the speaker mode until it ends the chain.
@@ -711,6 +818,14 @@ impl Runner {
             }
         }
     }
+}
+
+/// Runs `read`, which blocks on the database, on the blocking pool.
+async fn reading<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+) -> Result<T, ChatError> {
+    let read = tokio::task::spawn_blocking(read).await;
+    read.unwrap_or_else(|error| Err(ChatError::Interrupted(error)))
 }
 
 /// Whether a stop was asked for, taking the request when it was.
@@ -998,6 +1113,52 @@ mod tests {
                 TurnEvent::Ended(TurnEnd::HandedBack),
             ],
         );
+    }
+
+    #[tokio::test]
+    async fn condensing_is_due_by_the_prompt_of_the_member_asked_for() {
+        // Only a prompt that has the member with the long card reply crosses the trigger.
+        for (long, due) in [("Alice", false), ("Bob", true)] {
+            let mut group = group(
+                ChatMode::Directed,
+                &[(0.5, 0.0), (0.5, 0.0)],
+                &[
+                    (Role::User, None, "One"),
+                    (Role::Assistant, Some("Alice"), "Two"),
+                    (Role::User, None, "Three"),
+                    (Role::Assistant, Some("Bob"), "Four"),
+                ],
+            );
+            let card = CharacterCard {
+                name: long.to_owned(),
+                system_prompt: "Stay in character. ".repeat(200),
+                ..CharacterCard::default()
+            };
+            group.db.update_character(&group.id(long), &card).unwrap();
+            let server = replying(&["Fine."]).await;
+            let mut ctx = group.ctx(&api_url(&server));
+            ctx.summarization.trigger_percent = 10;
+            ctx.summarization.keep_last = 1;
+            let mention = Ask::Send {
+                text: "And you?".to_owned(),
+                attachments: Vec::new(),
+                speaker: Some(group.id("Bob")),
+            };
+
+            // Each has Bob reply.
+            for (asked, ask) in [
+                ("Retry", Ask::RetryReply(3)),
+                ("Continue", Ask::Continue),
+                ("@Name", mention),
+            ] {
+                let events = run(&ctx, ask).await;
+
+                let condenses = events
+                    .iter()
+                    .any(|event| matches!(event, TurnEvent::Condensing));
+                assert_eq!(condenses, due, "{asked}, {long}'s card: {events:?}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1412,6 +1573,7 @@ mod tests {
                 ctx: group.ctx(&api_url(&server)),
                 turn: turn(SESSION, ANSWER),
             }),
+            lane: SessionLane::default(),
             stop: stop.clone(),
             events,
         };

@@ -10,7 +10,6 @@ use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
 use super::{AppView, Screen, feedback};
-use crate::chat_view::ChatView;
 use crate::library::Leave;
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
@@ -144,7 +143,7 @@ impl AppView {
     /// focus first. Without a database to write to, the note is left in the menu.
     fn hand_over_unstored(&mut self, cx: &mut Context<Self>) {
         self.hand_over_note(cx);
-        if let Some(turn) = self.chat.update(cx, ChatView::finish_for_close) {
+        if let Some(turn) = self.chat.update(cx, |chat, _| chat.finish_for_close()) {
             let stored = move || {
                 turn.wait();
                 Ok::<_, Infallible>(())
@@ -332,6 +331,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_progress = CloseProgress::BackingUp;
+        // Now rather than once the operation under way is over, so that nothing more is asked of
+        // the model for a window that closes.
+        self.chat.read(cx).end_generation();
         self.cancel_row_operation();
         self.keep_old_index_on_close(window, cx);
         cx.notify();

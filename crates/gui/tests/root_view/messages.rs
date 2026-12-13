@@ -1225,7 +1225,7 @@ async fn the_menu_of_a_row_that_goes_away_closes_and_leaves_the_list_focused(
 
     // Stopped without a key or a click, either of which would reach the menu first.
     let chat = view.read_with(&visual, |view, _| view.chat().clone());
-    chat.update(&mut visual, |chat, cx| chat.stop_generation(cx));
+    chat.update(&mut visual, |chat, _| chat.stop_generation());
     wait_for_idle_chat(&view, &mut visual);
     visual.run_until_parked();
 

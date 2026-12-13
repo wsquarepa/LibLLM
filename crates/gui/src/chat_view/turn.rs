@@ -5,6 +5,7 @@
 use adamantine_app::chat::UnsavedReply;
 use adamantine_app::chat::failure::ReplyFailure;
 use adamantine_app::chat::turn::{Ask, TurnEnd, TurnEvent};
+use adamantine_app::condensing::Wanted;
 use adamantine_app::message_header::sent_label;
 use adamantine_core::character::CharacterId;
 use adamantine_core::session::{NodeId, Role, now_iso8601};
@@ -59,6 +60,11 @@ impl ChatView {
     /// Follows the turn of the generation in progress.
     pub(super) fn apply(&mut self, event: TurnEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            TurnEvent::Condensing => self.turn_condenses(true, cx),
+            TurnEvent::Condensed(outcome) => {
+                self.turn_condenses(false, cx);
+                self.condensed(Wanted::IfDue, outcome.map_err(Into::into), cx);
+            }
             TurnEvent::SpeakerStarted { speaker, name } => self.speaker_started(speaker, name, cx),
             TurnEvent::PromptSent { activations } => {
                 if let Some(shown) = &self.shown {
@@ -80,6 +86,13 @@ impl ChatView {
             }
             TurnEvent::ReplyStored { node_id } => self.reply_stored(node_id, cx),
             TurnEvent::Ended(end) => self.turn_ended(end, window, cx),
+        }
+    }
+
+    fn turn_condenses(&mut self, condensing: bool, cx: &mut Context<Self>) {
+        if let Some(generation) = self.generation.as_mut() {
+            generation.condensing = condensing;
+            cx.notify();
         }
     }
 
@@ -167,7 +180,7 @@ impl ChatView {
             | TurnEnd::TurnCap
             | TurnEnd::TimeBudgetSpent => {
                 self.finish_generation(cx);
-                self.start_condensing(None, Vec::new(), cx);
+                self.start_condensing(Wanted::IfDue, cx);
             }
             TurnEnd::Stopped { .. } => self.finish_generation(cx),
             TurnEnd::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),

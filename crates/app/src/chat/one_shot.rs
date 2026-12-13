@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{CharacterCard, CharacterId};
-use adamantine_core::config::{CliOverrides, Config};
+use adamantine_core::config::{CliOverrides, Config, SummarizationConfig};
 use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_reference_ranges};
@@ -34,11 +34,12 @@ use crate::characters::{
 };
 use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::cast_member;
+use crate::chat::lane::SessionLane;
 use crate::chat::turn::{Ask, Turn, TurnEnd, TurnEvent, run_turn};
 use crate::chat::{
     ChatContext, ChatError, StopHandle, TurnOverrides, estimating_token_counter, system_clock,
 };
-use crate::condensing::{self, CONDENSING_STATUS, Condensed};
+use crate::condensing::{self, CONDENSING_STATUS, CondenseError, Condensed};
 use crate::group_cast::{CastError, validate_cast};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
@@ -268,7 +269,8 @@ pub enum OneShotError {
 /// before anything is stored or sent.
 ///
 /// A continued session is condensed first, as the desktop app does (see [`condensing::plan`]),
-/// counting the file snapshots and text this turn adds. Its progress and outcome are written to
+/// counting the file snapshots and text this turn adds and the system prompt and author's note it
+/// overrides, but not the persona and scenario. Its progress and outcome are written to
 /// `diagnostics`, and a condensing that fails is a warning there, after which the turn is sent
 /// with the oldest messages left out. Condensing is skipped when `[summarization] enabled` is
 /// off, when `overrides.no_summarize` is set, and when the run attaches characters, which saves
@@ -354,13 +356,9 @@ pub async fn send_one_shot(
     } else {
         Vec::new()
     };
-    let condensable = continue_session
-        .filter(|_| {
-            config.summarization.enabled
-                && !overrides.no_summarize
-                && overrides.characters.is_empty()
-        })
-        .zip(db.as_deref());
+    let condenses =
+        config.summarization.enabled && !overrides.no_summarize && overrides.characters.is_empty();
+    let condensable = continue_session.filter(|_| condenses && db.is_some());
     let counter = if stdin.is_some() || !paths.is_empty() || condensable.is_some() {
         TokenCounter::new(client.clone()).await
     } else {
@@ -397,18 +395,31 @@ pub async fn send_one_shot(
         context_limit,
         token_counter: counter.clone(),
         clock: system_clock(),
-        summarization: config.summarization.clone(),
+        summarization: SummarizationConfig {
+            enabled: condenses,
+            ..config.summarization.clone()
+        },
         group_chat: config.group_chat.clone(),
     });
-    // Deliberately simplified: the trigger counts the session as stored, so this run's in-memory
-    // overrides (persona, author's note, scenario, system prompt) are not in the count, and a run
-    // that grows the prompt with them can send without condensing first. The upgrade path is to
-    // give `condensing::plan` this run's overrides instead of having it read the stored session alone.
-    if let (Some((id, db)), Some(ctx)) = (condensable, &ctx)
-        && condense_before_send(ctx, id, sent.clone(), speaker.clone(), diagnostics).await?
-    {
-        session.tree = db.load_session(id)?.tree;
-    }
+    let note = overrides.author_note.map(|note| {
+        AuthorNote::from_row_parts(
+            Some(note),
+            overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
+            overrides.author_note_at_top.unwrap_or_default(),
+        )
+    });
+    let turn_of = |id: &str| Turn {
+        session_id: id.to_owned(),
+        ask: Ask::Send {
+            text: text.clone(),
+            attachments: attachments.clone(),
+            speaker: speaker.clone(),
+        },
+        overrides: TurnOverrides {
+            system_prompt: overrides.system_prompt.clone(),
+            author_note: note.clone(),
+        },
+    };
     if session.is_group() {
         let (Some(db), Some(ctx), SaveMode::Database { id }) = (db, ctx, &save_mode) else {
             return Err(OneShotError::GroupWithoutDatabase);
@@ -416,27 +427,16 @@ pub async fn send_one_shot(
         if stored_id.is_none() {
             db.insert_session(id, &session, None)?;
         }
-        let note = overrides.author_note.map(|note| {
-            AuthorNote::from_row_parts(
-                Some(note),
-                overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
-                overrides.author_note_at_top.unwrap_or_default(),
-            )
-        });
-        let turn = Turn {
-            session_id: id.clone(),
-            ask: Ask::Send {
-                text,
-                attachments,
-                speaker,
-            },
-            overrides: TurnOverrides {
-                system_prompt: overrides.system_prompt,
-                author_note: note,
-            },
-        };
-        run_group_turn(ctx, turn, db, writer, diagnostics).await?;
+        run_group_turn(ctx, turn_of(id), db, writer, diagnostics).await?;
         return Ok(save_mode);
+    }
+    // Deliberately simplified: this run's persona and scenario are not in the count, so a run that
+    // grows the prompt with them can send without condensing first. The upgrade path is to give
+    // `TurnOverrides` both.
+    if let (Some(id), Some(db), Some(ctx)) = (condensable, db.as_deref(), &ctx)
+        && condense_before_send(ctx, &turn_of(id), diagnostics).await?
+    {
+        session.tree = db.load_session(id)?.tree;
     }
     let sampling = match db.as_deref() {
         Some(db) => sampling_presets::resolve(db, stored_id, &overrides.sampling)?,
@@ -489,12 +489,8 @@ pub async fn send_one_shot(
         },
     )?;
     let mut prompt = prompt.with_files(&config.files);
-    if let Some(note) = overrides.author_note {
-        prompt = prompt.with_session_note(AuthorNote::from_row_parts(
-            Some(note),
-            overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
-            overrides.author_note_at_top.unwrap_or_default(),
-        ));
+    if let Some(note) = note {
+        prompt = prompt.with_session_note(note);
     }
 
     let fitted = prompt.fitted(&counter, context_limit).await;
@@ -544,9 +540,9 @@ pub async fn send_one_shot(
 }
 
 /// Runs `turn` of a stored group to its end, writing each finished reply to `writer` as
-/// `Name: text` on a line of its own, read from `db`. In Directed mode, and when no member is
-/// eligible, a hint goes to `diagnostics`. Errors when the turn is refused, a reply fails, or
-/// `writer` or `diagnostics` cannot be written.
+/// `Name: text` on a line of its own, read from `db`. What condensing did goes to `diagnostics`,
+/// and so does a hint in Directed mode and when no member is eligible. Errors when the turn is
+/// refused, a reply fails, or `writer` or `diagnostics` cannot be written.
 async fn run_group_turn(
     ctx: ChatContext,
     turn: Turn,
@@ -555,12 +551,16 @@ async fn run_group_turn(
     diagnostics: &mut impl Write,
 ) -> Result<(), OneShotError> {
     let id = turn.session_id.clone();
-    let (work, mut events) = run_turn(ctx, turn, StopHandle::default());
+    let (work, mut events) = run_turn(ctx, turn, SessionLane::default(), StopHandle::default());
     tokio::spawn(work);
     let mut speaking = String::new();
     let mut replies = 0;
     while let Some(event) = events.recv().await {
         match event {
+            TurnEvent::Condensing => report_condensing(diagnostics)?,
+            TurnEvent::Condensed(outcome) => {
+                report_condensed(&outcome, diagnostics)?;
+            }
             TurnEvent::SpeakerStarted { name, .. } => speaking = name,
             TurnEvent::ReplyStored { node_id } => {
                 let session = db.load_session(&id)?;
@@ -627,46 +627,48 @@ fn group_turn_ended(
     writeln!(diagnostics, "{hint}").map_err(OneShotError::Diagnostics)
 }
 
-/// Condenses stored session `session_id` if sending `sent` after it would cross the trigger,
-/// measured as the turn prompt of `speaker` when a group member is asked for,
-/// telling `diagnostics` what happens. Whether a Summary was stored. A failure is a warning, not
-/// an error, so the send goes on with the oldest messages left out. Errors only when
+/// Condenses the session of `turn`, whose message is not stored, if answering it would cross the
+/// trigger, telling `diagnostics` what happens. Whether a Summary was stored. A failure is a
+/// warning, not an error, so the send goes on with the oldest messages left out. Errors only when
 /// `diagnostics` cannot be written.
 async fn condense_before_send(
     ctx: &ChatContext,
-    session_id: &str,
-    sent: Vec<Message>,
-    speaker: Option<CharacterId>,
+    turn: &Turn,
     diagnostics: &mut impl Write,
 ) -> Result<bool, OneShotError> {
-    let outcome = match condensing::plan(ctx, session_id, None, sent, speaker).await {
+    let outcome = match condensing::plan(ctx, turn).await {
         Ok(None) => return Ok(false),
         Ok(Some(plan)) => {
-            writeln!(diagnostics, "{CONDENSING_STATUS}").map_err(OneShotError::Diagnostics)?;
+            report_condensing(diagnostics)?;
             plan.run(ctx, &StopHandle::default()).await
         }
         Err(error) => Err(error),
     };
+    report_condensed(&outcome, diagnostics)?;
+    Ok(matches!(outcome, Ok(Condensed::Stored { .. })))
+}
+
+fn report_condensing(diagnostics: &mut impl Write) -> Result<(), OneShotError> {
+    writeln!(diagnostics, "{CONDENSING_STATUS}").map_err(OneShotError::Diagnostics)
+}
+
+fn report_condensed(
+    outcome: &Result<Condensed, CondenseError>,
+    diagnostics: &mut impl Write,
+) -> Result<(), OneShotError> {
     match outcome {
-        Ok(Condensed::Stored { condensed, .. }) => {
-            writeln!(
-                diagnostics,
-                "Condensed {condensed} messages into a summary."
-            )
-            .map_err(OneShotError::Diagnostics)?;
-            Ok(true)
-        }
-        Ok(Condensed::NotNeeded | Condensed::Cancelled) => Ok(false),
-        Err(error) => {
-            writeln!(
-                diagnostics,
-                "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
-                user_text(&error)
-            )
-            .map_err(OneShotError::Diagnostics)?;
-            Ok(false)
-        }
+        Ok(Condensed::Stored { condensed, .. }) => writeln!(
+            diagnostics,
+            "Condensed {condensed} messages into a summary."
+        ),
+        Ok(Condensed::NotNeeded | Condensed::Cancelled) => Ok(()),
+        Err(error) => writeln!(
+            diagnostics,
+            "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
+            user_text(error)
+        ),
     }
+    .map_err(OneShotError::Diagnostics)
 }
 
 /// The files the `@<path>` tokens in `text` name, resolved against `working_dir`, in order.

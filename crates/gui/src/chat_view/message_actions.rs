@@ -2,6 +2,7 @@
 //! message's keys offer this one list, so none can allow what another refuses.
 
 use adamantine_app::chat::Direction;
+use adamantine_app::condensing::Wanted;
 use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, Context, Div, Focusable as _, InteractiveElement as _, IntoElement as _,
@@ -240,7 +241,7 @@ impl ChatView {
             MessageAction::Edit => self.open_editor(index, window, cx),
             MessageAction::Regenerate => {
                 if let Some(node_id) = self.message_node(index) {
-                    self.regenerate_summary(node_id, cx);
+                    self.start_condensing(Wanted::Again(node_id), cx);
                 }
             }
             MessageAction::Fork => self.fork_message(index, cx),

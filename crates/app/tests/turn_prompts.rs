@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use adamantine_app::attachments::{Attachment, stored_attachment};
+use adamantine_app::chat::lane::SessionLane;
 use adamantine_app::chat::turn::{Ask, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{ChatContext, StopHandle, TokenizerState, TurnOverrides, system_clock};
 use adamantine_app::turn_prompt_preview::{PresetDraft, PreviewSource, read_preview};
@@ -184,7 +185,11 @@ async fn stage(chat: Chat, head: NodeId, context_limit: usize) -> Stage {
         context_limit,
         token_counter: counter(),
         clock: system_clock(),
-        summarization: SummarizationConfig::default(),
+        // What is fixed here is the prompt of the branch as it is, which condensing would change.
+        summarization: SummarizationConfig {
+            enabled: false,
+            ..SummarizationConfig::default()
+        },
         group_chat: GroupChatConfig::default(),
     };
     Stage {
@@ -365,7 +370,8 @@ async fn every_ask_sends_the_prompt_it_always_has_and_that_is_the_one_counted_an
                 let (name, _, ask) = asks(chat, &stage).await.swap_remove(index);
                 let (shown, count) = counted_and_previewed(&stage.ctx, ask.clone()).await;
                 let stop = StopHandle::default();
-                let (work, mut events) = run_turn(stage.ctx.clone(), turn(ask), stop);
+                let (work, mut events) =
+                    run_turn(stage.ctx.clone(), turn(ask), SessionLane::default(), stop);
                 tokio::spawn(work);
                 while events.recv().await.is_some() {}
                 let requests = requests(&stage.server).await;

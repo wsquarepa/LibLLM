@@ -1980,6 +1980,14 @@ pub(crate) fn hold_write_lock_then(
     hold_write_lock_of(None, sql)
 }
 
+/// The SQL after which the database refuses to store a message that reads `text`.
+pub(crate) fn refusing_message(text: &str) -> String {
+    format!(
+        "CREATE TRIGGER refuse_message BEFORE INSERT ON messages WHEN NEW.content = '{text}'
+         BEGIN SELECT RAISE(ABORT, 'injected message failure'); END;"
+    )
+}
+
 /// [`hold_write_lock_then`] on a database encrypted with `key`.
 pub(crate) fn hold_write_lock_of(
     key: Option<DerivedKey>,

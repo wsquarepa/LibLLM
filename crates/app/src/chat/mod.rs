@@ -6,6 +6,7 @@
 
 pub mod failure;
 mod group_turn;
+pub mod lane;
 pub mod one_shot;
 pub mod turn;
 
@@ -39,7 +40,7 @@ use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, Tokenizer
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use thiserror::Error;
-use tokio::sync::Notify;
+use tokio::sync::Semaphore;
 
 use crate::attachments::Attachment;
 use crate::characters::DeletedCast;
@@ -278,18 +279,42 @@ impl From<DbError> for ChatError {
     }
 }
 
-/// Ends a running turn, or cancels condensing. Cloning shares the same handle.
-#[derive(Clone, Debug, Default)]
-pub struct StopHandle(Arc<Notify>);
+/// Stops a running turn, or condensing. Cloning shares the same handle.
+///
+/// Each stop is a permit, taken by what is under way then, or else by what comes next; ending
+/// closes the semaphore, which stops everything from then on.
+#[derive(Clone, Debug)]
+pub struct StopHandle(Arc<Semaphore>);
+
+impl Default for StopHandle {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(0)))
+    }
+}
 
 impl StopHandle {
+    /// Stops what is under way: a turn that waits for a Summary goes on without it, and any other
+    /// turn ends.
     pub fn stop(&self) {
-        self.0.notify_one();
+        self.0.add_permits(1);
     }
 
-    /// Resolves once [`Self::stop`] is called, or at once when it already was.
+    /// Ends the turn whatever it is doing. From then on it waits for nothing but the database, to
+    /// store what it has.
+    pub fn end(&self) {
+        self.0.close();
+    }
+
+    /// Resolves once [`Self::stop`] or [`Self::end`] is called, or at once when it already was.
+    /// It answers each stop once, and an end every time.
     pub(crate) async fn stopped(&self) {
-        self.0.notified().await;
+        if let Ok(permit) = self.0.acquire().await {
+            permit.forget();
+        }
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.0.is_closed()
     }
 }
 
@@ -848,6 +873,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::chat::lane::SessionLane;
     use crate::chat::turn::{Ask, Turn, read_prompt, run_turn};
     use crate::prompt::Activation;
     use crate::sessions_store::{self, NewChat};
@@ -959,7 +985,8 @@ pub(crate) mod tests {
         ask: Ask,
         stop: StopHandle,
     ) -> mpsc::Receiver<TurnEvent> {
-        let (work, events) = run_turn(ctx.clone(), turn(session_id, ask), stop);
+        let lane = SessionLane::default();
+        let (work, events) = run_turn(ctx.clone(), turn(session_id, ask), lane, stop);
         tokio::spawn(work);
         events
     }
@@ -1991,6 +2018,7 @@ pub(crate) mod tests {
         // Only the newest padded message fits beside the question, so the oldest, which names
         // the lighthouse, is left out; a trial render that kept it activated that entry.
         ctx.context_limit = 300;
+        ctx.summarization.enabled = false;
         ctx.worldbooks = vec![lore.to_string()];
 
         let mut running = start(
@@ -2049,6 +2077,7 @@ pub(crate) mod tests {
         // one fits beside the new question.
         let prompt = prompt_sent(&store, &store.session_id, "the newest question", |ctx| {
             ctx.context_limit = 300;
+            ctx.summarization.enabled = false;
         })
         .await;
 
@@ -2876,6 +2905,7 @@ pub(crate) mod tests {
             let nodes_after_counting = stored(&store).tree.node_count();
             let sent = prompt_sent(&store, &store.session_id, "the newest question", |ctx| {
                 ctx.context_limit = context_limit;
+                ctx.summarization.enabled = false;
             })
             .await;
 

@@ -693,7 +693,7 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|view, _: &Escape, _, cx| {
                 if view.chat.read(cx).is_generating() {
-                    view.chat.update(cx, |chat, cx| chat.stop_generation(cx));
+                    view.chat.read(cx).stop_generation();
                 } else {
                     cx.propagate();
                 }

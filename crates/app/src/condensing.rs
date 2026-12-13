@@ -1,14 +1,13 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`plan`] decides whether a Summary is due, and [`CondensePlan::run`] splices it in;
-//! [`plan_edit`] plans the same for the edit of a user message.
-//! [`plan_regeneration`] supplies the existing Summary's range to the same runner.
+//! [`plan`] decides whether a Summary is due before a turn, and [`CondensePlan::run`] splices it
+//! in. A turn does both itself (see [`crate::chat::turn::run_turn`]); [`condense`] does them on
+//! their own, and makes the text of a stored Summary again.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use adamantine_core::character::CharacterId;
 use adamantine_core::files::{FileToSummarize, files_to_summarize_from_messages, is_snapshot};
 use adamantine_core::session::{Message, Node, NodeId, Role, Session};
 use adamantine_core::text::error_chain;
@@ -16,12 +15,10 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::summarize::{MAX_CONVERSATION_SUMMARY_TOKENS, SAFETY_PAD, Summarizer};
 use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
+use tokio::sync::oneshot;
 
-use crate::attachments::Attachment;
-use crate::branches::{UserEdit, user_edit};
-use crate::chat::{
-    ChatContext, ChatError, StopHandle, TurnOverrides, load_turn_prompt, open_session,
-};
+use crate::chat::turn::{Ask, Turn, asked};
+use crate::chat::{ChatContext, ChatError, StopHandle, TurnOverrides, open_session};
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
 
@@ -142,74 +139,89 @@ pub struct CondensePlan {
     condensed: usize,
 }
 
-/// Whether the branch the next request of `session_id` is answered from is due for condensing,
-/// and what condensing it covers. That branch is the visible one, or, when the request replaces
-/// message `replaced` with a sibling (another reply to the same message, or an edited user
-/// message), the branch down to the parent of `replaced`. `sent` is what the request stores
-/// after that branch before asking for the reply, oldest first: a send's file snapshots then its
-/// user message, as [`crate::chat::sent_messages`] builds them for both the desktop app and
-/// `admc`, or an edited user message, or nothing. `sent` counts toward the trigger but is never
-/// condensed, so the range is the same as without it. In a group the prompt counted is the turn
-/// prompt of `speaker`, the member asked to reply, or without one of the member the speaker mode
-/// would most likely choose.
+/// What [`condense`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// A Summary of the older part of the branch, if its next reply makes that due.
+    IfDue,
+    /// The text of this Summary, over the same messages.
+    Again(NodeId),
+}
+
+/// Makes the Summary `wanted` in `session_id`, outside a turn. `summarizing` is sent on once the
+/// Summary is asked for. Stopping it through `stop` before the Summary arrives stores nothing.
+/// Errors as [`plan`] and [`CondensePlan::run`] do, and when the Summary to make again or its range
+/// cannot be read.
+pub async fn condense(
+    ctx: &ChatContext,
+    session_id: &str,
+    wanted: Wanted,
+    stop: &StopHandle,
+    summarizing: oneshot::Sender<()>,
+) -> Result<Condensed, CondenseError> {
+    let planning = async {
+        match wanted {
+            Wanted::IfDue => {
+                let next = Turn {
+                    session_id: session_id.to_owned(),
+                    ask: Ask::Answer { speaker: None },
+                    overrides: TurnOverrides::default(),
+                };
+                plan(ctx, &next).await
+            }
+            Wanted::Again(summary) => plan_regeneration(ctx, session_id, summary).await.map(Some),
+        }
+    };
+    let planned = tokio::select! {
+        biased;
+        () = stop.stopped() => return Ok(Condensed::Cancelled),
+        planned = planning => planned?,
+    };
+    let Some(plan) = planned else {
+        return Ok(Condensed::NotNeeded);
+    };
+    // Nobody may be left to show it.
+    summarizing.send(()).ok();
+    plan.run(ctx, stop).await
+}
+
+/// Whether the branch `turn` is answered from is due for condensing, and what condensing it
+/// covers. That is the branch its first reply is written after, without the messages the turn
+/// posts: those count toward the trigger but are never condensed. The prompt counted is the one
+/// [`crate::chat::turn::read_prompt`] reads, of the member asked for where the turn names or
+/// implies one.
 ///
-/// `None` when condensing is off, when the next turn prompt (with `sent` stored) is within
-/// `trigger_percent` of the context limit, or when every message after the last Summary belongs
-/// to the `keep_last` units kept verbatim.
+/// `None` when condensing is off, when that prompt is within `trigger_percent` of the context
+/// limit, or when every message after the last Summary belongs to the `keep_last` units kept
+/// verbatim.
 ///
 /// The range runs from the last Summary up to the oldest kept unit. A unit is a user message with
 /// the file snapshots directly above it, or any other single message, so the splice point never
 /// falls inside one; the newest unit is always kept, because a Summary has to sit above a kept
 /// message to stay on the branch path.
 ///
-/// Errors with [`CondenseError::Read`] when the session, `replaced`, or what its prompt names
-/// cannot be read, [`CondenseError::Count`] when the prompt cannot be counted, and
-/// [`CondenseError::Interrupted`] when the blocking read does not finish.
-pub async fn plan(
-    ctx: &ChatContext,
-    session_id: &str,
-    replaced: Option<NodeId>,
-    sent: Vec<Message>,
-    speaker: Option<CharacterId>,
-) -> Result<Option<CondensePlan>, CondenseError> {
-    plan_turn(ctx, session_id, speaker, move |_| Ok((replaced, sent))).await
+/// Errors with [`CondenseError::Read`] when the session or what the prompt names cannot be read,
+/// or the ask does not fit the session, [`CondenseError::Count`] when the prompt cannot be
+/// counted, and [`CondenseError::Interrupted`] when the blocking read does not finish.
+pub async fn plan(ctx: &ChatContext, turn: &Turn) -> Result<Option<CondensePlan>, CondenseError> {
+    plan_above(ctx, turn, 0).await
 }
 
-/// [`plan`] for the edit of user message `node_id` to `text` with `attachments`, as
-/// [`crate::chat::turn::Ask::Edit`] stores it: the branch ends above the message, or
-/// above its first file snapshot when the edit changes its attachments, and `sent` is the fresh
-/// file snapshots, if any, then the edited message. Errors as [`plan`] does, with
-/// [`CondenseError::Read`] also for a message that is not the user's.
-pub async fn plan_edit(
+/// [`plan`] for a turn whose messages are stored already: they are the last `posted` ones of its
+/// branch.
+pub(crate) async fn plan_above(
     ctx: &ChatContext,
-    session_id: &str,
-    node_id: NodeId,
-    text: String,
-    attachments: Vec<Attachment>,
-) -> Result<Option<CondensePlan>, CondenseError> {
-    plan_turn(ctx, session_id, None, move |session| {
-        let UserEdit { replaced, messages } = user_edit(session, node_id, &text, &attachments)?;
-        Ok((Some(replaced), messages))
-    })
-    .await
-}
-
-/// [`plan`] with its `replaced` and `sent` read from the stored session by `turn`.
-async fn plan_turn(
-    ctx: &ChatContext,
-    session_id: &str,
-    speaker: Option<CharacterId>,
-    turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError> + Send + 'static,
+    turn: &Turn,
+    posted: usize,
 ) -> Result<Option<CondensePlan>, CondenseError> {
     if !ctx.summarization.enabled {
         return Ok(None);
     }
-    let (read_ctx, id) = (ctx.clone(), session_id.to_owned());
-    let (prompt, plan) =
-        tokio::task::spawn_blocking(move || read_branch(&read_ctx, &id, speaker.as_ref(), turn))
-            .await
-            .map_err(CondenseError::Interrupted)??;
-    let Some(plan) = plan else {
+    let (read_ctx, read_turn) = (ctx.clone(), turn.clone());
+    let read = tokio::task::spawn_blocking(move || read_branch(&read_ctx, &read_turn, posted))
+        .await
+        .map_err(CondenseError::Interrupted)??;
+    let Some((prompt, plan)) = read else {
         return Ok(None);
     };
     let tokens = ctx
@@ -220,7 +232,7 @@ async fn plan_turn(
     let trigger = ctx.summarization.effective_trigger_percent();
     let over_trigger = tokens * 100 > ctx.context_limit * usize::from(trigger);
     tracing::info!(
-        session_id,
+        session_id = turn.session_id,
         tokens,
         context_limit = ctx.context_limit,
         trigger_percent = trigger,
@@ -234,7 +246,7 @@ async fn plan_turn(
 /// Plans a new summary over the same range as Summary `node_id` in `session_id`.
 /// Its ancestors determine the range regardless of the active Branch or automatic trigger.
 /// Errors when the Summary or its range cannot be read, or no earlier messages exist.
-pub async fn plan_regeneration(
+async fn plan_regeneration(
     ctx: &ChatContext,
     session_id: &str,
     node_id: NodeId,
@@ -265,81 +277,39 @@ pub async fn plan_regeneration(
     .map_err(CondenseError::Interrupted)?
 }
 
-/// The next turn prompt of the branch [`plan`] reads, with `sent` stored, and the plan for
-/// condensing that branch as stored if any of it can be condensed. `turn` gives `replaced` and
-/// `sent` from the stored session. In a group the prompt is `speaker`'s turn prompt, as
-/// [`load_turn_prompt`] reads it.
+/// The prompt [`plan_above`] counts and the plan for condensing the branch it is written after, or
+/// `None` when none of that branch can be condensed.
 fn read_branch(
     ctx: &ChatContext,
-    session_id: &str,
-    speaker: Option<&CharacterId>,
-    turn: impl FnOnce(&Session) -> Result<(Option<NodeId>, Vec<Message>), ChatError>,
-) -> Result<(TurnPrompt, Option<CondensePlan>), CondenseError> {
-    let (db, mut session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
-    let (replaced, sent) = turn(&session).map_err(CondenseError::Read)?;
-    if let Some(replaced) = replaced {
-        let node =
-            session
-                .tree
-                .node(replaced)
-                .ok_or(CondenseError::Read(ChatError::NodeNotFound {
-                    id: replaced,
-                }))?;
-        // Only this read sees the moved head; the stored one stays where it is.
-        let end = node.parent;
-        session.tree.set_head(end);
-    }
-    let plan = plan_for(
-        &session,
-        RoleNames::of(&session, &db)?,
-        session_id,
-        ctx.summarization.keep_last,
-    );
-    for message in sent {
-        let head = session.tree.head();
-        session.tree.push(head, message);
-    }
-    let prompt = load_turn_prompt(
-        ctx,
-        &db,
-        session_id,
-        &session,
-        speaker,
-        &TurnOverrides::default(),
-    )?;
-    Ok((prompt, plan))
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "every id of the visible branch is a node of the tree it came from"
-)]
-fn plan_for(
-    session: &Session,
-    names: Option<RoleNames>,
-    session_id: &str,
-    keep_last: usize,
-) -> Option<CondensePlan> {
-    let ids = session.tree.current_branch_ids();
+    turn: &Turn,
+    posted: usize,
+) -> Result<Option<(TurnPrompt, CondensePlan)>, CondenseError> {
+    let (db, session) = open_session(ctx, &turn.session_id).map_err(CondenseError::Read)?;
+    let asked = asked(session, &turn.ask).map_err(CondenseError::Read)?;
+    let session = &asked.session;
     let branch = session.tree.branch_path();
-    let span = condensed_span(&branch, keep_last);
-    if span.is_empty() {
-        return None;
-    }
-    let parent = ids[span.end - 1];
-    Some(CondensePlan {
-        session_id: session_id.to_owned(),
-        destination: SummaryDestination::SpliceAfter(
-            session
-                .tree
-                .node(parent)
-                .expect("the visible branch holds only messages of the tree")
-                .clone(),
-        ),
+    let above = branch.len().saturating_sub(posted + asked.posted.len());
+    let span = condensed_span(&branch[..above], ctx.summarization.keep_last);
+    let last = session.tree.current_branch_ids()[..span.end]
+        .last()
+        .copied();
+    let Some(parent) = last.filter(|_| !span.is_empty()) else {
+        return Ok(None);
+    };
+    let parent = session
+        .tree
+        .node(parent)
+        .ok_or(CondenseError::Read(ChatError::NodeNotFound { id: parent }))?;
+    let names = RoleNames::of(session, &db)?;
+    let plan = CondensePlan {
+        session_id: turn.session_id.clone(),
+        destination: SummaryDestination::SpliceAfter(parent.clone()),
         scenario: session.scenario.clone(),
         request: summary_request(&branch, span.clone(), names.as_ref()),
         condensed: span.len(),
-    })
+    };
+    let prompt = asked.prompt(ctx, &db, turn).map_err(CondenseError::Read)?;
+    Ok(Some((prompt, plan)))
 }
 
 fn summary_request(
@@ -542,24 +512,21 @@ mod tests {
     use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
     use super::*;
+    use crate::chat::lane::SessionLane;
     use crate::chat::tests::{
-        Store, all_events, api_url, context, request_received, say, sse_body, start, store, stored,
+        ANSWER, Store, all_events, api_url, context, next_event, request_received, say, sse_body,
+        stalled_stream, start, store, stored, turn,
     };
-    use crate::chat::turn::TurnEvent;
+    use crate::chat::turn::{TurnEnd, TurnEvent, run_turn};
 
-    /// Condenses the branch the next request of `session_id` is answered from when it is due,
-    /// as a front end does: [`plan`], then [`CondensePlan::run`].
-    async fn condense(
+    /// Condenses the branch the next reply of `store`'s session is written after, if that is due.
+    async fn condense_if_due(
+        store: &Store,
         ctx: &ChatContext,
-        session_id: &str,
-        replaced: Option<NodeId>,
-        sent: Vec<Message>,
         stop: &StopHandle,
     ) -> Result<Condensed, CondenseError> {
-        match plan(ctx, session_id, replaced, sent, None).await? {
-            Some(plan) => plan.run(ctx, stop).await,
-            None => Ok(Condensed::NotNeeded),
-        }
+        let (summarizing, _) = oneshot::channel();
+        condense(ctx, &store.session_id, Wanted::IfDue, stop, summarizing).await
     }
 
     /// A message long enough that a handful of them cross the trigger of [`condensing_context`].
@@ -651,15 +618,9 @@ mod tests {
         let server = summarizing_server(" They traded fruit. ").await;
         let ctx = condensing_context(&store, &server);
 
-        let condensed = condense(
-            &ctx,
-            &store.session_id,
-            None,
-            Vec::new(),
-            &StopHandle::default(),
-        )
-        .await
-        .expect("condensing succeeds");
+        let condensed = condense_if_due(&store, &ctx, &StopHandle::default())
+            .await
+            .expect("condensing succeeds");
 
         let session = stored(&store);
         let Condensed::Stored { summary, condensed } = condensed else {
@@ -683,15 +644,9 @@ mod tests {
     }
 
     async fn condensed(store: &Store, ctx: &ChatContext) -> Condensed {
-        condense(
-            ctx,
-            &store.session_id,
-            None,
-            Vec::new(),
-            &StopHandle::default(),
-        )
-        .await
-        .expect("condensing succeeds")
+        condense_if_due(store, ctx, &StopHandle::default())
+            .await
+            .expect("condensing succeeds")
     }
 
     fn six_turns() -> Vec<Message> {
@@ -798,37 +753,30 @@ mod tests {
         assert!(prompts(&server).await.is_empty());
     }
 
+    /// The tokens of the prompt that [`plan`] counts for `ask`.
+    fn counted(ctx: &ChatContext, store: &Store, ask: Ask) -> usize {
+        let (prompt, _) = read_branch(ctx, &turn(&store.session_id, ask), 0)
+            .expect("the branch is read")
+            .expect("part of the branch can be condensed");
+        ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
+    }
+
     #[tokio::test]
-    async fn the_message_about_to_be_sent_counts_toward_the_trigger() {
+    async fn the_message_about_to_be_sent_counts_toward_the_trigger_and_is_not_condensed() {
         let mut store = store();
         store_branch(&mut store, six_turns());
-        let server = summarizing_server("They traded fruit.").await;
+        let server = summarizing_server("unused").await;
         let mut ctx = condensing_context(&store, &server);
-        let branch_tokens = {
-            let (prompt, _) =
-                read_branch(&ctx, &store.session_id, None, |_| Ok((None, Vec::new())))
-                    .expect("branch is read");
-            ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
+        ctx.context_limit = counted(&ctx, &store, ANSWER) * 10;
+        let planned = async |ask| {
+            let planned = plan(&ctx, &turn(&store.session_id, ask)).await;
+            planned
+                .expect("the branch is planned")
+                .map(|plan| plan.condensed)
         };
-        ctx.context_limit = branch_tokens * 10;
-        let sent = vec![Message::new(Role::User, "grape ".repeat(200))];
 
-        let before = condense(
-            &ctx,
-            &store.session_id,
-            None,
-            Vec::new(),
-            &StopHandle::default(),
-        )
-        .await;
-        let with_draft =
-            condense(&ctx, &store.session_id, None, sent, &StopHandle::default()).await;
-
-        assert_eq!(before.expect("condensing succeeds"), Condensed::NotNeeded);
-        assert!(matches!(
-            with_draft.expect("condensing succeeds"),
-            Condensed::Stored { condensed: 4, .. }
-        ));
+        assert_eq!(planned(ANSWER).await, None);
+        assert_eq!(planned(say(&"grape ".repeat(200))).await, Some(4));
     }
 
     #[tokio::test]
@@ -841,18 +789,15 @@ mod tests {
             Message::new(Role::System, build_snapshot_body("notes.md", "NOTES")),
         );
         let ids = store_branch(&mut store, branch);
-        let (edited, first_snapshot) = (ids[5], ids[4]);
         let server = summarizing_server("unused").await;
         let mut ctx = condensing_context(&store, &server);
-        let above_the_snapshot = {
-            let (prompt, _) = read_branch(&ctx, &store.session_id, None, move |_| {
-                Ok((Some(first_snapshot), Vec::new()))
-            })
-            .expect("branch is read");
-            ctx.token_counter.heuristic_count(&prompt.render(0).text, 1)
+        let edit = |attachments| Ask::Edit {
+            node_id: ids[5],
+            text: "elder, briefly".to_owned(),
+            attachments,
         };
         // Over the trigger only with the fresh file snapshot in the prompt.
-        ctx.context_limit = (above_the_snapshot + 50) * 10;
+        ctx.context_limit = (counted(&ctx, &store, edit(Vec::new())) + 50) * 10;
         let fresh = crate::attachments::stored_attachment(
             "other.md".to_owned(),
             "grape ".repeat(200),
@@ -862,18 +807,14 @@ mod tests {
         )
         .await
         .expect("the attachment is made");
-        let plan = |attachments| {
-            plan_edit(
-                &ctx,
-                &store.session_id,
-                edited,
-                "elder, briefly".to_owned(),
-                attachments,
-            )
+        let planned = async |attachments| {
+            plan(&ctx, &turn(&store.session_id, edit(attachments)))
+                .await
+                .expect("the edit is planned")
         };
 
-        let without_files = plan(Vec::new()).await.expect("the edit is planned");
-        let with_a_new_file = plan(vec![fresh]).await.expect("the edit is planned");
+        let without_files = planned(Vec::new()).await;
+        let with_a_new_file = planned(vec![fresh]).await;
 
         assert!(without_files.is_none(), "{without_files:?}");
         let plan = with_a_new_file.expect("the fresh file snapshot crosses the trigger");
@@ -887,6 +828,147 @@ mod tests {
         assert_eq!(parent.id, ids[1]);
     }
 
+    /// A turn that says "And then?" in a chat over its trigger. The Summary it asks for never
+    /// arrives, and its reply stalls after its first word.
+    struct Running {
+        store: Store,
+        stop: StopHandle,
+        events: tokio::sync::mpsc::Receiver<TurnEvent>,
+        _silent: tokio::net::TcpListener,
+    }
+
+    impl Running {
+        async fn start(lane: &SessionLane) -> Self {
+            let mut store = store();
+            store_branch(&mut store, six_turns());
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("port is bound");
+            let address = silent.local_addr().expect("local address");
+            let (replying, _) = stalled_stream(&["Half"]).await;
+            let mut ctx = context(&store, &replying);
+            ctx.context_limit = 2048;
+            ctx.summarization.trigger_percent = 10;
+            ctx.summarization.keep_last = 2;
+            ctx.summarization.api_url = Some(format!("http://{address}/v1"));
+            let stop = StopHandle::default();
+            let asked = turn(&store.session_id, say("And then?"));
+            let (work, events) = run_turn(ctx, asked, lane.clone(), stop.clone());
+            tokio::spawn(work);
+            let running = Self {
+                store,
+                stop,
+                events,
+                _silent: silent,
+            };
+            while running.stored().len() < 7 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            running
+        }
+
+        fn stored(&self) -> Vec<String> {
+            let session = stored(&self.store);
+            let nodes = session.tree.nodes().iter();
+            nodes.map(|node| node.message.content.clone()).collect()
+        }
+
+        async fn next(&mut self) -> TurnEvent {
+            next_event(&mut self.events).await.expect("the turn runs")
+        }
+
+        /// Stops the reply once its first word has arrived, and checks that both are stored.
+        async fn stop_the_reply(mut self) {
+            let word = self.next().await;
+            assert!(
+                matches!(&word, TurnEvent::Token(text) if text == "Half"),
+                "{word:?}"
+            );
+            self.stop.stop();
+            let end = self.next().await;
+            assert!(
+                matches!(end, TurnEvent::Ended(TurnEnd::Stopped { node_id: Some(7) })),
+                "{end:?}"
+            );
+            assert_eq!(self.stored()[6..], ["And then?", "Half"]);
+        }
+
+        /// Checks that the turn ends at once with only its message stored.
+        async fn assert_ends_unanswered(mut self) {
+            let end = self.next().await;
+            assert!(
+                matches!(end, TurnEvent::Ended(TurnEnd::Stopped { node_id: None })),
+                "{end:?}"
+            );
+            assert_eq!(self.stored()[6..], ["And then?"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_a_turn_waits_cancels_the_condensing_it_waits_for_and_the_next_the_reply()
+    {
+        let (lane, condensing) = (SessionLane::default(), StopHandle::default());
+        let held = lane
+            .hold_to_condense(&condensing)
+            .expect("the lane is free");
+        let running = Running::start(&lane).await;
+
+        running.stop.stop();
+        condensing.stopped().await;
+        drop(held);
+
+        running.stop_the_reply().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_a_turn_condenses_cancels_its_summary_and_the_next_the_reply() {
+        let mut running = Running::start(&SessionLane::default()).await;
+        assert!(matches!(running.next().await, TurnEvent::Condensing));
+
+        running.stop.stop();
+
+        let condensed = running.next().await;
+        assert!(
+            matches!(condensed, TurnEvent::Condensed(Ok(Condensed::Cancelled))),
+            "{condensed:?}"
+        );
+        running.stop_the_reply().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_just_after_the_condensing_a_turn_waits_for_ends_the_turn() {
+        let lane = SessionLane::default();
+        let held = lane.hold_to_condense(&StopHandle::default());
+        let running = Running::start(&lane).await;
+
+        // Nothing runs between the two, so the turn finds the lane free and the stop asked for.
+        drop(held);
+        running.stop.stop();
+
+        running.assert_ends_unanswered().await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_is_ended_waits_for_neither_the_lane_nor_its_summary() {
+        let lane = SessionLane::default();
+        let held = lane.hold_to_condense(&StopHandle::default());
+        let waiting = Running::start(&lane).await;
+        let mut condensing = Running::start(&SessionLane::default()).await;
+        assert!(matches!(condensing.next().await, TurnEvent::Condensing));
+
+        waiting.stop.end();
+        condensing.stop.end();
+
+        waiting.assert_ends_unanswered().await;
+        let condensed = condensing.next().await;
+        assert!(
+            matches!(condensed, TurnEvent::Condensed(Ok(Condensed::Cancelled))),
+            "{condensed:?}"
+        );
+        condensing.assert_ends_unanswered().await;
+        drop(held);
+    }
+
     #[tokio::test]
     async fn stopping_before_the_summary_arrives_stores_nothing() {
         let mut store = store();
@@ -896,7 +978,7 @@ mod tests {
         let stop = StopHandle::default();
         stop.stop();
 
-        let outcome = condense(&ctx, &store.session_id, None, Vec::new(), &stop).await;
+        let outcome = condense_if_due(&store, &ctx, &stop).await;
 
         assert_eq!(
             outcome.expect("cancelling is no error"),
@@ -917,19 +999,15 @@ mod tests {
             .await;
         let empty = summarizing_server(" \n ").await;
 
-        let failed = condense(
+        let failed = condense_if_due(
+            &store,
             &condensing_context(&store, &failing),
-            &store.session_id,
-            None,
-            Vec::new(),
             &StopHandle::default(),
         )
         .await;
-        let blank = condense(
+        let blank = condense_if_due(
+            &store,
             &condensing_context(&store, &empty),
-            &store.session_id,
-            None,
-            Vec::new(),
             &StopHandle::default(),
         )
         .await;
@@ -964,14 +1042,7 @@ mod tests {
             )
             .expect("the trigger is stored");
 
-        let failed = condense(
-            &ctx,
-            &store.session_id,
-            None,
-            Vec::new(),
-            &StopHandle::default(),
-        )
-        .await;
+        let failed = condense_if_due(&store, &ctx, &StopHandle::default()).await;
 
         assert!(
             matches!(failed, Err(CondenseError::FileSummaries(_))),
@@ -1089,15 +1160,9 @@ mod tests {
             let mut ctx = condensing_context(&store, &main);
             ctx.summarization.api_url = Some(url.to_owned());
 
-            let error = condense(
-                &ctx,
-                &store.session_id,
-                None,
-                Vec::new(),
-                &StopHandle::default(),
-            )
-            .await
-            .expect_err("no summary is made");
+            let error = condense_if_due(&store, &ctx, &StopHandle::default())
+                .await
+                .expect_err("no summary is made");
 
             let shown = format!("{} {error:?}", error_chain(&error));
             assert!(shown.contains("the summary request to "), "{shown}");
@@ -1112,14 +1177,12 @@ mod tests {
         let server = summarizing_server("They traded fruit.").await;
         let ctx = condensing_context(&store, &server);
 
-        let outcome = condense(
-            &ctx,
-            &store.session_id,
-            Some(ids[5]),
-            Vec::new(),
-            &StopHandle::default(),
-        )
-        .await;
+        let retry = turn(&store.session_id, Ask::RetryReply(ids[5]));
+        let plan = plan(&ctx, &retry).await.expect("the branch is planned");
+        let outcome = plan
+            .expect("condensing is due")
+            .run(&ctx, &StopHandle::default())
+            .await;
 
         let Condensed::Stored { summary, condensed } = outcome.expect("condensing succeeds") else {
             panic!("a summary is stored");
@@ -1152,8 +1215,10 @@ mod tests {
         let summarizing = summarizing_server("They traded fruit.").await;
         let mut ctx = condensing_context(&store, &chat_server);
         ctx.summarization.api_url = Some(api_url(&summarizing));
+        let mut replying = ctx.clone();
+        replying.summarization.enabled = false;
         let mut running = start(
-            &ctx,
+            &replying,
             &store.session_id,
             say("And then?"),
             StopHandle::default(),

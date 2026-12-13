@@ -529,10 +529,10 @@ impl ChatView {
                     .rounded(STOP_SQUARE_RADIUS)
                     .bg(square),
             )
-            .on_click(cx.listener(|view, click: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|view, click: &ClickEvent, _, _| {
                 // Stop takes Send's place, so the rest of a double-click on Send lands here.
                 if click.click_count() <= 1 {
-                    view.stop_generation(cx);
+                    view.stop_generation();
                 }
             }));
         div()
@@ -588,7 +588,7 @@ impl ChatView {
                     .text_color(theme.foreground)
                     .child(STATUS_STOP_LABEL),
             )
-            .on_click(cx.listener(|view, _, _, cx| view.stop_generation(cx)));
+            .on_click(cx.listener(|view, _, _, _| view.stop_generation()));
         h_flex()
             .debug_selector(|| WRITING_STATUS_SELECTOR.to_owned())
             .h(STATUS_HEIGHT)

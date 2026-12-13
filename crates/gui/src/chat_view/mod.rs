@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
+use adamantine_app::chat::lane::SessionLane;
 use adamantine_app::chat::turn::{Ask, Turn, TurnEvent, read_prompt, run_turn};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, StopHandle,
@@ -58,7 +59,7 @@ pub use self::command_drawer::{
     drawer_macro_row_selector, drawer_row_selector,
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
-use self::condensing::{ActiveCondensing, CondensingRequest};
+use self::condensing::ActiveCondensing;
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 pub(crate) use self::in_flight::InFlight;
@@ -610,12 +611,14 @@ impl Request {
         }
     }
 
-    /// Starts it in the session `session_id`. A turn holds `in_flight` until nothing of it is
-    /// left to store, even once nobody follows it.
+    /// Starts it in the session `session_id`, a turn in `lane`. A turn holds `in_flight` until
+    /// nothing of it is left to store, even once nobody follows it. An edit stores its text at
+    /// once, beside whatever runs in the lane.
     fn run(
         self,
         ctx: ChatContext,
         session_id: String,
+        lane: SessionLane,
         stop: StopHandle,
         in_flight: InFlightGuard,
     ) -> anyhow::Result<Started> {
@@ -626,7 +629,7 @@ impl Request {
                     ask,
                     overrides: TurnOverrides::default(),
                 };
-                let (work, events) = run_turn(ctx, turn, stop);
+                let (work, events) = run_turn(ctx, turn, lane, stop);
                 tokio::spawn(async move {
                     let _in_flight = in_flight;
                     work.await;
@@ -662,7 +665,7 @@ enum Started {
 }
 
 /// A generation the view is following. Dropping it, whether the view moved to another session or
-/// went away, stops the generation, even one whose request is still being stored.
+/// went away, ends the generation, even one whose request is still being stored.
 struct ActiveGeneration {
     stop: StopHandle,
     request: Request,
@@ -670,13 +673,10 @@ struct ActiveGeneration {
     before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
-    /// Whether the request still waits for condensing, which Stop then cancels instead.
-    awaits_condensing: bool,
+    /// Whether its turn is asking for a Summary, which Stop then cancels instead.
+    condensing: bool,
     /// How many replies it has stored so far.
     replies: usize,
-    /// The condensing the request asks for once the condensing it waits for has ended, unless
-    /// Stop cancels the wait first.
-    condense_after_wait: Option<CondensingRequest>,
     /// Held until the view has followed the request to its end.
     _in_flight: InFlightGuard,
     _events: Task<()>,
@@ -686,7 +686,7 @@ struct ActiveGeneration {
 
 impl Drop for ActiveGeneration {
     fn drop(&mut self) {
-        self.stop.stop();
+        self.stop.end();
     }
 }
 
@@ -784,7 +784,9 @@ pub struct ChatView {
     /// through it.
     connection: Option<ChatConnection>,
     generation: Option<ActiveGeneration>,
-    /// Condensing the shown session's branch, while it runs.
+    /// What the turns of the shown session and condensing it take turns in.
+    lane: SessionLane,
+    /// Condensing the shown session on its own, while it runs.
     condensing: Option<ActiveCondensing>,
     /// Why the last condensing failed, which the docked banner reports until a later one
     /// succeeds or another session is shown.
@@ -966,6 +968,7 @@ impl ChatView {
             shown: None,
             connection: None,
             generation: None,
+            lane: SessionLane::default(),
             condensing: None,
             condense_failure: None,
             draft: None,
@@ -1729,13 +1732,11 @@ impl ChatView {
         self.start(ask.into(), window, cx);
     }
 
-    /// Runs `request`, after stopping the generation in progress, which keeps what it had
-    /// received as a branch.
+    /// Runs `request`, after ending the generation in progress. What that one posted stays stored,
+    /// and so does what it had received, as a branch.
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generation.is_some() {
-            self.queued = Some(request);
-            self.stop_generation(cx);
-        } else if self.awaiting_reload {
+        if self.generation.is_some() || self.awaiting_reload {
+            self.end_generation();
             self.queued = Some(request);
         } else {
             self.start(request, window, cx);
@@ -1813,49 +1814,19 @@ impl ChatView {
         let sent = request.clone();
         let blocking_stop = stop.clone();
         let last_write = self.last_write.clone();
+        let lane = self.lane.clone();
         let in_flight = self.in_flight.guard();
-        let work = move || {
+        // It runs whether or not the view is there to follow it, so what it posts is stored.
+        let started = tokio_bridge::spawn_blocking(cx, move || {
             if let Some(write) = last_write {
                 write.wait();
             }
             let context = connection.read_context()?;
             let display = Arc::new(DisplaySettings::of_turn(&context));
-            let started = sent.run(context, session_id, blocking_stop, in_flight)?;
+            let started = sent.run(context, session_id, lane, blocking_stop, in_flight)?;
             anyhow::Ok((display, started))
-        };
-        // Every request waits for condensing: both store messages, so they never run side by
-        // side, and a reply then carries the summary. A request that asks for a reply condenses
-        // first when it finds condensing due. One that finds condensing already running waits
-        // for it and then checks again, since that run did not count what the request stores.
-        let mut condense_after_wait = None;
-        if let Some(target) = request.ask().map(CondensingRequest::before) {
-            if self.condensing.is_some() {
-                condense_after_wait = Some(target);
-            } else {
-                self.start_condensing_request(target, cx);
-            }
-        }
-        let released = self.condensing_released();
-        let awaits_condensing = released.is_some();
+        });
         let events = cx.spawn_in(window, async move |this, cx| {
-            if let Some(mut released) = released {
-                // Nothing is ever sent: this ends with an error once condensing has ended.
-                released.changed().await.ok();
-                let Ok(released) = this.update(cx, |view, cx| view.condense_after_wait(cx)) else {
-                    return;
-                };
-                if let Some(mut released) = released {
-                    released.changed().await.ok();
-                }
-            }
-            let Ok(started) = this.update(cx, |view, cx| {
-                if let Some(generation) = view.generation.as_mut() {
-                    generation.awaits_condensing = false;
-                }
-                tokio_bridge::spawn_blocking(cx, work)
-            }) else {
-                return;
-            };
             let started = started.await.map_err(anyhow::Error::from).flatten();
             let events = this.update_in(cx, |view, window, cx| match started {
                 Ok((display, started)) => {
@@ -1892,9 +1863,8 @@ impl ChatView {
             request,
             before,
             started_at: cx.background_executor().now(),
-            awaits_condensing,
+            condensing: false,
             replies: 0,
-            condense_after_wait,
             _in_flight: self.in_flight.guard(),
             _events: events,
             _tick: tick,
@@ -1916,36 +1886,28 @@ impl ChatView {
 
     /// Ends the generation in progress; the partial reply is kept as a branch. A request still
     /// waiting for condensing cancels the condensing instead, and then goes out.
-    pub fn stop_generation(&mut self, cx: &mut Context<Self>) {
-        let Some(generation) = self.generation.as_ref() else {
-            return;
-        };
-        if generation.awaits_condensing {
-            self.cancel_condensing();
-            if let Some(generation) = self.generation.as_mut() {
-                generation.condense_after_wait = None;
-            }
-        } else {
+    pub fn stop_generation(&self) {
+        if let Some(generation) = &self.generation {
             generation.stop.stop();
         }
-        cx.notify();
     }
 
     /// Stops the request in progress for a window that closes, with nothing more asked of the
     /// model: what the user asked for is still stored, and so is what arrived of the reply.
     /// Returns what is over once that is stored, or on screen when it could not be, turns of
     /// sessions no longer shown included, or `None` when nothing is under way.
-    pub(crate) fn finish_for_close(&mut self, cx: &mut Context<Self>) -> Option<InFlight> {
-        if let Some(generation) = self.generation.as_mut() {
-            // The close waits for the request, so the request must wait for nothing that starts
-            // from here on: condensing would wait for the close in turn.
-            generation.condense_after_wait = None;
-            generation.stop.stop();
-            self.cancel_condensing();
-            cx.notify();
-        }
+    pub(crate) fn finish_for_close(&mut self) -> Option<InFlight> {
+        self.end_generation();
         let in_flight = self.take_in_flight();
         in_flight.is_running().then_some(in_flight)
+    }
+
+    /// Ends the request in progress whatever it is doing: from then on it waits for nothing but the
+    /// database.
+    pub(crate) fn end_generation(&self) {
+        if let Some(generation) = &self.generation {
+            generation.stop.end();
+        }
     }
 
     /// Whether a reply that could not be stored is on screen for which closing the window was not
@@ -2881,7 +2843,7 @@ impl Render for ChatView {
                 if view.editing.is_some() {
                     view.cancel_edit(window, cx);
                 } else if view.generation.is_some() {
-                    view.stop_generation(cx);
+                    view.stop_generation();
                 } else {
                     cx.propagate();
                 }

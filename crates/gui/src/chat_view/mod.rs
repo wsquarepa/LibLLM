@@ -650,6 +650,8 @@ enum TurnState {
         draft: Draft,
         reply: Box<UnsavedReply>,
         progress: Progress,
+        /// What the user asked for before the reply was lost, until the owner has shown the session.
+        next: Option<Request>,
     },
 }
 
@@ -1413,17 +1415,17 @@ impl ChatView {
     /// as it streamed. Returns the request that waited too. A reply that is not stored yet stays:
     /// what the owner shows was stored before it.
     fn reloaded(&mut self) -> Option<Request> {
-        match std::mem::take(&mut self.open.turn) {
-            TurnState::Reloading { next, .. } => next,
-            TurnState::Unsaved {
-                progress: Progress::Stored,
-                ..
-            } => None,
-            turn => {
-                self.open.turn = turn;
-                None
+        let (next, stored) = match &mut self.open.turn {
+            TurnState::Idle | TurnState::Running(_) => return None,
+            TurnState::Reloading { next, .. } => (next.take(), true),
+            TurnState::Unsaved { next, progress, .. } => {
+                (next.take(), *progress == Progress::Stored)
             }
+        };
+        if stored {
+            self.open.turn = TurnState::Idle;
         }
+        next
     }
 
     /// Stops waiting for the owner to show what a generation stored, because the owner could not

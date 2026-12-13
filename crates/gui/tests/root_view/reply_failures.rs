@@ -10,7 +10,7 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
+    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN,
     MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector,
     previous_selector, retry_row_selector,
 };
@@ -818,6 +818,36 @@ async fn a_reply_cut_short_by_the_next_request_that_cannot_be_stored_is_in_a_rep
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(&feedback, "A reply is not saved", &["Half a"]);
+}
+
+#[gpui::test]
+async fn a_reply_keeps_its_row_and_save_when_the_request_waiting_behind_it_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    refuse_replies();
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+    let (release, holder) = hold_write_lock();
+    submit(&mut visual, "/retry");
+
+    edit_row(&mut visual, 1, ", edited");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| {
+        chat_note(&view, visual).as_deref() == Some(EDIT_IS_OPEN)
+    });
+
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
+    assert!(shown_failure(&view, &visual).contains("injected reply failure"));
+    assert!(feedback.borrow().is_empty(), "{:?}", feedback.borrow());
 }
 
 #[gpui::test]

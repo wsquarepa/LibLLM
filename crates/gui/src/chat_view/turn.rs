@@ -40,12 +40,6 @@ pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, 
     }
 }
 
-/// Reports `reply`, which is not stored, as something else takes its place on screen.
-fn report_went_on(reply: &UnsavedReply, window: &mut Window, cx: &mut App) {
-    let report = format!("The chat went on before it was saved.\n\n{}", reply.text());
-    feedback::failure(REPLY_NOT_SAVED, report, window, cx);
-}
-
 /// Reports that `ask` was refused for `reason`, with the text and the files of the message it
 /// posts, if any, which the composer does not take back.
 pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: &mut App) {
@@ -251,7 +245,7 @@ impl ChatView {
                 self.generation_failed(message, cx);
             }
             TurnEnd::StorageFailed { message, reply, .. } => {
-                self.reply_not_saved(&message, reply, window, cx);
+                self.reply_not_saved(&message, reply, cx);
             }
         }
     }
@@ -280,29 +274,18 @@ impl ChatView {
     }
 
     /// Storage failed with `message`. The `reply` that arrived stays on screen, marked unsaved,
-    /// with a Save that stores it, unless a request waits to take its place: then it is reported.
-    fn reply_not_saved(
-        &mut self,
-        message: &str,
-        reply: Box<UnsavedReply>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// with a Save that stores it, until a request that waits for the reload takes its place.
+    fn reply_not_saved(&mut self, message: &str, reply: Box<UnsavedReply>, cx: &mut Context<Self>) {
         let message = format!("The reply could not be saved: {message}");
         self.open.failure = Some(Failure::plain(message, self.retry_of_current(None)));
         let Some(running) = self.open.turn.running_mut() else {
             return;
         };
-        let (draft, next) = (running.draft.take(), running.next.take());
-        self.open.turn = if next.is_some() {
-            report_went_on(&reply, window, cx);
-            TurnState::Reloading { draft, next }
-        } else {
-            TurnState::Unsaved {
-                draft: draft.unwrap_or_default(),
-                reply,
-                progress: Progress::NotSaving,
-            }
+        self.open.turn = TurnState::Unsaved {
+            draft: running.draft.take().unwrap_or_default(),
+            reply,
+            progress: Progress::NotSaving,
+            next: running.next.take(),
         };
         cx.emit(ChatViewEvent::Settled);
         cx.notify();
@@ -312,7 +295,8 @@ impl ChatView {
     /// else takes.
     pub(super) fn report_unsaved_reply(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reply) = self.open.turn.unsaved_reply() {
-            report_went_on(reply, window, cx);
+            let report = format!("The chat went on before it was saved.\n\n{}", reply.text());
+            feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
     }
 

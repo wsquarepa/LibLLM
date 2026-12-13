@@ -315,9 +315,16 @@ impl AppView {
 
     /// Ends `request`, unless it was asked for interactively and a draft changed meanwhile: then
     /// the unsaved-changes guard asks about it, and discarding or saving it asks for the close
-    /// again. A reply asked for meanwhile is stored first.
+    /// again. A reply asked for meanwhile is stored first, and so is what was typed in Settings
+    /// since the close began. That is asked for once: a value that is refused does not hold the
+    /// window open.
     fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.read(cx).is_generating() {
+        // Without an open directory nothing typed can be saved, so it would be asked for forever.
+        let typed = self.session.open.is_some()
+            && self
+                .settings_modal()
+                .is_some_and(|settings| settings.read(cx).holds_uncommitted_text());
+        if typed || self.chat.read(cx).is_generating() {
             self.hand_over_unstored(window, cx);
             self.finish_after_writes(request, cx);
             return;

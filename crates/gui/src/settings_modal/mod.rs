@@ -1235,6 +1235,11 @@ impl SettingsModal {
             .collect()
     }
 
+    /// Whether an input holds text typed since its text was last asked to be saved.
+    pub(crate) fn holds_uncommitted_text(&self) -> bool {
+        self.texts.iter().any(|entry| entry.typed)
+    }
+
     /// Asks to save what was typed into the input of `setting`, if anything was.
     fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
         let entry = self.entry(setting);

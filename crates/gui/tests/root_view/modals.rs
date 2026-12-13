@@ -40,7 +40,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
-use crate::background_work::ask_for_a_session;
+use crate::background_work::{ask_for_a_session, run_while_held};
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::edit_group::open_edit_group_by_key;
 use crate::late_answers::{
@@ -230,6 +230,33 @@ async fn a_value_typed_in_settings_is_saved_when_the_window_closes(cx: &mut Test
         saved_config().api_url.as_deref(),
         Some("http://left.test/v1")
     );
+}
+
+/// The closing backup has saved what was typed in Settings and waits for a write as more is typed.
+/// A refused value is asked for once, and does not hold the window open.
+#[gpui::test]
+async fn a_value_typed_in_settings_while_the_window_closes_is_saved_too(cx: &mut TestAppContext) {
+    for (typed, saved) in [
+        ("http://late.test/v1", Some("http://late.test/v1")),
+        ("not a url", None),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        open_settings_at(&mut visual, Section::Connection);
+        type_without_leaving(&mut visual, Field::ApiUrl.selector(), "");
+        let held = hold_write_lock();
+        ask_for_a_session(&view, &mut visual);
+        assert!(!visual.simulate_close());
+        run_while_held(&mut visual);
+
+        type_text(&mut visual, typed);
+        let (release, holder) = held;
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(saved_config().api_url.as_deref(), saved);
+    }
 }
 
 /// Stores a rule that the app skips as it opens, with a toast that opens Library › Regex rules.
@@ -587,9 +614,8 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
 #[cfg(unix)]
 mod while_held {
     use adamantine_config::config_path;
-    
+
     use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
-    
 
     use super::*;
     use crate::background_work::ask_for_a_passkey_change;

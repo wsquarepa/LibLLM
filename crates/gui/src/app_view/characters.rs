@@ -3,7 +3,7 @@
 //! changed card, and deleting a card.
 
 use adamantine_app::characters::{
-    self, CharacterUsage, LibraryEntries, PersonaUsage, RoleDraft, RoleId, RoleSaveError,
+    self, CharacterUsage, LibraryEntries, PersonaUsage, RoleDraft, RoleId, RoleSaveError, SavedRole,
 };
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
@@ -101,13 +101,6 @@ fn name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Op
         | RoleSaveError::Storage { .. }
         | RoleSaveError::NotStored { .. } => None,
     }
-}
-
-/// What a save of a character or persona left: the picture it stored, if any, and the Library read
-/// again once it had committed. The read fails on its own, not the save.
-pub(super) struct AfterSave {
-    pub(super) picture: Option<StoredPicture>,
-    pub(super) entries: anyhow::Result<LibraryEntries>,
 }
 
 impl AppView {
@@ -275,11 +268,7 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((saved, entries)) => {
-                    let after = AfterSave {
-                        picture: saved.picture,
-                        entries,
-                    };
-                    view.role_saved(&library, editor, saved.id.into(), after, window, cx);
+                    view.role_saved(&library, editor, saved, entries, window, cx)
                 }
                 Err(error) => {
                     role_save_refused(&library, editor, saving.as_ref(), &error, window, cx)
@@ -289,20 +278,22 @@ impl AppView {
         );
     }
 
-    /// Shows the committed save of the character or persona `card` that `editor` asked for: the
-    /// Library shows the picture it stored and lists the cards as the save left them, with the
-    /// cursor on `card`, and the sidebar its sessions, which a rename names anew. A read after the
-    /// save that fails is logged, and the list says why it is missing.
-    pub(super) fn role_saved(
+    /// Shows the committed `saved` character or persona that `editor` asked for: the Library shows
+    /// the picture it stored and lists the cards as the save left them, with the cursor on the
+    /// card, and the sidebar its sessions, which a rename names anew. `entries` is the Library read
+    /// again once the save had committed; when that read failed it is logged, and the list says why
+    /// it is missing.
+    pub(super) fn role_saved<Id: Into<PortraitId>>(
         &mut self,
         library: &Entity<Library>,
         editor: EditorId,
-        card: PortraitId,
-        after: AfterSave,
+        saved: SavedRole<Id>,
+        entries: anyhow::Result<LibraryEntries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let AfterSave { picture, entries } = after;
+        let SavedRole { id, picture } = saved;
+        let card = id.into();
         if let Err(error) = &entries {
             tracing::warn!(?card, error = %error_chain(error.as_ref()), "app_view.role_relist");
         }

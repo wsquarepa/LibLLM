@@ -487,6 +487,37 @@ async fn an_accepted_passkey_closes_its_form_and_not_a_dialog_opened_over_it(
 }
 
 #[gpui::test]
+async fn enter_on_check_and_in_the_passkey_field_each_check_the_chain(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, [_, diff, _]) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+
+    click(&mut visual, leak(check_with_passkey_selector(&diff)));
+    type_into_focus(&mut visual, "not the passkey");
+    keys(&mut visual, "tab tab");
+    activate_focused(&mut visual);
+    let error = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, cx| {
+            let form = view.chain_passkey_dialog()?;
+            form.read(cx).error().map(str::to_owned)
+        })
+    };
+    wait_until(&mut visual, |visual| error(visual).is_some());
+    assert_eq!(
+        error(&visual).as_deref(),
+        Some("That passkey does not open this chain.")
+    );
+
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    activate_focused(&mut visual);
+    assert_eq!(
+        wait_for_verify_result(&view, &mut visual),
+        "Checked 2 backup points. No errors found."
+    );
+}
+
+#[gpui::test]
 async fn closing_while_a_chains_passkey_is_checked_leaves_the_chain_unchecked(
     cx: &mut TestAppContext,
 ) {

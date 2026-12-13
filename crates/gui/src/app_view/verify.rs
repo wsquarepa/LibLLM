@@ -100,6 +100,7 @@ impl AppView {
             dialog
                 .title("Check with its passkey")
                 .w(CHAIN_DIALOG_WIDTH)
+                .on_ok(|_, _, _| false)
                 .content(move |body, _, _| body.child(content.clone()))
                 .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
                 .on_close(move |_, _, cx| {

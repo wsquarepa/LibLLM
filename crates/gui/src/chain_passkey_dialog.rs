@@ -16,6 +16,7 @@ use gpui_component::{Disableable as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
 use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::keyboard::CONFIRMATION_CONTEXT;
 use crate::screens::{passkey_input, take_text};
 
 pub const CHAIN_PASSKEY_DIALOG_SELECTOR: &str = "chain-passkey-dialog";
@@ -131,6 +132,7 @@ impl Render for ChainPasskeyDialog {
         .debug_selector(|| CHAIN_PASSKEY_ERROR_SELECTOR.to_owned());
         v_flex()
             .debug_selector(|| CHAIN_PASSKEY_DIALOG_SELECTOR.to_owned())
+            .key_context(CONFIRMATION_CONTEXT)
             .gap_3()
             .child(
                 "This chain was made under an earlier passkey. The passkey is used for this \

@@ -128,7 +128,7 @@ pub fn replay_point(
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
     let backup_key = crate::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, backup_key)?;
+    let index = open_index(&index_path, keys)?;
 
     let current_fp = backup_key.map(crate::crypto::compute_kek_fingerprint);
     let target_entry =

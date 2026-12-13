@@ -133,8 +133,8 @@ pub fn verify_backups(
     scope: VerifyScope,
     progress: &OperationProgress,
 ) -> Result<VerifyReport, BackupError> {
+    let index = open_backup_index(data_dir, keys)?;
     let kek = resolve_backup_key(keys);
-    let index = open_backup_index(data_dir, kek)?;
     let current = kek.map(compute_kek_fingerprint);
     let archived = |entry: &BackupEntry| {
         matches!(
@@ -170,7 +170,7 @@ pub fn archived_chain_keys(
 ) -> Result<KeySet, ChainPasskeyError> {
     let salt = read_salt(data_dir)?;
     let archived = derive_key_set(passkey, &salt)?;
-    let index = open_backup_index(data_dir, resolve_backup_key(keys))?;
+    let index = open_backup_index(data_dir, keys)?;
     let point = index
         .find_entry(point_id)
         .ok_or_else(|| ChainPasskeyError::UnknownPoint {
@@ -198,7 +198,7 @@ pub fn check_archived_chain(
     archived: &KeySet,
     progress: &OperationProgress,
 ) -> Result<VerifyReport, BackupError> {
-    let index = open_backup_index(data_dir, resolve_backup_key(keys))?;
+    let index = open_backup_index(data_dir, keys)?;
     let point = index
         .find_entry(point_id)
         .ok_or_else(|| BackupError::RestoreUnknownId {
@@ -224,8 +224,8 @@ fn backups_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("backups")
 }
 
-fn open_backup_index(data_dir: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex, BackupError> {
-    open_index(&backups_dir(data_dir).join("index.json"), kek)
+fn open_backup_index(data_dir: &Path, keys: Option<&KeySet>) -> Result<BackupIndex, BackupError> {
+    open_index(&backups_dir(data_dir).join("index.json"), keys)
 }
 
 /// Checks `points` of `index` in order: each file, then, when `replay` gives a key for the

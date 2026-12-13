@@ -29,6 +29,8 @@ pub fn run(
     archived_passkey: Option<Zeroizing<String>>,
     askpass_program: Option<&Path>,
 ) -> Result<()> {
+    // A passkey that does not open the database is refused in our own words.
+    adamantine_storage::db::suppress_sqlcipher_log();
     let interactive = crate::interactive::is_interactive();
     let subcommand = match command {
         Some(RecoverCommand::List) => "list",
@@ -151,7 +153,7 @@ fn interactive_restore(
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let backup_key = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, backup_key)?;
+    let index = open_index(&index_path, keys)?;
 
     if index.entries.is_empty() {
         println!("No backup points found.");
@@ -361,8 +363,7 @@ fn interactive_verify(
     askpass_program: Option<&Path>,
     full: bool,
 ) -> Result<()> {
-    let kek = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&data_dir.join("backups/index.json"), kek)?;
+    let index = open_index(&data_dir.join("backups/index.json"), keys)?;
     cmd_verify(data_dir, &index, keys, None, askpass_program, full)
 }
 
@@ -422,7 +423,7 @@ fn cmd_restore(
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, kek)?;
+    let index = open_index(&index_path, keys)?;
 
     let entry = index
         .find_entry(id)

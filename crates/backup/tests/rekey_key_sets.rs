@@ -3,16 +3,17 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 
 use adamantine_backup::BackupConfig;
-use adamantine_backup::index::load_index;
+use adamantine_backup::error::BackupError;
+use adamantine_backup::index::{BackupIndex, load_index, open_index, save_index};
 use adamantine_backup::kill_point::recording::{State, states_during};
-use adamantine_backup::rekey::{
-    JOURNAL_FILENAME, PRE_REKEY_SIDECAR, prepare_rekey, settle_rekey, sidecar_path,
-};
+use adamantine_backup::rekey::{JOURNAL_FILENAME, PRE_REKEY_SIDECAR, prepare_rekey, settle_rekey};
 use adamantine_backup::restore::restore_to_point;
-use adamantine_backup::snapshot::create_snapshot;
+use adamantine_backup::snapshot::{create_snapshot, rebuild_index};
 use adamantine_backup::verify::verify_chain;
 use adamantine_core::crypto::{KeySet, derive_key_set, load_or_create_salt};
 use zeroize::Zeroizing;
@@ -35,7 +36,8 @@ fn rewrap_with_key_sets_preserves_chain_content() {
     create_snapshot(dir.path(), Some(&old_keys), &BackupConfig::default()).unwrap();
     let before = load_index(&dir.path().join("backups/index.json")).unwrap();
     prepare_rekey(dir.path(), &old_keys, &new_keys).unwrap();
-    settle_rekey(dir.path(), Some(new_keys.backup_key())).unwrap();
+    rekey_database(dir.path(), &old_keys, &new_keys);
+    settle_rekey(dir.path(), Some(&new_keys)).unwrap();
     let result = verify_chain(dir.path(), Some(&new_keys), None, true).unwrap();
     assert_eq!(result.checked_count, 1);
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -68,7 +70,7 @@ struct OlderStop {
     index_saved: bool,
 }
 
-const OLDER_STOPS: [OlderStop; 5] = [
+const OLDER_STOPS: [OlderStop; 7] = [
     OlderStop {
         after: "sidecar",
         database: "data.db.old-passkey",
@@ -104,6 +106,22 @@ const OLDER_STOPS: [OlderStop; 5] = [
         journal: false,
         index_saved: true,
     },
+    // The older build flushed the database but not the directory of the backups, so a power cut
+    // may have lost the journal and not the index after it, or both and not the database.
+    OlderStop {
+        after: "index, without the journal",
+        database: "data.db.old-passkey",
+        opens_with: FIXTURE_OLD,
+        journal: false,
+        index_saved: true,
+    },
+    OlderStop {
+        after: "database, without the journal and the index",
+        database: "data.db.new-passkey",
+        opens_with: FIXTURE_NEW,
+        journal: false,
+        index_saved: false,
+    },
 ];
 
 fn older_directory(stop: &OlderStop) -> tempfile::TempDir {
@@ -126,17 +144,22 @@ fn older_directory(stop: &OlderStop) -> tempfile::TempDir {
     dir
 }
 
+fn note_count(dir: &Path, keys: &KeySet) -> rusqlite::Result<i64> {
+    let conn = rusqlite::Connection::open(dir.join("data.db"))?;
+    conn.execute_batch(&keys.db_key().key_pragma())?;
+    conn.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+}
+
+fn open_index_as(dir: &Path, keys: &KeySet) -> Result<BackupIndex, BackupError> {
+    open_index(&dir.join("backups/index.json"), Some(keys))
+}
+
 /// Checks that the database of `dir` opens with `keys` and that all three points verify and
 /// restore with them, and returns what a kill after each step of settling the change leaves.
 fn assert_settles(dir: &Path, keys: &KeySet, state: &str) -> Vec<State> {
-    let rows = || -> rusqlite::Result<i64> {
-        let conn = rusqlite::Connection::open(dir.join("data.db"))?;
-        conn.execute_batch(&keys.db_key().key_pragma())?;
-        conn.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
-    };
-    assert_eq!(rows(), Ok(3), "{state}");
+    assert_eq!(note_count(dir, keys), Ok(3), "{state}");
 
-    let (settled, states) = states_during(dir, || settle_rekey(dir, Some(keys.backup_key())));
+    let (settled, states) = states_during(dir, || settle_rekey(dir, Some(keys)));
 
     settled.unwrap_or_else(|error| panic!("{state}: {error:?}"));
     let backups = dir.join("backups");
@@ -144,13 +167,8 @@ fn assert_settles(dir: &Path, keys: &KeySet, state: &str) -> Vec<State> {
     assert!(!backups.join(PRE_REKEY_SIDECAR).exists(), "{state}");
     let verified = verify_chain(dir, Some(keys), None, true).unwrap();
     assert_eq!(verified.errors, Vec::<String>::new(), "{state}");
-    let index = load_index(&backups.join("index.json")).unwrap();
-    assert_eq!(index.entries.len(), 3, "{state}");
-    for (entry, expected) in index.entries.iter().zip(1..) {
-        restore_to_point(dir, &entry.id, Some(keys), None)
-            .unwrap_or_else(|error| panic!("{state}: {error:?}"));
-        assert_eq!(rows(), Ok(expected), "{state}");
-    }
+    assert_points_restore(dir, keys, None, state);
+    assert_not_locked_out(dir, keys, state);
     states
 }
 
@@ -170,18 +188,144 @@ fn a_change_an_older_build_was_killed_in_settles_to_the_passkey_that_opens_the_d
     }
 }
 
+/// Re-keys the database of `dir` the way the app does, after `prepare_rekey`.
+fn rekey_database(dir: &Path, old: &KeySet, new: &KeySet) {
+    let conn = rusqlite::Connection::open(dir.join("data.db")).unwrap();
+    conn.execute_batch(&old.db_key().key_pragma()).unwrap();
+    conn.execute_batch(&new.db_key().rekey_pragma()).unwrap();
+}
+
+/// Checks that `opening`, the keys of the passkey that opens the database of `dir`, can take a
+/// backup, restore it and change the passkey, after which the next passkey can do so too.
+fn assert_not_locked_out(dir: &Path, opening: &KeySet, state: &str) {
+    let back_up_and_restore = |keys: &KeySet| {
+        create_snapshot(dir, Some(keys), &BackupConfig::default())
+            .unwrap_or_else(|error| panic!("{state}: no backup: {error:?}"));
+        let index = load_index(&dir.join("backups/index.json")).unwrap();
+        restore_to_point(dir, &index.entries.last().unwrap().id, Some(keys), None)
+            .unwrap_or_else(|error| panic!("{state}: no restore: {error:?}"));
+    };
+    let next = keys(dir, "the next passkey");
+    back_up_and_restore(opening);
+    prepare_rekey(dir, opening, &next)
+        .unwrap_or_else(|error| panic!("{state}: no passkey change: {error:?}"));
+    rekey_database(dir, opening, &next);
+    back_up_and_restore(&next);
+}
+
+fn rebuild_and_save(dir: &Path, keys: &KeySet) -> Result<(), BackupError> {
+    let backups = dir.join("backups");
+    let (index, warnings) = rebuild_index(&backups, Some(keys))?;
+    assert_eq!(warnings, Vec::<String>::new());
+    save_index(&backups.join("index.json"), &index)
+}
+
+/// Restores the three points of the fixture in turn, with `archived` for a chain `keys` does not
+/// open.
+fn assert_points_restore(dir: &Path, keys: &KeySet, archived: Option<&KeySet>, state: &str) {
+    let index = load_index(&dir.join("backups/index.json")).unwrap();
+    assert_eq!(index.entries.len(), 3, "{state}");
+    for (entry, rows) in index.entries.iter().zip(1..) {
+        restore_to_point(dir, &entry.id, Some(keys), archived)
+            .unwrap_or_else(|error| panic!("{state}: {error:?}"));
+        assert_eq!(note_count(dir, keys), Ok(rows), "{state}");
+    }
+}
+
 #[test]
 fn a_copy_of_the_index_that_a_power_cut_shortened_is_not_put_in_its_place() {
     let dir = older_directory(&OLDER_STOPS[2]);
     let backups = dir.path().join("backups");
     let index = std::fs::read(backups.join("index.json")).unwrap();
-    let copy = sidecar_path(&backups);
+    let copy = backups.join(PRE_REKEY_SIDECAR);
     let whole = std::fs::read(&copy).unwrap();
     std::fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
 
-    let settled = settle_rekey(dir.path(), Some(keys(dir.path(), FIXTURE_OLD).backup_key()));
+    let settled = settle_rekey(dir.path(), Some(&keys(dir.path(), FIXTURE_OLD)));
 
     assert!(settled.is_err());
     assert_eq!(std::fs::read(backups.join("index.json")).unwrap(), index);
     assert!(backups.join(JOURNAL_FILENAME).exists());
+}
+
+/// Every file of `dir/backups` with its bytes.
+fn backup_files(dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
+    std::fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_pending_change_is_settled_only_with_the_passkey_that_opens_the_database() {
+    for rekeyed in [false, true] {
+        let state = format!("database changed: {rekeyed}");
+        let dir = older_directory(&OLDER_STOPS[0]);
+        let old = keys(dir.path(), FIXTURE_OLD);
+        let new = keys(dir.path(), FIXTURE_NEW);
+        let before = backup_files(dir.path());
+        open_index_as(dir.path(), &new).unwrap();
+        assert_eq!(backup_files(dir.path()), before, "only a copy of the index");
+        assert_points_restore(dir.path(), &old, None, &state);
+        prepare_rekey(dir.path(), &old, &new).unwrap();
+        if rekeyed {
+            rekey_database(dir.path(), &old, &new);
+        }
+        let (opening, other) = if rekeyed { (&new, &old) } else { (&old, &new) };
+        let before = backup_files(dir.path());
+
+        let opened = open_index_as(dir.path(), other).map(drop);
+        let rebuilt = rebuild_and_save(dir.path(), other);
+
+        assert!(opened.is_err(), "{state}");
+        assert!(rebuilt.is_err(), "{state}");
+        assert_eq!(backup_files(dir.path()), before, "{state}");
+        open_index_as(dir.path(), opening).unwrap();
+        assert_points_restore(dir.path(), opening, None, &state);
+        assert_not_locked_out(dir.path(), opening, &state);
+    }
+}
+
+#[test]
+fn a_damaged_database_settles_a_pending_change_only_while_it_shows_its_passkey() {
+    let pending = || {
+        let dir = older_directory(&OLDER_STOPS[0]);
+        let old = keys(dir.path(), FIXTURE_OLD);
+        let new = keys(dir.path(), FIXTURE_NEW);
+        open_index_as(dir.path(), &old).unwrap();
+        prepare_rekey(dir.path(), &old, &new).unwrap();
+        (dir, old, new)
+    };
+    const PAGE: usize = 4096;
+
+    let (dir, old, new) = pending();
+    let database = dir.path().join("data.db");
+    let mut bytes = std::fs::read(&database).unwrap();
+    bytes[PAGE..].fill(0);
+    std::fs::write(&database, bytes).unwrap();
+    assert!(open_index_as(dir.path(), &new).is_err());
+    assert_points_restore(dir.path(), &old, None, "second page damaged");
+    assert_not_locked_out(dir.path(), &old, "second page damaged");
+
+    // Nothing left to tell the passkey by: the person has to say so by moving the file away.
+    for passkey in [FIXTURE_OLD, FIXTURE_NEW] {
+        let (dir, old, new) = pending();
+        let database = dir.path().join("data.db");
+        std::fs::write(&database, [1; 2 * PAGE]).unwrap();
+        let before = backup_files(dir.path());
+        for keys in [&old, &new] {
+            let refusal = open_index_as(dir.path(), keys).unwrap_err();
+            assert!(
+                matches!(refusal, BackupError::RekeyWrongPasskey { .. }),
+                "{refusal:?}"
+            );
+        }
+        assert_eq!(backup_files(dir.path()), before);
+        std::fs::remove_file(database).unwrap();
+
+        let given = keys(dir.path(), passkey);
+        assert_points_restore(dir.path(), &given, None, passkey);
+        assert_not_locked_out(dir.path(), &given, passkey);
+    }
 }

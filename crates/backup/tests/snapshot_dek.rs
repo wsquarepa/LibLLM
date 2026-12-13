@@ -60,7 +60,7 @@ fn new_base_backup_stamps_wrapped_dek_and_fingerprint() {
     create_snapshot(data_dir, Some(&key_set(data_dir, passkey)), &dummy_config()).unwrap();
 
     let idx_path = data_dir.join("backups/index.json");
-    let index = open_index(&idx_path, Some(&kek)).unwrap();
+    let index = open_index(&idx_path, Some(&key_set(data_dir, passkey))).unwrap();
     let base = index
         .entries
         .iter()
@@ -79,7 +79,6 @@ fn diff_backup_reuses_chain_dek_and_restore_succeeds() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path();
     let passkey = "pw";
-    let kek = *key_set(data_dir, passkey).backup_key();
 
     setup_encrypted_db(data_dir, passkey);
     insert_encrypted(data_dir, passkey, "a", "1");
@@ -88,7 +87,11 @@ fn diff_backup_reuses_chain_dek_and_restore_succeeds() {
     insert_encrypted(data_dir, passkey, "b", "2");
     create_snapshot(data_dir, Some(&key_set(data_dir, passkey)), &dummy_config()).unwrap();
 
-    let idx = open_index(&data_dir.join("backups/index.json"), Some(&kek)).unwrap();
+    let idx = open_index(
+        &data_dir.join("backups/index.json"),
+        Some(&key_set(data_dir, passkey)),
+    )
+    .unwrap();
     let diff = idx
         .entries
         .iter()

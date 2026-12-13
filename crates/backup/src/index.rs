@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
+use adamantine_core::crypto::KeySet;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -466,11 +467,11 @@ pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
     })
 }
 
-/// Loads an index under the caller's writer lock, recovering any pending re-key
-/// journal and persisting any pending migrations. Callers that don't have a KEK (e.g.,
-/// unencrypted data dirs, or ops that will only read raw file hashes) pass
-/// `None`; in that case only the unencrypted migration branch runs.
-pub fn open_index(path: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex> {
+/// Loads an index under the caller's writer lock, settling any pending passkey change (see
+/// [`crate::rekey::settle_rekey`] for what it refuses) and persisting any pending migrations.
+/// Callers without keys (e.g., unencrypted data dirs, or ops that will only read raw file
+/// hashes) pass `None`; in that case only the unencrypted migration branch runs.
+pub fn open_index(path: &Path, keys: Option<&KeySet>) -> Result<BackupIndex> {
     let backups_dir = path.parent().ok_or_else(|| BackupError::IndexNoParent {
         path: path.to_owned(),
     })?;
@@ -479,10 +480,10 @@ pub fn open_index(path: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex> {
         .ok_or_else(|| BackupError::BackupsDirNoParent {
             path: backups_dir.to_owned(),
         })?;
-    crate::rekey::settle_rekey(data_dir, kek)?;
+    crate::rekey::settle_rekey(data_dir, keys)?;
     let mut index = load_index(path)?;
     let starting_version = index.version;
-    crate::migrations::run_migrations(&mut index, backups_dir, kek)?;
+    crate::migrations::run_migrations(&mut index, backups_dir, keys.map(KeySet::backup_key))?;
     if index.version != starting_version {
         save_index(path, &index)?;
     }
@@ -799,12 +800,12 @@ mod tests {
         let data_dir = tmp.path();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-        let kek = *key_set(data_dir, "pw").backup_key();
+        let keys = key_set(data_dir, "pw");
 
         let plaintext = b"x" as &[u8];
         let id = "20260421T010000.000Z".to_string();
         let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
-        let payload = crate::crypto::encrypt_payload(plaintext, &kek).unwrap();
+        let payload = crate::crypto::encrypt_payload(plaintext, keys.backup_key()).unwrap();
         adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
 
         let legacy = BackupIndex {
@@ -827,7 +828,7 @@ mod tests {
         let index_path = backups_dir.join("index.json");
         save_index(&index_path, &legacy).unwrap();
 
-        let opened = open_index(&index_path, Some(&kek)).unwrap();
+        let opened = open_index(&index_path, Some(&keys)).unwrap();
         assert_eq!(opened.version, SCHEMA_VERSION);
         assert!(opened.entries[0].wrapped_dek.is_some());
     }

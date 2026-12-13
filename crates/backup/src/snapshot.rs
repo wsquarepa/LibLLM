@@ -62,7 +62,7 @@ fn snapshot(
 
     let index_path = backups_dir.join("index.json");
     let backup_key = crate::crypto::resolve_backup_key(keys);
-    let mut index = open_index(&index_path, backup_key)?;
+    let mut index = open_index(&index_path, keys)?;
     let db_key = keys.map(KeySet::db_key);
 
     let existing_chain_dek: Option<[u8; 32]> = match (backup_key, index.latest_base()) {
@@ -316,7 +316,7 @@ pub fn rebuild_index_stepwise<B>(
     // While a passkey change is pending, the index may hold the only copy of a chain key that the
     // current passkey opens, so the change is settled before that index is replaced. An index
     // that cannot be read has no such copy, and is what a rebuild is for.
-    match crate::rekey::settle_rekey(data_dir, backup_key) {
+    match crate::rekey::settle_rekey(data_dir, keys) {
         Ok(())
         | Err(
             BackupError::IndexRead { .. }
@@ -1694,7 +1694,7 @@ mod tests {
         conn.execute_batch(&new_keys.db_key().rekey_pragma())
             .unwrap();
         drop(conn);
-        crate::rekey::settle_rekey(data_dir, Some(new_keys.backup_key())).unwrap();
+        crate::rekey::settle_rekey(data_dir, Some(&new_keys)).unwrap();
     }
 
     #[test]

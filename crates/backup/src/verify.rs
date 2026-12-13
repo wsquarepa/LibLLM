@@ -161,7 +161,7 @@ pub fn verify_chain(
 ) -> Result<VerifyResult> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let index = crate::index::open_index(&index_path, crate::crypto::resolve_backup_key(keys))?;
+    let index = crate::index::open_index(&index_path, keys)?;
     verify_chain_with_index(&backups_dir, &index, keys, archived_keys, full_replay)
 }
 

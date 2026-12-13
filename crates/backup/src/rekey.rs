@@ -9,6 +9,7 @@
 //! passkey opens. Each stage is flushed to disk before the next one starts.
 
 use adamantine_core::crypto::{KeySet, sync_dir, write_atomic};
+use rusqlite::{ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,8 @@ use crate::error::{BackupError, RekeyJournalUnresolvable, Result};
 use crate::format::{decode_base_blob, encode_base_blob};
 use crate::hash::hash_bytes;
 use crate::index::{
-    BackupEntry, BackupType, FingerprintField, WrappedDek, load_index, open_index, save_index,
+    BackupEntry, BackupIndex, BackupType, FingerprintField, WrappedDek, load_index, open_index,
+    save_index,
 };
 use crate::kill_point;
 
@@ -60,7 +62,7 @@ fn read_journal(backups_dir: &Path) -> Result<Option<RekeyJournal>> {
 
 /// Re-wraps the key of every chain under `old_keys` in its base file's header, after writing the
 /// journal. The caller must then rekey the database and call [`settle_rekey`], with the new
-/// backup key once the database has changed and with the old one when it has not.
+/// keys once the database has changed and with the old ones when it has not.
 ///
 /// Errors when the index, a base file or the journal cannot be read or written. An error before
 /// the journal is written has changed nothing.
@@ -73,7 +75,7 @@ pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> R
 
     let old_kek = old_keys.backup_key();
     let new_kek = new_keys.backup_key();
-    let index = open_index(&index_path, Some(old_kek))?;
+    let index = open_index(&index_path, Some(old_keys))?;
     let old_fp = compute_kek_fingerprint(old_kek);
     let rewraps = index
         .entries
@@ -104,83 +106,128 @@ pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> R
 }
 
 /// Finishes or undoes an interrupted passkey change, so that the chains it touched open with
-/// `current_kek`, the backup key of the passkey that opens the database now. Does nothing when no
-/// change is pending. A kill part-way leaves a state this settles again.
+/// `keys`. Does nothing when no change is pending. A kill part-way leaves a state this settles
+/// again.
 ///
-/// Errors with [`BackupError::RekeyJournalNoKek`] when a change is pending and `current_kek` is
-/// `None`, and with [`BackupError::RekeyJournalUnresolvable`] when `current_kek` is neither key
-/// the journal names; both leave the journal in place, as does a failure to read or write a file.
-pub fn settle_rekey(data_dir: &Path, current_kek: Option<&[u8; 32]>) -> Result<()> {
+/// Which way to settle rests on which passkey opens the database, so `keys` are tried on it first.
+/// Without a database file, either passkey the journal names will do. With a journal, this errors
+/// with [`BackupError::RekeyJournalNoKek`] when there are no `keys`, with
+/// [`BackupError::RekeyWrongPasskey`] when they do not open the database, and with
+/// [`BackupError::RekeyJournalUnresolvable`] when they do but the journal names another two
+/// passkeys. Each of them, and a failure to read or write a file, leaves the journal in place.
+pub fn settle_rekey(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let backups_dir = data_dir.join("backups");
     let sidecar = sidecar_path(&backups_dir);
-    match read_journal(&backups_dir)? {
-        None if !sidecar.exists() => return Ok(()),
-        // An older build stopped before its journal, with headers already re-wrapped and the
-        // index still the old one, or after removing the journal, with both already new.
-        None => restore_headers(&backups_dir)?,
-        Some(journal) => {
-            let kek = current_kek.ok_or(BackupError::RekeyJournalNoKek)?;
-            let current = compute_kek_fingerprint(kek);
-            if current == journal.new_fp {
-                adopt_headers(&backups_dir, &journal, kek)?;
-            } else if current == journal.old_fp {
-                if sidecar.exists() {
-                    restore_index_from_sidecar(&backups_dir)?;
-                }
-                restore_headers(&backups_dir)?;
-            } else {
-                return Err(BackupError::RekeyJournalUnresolvable(Box::new(
-                    RekeyJournalUnresolvable {
-                        current,
-                        old_fp: journal.old_fp,
-                        new_fp: journal.new_fp,
-                        sidecar: sidecar.exists().then_some(sidecar),
-                        index: backups_dir.join("index.json"),
-                        journal: journal_path(&backups_dir),
-                    },
-                )));
-            }
-        }
+    let journal = read_journal(&backups_dir)?;
+    if journal.is_none() && !sidecar.exists() {
+        return Ok(());
     }
+    let database = data_dir.join("data.db");
+    let proven = match keys {
+        None => Err(BackupError::RekeyJournalNoKek),
+        Some(keys) if opens_database(&database, keys)? => Ok(keys.backup_key()),
+        Some(_) => Err(BackupError::RekeyWrongPasskey { database }),
+    };
+    let kek = match proven {
+        Ok(kek) => kek,
+        // Only a sidecar, which an older build left before its journal or after removing it:
+        // nothing is blocked, so it waits for the passkey that opens the database.
+        Err(_) if journal.is_none() => return Ok(()),
+        Err(refusal) => return Err(refusal),
+    };
+    let current = compute_kek_fingerprint(kek);
+    if let Some(journal) = journal
+        && current != journal.old_fp
+        && current != journal.new_fp
+    {
+        return Err(BackupError::RekeyJournalUnresolvable(Box::new(
+            RekeyJournalUnresolvable {
+                current,
+                old_fp: journal.old_fp,
+                new_fp: journal.new_fp,
+                sidecar: sidecar.exists().then_some(sidecar),
+                index: backups_dir.join("index.json"),
+                journal: journal_path(&backups_dir),
+            },
+        )));
+    }
+    restore_index_from_sidecar(&backups_dir, &current)?;
+    restore_headers(&backups_dir, kek)?;
+    adopt_headers(&backups_dir, kek, &current)?;
     sync(&backups_dir)?;
     remove(&sidecar, "sidecar removed")?;
     remove(&journal_path(&backups_dir), "journal removed")
 }
 
-/// Takes the chain keys that [`prepare_rekey`] put in the headers into the index. A base whose
-/// file is missing or whose header `new_kek` does not open keeps its old wrap and so shows as
-/// archived under the old passkey, which can still open it.
-fn adopt_headers(backups_dir: &Path, journal: &RekeyJournal, new_kek: &[u8; 32]) -> Result<()> {
+/// Whether `keys` open the database at `path`, or there is none. Only its first page is read, so
+/// damage further in does not hide which key is the right one. Damage to the first page cannot be
+/// told from a wrong key.
+fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
+    let probe = || {
+        let connection =
+            rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch(&keys.db_key().key_pragma())?;
+        connection.query_row("PRAGMA schema_version", [], |_| Ok(()))
+    };
+    let exists = path
+        .try_exists()
+        .map_err(|source| BackupError::FindDatabase {
+            path: path.to_owned(),
+            source,
+        })?;
+    if !exists {
+        return Ok(true);
+    }
+    match probe() {
+        Ok(()) => Ok(true),
+        Err(error) if error.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Ok(false),
+        Err(source) => Err(BackupError::ProbeDatabase {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Takes the chain keys that `kek`, of the fingerprint `current`, opens from the headers into the
+/// index, for each chain the index has under another key. A base whose file is missing keeps its
+/// old wrap and so shows as archived under the old passkey.
+fn adopt_headers(backups_dir: &Path, kek: &[u8; 32], current: &str) -> Result<()> {
     let index_path = backups_dir.join("index.json");
     let mut index = load_index(&index_path)?;
+    let mut adopted = false;
     for entry in &mut index.entries {
-        if !is_base_under(entry, &journal.old_fp) || !backups_dir.join(&entry.filename).exists() {
+        let under_another = matches!(
+            &entry.kek_fingerprint,
+            Some(FingerprintField::Known(fingerprint)) if fingerprint != current
+        );
+        if !under_another || !backups_dir.join(&entry.filename).exists() {
             continue;
         }
         let bytes = read_base(backups_dir, entry)?;
-        let header = decode_base_blob(&bytes)
-            .map(|(wrapped, _)| wrapped)
-            .filter(|wrapped| unwrap_dek(wrapped, new_kek).is_ok());
-        let Some(wrapped) = header else {
-            tracing::warn!(id = %entry.id, "backup.rekey.header_not_rewrapped");
-            continue;
-        };
-        entry.wrapped_dek = Some(wrapped);
-        entry.kek_fingerprint = Some(FingerprintField::Known(journal.new_fp.clone()));
-        entry.file_hash = hash_bytes(&bytes);
-        entry.stored_size = bytes.len() as u64;
+        if let Some((wrapped, _)) = decode_base_blob(&bytes)
+            && unwrap_dek(&wrapped, kek).is_ok()
+        {
+            entry.wrapped_dek = Some(wrapped);
+            entry.kek_fingerprint = Some(FingerprintField::Known(current.to_owned()));
+            entry.file_hash = hash_bytes(&bytes);
+            entry.stored_size = bytes.len() as u64;
+            adopted = true;
+        }
     }
-    save_index(&index_path, &index)?;
-    kill_point::reached("index");
+    if adopted {
+        save_index(&index_path, &index)?;
+        kill_point::reached("index");
+    }
     Ok(())
 }
 
-/// Puts the chain keys the index holds back into the headers. Needs no key: the payloads never
-/// changed and the index holds the wraps the headers had.
-fn restore_headers(backups_dir: &Path) -> Result<()> {
+/// Puts the chain keys that `kek` opens from the index back into the headers. The payloads never
+/// changed, and the index holds the wraps the headers had.
+fn restore_headers(backups_dir: &Path, kek: &[u8; 32]) -> Result<()> {
     let index = load_index(&backups_dir.join("index.json"))?;
     for entry in &index.entries {
         if let Some(wrapped) = &entry.wrapped_dek
+            && unwrap_dek(wrapped, kek).is_ok()
             && backups_dir.join(&entry.filename).exists()
         {
             embed_wrap(backups_dir, entry, wrapped)?;
@@ -189,14 +236,30 @@ fn restore_headers(backups_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Undoes the index an older build saved before the database had changed. The copy is read first:
-/// it was never flushed, so a power cut may have left it cut short.
-fn restore_index_from_sidecar(backups_dir: &Path) -> Result<()> {
+/// Undoes the index an older build saved before the database had changed: puts its copy of the
+/// one before back, when only the copy has chains under `current`, the fingerprint of the key
+/// that opens the database. The copy itself stays until the headers are back too, since it can be
+/// the only sign that they are not.
+fn restore_index_from_sidecar(backups_dir: &Path, current: &str) -> Result<()> {
     let sidecar = sidecar_path(backups_dir);
-    load_index(&sidecar)?;
-    std::fs::rename(&sidecar, backups_dir.join("index.json"))
-        .map_err(BackupError::RekeyRestoreIndexSidecar)?;
-    kill_point::reached("index");
+    let index_path = backups_dir.join("index.json");
+    let has_current = |index: &BackupIndex| {
+        index
+            .entries
+            .iter()
+            .any(|entry| is_base_under(entry, current))
+    };
+    let copy = match load_index(&sidecar) {
+        Ok(copy) => copy,
+        Err(BackupError::IndexRead { source, .. }) => {
+            return Err(BackupError::RekeyReadIndexSidecar(source));
+        }
+        Err(error) => return Err(error),
+    };
+    if has_current(&copy) && !load_index(&index_path).is_ok_and(|index| has_current(&index)) {
+        save_index(&index_path, &copy)?;
+        kill_point::reached("index");
+    }
     Ok(())
 }
 
@@ -222,8 +285,9 @@ fn chain_dek(backups_dir: &Path, entry: &BackupEntry, kek: &[u8; 32]) -> Result<
         source: Box::new(source),
     })?;
     let bytes = read_base(backups_dir, entry)?;
-    let header_dek = decode_base_blob(&bytes).and_then(|(header, _)| unwrap_dek(&header, kek).ok());
-    if header_dek.is_some_and(|header_dek| header_dek != dek) {
+    if let Some((header, _)) = decode_base_blob(&bytes)
+        && unwrap_dek(&header, kek).is_ok_and(|header_dek| header_dek != dek)
+    {
         return Err(BackupError::RekeyHeaderMismatch {
             id: entry.id.clone(),
         });
@@ -387,7 +451,7 @@ mod tests {
     fn a_key_that_is_neither_old_nor_new_is_refused_with_the_manual_steps() {
         let tmp = TempDir::new().unwrap();
         make_populated_with_diff(tmp.path(), "old-pw");
-        let other_kek = *key_set(tmp.path(), "other").backup_key();
+        let other = key_set(tmp.path(), "other");
         prepare_rekey(
             tmp.path(),
             &key_set(tmp.path(), "old-pw"),
@@ -396,7 +460,7 @@ mod tests {
         .unwrap();
         let backups_dir = tmp.path().join("backups");
         let refusal = || {
-            settle_rekey(tmp.path(), Some(&other_kek))
+            settle_rekey(tmp.path(), Some(&other))
                 .unwrap_err()
                 .to_string()
         };
@@ -431,7 +495,8 @@ mod tests {
     fn a_rekey_rewrites_only_the_wraps_and_the_old_key_opens_none_of_them() {
         let tmp = TempDir::new().unwrap();
         let (old_kek, dek, base_id, diff_id) = make_populated_with_diff(tmp.path(), "old-pw");
-        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
+        let new_keys = key_set(tmp.path(), "new-pw");
+        let new_kek = *new_keys.backup_key();
         let backups_dir = tmp.path().join("backups");
         let files = |index: &BackupIndex| {
             let read = |id: &str| {
@@ -448,7 +513,7 @@ mod tests {
             &key_set(tmp.path(), "new-pw"),
         )
         .unwrap();
-        settle_rekey(tmp.path(), Some(&new_kek)).unwrap();
+        settle_rekey(tmp.path(), Some(&new_keys)).unwrap();
 
         let index = load_index(&backups_dir.join("index.json")).unwrap();
         assert_eq!(files(&index), before, "no ciphertext changed");
@@ -494,7 +559,8 @@ mod tests {
     fn a_chain_whose_file_has_gone_does_not_stop_the_others_from_being_settled() {
         let tmp = TempDir::new().unwrap();
         let (_old_kek, _dek, base_id, _diff_id) = make_populated_with_diff(tmp.path(), "old-pw");
-        let new_kek = *key_set(tmp.path(), "new-pw").backup_key();
+        let new_keys = key_set(tmp.path(), "new-pw");
+        let new_kek = *new_keys.backup_key();
         let backups_dir = tmp.path().join("backups");
         let index_path = backups_dir.join("index.json");
         let mut index = load_index(&index_path).unwrap();
@@ -514,7 +580,7 @@ mod tests {
         .unwrap();
         std::fs::remove_file(gone).unwrap();
 
-        settle_rekey(tmp.path(), Some(&new_kek)).unwrap();
+        settle_rekey(tmp.path(), Some(&new_keys)).unwrap();
 
         let index = load_index(&index_path).unwrap();
         let fingerprint = |id: &str| index.find_entry(id).unwrap().kek_fingerprint.clone();

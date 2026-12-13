@@ -279,7 +279,7 @@ mod tests {
         let index = data_dir.join("backups").join("index.json");
         match keys {
             None => load_index(&index).unwrap().entries[0].id.clone(),
-            Some(keys) => adamantine_backup::index::open_index(&index, Some(keys.backup_key()))
+            Some(keys) => adamantine_backup::index::open_index(&index, Some(keys))
                 .unwrap()
                 .entries[0]
                 .id

@@ -135,8 +135,13 @@ fn read_only_recover_refuses_old_index_without_writing() {
     assert_read_only_recover_refuses_maintenance(data_dir, &["--no-encrypt"]);
 }
 
-#[test]
-fn read_only_recover_refuses_pending_rekey_without_writing() {
+/// An encrypted directory with one backup point, whose passkey change from "old" to "new" was
+/// killed before the database changed, or right after it when `rekeyed`.
+#[expect(
+    clippy::expect_used,
+    reason = "a test fixture that cannot be built fails the test"
+)]
+fn directory_with_a_pending_passkey_change(rekeyed: bool) -> tempfile::TempDir {
     let dir = common::temp_dir();
     let data_dir = dir.path();
     let salt =
@@ -152,12 +157,60 @@ fn read_only_recover_refuses_pending_rekey_without_writing() {
     create_snapshot(data_dir, Some(&old_keys), &BackupConfig::default())
         .expect("create encrypted snapshot");
     prepare_rekey(data_dir, &old_keys, &new_keys).expect("stage backup re-key");
-    Database::open(&db_path, Some(old_keys.db_key()))
-        .expect("open database for re-key")
-        .rekey(old_keys.db_key(), new_keys.db_key())
-        .expect("re-key the database and leave backup journal pending");
+    if rekeyed {
+        Database::open(&db_path, Some(old_keys.db_key()))
+            .expect("open database for re-key")
+            .rekey(old_keys.db_key(), new_keys.db_key())
+            .expect("re-key the database and leave backup journal pending");
+    }
+    dir
+}
 
-    assert_read_only_recover_refuses_maintenance(data_dir, &["--passkey", "new"]);
+#[test]
+fn read_only_recover_refuses_pending_rekey_without_writing() {
+    let dir = directory_with_a_pending_passkey_change(true);
+
+    assert_read_only_recover_refuses_maintenance(dir.path(), &["--passkey", "new"]);
+}
+
+#[test]
+fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
+    for (rekeyed, opening, other) in [(false, "old", "new"), (true, "new", "old")] {
+        let dir = directory_with_a_pending_passkey_change(rekeyed);
+        let backups_dir = dir.path().join("backups");
+        let point = load_index(&backups_dir.join("index.json"))
+            .expect("load backup index")
+            .entries[0]
+            .id
+            .clone();
+        let recover = |passkey: &str, args: &[&str]| {
+            let output = Command::new(client_bin())
+                .arg("-d")
+                .arg(dir.path())
+                .args(["--passkey", passkey, "recover"])
+                .args(args)
+                .output()
+                .expect("spawn recovery command");
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status.success(), stderr)
+        };
+        let restore = ["restore", point.as_str(), "--yes"];
+        let before = backup_files(&backups_dir);
+
+        for args in [&restore[..], &["rebuild-index"]] {
+            let (succeeded, stderr) = recover(other, args);
+            assert!(!succeeded, "{other} {args:?}");
+            assert!(
+                stderr.starts_with("Error: a passkey change was interrupted, and this passkey"),
+                "{other} {args:?}: {stderr}"
+            );
+            assert!(backup_files(&backups_dir) == before, "{other} {args:?}");
+        }
+        for args in [&["rebuild-index"][..], &restore] {
+            let (succeeded, stderr) = recover(opening, args);
+            assert!(succeeded, "{opening} {args:?}: {stderr}");
+        }
+    }
 }
 
 #[expect(

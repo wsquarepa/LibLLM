@@ -367,9 +367,9 @@ pub enum BackupError {
         source: std::io::Error,
     },
 
-    /// Restoring the index from the sidecar an older build left failed.
-    #[error("restore index.json from sidecar")]
-    RekeyRestoreIndexSidecar(#[source] std::io::Error),
+    /// Reading the copy of the index an older build left failed.
+    #[error("read index.json.pre-rekey")]
+    RekeyReadIndexSidecar(#[source] std::io::Error),
 
     /// An active base chain is missing its wrapped DEK during rekey.
     #[error("active chain {id} missing wrapped DEK")]
@@ -418,6 +418,30 @@ pub enum BackupError {
          run with the passkey active at rekey time"
     )]
     RekeyJournalNoKek,
+
+    /// A passkey change is pending and the given passkey does not open the database.
+    #[error(
+        "a passkey change was interrupted, and this passkey does not open {database}; \
+         give the one that does, the old or the new. If the database is damaged and neither \
+         does, move it and its -wal file out of the data directory, then try again"
+    )]
+    RekeyWrongPasskey { database: PathBuf },
+
+    /// The live database could not be looked for while a passkey change was pending.
+    #[error("look for the database {path}")]
+    FindDatabase {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Which passkey opens the live database could not be found out.
+    #[error("read the database {path} to see which passkey opens it")]
+    ProbeDatabase {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
 
     /// The changes made in a directory could not be flushed to disk.
     #[error("flush {path} to disk")]

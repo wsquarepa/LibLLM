@@ -167,7 +167,7 @@ pub fn list_backup_points(
     keys: Option<&KeySet>,
 ) -> Result<Vec<BackupPoint>, ListBackupPointsError> {
     let kek = resolve_backup_key(keys);
-    let index = open_index(&data_dir.join("backups").join("index.json"), kek)?;
+    let index = open_index(&data_dir.join("backups").join("index.json"), keys)?;
     let current = kek.map(compute_kek_fingerprint);
     Ok(backup_points(&index, current.as_deref()))
 }

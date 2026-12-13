@@ -54,7 +54,7 @@ use adamantine_storage::db::Database;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::data_dir::{self, DATABASE_FILE, DataDirError, DataDirState};
+use crate::data_dir::{self, DataDirError, DataDirState};
 use crate::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_core::crypto::derive_key_set;
 
@@ -163,18 +163,13 @@ pub fn change_passkey(
         return Err(PasskeyChangeError::BackupRewrap(Box::new(source)));
     }
     if let Err(source) = db.rekey(current.db_key(), new_keys.db_key()) {
-        // While it is not certain that the old key still opens the database, the journal stays
-        // and the next backup operation goes by whichever key does.
-        let database = path.join(DATABASE_FILE);
-        if Database::open_read_only_at_any_version(&database, Some(current.db_key())).is_ok() {
-            undo_rewrap(path, current);
-        }
+        undo_rewrap(path, current);
         return Err(PasskeyChangeError::DatabaseRekey { source });
     }
     kill_point::reached("database");
 
     let mut cleanup_failures = Vec::new();
-    if let Err(error) = settle_rekey(path, Some(new_keys.backup_key())) {
+    if let Err(error) = settle_rekey(path, Some(&new_keys)) {
         cleanup_failures.push(CleanupFailure::BackupJournal(error));
     }
     if let Some(store) = store
@@ -188,11 +183,12 @@ pub fn change_passkey(
     })
 }
 
-/// Puts the backup chains back under `current`. A failure is logged, not raised: the caller is
-/// already reporting why the change failed, and the next backup operation with the old key set
-/// finishes this from the journal.
+/// Puts the backup chains back under `current`, unless the database does not open with it. A
+/// failure is logged, not raised: the caller is already reporting why the change failed, and the
+/// next backup operation finishes this from the journal, with whichever passkey opens the
+/// database.
 fn undo_rewrap(path: &Path, current: &KeySet) {
-    if let Err(error) = settle_rekey(path, Some(current.backup_key())) {
+    if let Err(error) = settle_rekey(path, Some(current)) {
         tracing::error!(error = %error_chain(&error), path = %path.display(), "passkey_change.rollback");
     }
 }
@@ -207,6 +203,7 @@ mod tests {
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_backup::verify::verify_chain;
     use adamantine_core::config::BackupConfig;
+    use adamantine_core::crypto::KeySet;
     use adamantine_core::text::error_chain;
 
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
@@ -396,7 +393,7 @@ mod tests {
             stop(HEADER, OLD, 4, &[HEADER, DONE]),
             stop(HEADER, OLD, 4, &[HEADER, HEADER, DONE]),
             stop("database", NEW, 4, &["index", DONE]),
-            stop("index", NEW, 4, &["index", DONE]),
+            stop("index", NEW, 4, &[DONE]),
             stop(DONE, NEW, 4, &[]),
         ]
     };
@@ -441,7 +438,26 @@ mod tests {
                 "{state}: {point:?}"
             );
         }
+        assert_not_locked_out(dir, &keys, state);
         recovery
+    }
+
+    /// Checks that the passkey of `keys` can take a backup, restore it and change the passkey.
+    fn assert_not_locked_out(dir: &Path, keys: &KeySet, state: &str) {
+        let back_up_and_restore = |keys: &KeySet| {
+            create_snapshot(dir, Some(keys), &BACKUP)
+                .unwrap_or_else(|error| panic!("{state}: no backup: {error:?}"));
+            let newest = &list_backup_points(dir, Some(keys)).unwrap()[0];
+            restore_backup(dir, &newest.id, Some(keys), None, NewerDataLoss::Accept)
+                .unwrap_or_else(|error| panic!("{state}: no restore: {error:?}"));
+        };
+        back_up_and_restore(keys);
+        let mut db = Database::open(&dir.join("data.db"), Some(keys.db_key())).unwrap();
+        let next = change_passkey(dir, &mut db, keys, passkey("the next one"), &BACKUP, None)
+            .unwrap_or_else(|error| panic!("{state}: no passkey change: {error:?}"));
+        assert!(next.cleanup_failures.is_empty(), "{state}");
+        drop(db);
+        back_up_and_restore(&next.keys);
     }
 
     fn changes(states: &[State]) -> Vec<&'static str> {

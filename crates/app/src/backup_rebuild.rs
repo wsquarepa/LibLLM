@@ -203,10 +203,11 @@ pub enum Rebuild {
 }
 
 /// Reconstructs the backup index of `data_dir` from the backup files, with `keys` for an encrypted
-/// directory and `None` for a plaintext one, reporting each file through `progress`. Stops between files once `progress` is cancelled, and also when it is
-/// cancelled after the last file, so nothing is saved after a cancel. Saves neither the
-/// rebuilt index nor the copy of the old one, which is left to [`RebuiltIndex::save`]. It writes
-/// only to settle an interrupted passkey change first.
+/// directory and `None` for a plaintext one, reporting each file through `progress`. Stops between
+/// files once `progress` is cancelled, and also when it is cancelled after the last file, so
+/// nothing is saved after a cancel. Saves neither the rebuilt index nor the copy of the old one,
+/// which is left to [`RebuiltIndex::save`]. It writes only to settle an interrupted passkey change
+/// first.
 ///
 /// An old index that cannot be parsed, the case a rebuild is for, is still copied aside when
 /// the rebuild saves; its points are then not counted. Errors with [`RebuildError`] when the old

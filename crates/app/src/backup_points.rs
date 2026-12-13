@@ -1,9 +1,10 @@
 //! The backup points of a data directory as the desktop app and `admc recover` show them, and
 //! taking one on demand.
 //!
-//! [`list_backup_points`] and [`back_up_now`] open the backup index for writing, which can resolve a re-key journal, migrate the index
-//! and save it (ADR-0024). The caller holds the writer lock and runs each as a data operation
-//! (see [`crate::data_operation`]), so no other writer to the index runs meanwhile.
+//! [`list_backup_points`] and [`back_up_now`] open the backup index for writing, which can resolve
+//! a re-key journal, migrate the index and save it (ADR-0024). The caller holds the writer lock and
+//! runs each as a data operation (see [`crate::data_operation`]), so no other writer to the index
+//! runs meanwhile.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

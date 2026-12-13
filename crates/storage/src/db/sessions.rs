@@ -1372,7 +1372,6 @@ mod tests {
     use rusqlite::params;
 
     use crate::db::FileSummaryStatus;
-    use adamantine_core::character::CharacterId;
     use adamantine_core::session::{Message, MessageTree, Node, Role, Session};
 
     use super::*;

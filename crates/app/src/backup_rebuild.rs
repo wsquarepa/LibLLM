@@ -1,11 +1,11 @@
 //! Rebuild index of Settings › Data & security.
 //!
-//! The rebuild reads the backup index, then reconstructs it from the backup files on disk with
-//! the backup crate's rebuild, the one `admc recover rebuild-index` runs, so both reconstruct the
-//! same index. It saves only an index it finished, copying the old one aside first; one with
-//! fewer points than the old index is first handed back to be confirmed. The caller holds the writer lock and
-//! runs it all, the confirmation included, as the Rebuild index data operation (see
-//! [`crate::data_operation`]), so nothing changes the index between the rebuild and its save.
+//! `admc recover rebuild-index` runs it too. The rebuild reconstructs the backup index from the
+//! backup files on disk. It saves only an index it finished, copying the old one aside first; one
+//! with fewer points than the old index is first handed back to be confirmed. The caller holds the
+//! writer lock throughout, the confirmation included, so nothing changes the index between the
+//! rebuild and its save. The desktop app runs it all as the Rebuild index data operation (see
+//! [`crate::data_operation`]).
 
 use std::io;
 use std::ops::ControlFlow;
@@ -20,9 +20,9 @@ use thiserror::Error;
 
 use crate::operation_progress::OperationProgress;
 
-/// The copy of the backup index taken before a rebuild saves, beside it in `backups/`. Each
-/// saving rebuild overwrites the copy the one before took; a rebuild that saves nothing leaves
-/// it alone.
+/// The copy of the backup index the desktop app takes before a rebuild saves, beside it in
+/// `backups/`. Each saving rebuild overwrites the copy the one before took; a rebuild that saves
+/// nothing leaves it alone.
 pub const PRE_REBUILD_COPY: &str = "index.json.pre-rebuild.bak";
 
 /// Why a rebuild could not run.
@@ -118,9 +118,9 @@ pub struct RebuiltIndex {
     index: BackupIndex,
     index_path: PathBuf,
     warnings: Vec<String>,
-    /// The old index as it was when the rebuild began, and where saving copies it, when there
-    /// was one.
-    old: Option<(Vec<u8>, PathBuf)>,
+    /// The old index, when there was one. A passkey change that was pending is settled in it, so
+    /// that a copy of it can be put back.
+    old: Option<Vec<u8>>,
     /// How many points the old index held, or why it could not be read.
     previous: Result<usize, BackupError>,
 }
@@ -143,20 +143,30 @@ impl RebuiltIndex {
             .is_some_and(|previous| self.points() < previous)
     }
 
-    /// Copies the old index aside as [`PRE_REBUILD_COPY`], then saves the rebuilt index in its
-    /// place. Errors with [`RebuildError::CopyAside`] when the copy cannot be written, or with
-    /// the [`BackupError`] of writing the index; either leaves the old index in place.
-    pub fn save(self) -> Result<RebuildReport, RebuildError> {
-        let copy = match &self.old {
-            Some((bytes, copy)) => {
-                write_atomic(copy, bytes).map_err(|source| RebuildError::CopyAside {
-                    path: copy.clone(),
-                    source,
-                })?;
-                Some(copy.clone())
-            }
-            None => None,
+    /// One line for every backup file the rebuild could not use, without terminal control
+    /// sequences.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Copies the old index aside to the file `name` beside it and returns where that is, or
+    /// `None` when there was no index. Errors with [`RebuildError::CopyAside`].
+    pub fn copy_old(&self, name: &str) -> Result<Option<PathBuf>, RebuildError> {
+        let Some(bytes) = &self.old else {
+            return Ok(None);
         };
+        let path = self.index_path.with_file_name(name);
+        match write_atomic(&path, bytes) {
+            Ok(()) => Ok(Some(path)),
+            Err(source) => Err(RebuildError::CopyAside { path, source }),
+        }
+    }
+
+    /// Copies the old index aside as [`Self::copy_old`] does, then saves the rebuilt index in its
+    /// place. Errors as the copy does, or with the [`BackupError`] of writing the index; either
+    /// leaves the old index in place.
+    pub fn save(self, copy_name: &str) -> Result<RebuildReport, RebuildError> {
+        let copy = self.copy_old(copy_name)?;
         save_index(&self.index_path, &self.index)?;
         let end = RebuildEnd::Saved {
             points: self.points(),
@@ -192,9 +202,8 @@ pub enum Rebuild {
     Cancelled(RebuildReport),
 }
 
-/// Reads the backup index of `data_dir`, then reconstructs it from the backup files, with
-/// `keys` for an encrypted directory and `None` for a plaintext one, reporting each file
-/// through `progress`. Stops between files once `progress` is cancelled, and also when it is
+/// Reconstructs the backup index of `data_dir` from the backup files, with `keys` for an encrypted
+/// directory and `None` for a plaintext one, reporting each file through `progress`. Stops between files once `progress` is cancelled, and also when it is
 /// cancelled after the last file, so nothing is saved after a cancel. Saves neither the
 /// rebuilt index nor the copy of the old one, which is left to [`RebuiltIndex::save`]. It writes
 /// only to settle an interrupted passkey change first.
@@ -209,12 +218,6 @@ pub fn rebuild_backup_index(
 ) -> Result<Rebuild, RebuildError> {
     let backups_dir = data_dir.join("backups");
     let index_path = backups_dir.join("index.json");
-    let old = read_old_index(&index_path)?.map(|bytes| (bytes, backups_dir.join(PRE_REBUILD_COPY)));
-    let previous = load_index(&index_path)
-        .map(|index| index.entries.len())
-        .inspect_err(|error| {
-            tracing::warn!(error = %error_chain(&error), "app.rebuild_index.old_index_unreadable");
-        });
     let rebuilt = rebuild_index_stepwise(&backups_dir, keys, |done, total| {
         progress.report(done, total);
         if progress.is_cancelled() {
@@ -223,6 +226,12 @@ pub fn rebuild_backup_index(
             ControlFlow::Continue(())
         }
     })?;
+    let old = read_old_index(&index_path)?;
+    let previous = load_index(&index_path)
+        .map(|index| index.entries.len())
+        .inspect_err(|error| {
+            tracing::warn!(error = %error_chain(&error), "app.rebuild_index.old_index_unreadable");
+        });
     Ok(match rebuilt {
         ControlFlow::Continue((index, warnings)) => Rebuild::Ready(RebuiltIndex {
             index,
@@ -256,12 +265,16 @@ fn read_old_index(index_path: &Path) -> Result<Option<Vec<u8>>, RebuildError> {
 mod tests {
     use std::path::Path;
 
-    use adamantine_backup::index::load_index;
+    use adamantine_backup::crypto::compute_kek_fingerprint;
+    use adamantine_backup::index::{FingerprintField, load_index};
+    use adamantine_backup::rekey::prepare_rekey;
     use adamantine_core::config::BackupConfig;
+    use adamantine_core::crypto::derive_key_set;
+    use zeroize::Zeroizing;
 
     use super::{PRE_REBUILD_COPY, Rebuild, RebuildEnd, rebuild_backup_index};
     use crate::backup_points::back_up_now;
-    use crate::data_dir::set_up_plaintext;
+    use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
 
     const AUTOMATIC_BACKUPS_OFF: BackupConfig = BackupConfig {
@@ -303,7 +316,7 @@ mod tests {
         assert_eq!(progress.progress(), Progress { done: 2, total: 2 });
         assert_eq!((rebuilt.points(), rebuilt.previous_points()), (2, Some(2)));
         assert!(!rebuilt.shrinks());
-        let report = rebuilt.save().expect("saved");
+        let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 2 });
         let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
@@ -326,10 +339,45 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_of_the_old_index_has_an_interrupted_passkey_change_settled_in_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut opened, old_keys) = set_up_passkey(dir.path(), Zeroizing::new("old".to_owned()))
+            .expect("encrypted database is created");
+        back_up_now(dir.path(), Some(&old_keys), &AUTOMATIC_BACKUPS_OFF).expect("a point is taken");
+        let salt = read_salt(dir.path()).expect("the salt reads");
+        let new_keys =
+            derive_key_set(Zeroizing::new("new".to_owned()), &salt).expect("the keys derive");
+        prepare_rekey(dir.path(), &old_keys, &new_keys).expect("the headers are re-wrapped");
+        opened
+            .database
+            .rekey(old_keys.db_key(), new_keys.db_key())
+            .expect("the database is rekeyed");
+
+        let Rebuild::Ready(rebuilt) =
+            rebuild_backup_index(dir.path(), Some(&new_keys), &OperationProgress::default())
+                .expect("the rebuild runs")
+        else {
+            panic!("nothing cancelled the rebuild");
+        };
+        let copy = rebuilt
+            .copy_old(PRE_REBUILD_COPY)
+            .expect("copied")
+            .expect("there was an index");
+
+        let copied = load_index(&copy).expect("the copy reads");
+        assert_eq!(
+            copied.entries[0].kek_fingerprint,
+            Some(FingerprintField::Known(compute_kek_fingerprint(
+                new_keys.backup_key()
+            )))
+        );
+    }
+
+    #[test]
     fn a_second_rebuild_overwrites_the_copy_of_the_first() {
         let dir = plaintext_points(1);
         rebuilt(dir.path(), &OperationProgress::default())
-            .save()
+            .save(PRE_REBUILD_COPY)
             .expect("saved");
         std::fs::write(dir.path().join("backups/index.json"), b"damaged").expect("damaged");
 
@@ -341,7 +389,7 @@ mod tests {
             "a damaged index is not counted"
         );
         assert!(!rebuilt.shrinks());
-        let report = rebuilt.save().expect("saved");
+        let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
         let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
         assert_eq!(std::fs::read(copy).expect("the copy reads"), b"damaged");
         assert!(report.unreadable.is_some());
@@ -406,7 +454,7 @@ mod tests {
     fn a_rebuild_that_saves_nothing_keeps_the_copy_the_last_save_took() {
         let dir = plaintext_points(3);
         rebuilt(dir.path(), &OperationProgress::default())
-            .save()
+            .save(PRE_REBUILD_COPY)
             .expect("saved");
         let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
         let kept = b"the copy the last save took";
@@ -438,7 +486,7 @@ mod tests {
         .expect("a stray file is written");
 
         let report = rebuilt(dir.path(), &OperationProgress::default())
-            .save()
+            .save(PRE_REBUILD_COPY)
             .expect("saved");
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 1 });

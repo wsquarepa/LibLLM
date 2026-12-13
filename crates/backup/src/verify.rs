@@ -122,9 +122,9 @@ pub fn check_point_replay(
 ///
 /// A chain that records its key's fingerprint is judged by the fingerprint. One that does not is
 /// judged by opening its base: only a base whose file is intact (see [`check_point_file`])
-/// and whose stored key `kek` still does not open says no. A base that is missing or damaged cannot judge the key,
-/// so it says yes and leaves the damage for the check to report. An unencrypted chain needs no
-/// key and says yes.
+/// and whose stored key `kek` still does not open says no. A base that is missing or damaged
+/// cannot judge the key, so it says yes and leaves the damage for the check to report. An
+/// unencrypted chain needs no key and says yes.
 pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -> bool {
     match &root.kek_fingerprint {
         None => true,

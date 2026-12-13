@@ -732,11 +732,14 @@ impl ImportView {
         }
     }
 
-    /// Sets the item `id` to Replace once the user has confirmed it, if a stored item still has
-    /// its name and no earlier item replaces that item meanwhile.
+    /// Sets the item `id` to Replace once the user has confirmed it, if it is still the `kind`
+    /// named `name` the question was about, a stored item still has its name and no earlier item
+    /// replaces that item meanwhile.
     pub(crate) fn confirm_replace(
         &mut self,
         id: ItemId,
+        kind: ImportKind,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -745,8 +748,12 @@ impl ImportView {
         }
         if let Some(Row {
             state: State::Ready(pending),
+            kind: row_kind,
+            name: row_name,
             ..
         }) = self.row_mut(id)
+            && *row_kind == Some(kind)
+            && row_name == name
         {
             pending.choice = CollisionChoice::Replace;
         }

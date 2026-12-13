@@ -269,15 +269,17 @@ impl AppView {
     ) {
         if kind == ImportKind::Theme {
             let themes = self.theme_store.clone();
+            let asked = name.clone();
             let reading = run_blocking(cx, move || {
                 stored_theme_name(&themes, name).map(|stored| theme_replace_consequence(&stored))
             });
-            ask_import_replace(import, id, kind, reading, window, cx);
+            ask_import_replace(import, id, kind, asked, reading, window, cx);
             return;
         }
         let Some(location) = self.database_location() else {
             return;
         };
+        let asked = name.clone();
         let reading = read_database(cx, location, move |db| {
             let stored = import::find_by_name(db, kind, &name)?
                 .ok_or(ImportError::ReplacedItemGone { kind, name })?;
@@ -285,7 +287,7 @@ impl AppView {
             tracing::info!(kind = %kind, sessions, "app_view.import_replace");
             Ok::<_, anyhow::Error>(replace_consequence(kind, stored.name(), sessions))
         });
-        ask_import_replace(import, id, kind, reading, window, cx);
+        ask_import_replace(import, id, kind, asked, reading, window, cx);
     }
 
     /// Stores the Import view's ready rows as the import data operation on a worker thread,
@@ -470,11 +472,13 @@ impl AppView {
 }
 
 /// Asks the Replace confirmation whose consequence `reading` reads, and sets the item `id` of
-/// `import` to Replace once it is confirmed. A failed read is shown instead of the question.
+/// `import` to Replace once it is confirmed, if it is still the `kind` named `name` the question
+/// was about. A failed read is shown instead of the question.
 fn ask_import_replace(
     import: Entity<ImportView>,
     id: ItemId,
     kind: ImportKind,
+    name: String,
     reading: impl Future<Output = anyhow::Result<String>> + 'static,
     window: &mut Window,
     cx: &mut Context<AppView>,
@@ -490,7 +494,9 @@ fn ask_import_replace(
                     window,
                     cx,
                     move |window, cx| {
-                        import.update(cx, |import, cx| import.confirm_replace(id, window, cx));
+                        import.update(cx, |import, cx| {
+                            import.confirm_replace(id, kind, &name, window, cx);
+                        });
                     },
                 );
             }

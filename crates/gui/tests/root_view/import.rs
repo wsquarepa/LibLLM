@@ -1089,6 +1089,65 @@ async fn replace_is_offered_against_a_stored_item_and_asks_naming_the_sessions_t
     );
 }
 
+fn startup_with_a_persona_named_like_the_built_in_system_prompt() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    import_persona(&db, "Assistant", "A helper.");
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+#[gpui::test]
+async fn a_replace_confirmed_after_the_kind_changed_leaves_the_new_item_as_it_was(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(
+        cx,
+        startup_with_a_persona_named_like_the_built_in_system_prompt(),
+    );
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("Assistant.txt", "Be helpful.")]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    pick(
+        &mut visual,
+        leak(kind_select_selector(0)),
+        kind_option_selector(0, ImportKind::Persona),
+    );
+    import_rows(&view, &mut visual);
+    click(&mut visual, leak(collision_select_selector(0, 0)));
+    // The question about the persona is still being read when the kind changes.
+    click_without_running_tasks(
+        &mut visual,
+        leak(collision_option_selector(0, 0, CollisionChoice::Replace)),
+    );
+    click_without_running_tasks(&mut visual, leak(kind_select_selector(0)));
+    click_without_running_tasks(
+        &mut visual,
+        leak(kind_option_selector(0, ImportKind::SystemPrompt)),
+    );
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    import_rows(&view, &mut visual);
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        (rows[0].kind, rows[0].collision),
+        (
+            Some(ImportKind::SystemPrompt),
+            Some(CollisionChoice::Rename)
+        ),
+        "the question was about the persona"
+    );
+}
+
 #[gpui::test]
 async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
     cx: &mut TestAppContext,

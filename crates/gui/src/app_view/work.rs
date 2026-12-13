@@ -230,26 +230,6 @@ impl AppView {
         !self.work.reads.is_empty() || self.work.is_writing() || !self.work.after_writes.is_empty()
     }
 
-    /// Queues a write that panics and gives `done` why it failed, as no change the user can make
-    /// is meant to panic.
-    #[doc(hidden)]
-    pub fn queue_panicking_write(
-        &mut self,
-        done: impl FnOnce(String) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.write_files(
-            EveryTime,
-            || -> anyhow::Result<()> { panic!("a write panicked") },
-            move |_, outcome, _, _| {
-                if let Err(error) = outcome {
-                    done(format!("{error:#}"));
-                }
-            },
-            cx,
-        );
-    }
-
     /// Where a worker opens the database the session has open, if it has one open.
     pub(super) fn database_location(&self) -> Option<DatabaseLocation> {
         let directory = self.session.directory()?;
@@ -448,4 +428,22 @@ where
 {
     let working = tokio_bridge::spawn_blocking(cx, move || work().map_err(Into::into));
     async move { working.await? }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    async fn work_that_panics_ends_in_an_error_that_says_so(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(tokio_bridge::init).expect("the runtime starts");
+
+        let ran = cx.update(|cx| run_blocking(cx, || -> anyhow::Result<()> { panic!("torn") }));
+
+        let error = format!("{:#}", ran.await.expect_err("the work panicked"));
+        assert!(error.contains("torn"), "{error}");
+    }
 }

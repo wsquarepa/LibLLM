@@ -66,4 +66,19 @@ mod tests {
 
         assert!(finished.load(Ordering::SeqCst));
     }
+
+    #[test]
+    fn a_wait_ends_when_the_write_panics() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (done, pending) = PendingWrite::new();
+
+        let writing = runtime.spawn_blocking(move || {
+            let _done = done;
+            panic!("torn");
+        });
+        let waiting = runtime.spawn_blocking(move || pending.wait());
+
+        assert!(runtime.block_on(writing).unwrap_err().is_panic());
+        runtime.block_on(waiting).unwrap();
+    }
 }

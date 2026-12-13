@@ -161,17 +161,46 @@ mod tests {
     fn prunes_only_points_no_kept_point_needs() {
         let now = Utc::now();
         let days_ago = |days| now - Duration::days(days);
-        let ten_days_ago = |hour| {
-            days_ago(10)
+        let at_hour = |days, hour| {
+            days_ago(days)
                 .date_naive()
                 .and_hms_opt(hour, 0, 0)
                 .unwrap()
                 .and_utc()
         };
+        let ten_days_ago = |hour| at_hour(10, hour);
+        let monday_before = |days| {
+            let day = days_ago(days);
+            day - Duration::days(i64::from(day.weekday().num_days_from_monday()))
+        };
         let old_month = |day| days_ago(200).with_day(day).unwrap();
-        let monday = days_ago(60 + i64::from(days_ago(60).weekday().num_days_from_monday()));
+        let monday = monday_before(60);
 
         let cases = [
+            (
+                "every recent point is kept, several a day included",
+                vec![
+                    ("first", None, at_hour(3, 1)),
+                    ("second", None, at_hour(3, 3)),
+                ],
+                vec![],
+            ),
+            (
+                "two days of one week each keep a point in the daily tier",
+                vec![
+                    ("monday", None, monday_before(14)),
+                    ("tuesday", None, monday_before(14) + Duration::days(1)),
+                ],
+                vec![],
+            ),
+            (
+                "two weeks of one month each keep a point in the weekly tier",
+                vec![
+                    ("tenth", None, days_ago(60).with_day(10).unwrap()),
+                    ("twentieth", None, days_ago(60).with_day(20).unwrap()),
+                ],
+                vec![],
+            ),
             (
                 "the newest point of a day is kept",
                 vec![

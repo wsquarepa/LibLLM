@@ -1,6 +1,5 @@
 //! Settings' page: the header with the breadcrumb, and the grouped rows below it.
 
-use adamantine_app::settings::EffectiveSettings;
 use gpui::{Context, FontWeight, HighlightStyle, Pixels, StyledText, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{
@@ -92,16 +91,11 @@ impl SettingsModal {
     }
 
     /// Rows that share a heading, under it. `rows` must not be empty.
-    fn group(
-        &self,
-        rows: &[Row],
-        settings: &EffectiveSettings,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn group(&self, rows: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let heading = rows[0].heading();
         let rows = rows
             .iter()
-            .map(|&row| self.row(row, settings, cx))
+            .map(|&row| self.row(row, cx))
             .collect::<Vec<_>>();
         v_flex()
             .gap(BODY_GAP)
@@ -125,29 +119,26 @@ impl SettingsModal {
                 .text_color(cx.theme().muted_foreground)
                 .child("No settings match")
         });
-        let groups = match self.effective.clone() {
-            Some(settings) => sections
-                .into_iter()
-                .map(|(section, rows)| {
-                    let section_label = has_query.then(|| {
-                        div()
-                            .text_size(SECONDARY_SIZE)
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(section.label())
-                    });
-                    let groups = rows
-                        .chunk_by(|a, b| a.heading() == b.heading())
-                        .map(|group| self.group(group, &settings, cx))
-                        .collect::<Vec<_>>();
-                    v_flex()
-                        .gap(GROUP_GAP)
-                        .children(section_label)
-                        .children(groups)
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let groups = sections
+            .into_iter()
+            .map(|(section, rows)| {
+                let section_label = has_query.then(|| {
+                    div()
+                        .text_size(SECONDARY_SIZE)
+                        .font_medium()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(section.label())
+                });
+                let groups = rows
+                    .chunk_by(|a, b| a.heading() == b.heading())
+                    .map(|group| self.group(group, cx))
+                    .collect::<Vec<_>>();
+                v_flex()
+                    .gap(GROUP_GAP)
+                    .children(section_label)
+                    .children(groups)
+            })
+            .collect::<Vec<_>>();
         v_flex()
             .id("settings-content")
             .size_full()

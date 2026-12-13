@@ -522,7 +522,7 @@ impl AppView {
                 }) => {
                     tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_delete");
                     if settings_default == SettingsDefault::Replaced {
-                        view.refresh_effective_settings(window, cx);
+                        view.refresh_settings(window, cx);
                     }
                     view.global_presets_changed(&library, listed, presets, window, cx);
                 }

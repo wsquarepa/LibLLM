@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use adamantine_app::settings::ConnectionFlags;
 use adamantine_core::config::CliOverrides;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::sampling::SamplingOverrides;
@@ -524,11 +525,20 @@ impl Args {
         }
     }
 
+    pub fn connection_flags(&self) -> ConnectionFlags {
+        ConnectionFlags {
+            api_url: self.api_url.clone(),
+            tls_skip_verify: self.tls_skip_verify,
+            auth_type: self.auth_type.map(Into::into),
+            auth_basic_username: self.auth_basic_username.clone(),
+            auth_header_name: self.auth_header_name.clone(),
+            auth_query_name: self.auth_query_name.clone(),
+        }
+    }
+
     pub fn cli_overrides(&self) -> CliOverrides {
         CliOverrides {
-            api_url: self.api_url.clone(),
             template: self.template.clone(),
-            tls_skip_verify: self.tls_skip_verify,
             sampling: self.sampling_overrides(),
             system_prompt: self.system_prompt.clone(),
             persona: self.persona.clone(),
@@ -544,14 +554,6 @@ impl Args {
             author_note_depth: self.note_depth,
             author_note_at_top: self.note_top.then_some(true),
             no_summarize: self.no_summarize,
-            auth_type: self.auth_type.map(Into::into),
-            auth_basic_username: self.auth_basic_username.clone(),
-            auth_basic_password: None,
-            auth_bearer_token: None,
-            auth_header_name: self.auth_header_name.clone(),
-            auth_header_value: None,
-            auth_query_name: self.auth_query_name.clone(),
-            auth_query_value: None,
         }
     }
 }

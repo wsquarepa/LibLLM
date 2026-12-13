@@ -1,34 +1,41 @@
-//! Effective connection settings, with their sources.
+//! The connection in effect, and edits of `config.toml`.
 //!
-//! A setting's value can come from `config.toml`, from an environment variable or from a
-//! command-line flag, in that order of increasing precedence. [`effective_settings`] resolves
-//! them with the same rules as the CLI (it builds on [`EffectiveConnectionConfig`]) and keeps
-//! each value's [`Source`], so a view can show a forced value read-only and say why.
-//! [`write_settings`] edits only the file, and refuses a value that something else overrides.
+//! [`resolve_connection`] takes each connection setting from its command-line flag, else from its
+//! environment variable, else from the config. [`write_settings`] edits only the file, and refuses
+//! a setting the environment sets, which [`Environment::variable_for`] names.
 
 use std::path::Path;
 
 use adamantine_config::ConfigError;
 use adamantine_core::config::{
-    Auth, AuthKind, AuthOverrides, BackupConfig, CliOverrides, Config, FilesConfig,
-    GroupChatConfig, ServerTemplateMatch, SummarizationConfig, resolve_auth,
+    Auth, AuthKind, BackupConfig, Config, FilesConfig, GroupChatConfig, ServerTemplateMatch,
+    SummarizationConfig,
 };
 use adamantine_core::persona::PersonaId;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
 
-use adamantine_core::preset::PresetKind;
-
 const SUMMARY_API_URL_FIELD: &str = "summarization.api_url";
-pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
-pub const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
-pub const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
-pub const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
-pub const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
+const API_URL_ENV: &str = "ADAMANTINE_API_URL";
+const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
+const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
+const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
+const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
 /// Names another releases API for the desktop app's update check. Empty counts as unset.
 pub const UPDATE_API_BASE_ENV: &str = "ADAMANTINE_UPDATE_API_BASE";
+
+/// A setting that an environment variable can set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvironmentSetting {
+    ApiUrl,
+    BasicPassword,
+    BearerToken,
+    HeaderValue,
+    QueryValue,
+}
 
 /// The environment variables for settings and update authentication, read once from the caller's
 /// chosen source.
@@ -61,6 +68,19 @@ impl Environment {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
+    /// The variable that sets `setting`, or `None` when it is unset. A setting with one cannot
+    /// be edited.
+    pub fn variable_for(&self, setting: EnvironmentSetting) -> Option<&'static str> {
+        let (value, variable) = match setting {
+            EnvironmentSetting::ApiUrl => (&self.api_url, API_URL_ENV),
+            EnvironmentSetting::BasicPassword => (&self.basic_password, AUTH_BASIC_PASSWORD_ENV),
+            EnvironmentSetting::BearerToken => (&self.bearer_token, AUTH_BEARER_TOKEN_ENV),
+            EnvironmentSetting::HeaderValue => (&self.header_value, AUTH_HEADER_VALUE_ENV),
+            EnvironmentSetting::QueryValue => (&self.query_value, AUTH_QUERY_VALUE_ENV),
+        };
+        value.is_some().then_some(variable)
+    }
+
     pub fn github_token(&self) -> Option<&str> {
         self.github_token.as_deref()
     }
@@ -77,269 +97,75 @@ fn github_token_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Option<S
         .filter(|token| !token.is_empty())
 }
 
-/// Where a setting's current value comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    File,
-    Environment(&'static str),
-    CommandLine(&'static str),
+/// The connection settings given on the command line. No flag takes a secret, since the process
+/// list would show it.
+#[derive(Clone, Default)]
+pub struct ConnectionFlags {
+    pub api_url: Option<String>,
+    pub tls_skip_verify: bool,
+    pub auth_type: Option<AuthKind>,
+    pub auth_basic_username: Option<String>,
+    pub auth_header_name: Option<String>,
+    pub auth_query_name: Option<String>,
 }
 
-impl Source {
-    /// Why the value cannot be edited, or `None` when it is editable.
-    pub fn describe(&self) -> Option<String> {
-        match self {
-            Source::File => None,
-            Source::Environment(name) | Source::CommandLine(name) => Some(format!("Set by {name}")),
-        }
-    }
-
-    pub fn is_file(&self) -> bool {
-        matches!(self, Source::File)
-    }
+/// The connection settings in effect, which requests are sent with. It has no `Debug`, since the
+/// URL can hold a password.
+#[derive(Clone, PartialEq)]
+pub struct Connection {
+    pub api_url: String,
+    pub tls_skip_verify: bool,
+    pub auth: Auth,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sourced<T> {
-    pub value: T,
-    pub source: Source,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AuthSettings {
-    pub kind: Sourced<AuthKind>,
-    pub basic_username: Sourced<String>,
-    pub basic_password: Sourced<String>,
-    pub bearer_token: Sourced<String>,
-    pub header_name: Sourced<String>,
-    pub header_value: Sourced<String>,
-    pub query_name: Sourced<String>,
-    pub query_value: Sourced<String>,
-}
-
-/// The connection settings used to build the API client.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EffectiveConnectionConfig {
-    api_url: String,
-    tls_skip_verify: bool,
-    auth: Auth,
-}
-
-impl EffectiveConnectionConfig {
-    fn from_config(cfg: &Config, cli_overrides: &CliOverrides) -> Self {
-        Self {
-            api_url: cli_overrides
-                .api_url
-                .as_deref()
-                .unwrap_or(cfg.api_url())
-                .to_owned(),
-            tls_skip_verify: cli_overrides.tls_skip_verify || cfg.tls_skip_verify,
-            auth: resolve_auth(cfg, &cli_overrides.auth_overrides()),
-        }
-    }
-
-    pub fn api_url(&self) -> &str {
-        &self.api_url
-    }
-
-    pub fn tls_skip_verify(&self) -> bool {
-        self.tls_skip_verify
-    }
-
-    pub fn auth(&self) -> &Auth {
-        &self.auth
-    }
-
+impl Connection {
     pub fn build_client(&self) -> ApiClient {
         ApiClient::new(&self.api_url, self.tls_skip_verify, self.auth.clone())
     }
 }
 
-/// Every connection setting the app sends requests with, and where it came from.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EffectiveSettings {
-    pub api_url: Sourced<String>,
-    pub tls_skip_verify: Sourced<bool>,
-    pub auth: AuthSettings,
-    connection: EffectiveConnectionConfig,
-    saved_secret: bool,
-}
-
-impl EffectiveSettings {
-    /// What a request client is built from.
-    pub fn connection(&self) -> &EffectiveConnectionConfig {
-        &self.connection
-    }
-
-    /// Whether `config.toml` holds a non-empty password, token or secret value. Switching the
-    /// authentication mode deletes it, so a caller confirms with the user first.
-    pub fn holds_saved_secret(&self) -> bool {
-        self.saved_secret
+fn override_with(field: &mut String, value: &Option<String>) {
+    if let Some(value) = value {
+        field.clone_from(value);
     }
 }
 
-fn has_saved_secret(auth: &Auth) -> bool {
-    match auth {
-        Auth::None => false,
-        Auth::Basic {
-            password: secret, ..
+/// Takes each setting from `flags`, else from `env`, else from `config`. A flag that switches the
+/// authentication mode leaves the config's credentials out, so the new mode's fields are empty
+/// where neither a flag nor the environment sets them.
+pub fn resolve_connection(
+    config: &Config,
+    env: &Environment,
+    flags: &ConnectionFlags,
+) -> Connection {
+    let kind = flags.auth_type.unwrap_or(config.auth.kind());
+    let mut auth = config.auth.clone().in_mode(kind);
+    match &mut auth {
+        Auth::None => {}
+        Auth::Basic { username, password } => {
+            override_with(username, &flags.auth_basic_username);
+            override_with(password, &env.basic_password);
         }
-        | Auth::Bearer { token: secret }
-        | Auth::Header { value: secret, .. }
-        | Auth::Query { value: secret, .. } => !secret.is_empty(),
+        Auth::Bearer { token } => override_with(token, &env.bearer_token),
+        Auth::Header { name, value } => {
+            override_with(name, &flags.auth_header_name);
+            override_with(value, &env.header_value);
+        }
+        Auth::Query { name, value } => {
+            override_with(name, &flags.auth_query_name);
+            override_with(value, &env.query_value);
+        }
     }
-}
-
-fn flag_source(is_set: bool, flag: &'static str) -> Source {
-    if is_set {
-        Source::CommandLine(flag)
-    } else {
-        Source::File
+    Connection {
+        api_url: flags
+            .api_url
+            .as_deref()
+            .or(env.api_url.as_deref())
+            .unwrap_or(config.api_url())
+            .to_owned(),
+        tls_skip_verify: flags.tls_skip_verify || config.tls_skip_verify,
+        auth,
     }
-}
-
-/// A secret has no flag (it would show in the process list), so the CLI feeds it into
-/// [`CliOverrides`] from the same variable the caller passes as `env`.
-fn secret_source(
-    from_cli: &Option<String>,
-    from_env: &Option<String>,
-    variable: &'static str,
-) -> Source {
-    if from_cli.is_some() || from_env.is_some() {
-        Source::Environment(variable)
-    } else {
-        Source::File
-    }
-}
-
-fn api_url_source(cli: &CliOverrides, env: &Environment) -> Source {
-    if cli.api_url.is_some() {
-        Source::CommandLine("--api-url")
-    } else if env.api_url.is_some() {
-        Source::Environment(API_URL_ENV)
-    } else {
-        Source::File
-    }
-}
-
-fn sourced<T>(value: T, source: Source) -> Sourced<T> {
-    Sourced { value, source }
-}
-
-/// The overrides the connection is resolved with: flags first, then the environment.
-fn merged_overrides(cli: &CliOverrides, env: &Environment) -> CliOverrides {
-    CliOverrides {
-        api_url: cli.api_url.clone().or_else(|| env.api_url.clone()),
-        tls_skip_verify: cli.tls_skip_verify,
-        sampling: cli.sampling.clone(),
-        auth_type: cli.auth_type,
-        auth_basic_username: cli.auth_basic_username.clone(),
-        auth_basic_password: cli
-            .auth_basic_password
-            .clone()
-            .or_else(|| env.basic_password.clone()),
-        auth_bearer_token: cli
-            .auth_bearer_token
-            .clone()
-            .or_else(|| env.bearer_token.clone()),
-        auth_header_name: cli.auth_header_name.clone(),
-        auth_header_value: cli
-            .auth_header_value
-            .clone()
-            .or_else(|| env.header_value.clone()),
-        auth_query_name: cli.auth_query_name.clone(),
-        auth_query_value: cli
-            .auth_query_value
-            .clone()
-            .or_else(|| env.query_value.clone()),
-        ..CliOverrides::default()
-    }
-}
-
-fn auth_settings(
-    connection: &EffectiveConnectionConfig,
-    cli: &CliOverrides,
-    env: &Environment,
-) -> AuthSettings {
-    let auth = connection.auth();
-    AuthSettings {
-        kind: sourced(
-            auth.kind(),
-            flag_source(cli.auth_type.is_some(), "--auth-type"),
-        ),
-        basic_username: sourced(
-            auth.basic_username(),
-            flag_source(cli.auth_basic_username.is_some(), "--auth-basic-username"),
-        ),
-        basic_password: sourced(
-            auth.basic_password(),
-            secret_source(
-                &cli.auth_basic_password,
-                &env.basic_password,
-                AUTH_BASIC_PASSWORD_ENV,
-            ),
-        ),
-        bearer_token: sourced(
-            auth.bearer_token(),
-            secret_source(
-                &cli.auth_bearer_token,
-                &env.bearer_token,
-                AUTH_BEARER_TOKEN_ENV,
-            ),
-        ),
-        header_name: sourced(
-            auth.header_name(),
-            flag_source(cli.auth_header_name.is_some(), "--auth-header-name"),
-        ),
-        header_value: sourced(
-            auth.header_value(),
-            secret_source(
-                &cli.auth_header_value,
-                &env.header_value,
-                AUTH_HEADER_VALUE_ENV,
-            ),
-        ),
-        query_name: sourced(
-            auth.query_name(),
-            flag_source(cli.auth_query_name.is_some(), "--auth-query-name"),
-        ),
-        query_value: sourced(
-            auth.query_value(),
-            secret_source(
-                &cli.auth_query_value,
-                &env.query_value,
-                AUTH_QUERY_VALUE_ENV,
-            ),
-        ),
-    }
-}
-
-/// Resolves the settings from the loaded `file` config, the `env` and the command line.
-/// `cli` is treated as flag values; a caller with no flags (the desktop app) passes the default.
-pub fn effective_settings(
-    file: &Config,
-    env: &Environment,
-    cli: &CliOverrides,
-) -> EffectiveSettings {
-    let connection = EffectiveConnectionConfig::from_config(file, &merged_overrides(cli, env));
-    EffectiveSettings {
-        api_url: sourced(connection.api_url().to_owned(), api_url_source(cli, env)),
-        tls_skip_verify: sourced(
-            connection.tls_skip_verify(),
-            flag_source(cli.tls_skip_verify, "--tls-skip-verify"),
-        ),
-        auth: auth_settings(&connection, cli, env),
-        connection,
-        saved_secret: has_saved_secret(&file.auth),
-    }
-}
-
-/// Loads `config.toml` and resolves the settings from it.
-pub fn load_effective_settings(
-    env: &Environment,
-    cli: &CliOverrides,
-) -> Result<EffectiveSettings, ConfigError> {
-    Ok(effective_settings(&adamantine_config::load()?, env, cli))
 }
 
 /// A number of `[backup]`: how long backup points are kept, and when a new base is taken.
@@ -549,41 +375,29 @@ pub enum SettingChange {
     HeaderValue(String),
     QueryName(String),
     QueryValue(String),
-    /// Nothing outside the file sets this, so it is never refused as overridden.
     SendWithEnter(bool),
-    /// Whether a message's reasoning starts expanded. Nothing outside the file sets it, so it
-    /// is never refused as overridden.
+    /// Whether a message's reasoning starts expanded.
     ShowThinking(bool),
-    /// The preset of a kind that sessions use, stored by identity. Nothing outside the file sets
-    /// it, so it is never refused as overridden.
+    /// The preset of a kind that sessions use, stored by identity.
     DefaultPreset(PresetKind, Uuid),
-    /// The persona new sessions start with, or none. Nothing outside the file sets it, so it is
-    /// never refused as overridden.
+    /// The persona new sessions start with, or none.
     DefaultPersona(Option<PersonaId>),
-    /// How far the app acts on a server template that matches another instruct preset. Nothing
-    /// outside the file sets it, so it is never refused as overridden.
+    /// How far the app acts on a server template that matches another instruct preset.
     ServerTemplateMatch(ServerTemplateMatch),
-    /// Whether backups are taken automatically. Nothing outside the file sets it, so it is never
-    /// refused as overridden.
+    /// Whether backups are taken automatically.
     BackupsEnabled(bool),
     /// A retention number as typed: a whole number of 0 or more, surrounding spaces ignored.
-    /// Nothing outside the file sets it, so it is never refused as overridden.
     Retention(RetentionNumber, String),
-    /// Whether files can be attached. Nothing outside the file sets it, so it is never refused as
-    /// overridden.
+    /// Whether files can be attached.
     FilesEnabled(bool),
-    /// Whether long conversations are condensed. Nothing outside the file sets it, so it is
-    /// never refused as overridden.
+    /// Whether long conversations are condensed.
     CondensingEnabled(bool),
-    /// Where summaries are requested; empty means the main URL. Nothing outside the file sets
-    /// it, so it is never refused as overridden.
+    /// Where summaries are requested; empty means the main URL.
     SummaryApiUrl(String),
-    /// A limit as typed: a whole number of 1 or more, at most 100 for the trigger and at most
-    /// 50 for the consecutive replies, surrounding spaces ignored. Nothing outside the file sets
-    /// it, so it is never refused as overridden.
+    /// A limit as typed: a whole number of 1 or more, at most 100 for the trigger and at most 50
+    /// for the consecutive replies, surrounding spaces ignored.
     Limit(LimitNumber, String),
     /// A prompt template. A summary prompt must not be blank; a blank speaker nudge sends none.
-    /// Nothing outside the file sets it, so it is never refused as overridden.
     Prompt(PromptKind, String),
 }
 
@@ -616,38 +430,27 @@ impl SettingChange {
         }
     }
 
-    fn current_source(&self, settings: &EffectiveSettings) -> Source {
+    /// The setting it edits, if an environment variable can set that. No other edit is ever
+    /// refused as overridden.
+    fn environment_setting(&self) -> Option<EnvironmentSetting> {
         match self {
-            Self::ApiUrl(_) => settings.api_url.source,
-            Self::TlsSkipVerify(_) => settings.tls_skip_verify.source,
-            Self::AuthKind(_) => settings.auth.kind.source,
-            Self::BasicUsername(_) => settings.auth.basic_username.source,
-            Self::BasicPassword(_) => settings.auth.basic_password.source,
-            Self::BearerToken(_) => settings.auth.bearer_token.source,
-            Self::HeaderName(_) => settings.auth.header_name.source,
-            Self::HeaderValue(_) => settings.auth.header_value.source,
-            Self::QueryName(_) => settings.auth.query_name.source,
-            Self::QueryValue(_) => settings.auth.query_value.source,
-            Self::SendWithEnter(_)
-            | Self::ShowThinking(_)
-            | Self::DefaultPreset(..)
-            | Self::DefaultPersona(_)
-            | Self::ServerTemplateMatch(_)
-            | Self::BackupsEnabled(_)
-            | Self::Retention(..)
-            | Self::FilesEnabled(_)
-            | Self::CondensingEnabled(_)
-            | Self::SummaryApiUrl(_)
-            | Self::Limit(..)
-            | Self::Prompt(..) => Source::File,
+            Self::ApiUrl(_) => Some(EnvironmentSetting::ApiUrl),
+            Self::BasicPassword(_) => Some(EnvironmentSetting::BasicPassword),
+            Self::BearerToken(_) => Some(EnvironmentSetting::BearerToken),
+            Self::HeaderValue(_) => Some(EnvironmentSetting::HeaderValue),
+            Self::QueryValue(_) => Some(EnvironmentSetting::QueryValue),
+            _ => None,
         }
     }
 }
 
 #[derive(Debug, Error)]
 pub enum SettingsWriteError {
-    #[error("{field} is not editable here: {}", .origin.describe().unwrap_or_default())]
-    Overridden { field: &'static str, origin: Source },
+    #[error("{field} is not editable here: Set by {variable}")]
+    Overridden {
+        field: &'static str,
+        variable: &'static str,
+    },
     #[error(
         "{field} does not apply to the saved authentication mode ({file_mode}); choose its mode first"
     )]
@@ -742,13 +545,7 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
     match change {
         SettingChange::ApiUrl(url) => cfg.api_url = checked_api_url("api_url", &url)?,
         SettingChange::TlsSkipVerify(skip) => cfg.tls_skip_verify = skip,
-        SettingChange::AuthKind(kind) => {
-            let switched = AuthOverrides {
-                auth_type: Some(kind),
-                ..AuthOverrides::default()
-            };
-            cfg.auth = resolve_auth(cfg, &switched);
-        }
+        SettingChange::AuthKind(kind) => cfg.auth = std::mem::take(&mut cfg.auth).in_mode(kind),
         SettingChange::SendWithEnter(send) => cfg.composer.send_with_enter = send,
         SettingChange::ShowThinking(show) => cfg.messages.show_thinking = show,
         SettingChange::DefaultPreset(kind, id) => {
@@ -780,18 +577,20 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
 }
 
 /// Applies `changes` to `file` in order. Fails without a result when any change targets a value
-/// that `settings` reports as overridden or is invalid, so a batch is all or nothing.
+/// that `env` sets or is invalid, so a batch is all or nothing.
 pub fn apply_changes(
     mut file: Config,
-    settings: &EffectiveSettings,
+    env: &Environment,
     changes: &[SettingChange],
 ) -> Result<Config, SettingsWriteError> {
     for change in changes {
-        let source = change.current_source(settings);
-        if !source.is_file() {
+        if let Some(variable) = change
+            .environment_setting()
+            .and_then(|setting| env.variable_for(setting))
+        {
             return Err(SettingsWriteError::Overridden {
                 field: change.field(),
-                origin: source,
+                variable,
             });
         }
         apply_change(&mut file, change.clone())?;
@@ -801,26 +600,20 @@ pub fn apply_changes(
 
 /// Loads the config at `config_path`, applies `changes` and saves it atomically. Nothing is
 /// written when the file does not parse (saving would replace the user's file with defaults),
-/// when a change targets an overridden value, or when a value is invalid.
+/// when a change targets a value `env` sets, or when a value is invalid.
 pub fn write_settings(
     config_path: &Path,
     env: &Environment,
-    cli: &CliOverrides,
     changes: &[SettingChange],
 ) -> Result<(), SettingsWriteError> {
     let mut config = adamantine_config::edit_at(config_path)?;
-    let settings = effective_settings(&config, env, cli);
-    *config = apply_changes(config.clone(), &settings, changes)?;
+    *config = apply_changes(config.clone(), env, changes)?;
     config.save()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::config::{Auth, AuthKind, CliOverrides, Config, ServerTemplateMatch};
-    use adamantine_core::persona::PersonaId;
-    use uuid::Uuid;
-
     use super::*;
 
     fn isolated_data_dir() -> tempfile::TempDir {
@@ -848,18 +641,18 @@ mod tests {
         }
     }
 
-    type Flags = CliOverrides;
+    type SetFlag = fn(&mut ConnectionFlags);
 
     /// Resolves one setting under each combination of the places that can set it. Each place is
     /// what it sets the setting to and how; `mode` is the authentication the config starts with.
     struct Precedence<'a> {
         setting: &'a str,
-        flag: Option<(&'a str, fn(&mut Flags))>,
+        flag: Option<(&'a str, SetFlag)>,
         variable: Option<&'a str>,
         config: (&'a str, &'a dyn Fn(&mut Config)),
         unset: &'a str,
         mode: Auth,
-        read: &'a dyn Fn(EffectiveConnectionConfig) -> String,
+        read: &'a dyn Fn(Connection) -> String,
     }
 
     impl Precedence<'_> {
@@ -872,7 +665,7 @@ mod tests {
                     ..Config::default()
                 };
                 let mut env = Environment::default();
-                let mut flags = Flags::default();
+                let mut flags = ConnectionFlags::default();
                 if by_config {
                     (self.config.1)(&mut config);
                     expected = self.config.0;
@@ -886,12 +679,8 @@ mod tests {
                     expected = value;
                 }
 
-                let connection = effective_settings(&config, &env, &flags)
-                    .connection()
-                    .clone();
-
                 assert_eq!(
-                    (self.read)(connection),
+                    (self.read)(resolve_connection(&config, &env, &flags)),
                     expected,
                     "{}: flag {by_flag}, environment {by_env}, config {by_config}",
                     self.setting
@@ -920,7 +709,7 @@ mod tests {
             config: ("config", &|cfg| cfg.api_url = Some("config".to_owned())),
             unset: "http://localhost:5001/v1",
             mode: Auth::None,
-            read: &|connection| connection.api_url().to_owned(),
+            read: &|connection| connection.api_url,
         }
         .check();
         Precedence {
@@ -930,7 +719,7 @@ mod tests {
             config: ("true", &|cfg| cfg.tls_skip_verify = true),
             unset: "false",
             mode: Auth::None,
-            read: &|connection| connection.tls_skip_verify().to_string(),
+            read: &|connection| connection.tls_skip_verify.to_string(),
         }
         .check();
         Precedence {
@@ -940,7 +729,7 @@ mod tests {
             config: ("Bearer", &|cfg| cfg.auth = bearer_config().auth),
             unset: "None",
             mode: Auth::None,
-            read: &|connection| connection.auth().kind().to_string(),
+            read: &|connection| connection.auth.kind().to_string(),
         }
         .check();
 
@@ -959,7 +748,7 @@ mod tests {
             value: empty(),
         };
         // A secret has no flag, which would show it in the process list.
-        let texts: [(&Auth, &str, Option<fn(&mut Flags)>, Option<&str>); 7] = [
+        let texts: [(&Auth, &str, Option<SetFlag>, Option<&str>); 7] = [
             (
                 &basic,
                 "username",
@@ -998,7 +787,7 @@ mod tests {
                 }),
                 unset: "",
                 mode: mode.clone(),
-                read: &|connection| auth_text(&mut connection.auth().clone(), setting).clone(),
+                read: &|mut connection| auth_text(&mut connection.auth, setting).clone(),
             }
             .check();
         }
@@ -1008,15 +797,12 @@ mod tests {
     fn a_flag_for_another_mode_leaves_the_saved_credentials_out() {
         let env = environment(&[("ADAMANTINE_AUTH_HEADER_VALUE", "environment")]);
         let resolve = |kind, env: &Environment| {
-            let flags = CliOverrides {
+            let flags = ConnectionFlags {
                 auth_type: Some(kind),
                 auth_basic_username: Some("ann".to_owned()),
-                ..CliOverrides::default()
+                ..ConnectionFlags::default()
             };
-            effective_settings(&bearer_config(), env, &flags)
-                .connection()
-                .auth()
-                .clone()
+            resolve_connection(&bearer_config(), env, &flags).auth
         };
 
         assert_eq!(resolve(AuthKind::None, &env), Auth::None);
@@ -1038,107 +824,6 @@ mod tests {
     }
 
     #[test]
-    fn values_without_overrides_come_from_the_file() {
-        let settings = effective_settings(
-            &bearer_config(),
-            &Environment::default(),
-            &CliOverrides::default(),
-        );
-
-        assert_eq!(settings.api_url.value, "http://file.test/v1");
-        assert_eq!(settings.api_url.source, Source::File);
-        assert_eq!(settings.auth.kind.value, AuthKind::Bearer);
-        assert_eq!(settings.auth.kind.source, Source::File);
-        assert_eq!(settings.auth.bearer_token.value, "file-token");
-        assert_eq!(settings.auth.bearer_token.source, Source::File);
-        assert!(!settings.tls_skip_verify.value);
-        assert_eq!(settings.tls_skip_verify.source, Source::File);
-    }
-
-    #[test]
-    fn the_environment_overrides_the_url_and_secrets_and_names_the_variable() {
-        let env = environment(&[
-            ("ADAMANTINE_API_URL", "http://env.test/v1"),
-            ("ADAMANTINE_AUTH_BEARER_TOKEN", "env-token"),
-        ]);
-
-        let settings = effective_settings(&bearer_config(), &env, &CliOverrides::default());
-
-        assert_eq!(settings.api_url.value, "http://env.test/v1");
-        assert_eq!(
-            settings.api_url.source,
-            Source::Environment("ADAMANTINE_API_URL")
-        );
-        assert_eq!(settings.auth.bearer_token.value, "env-token");
-        assert_eq!(
-            settings.auth.bearer_token.source,
-            Source::Environment("ADAMANTINE_AUTH_BEARER_TOKEN")
-        );
-        assert_eq!(settings.auth.kind.source, Source::File);
-        assert_eq!(
-            settings.connection().auth(),
-            &Auth::Bearer {
-                token: "env-token".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn command_line_flags_win_over_the_environment_and_name_the_flag() {
-        let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
-        let cli = CliOverrides {
-            api_url: Some("http://flag.test/v1".to_owned()),
-            tls_skip_verify: true,
-            auth_type: Some(AuthKind::Header),
-            auth_header_name: Some("X-Key".to_owned()),
-            auth_header_value: Some("flag-value".to_owned()),
-            ..CliOverrides::default()
-        };
-
-        let settings = effective_settings(&bearer_config(), &env, &cli);
-
-        assert_eq!(settings.api_url.value, "http://flag.test/v1");
-        assert_eq!(settings.api_url.source, Source::CommandLine("--api-url"));
-        assert!(settings.tls_skip_verify.value);
-        assert_eq!(
-            settings.tls_skip_verify.source,
-            Source::CommandLine("--tls-skip-verify")
-        );
-        assert_eq!(settings.auth.kind.value, AuthKind::Header);
-        assert_eq!(
-            settings.auth.kind.source,
-            Source::CommandLine("--auth-type")
-        );
-        assert_eq!(settings.auth.header_name.value, "X-Key");
-        assert_eq!(
-            settings.auth.header_name.source,
-            Source::CommandLine("--auth-header-name")
-        );
-        assert_eq!(
-            settings.connection().auth(),
-            &Auth::Header {
-                name: "X-Key".to_owned(),
-                value: "flag-value".to_owned(),
-            }
-        );
-    }
-
-    #[test]
-    fn an_overridden_source_describes_itself_for_the_user() {
-        assert_eq!(Source::File.describe(), None);
-        assert_eq!(
-            Source::Environment("ADAMANTINE_API_URL")
-                .describe()
-                .as_deref(),
-            Some("Set by ADAMANTINE_API_URL")
-        );
-        assert_eq!(
-            Source::CommandLine("--api-url").describe().as_deref(),
-            Some("Set by --api-url")
-        );
-    }
-
-    #[test]
     fn file_sourced_changes_are_saved_and_leave_other_sections_alone() {
         let _dir = isolated_data_dir();
         let mut cfg = bearer_config();
@@ -1150,7 +835,6 @@ mod tests {
         write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[
                 SettingChange::ApiUrl("https://saved.test/v1".to_owned()),
                 SettingChange::TlsSkipVerify(true),
@@ -1180,7 +864,6 @@ mod tests {
         write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[
                 SettingChange::AuthKind(AuthKind::Basic),
                 SettingChange::BasicUsername("ann".to_owned()),
@@ -1205,7 +888,6 @@ mod tests {
         let error = write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[SettingChange::BasicUsername("ann".to_owned())],
         )
         .unwrap_err();
@@ -1223,38 +905,56 @@ mod tests {
     }
 
     #[test]
-    fn a_value_forced_by_the_environment_is_refused_and_nothing_is_written() {
+    fn a_value_the_environment_sets_is_refused_by_name_and_nothing_of_its_batch_is_written() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
         let before = std::fs::read_to_string(adamantine_config::config_path()).unwrap();
-        let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
-
-        let error = write_settings(
-            &adamantine_config::config_path(),
-            &env,
-            &CliOverrides::default(),
-            &[
-                SettingChange::TlsSkipVerify(true),
-                SettingChange::ApiUrl("http://typed.test/v1".to_owned()),
-            ],
-        )
-        .unwrap_err();
-
-        assert!(
-            matches!(
-                &error,
-                SettingsWriteError::Overridden {
-                    field: "api_url",
-                    origin: Source::Environment("ADAMANTINE_API_URL")
-                }
+        let typed = || "http://typed.test/v1".to_owned();
+        for (change, setting, variable) in [
+            (
+                SettingChange::ApiUrl(typed()),
+                EnvironmentSetting::ApiUrl,
+                "ADAMANTINE_API_URL",
             ),
-            "{error}"
-        );
-        assert!(error.to_string().contains("ADAMANTINE_API_URL"), "{error}");
-        assert_eq!(
-            std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
-            before
-        );
+            (
+                SettingChange::BasicPassword(typed()),
+                EnvironmentSetting::BasicPassword,
+                "ADAMANTINE_AUTH_BASIC_PASSWORD",
+            ),
+            (
+                SettingChange::BearerToken(typed()),
+                EnvironmentSetting::BearerToken,
+                "ADAMANTINE_AUTH_BEARER_TOKEN",
+            ),
+            (
+                SettingChange::HeaderValue(typed()),
+                EnvironmentSetting::HeaderValue,
+                "ADAMANTINE_AUTH_HEADER_VALUE",
+            ),
+            (
+                SettingChange::QueryValue(typed()),
+                EnvironmentSetting::QueryValue,
+                "ADAMANTINE_AUTH_QUERY_VALUE",
+            ),
+        ] {
+            let env = environment(&[(variable, "environment")]);
+            assert_eq!(env.variable_for(setting), Some(variable));
+            assert_eq!(Environment::default().variable_for(setting), None);
+            let refusal = format!("{} is not editable here: Set by {variable}", change.field());
+
+            let error = write_settings(
+                &adamantine_config::config_path(),
+                &env,
+                &[SettingChange::TlsSkipVerify(true), change],
+            )
+            .unwrap_err();
+
+            assert_eq!(error.to_string(), refusal);
+            assert_eq!(
+                std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
+                before
+            );
+        }
     }
 
     #[test]
@@ -1269,7 +969,6 @@ mod tests {
         write_settings(
             &adamantine_config::config_path(),
             &env,
-            &CliOverrides::default(),
             &[
                 SettingChange::SendWithEnter(false),
                 SettingChange::ShowThinking(true),
@@ -1300,7 +999,6 @@ mod tests {
             write_settings(
                 &adamantine_config::config_path(),
                 &Environment::default(),
-                &CliOverrides::default(),
                 &[SettingChange::DefaultPersona(persona)],
             )
             .unwrap();
@@ -1318,7 +1016,6 @@ mod tests {
             write_settings(
                 &adamantine_config::config_path(),
                 &Environment::default(),
-                &CliOverrides::default(),
                 &[change],
             )
             .unwrap_err()
@@ -1337,7 +1034,6 @@ mod tests {
         write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[
                 SettingChange::BackupsEnabled(false),
                 SettingChange::Retention(RetentionNumber::KeepAllDays, " 3 ".to_owned()),
@@ -1366,15 +1062,10 @@ mod tests {
 
     #[test]
     fn limits_accept_their_bounds_and_refuse_zero_negatives_and_the_trigger_over_100() {
-        let settings = effective_settings(
-            &Config::default(),
-            &Environment::default(),
-            &CliOverrides::default(),
-        );
         let apply = |number, text: &str| {
             apply_changes(
                 Config::default(),
-                &settings,
+                &Environment::default(),
                 &[SettingChange::Limit(number, text.to_owned())],
             )
         };
@@ -1425,7 +1116,6 @@ mod tests {
             let refused = write_settings(
                 &adamantine_config::config_path(),
                 &Environment::default(),
-                &CliOverrides::default(),
                 &[SettingChange::Retention(
                     RetentionNumber::KeepWeeklyDays,
                     text.to_owned(),
@@ -1450,7 +1140,6 @@ mod tests {
         write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[SettingChange::ApiUrl("  ".to_owned())],
         )
         .unwrap();
@@ -1466,7 +1155,6 @@ mod tests {
         let error = write_settings(
             &adamantine_config::config_path(),
             &Environment::default(),
-            &CliOverrides::default(),
             &[SettingChange::TlsSkipVerify(true)],
         )
         .unwrap_err();
@@ -1476,34 +1164,6 @@ mod tests {
             std::fs::read_to_string(adamantine_config::config_path()).unwrap(),
             "tls_skip_verify = nope\n"
         );
-    }
-
-    #[test]
-    fn a_saved_secret_is_reported_only_when_the_file_holds_one() {
-        let with = |auth: Auth| {
-            let cfg = Config {
-                auth,
-                ..Config::default()
-            };
-            effective_settings(&cfg, &Environment::default(), &CliOverrides::default())
-                .holds_saved_secret()
-        };
-
-        assert!(with(Auth::Bearer {
-            token: "t".to_owned()
-        }));
-        assert!(with(Auth::Basic {
-            username: String::new(),
-            password: "p".to_owned()
-        }));
-        assert!(!with(Auth::Bearer {
-            token: String::new()
-        }));
-        assert!(!with(Auth::Basic {
-            username: "ann".to_owned(),
-            password: String::new()
-        }));
-        assert!(!with(Auth::None));
     }
 
     #[test]
@@ -1522,7 +1182,6 @@ mod tests {
             write_settings(
                 &adamantine_config::config_path(),
                 &Environment::default(),
-                &CliOverrides::default(),
                 &[SettingChange::HeaderName(name.to_owned())],
             )
         };
@@ -1550,11 +1209,8 @@ mod tests {
     #[test]
     fn the_connection_builds_a_client_from_the_effective_values() {
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1/")]);
-        let settings = effective_settings(&Config::default(), &env, &CliOverrides::default());
+        let connection = resolve_connection(&Config::default(), &env, &ConnectionFlags::default());
 
-        assert_eq!(
-            settings.connection().build_client().base_url(),
-            "http://env.test/v1"
-        );
+        assert_eq!(connection.build_client().base_url(), "http://env.test/v1");
     }
 }

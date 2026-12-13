@@ -69,19 +69,6 @@ fn parse_sampling_overrides() {
 }
 
 #[test]
-fn parse_cli_overrides_api_url() {
-    let args = Args::try_parse_from(["admc", "--api-url", "http://example.com/v1"]).unwrap();
-    let overrides = args.cli_overrides();
-    assert_eq!(overrides.api_url, Some("http://example.com/v1".to_string()));
-}
-
-#[test]
-fn parse_tls_skip_verify() {
-    let args = Args::try_parse_from(["admc", "--tls-skip-verify"]).unwrap();
-    assert!(args.tls_skip_verify);
-}
-
-#[test]
 fn parse_edit_subcommand() {
     let args = Args::try_parse_from(["admc", "edit", "character", "my_char"]).unwrap();
     match args.command {
@@ -242,9 +229,12 @@ fn parse_auth_type_accepts_all_variants() {
 }
 
 #[test]
-fn parse_auth_non_secret_flags_populate_cli_overrides() {
-    let args = Args::try_parse_from([
+fn every_connection_flag_reaches_its_setting() {
+    let flags = Args::try_parse_from([
         "admc",
+        "--api-url",
+        "http://example.com/v1",
+        "--tls-skip-verify",
         "--auth-type",
         "header",
         "--auth-basic-username",
@@ -254,15 +244,17 @@ fn parse_auth_non_secret_flags_populate_cli_overrides() {
         "--auth-query-name",
         "api_key",
     ])
-    .unwrap();
-    let overrides = args.cli_overrides();
+    .unwrap()
+    .connection_flags();
+    assert_eq!(flags.api_url.as_deref(), Some("http://example.com/v1"));
+    assert!(flags.tls_skip_verify);
     assert_eq!(
-        overrides.auth_type,
+        flags.auth_type,
         Some(adamantine_core::config::AuthKind::Header)
     );
-    assert_eq!(overrides.auth_basic_username.as_deref(), Some("alice"));
-    assert_eq!(overrides.auth_header_name.as_deref(), Some("X-Api-Key"));
-    assert_eq!(overrides.auth_query_name.as_deref(), Some("api_key"));
+    assert_eq!(flags.auth_basic_username.as_deref(), Some("alice"));
+    assert_eq!(flags.auth_header_name.as_deref(), Some("X-Api-Key"));
+    assert_eq!(flags.auth_query_name.as_deref(), Some("api_key"));
 }
 
 #[test]
@@ -1016,6 +1008,49 @@ fn passkey_is_rejected_for_plaintext_data_directory() {
             "{command:?}: {stderr}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_run_takes_the_url_from_its_flag_and_the_token_from_the_environment() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("data: {\"choices\":[{\"text\":\"ok\"}]}\n\ndata: [DONE]\n\n"),
+        )
+        .mount(&server)
+        .await;
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join("data.db"), []).unwrap();
+    std::fs::write(
+        data.path().join("config.toml"),
+        "api_url = \"http://127.0.0.1:1/config\"\n\
+         [auth]\ntype = \"bearer\"\ntoken = \"from-config\"\n",
+    )
+    .unwrap();
+
+    let output = tokio::process::Command::new(common::client_bin())
+        .env("ADAMANTINE_API_URL", "http://127.0.0.1:1/environment")
+        .env("ADAMANTINE_AUTH_BEARER_TOKEN", "from-environment")
+        .arg("--data")
+        .arg(data.path())
+        .args(["--no-encrypt", "-m", "hello", "--api-url", &server.uri()])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].headers["authorization"],
+        "Bearer from-environment"
+    );
 }
 
 #[tokio::test]

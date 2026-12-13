@@ -43,7 +43,7 @@ use crate::group_cast::{CastError, validate_cast};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::sessions_store::ChatRole;
-use crate::settings::{Environment, effective_settings};
+use crate::settings::Connection;
 use crate::{regex_rules, sampling_presets};
 use adamantine_core::system_block::SystemBlockInputs;
 
@@ -54,7 +54,7 @@ pub struct OneShotRequest<'a> {
     pub stdin: Option<Vec<u8>>,
     pub working_dir: &'a Path,
     pub config: &'a Config,
-    pub environment: &'a Environment,
+    pub connection: &'a Connection,
     pub overrides: CliOverrides,
     pub presets: &'a PresetLibrary,
     /// The sampling defaults read without opening a writable session database.
@@ -248,7 +248,7 @@ pub async fn send_one_shot(
         stdin,
         working_dir,
         config,
-        environment,
+        connection,
         overrides,
         presets,
         sessionless_sampling,
@@ -304,8 +304,7 @@ pub async fn send_one_shot(
     };
     let stored_id = continue_session.filter(|id| save_mode.id() == Some(*id));
 
-    let settings = effective_settings(config, environment, &overrides);
-    let client = settings.connection().build_client();
+    let client = connection.build_client();
     let context_limit = config.summarization.context_size;
     let paths = if config.files.enabled {
         named_paths(&text, working_dir)
@@ -873,6 +872,7 @@ mod tests {
 
     use super::*;
     use crate::chat::tests::{api_url, sse_body};
+    use crate::settings::{ConnectionFlags, Environment, resolve_connection};
 
     fn rule(pattern: &str, replacement: &str, scope: Scope, target: Target) -> RegexRule {
         RegexRule {
@@ -930,7 +930,11 @@ mod tests {
             stdin: None,
             working_dir: working_dir.path(),
             config,
-            environment: &Environment::from_lookup(|_| None),
+            connection: &resolve_connection(
+                config,
+                &Environment::default(),
+                &ConnectionFlags::default(),
+            ),
             overrides,
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,

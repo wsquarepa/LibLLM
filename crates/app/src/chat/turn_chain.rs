@@ -773,7 +773,7 @@ mod tests {
     use std::time::Duration;
 
     use adamantine_core::character::{CharacterCard, CharacterId};
-    use adamantine_core::config::{Auth, CliOverrides, GroupChatConfig};
+    use adamantine_core::config::{Auth, GroupChatConfig};
     use adamantine_core::group_chat::{ActionValueSnapshot, CharacterAttachment, ChatMode};
     use adamantine_core::sampling::SamplingOverrides;
     use adamantine_core::session::{Message, Role, Session};
@@ -1110,13 +1110,7 @@ mod tests {
     /// `config.toml` as the desktop app reads it.
     fn ctx_after_saving(group: &Group, api_url: &str, change: SettingChange) -> ChatContext {
         let config_path = group.db.path().with_file_name("config.toml");
-        write_settings(
-            &config_path,
-            &Environment::default(),
-            &CliOverrides::default(),
-            &[change],
-        )
-        .unwrap();
+        write_settings(&config_path, &Environment::default(), &[change]).unwrap();
         let connection = ChatConnection {
             config_path,
             presets: Arc::new(PresetLibrary::builtin()),

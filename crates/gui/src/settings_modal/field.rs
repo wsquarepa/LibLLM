@@ -1,7 +1,7 @@
 //! The settings typed as text, each with its input.
 
-use adamantine_app::settings::{EffectiveSettings, SettingChange, Source, Sourced};
-use adamantine_core::config::AuthKind;
+use adamantine_app::settings::{Connection, Environment, EnvironmentSetting, SettingChange};
+use adamantine_core::config::{Auth, AuthKind};
 use gpui::{Context, Window};
 
 use crate::form::CommitInput;
@@ -88,20 +88,34 @@ impl Field {
         )
     }
 
-    pub(super) fn setting(self, settings: &EffectiveSettings) -> &Sourced<String> {
-        match self {
-            Field::ApiUrl => &settings.api_url,
-            Field::BasicUsername => &settings.auth.basic_username,
-            Field::BasicPassword => &settings.auth.basic_password,
-            Field::BearerToken => &settings.auth.bearer_token,
-            Field::HeaderName => &settings.auth.header_name,
-            Field::HeaderValue => &settings.auth.header_value,
-            Field::QueryName => &settings.auth.query_name,
-            Field::QueryValue => &settings.auth.query_value,
+    /// What `connection` holds, or an empty text for a field of another authentication mode.
+    pub(super) fn value(self, connection: &Connection) -> &str {
+        match (self, &connection.auth) {
+            (Field::ApiUrl, _) => &connection.api_url,
+            (Field::BasicUsername, Auth::Basic { username, .. }) => username,
+            (Field::BasicPassword, Auth::Basic { password, .. }) => password,
+            (Field::BearerToken, Auth::Bearer { token }) => token,
+            (Field::HeaderName, Auth::Header { name, .. }) => name,
+            (Field::HeaderValue, Auth::Header { value, .. }) => value,
+            (Field::QueryName, Auth::Query { name, .. }) => name,
+            (Field::QueryValue, Auth::Query { value, .. }) => value,
+            _ => "",
         }
     }
 
-    fn change(self, text: String) -> SettingChange {
+    /// The variable of `environment` that sets this field, which then cannot be edited.
+    pub(super) fn set_by(self, environment: &Environment) -> Option<&'static str> {
+        environment.variable_for(match self {
+            Field::ApiUrl => EnvironmentSetting::ApiUrl,
+            Field::BasicPassword => EnvironmentSetting::BasicPassword,
+            Field::BearerToken => EnvironmentSetting::BearerToken,
+            Field::HeaderValue => EnvironmentSetting::HeaderValue,
+            Field::QueryValue => EnvironmentSetting::QueryValue,
+            Field::BasicUsername | Field::HeaderName | Field::QueryName => return None,
+        })
+    }
+
+    pub(super) fn change(self, text: String) -> SettingChange {
         match self {
             Field::ApiUrl => SettingChange::ApiUrl(text),
             Field::BasicUsername => SettingChange::BasicUsername(text),
@@ -122,13 +136,6 @@ impl Field {
                 | (AuthKind::Header, Field::HeaderName | Field::HeaderValue)
                 | (AuthKind::Query, Field::QueryName | Field::QueryValue)
         )
-    }
-
-    /// The change that saves `text`, or `None` if it is what is saved already or the field
-    /// cannot be edited.
-    pub(super) fn edit(self, text: String, settings: &EffectiveSettings) -> Option<SettingChange> {
-        let current = self.setting(settings);
-        (current.source == Source::File && current.value != text).then(|| self.change(text))
     }
 }
 

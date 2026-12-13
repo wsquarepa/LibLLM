@@ -2,7 +2,7 @@
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{EffectiveSettings, PromptKind, RetentionNumber, SettingChange};
+use adamantine_app::settings::{PromptKind, RetentionNumber, SettingChange};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px,
@@ -195,12 +195,7 @@ fn value(text: &str) -> gpui::Div {
 }
 
 impl SettingsModal {
-    pub(super) fn row(
-        &self,
-        row: Row,
-        settings: &EffectiveSettings,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let title = row.title();
         let description = row.description(SendKey::of(self.sends_with_enter()));
         let locked = self.locked_reason(row);
@@ -326,7 +321,7 @@ impl SettingsModal {
                 switch(
                     TLS_SELECTOR,
                     Switch::new("settings-tls")
-                        .checked(settings.tls_skip_verify.value)
+                        .checked(self.connection.tls_skip_verify)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {

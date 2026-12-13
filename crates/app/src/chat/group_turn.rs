@@ -128,7 +128,7 @@ mod tests {
     use crate::chat::one_shot::{OneShotError, OneShotRequest, send_one_shot};
     use crate::chat::tests::{api_url, context_at, sse_body};
     use crate::presets::PresetLibrary;
-    use crate::settings::Environment;
+    use crate::settings::{ConnectionFlags, Environment, resolve_connection};
 
     const SESSION: &str = "group";
 
@@ -259,7 +259,11 @@ mod tests {
             stdin: None,
             working_dir: working_dir.path(),
             config: &config,
-            environment: &Environment::from_lookup(|_| None),
+            connection: &resolve_connection(
+                &config,
+                &Environment::default(),
+                &ConnectionFlags::default(),
+            ),
             overrides: CliOverrides::default(),
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,

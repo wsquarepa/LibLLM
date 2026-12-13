@@ -9,7 +9,7 @@ use adamantine_app::data_dir_validation::{
 };
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
-use adamantine_app::settings::Environment;
+use adamantine_app::settings::{Environment, resolve_connection};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
@@ -269,7 +269,8 @@ pub async fn run() -> anyhow::Result<()> {
     }
     // The warning comes before any passkey prompt opening the database may show, so it is
     // read from the file as it stands; the settings themselves are read once the database is open.
-    if args.tls_skip_verify || adamantine_config::load()?.tls_skip_verify {
+    let flags = args.connection_flags();
+    if resolve_connection(&adamantine_config::load()?, &environment, &flags).tls_skip_verify {
         crossterm::execute!(
             io::stderr(),
             SetForegroundColor(Color::Yellow),
@@ -333,7 +334,7 @@ pub async fn run() -> anyhow::Result<()> {
         stdin,
         working_dir: &working_dir,
         config: &cfg,
-        environment: &environment,
+        connection: &resolve_connection(&cfg, &environment, &flags),
         overrides,
         presets: &presets,
         sessionless_sampling,

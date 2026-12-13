@@ -1,6 +1,6 @@
 use adamantine_app::characters;
 use adamantine_app::probes::{self, ConnectionReport};
-use adamantine_app::settings::{self, SettingChange};
+use adamantine_app::settings::{self, ConnectionFlags, SettingChange};
 use adamantine_core::config::{ChatWidth, Config, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
@@ -33,7 +33,7 @@ impl AppView {
         self.settings_modal.as_ref()
     }
 
-    /// A request client built from the current effective settings; replaced whenever a setting
+    /// A request client built from the connection in effect; replaced whenever a setting
     /// changes, so the next request uses the new values.
     pub fn client(&self) -> Option<&ApiClient> {
         self.client.as_ref()
@@ -105,22 +105,22 @@ impl AppView {
         }
     }
 
-    /// Re-reads `config.toml`, rebuilds the request client from the effective settings and shows
+    /// Re-reads `config.toml`, rebuilds the request client from the connection in effect and shows
     /// them in Settings. A file that no longer parses keeps the previous settings and says
     /// why.
-    pub(super) fn refresh_effective_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match adamantine_config::load() {
             Ok(file) => {
-                let effective =
-                    settings::effective_settings(&file, &self.process.environment, &self.flags);
-                let client = effective.connection().build_client();
+                // The app takes no connection flags.
+                let connection = settings::resolve_connection(
+                    &file,
+                    &self.process.environment,
+                    &ConnectionFlags::default(),
+                );
+                let client = connection.build_client();
                 self.client = Some(client.clone());
-                self.probe_new_connection(effective.connection(), client, window, cx);
-                self.effective = Some(effective);
+                self.probe_new_connection(&connection, client, window, cx);
+                self.connection = Some(connection);
                 let previous_match = self.saved_config.server_template_match;
                 let instruct_changed = self.saved_config.instruct_preset != file.instruct_preset;
                 self.adopt_chat_settings(file, cx);
@@ -164,14 +164,14 @@ impl AppView {
     }
 
     fn publish_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(effective) = self.effective.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         let Some(modal) = self.settings_modal.clone() else {
             return;
         };
         let config = &self.saved_config;
-        modal.update(cx, |modal, cx| modal.show(effective, config, window, cx));
+        modal.update(cx, |modal, cx| modal.show(connection, config, window, cx));
         self.publish_themes(&modal, window, cx);
         let width = self.settings.appearance().chat_width;
         modal.update(cx, |modal, cx| modal.show_chat_width(width, window, cx));
@@ -351,7 +351,6 @@ impl AppView {
         let previous = self.settings_writing.take();
         let config_path = adamantine_config::config_path();
         let environment = self.process.environment.clone();
-        let flags = self.flags.clone();
         self.config_writes += 1;
         self.setting_writes += 1;
         self.settings_writing = Some(cx.spawn_in(window, async move |this, cx| {
@@ -364,7 +363,6 @@ impl AppView {
                         settings::write_settings(
                             &config_path,
                             &environment,
-                            &flags,
                             std::slice::from_ref(change),
                         )
                     })
@@ -396,7 +394,7 @@ impl AppView {
         if let Some(modal) = &self.settings_modal {
             modal.update(cx, |modal, cx| modal.clear_error(cx));
         }
-        self.refresh_effective_settings(window, cx);
+        self.refresh_settings(window, cx);
         let Err(error) = outcome else {
             return SettingsWrite::Saved;
         };
@@ -423,12 +421,12 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
             return;
         }
-        if self.effective.is_none() {
-            self.refresh_effective_settings(window, cx);
+        if self.connection.is_none() {
+            self.refresh_settings(window, cx);
         }
-        if self.effective.is_none() {
+        let Some(connection) = self.connection.clone() else {
             return;
-        }
+        };
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
         if let Some(library) = self.library.clone()
@@ -452,8 +450,10 @@ impl AppView {
             version: self.update_check.version.clone(),
             channel: self.update_check.channel.clone(),
         };
+        let environment = self.process.environment.clone();
         let operations = self.data_operations.clone();
-        let modal = cx.new(|cx| SettingsModal::new(about, operations, window, cx));
+        let modal =
+            cx.new(|cx| SettingsModal::new(about, environment, connection, operations, window, cx));
         self._settings_subscription = Some(cx.subscribe_in(
             &modal,
             window,

@@ -6,7 +6,7 @@
 //!
 //! The view owns its controls and what it displays and reports what the user asked for as a
 //! [`SettingsEvent`]. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the
-//! change, rebuilds the client from the new effective settings and calls `SettingsModal::show`
+//! change, rebuilds the client from the new connection and calls `SettingsModal::show`
 //! with the result, so what the controls hold is always what was saved. Values forced by the
 //! environment or a flag are locked with their source.
 
@@ -31,7 +31,7 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
-    EffectiveSettings, LimitNumber, PromptKind, RetentionNumber, SettingChange,
+    Connection, Environment, LimitNumber, PromptKind, RetentionNumber, SettingChange,
 };
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
@@ -683,7 +683,8 @@ pub struct SettingsModal {
     template_match_select: ChoiceSelect<ServerTemplateMatch>,
     /// How many templates are dismissed, once read.
     dismissed_templates: Option<u64>,
-    effective: Option<EffectiveSettings>,
+    environment: Environment,
+    connection: Connection,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
@@ -723,10 +724,13 @@ impl Focusable for SettingsModal {
 }
 
 impl SettingsModal {
+    /// `environment` is what `connection` was resolved with, which decides what can be edited.
     /// `operations` is the app's data operation state, which decides whether Back up now can
     /// run and what it shows meanwhile.
     pub(crate) fn new(
         about: About,
+        environment: Environment,
+        connection: Connection,
         operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -845,7 +849,8 @@ impl SettingsModal {
             },
             template_match_select,
             dismissed_templates: None,
-            effective: None,
+            environment,
+            connection,
             about,
             error: None,
             test: ConnectionTest::Idle,
@@ -1084,28 +1089,26 @@ impl SettingsModal {
             }
             _ => {}
         }
-        let settings = self.effective.as_ref()?;
-        let source = match row {
-            Row::ApiUrl => &settings.api_url.source,
-            Row::Authentication => &settings.auth.kind.source,
-            Row::AuthField(field) => &field.setting(settings).source,
-            Row::TlsSkipVerify => &settings.tls_skip_verify.source,
+        let field = match row {
+            Row::ApiUrl => Field::ApiUrl,
+            Row::AuthField(field) => field,
             _ => return None,
         };
-        source.describe()
+        let variable = field.set_by(&self.environment)?;
+        Some(format!("Set by {variable}"))
     }
 
     /// Replaces what every control but the preset selects displays with the saved settings,
     /// discarding unsaved text. `config` supplies the composer, message and `[backup]` settings.
     pub(crate) fn show(
         &mut self,
-        settings: EffectiveSettings,
+        connection: Connection,
         config: &Config,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for field in Field::ALL {
-            let value = &field.setting(&settings).value;
+            let value = field.value(&connection);
             self.inputs.get(field).set_text(value, window, cx);
         }
         for number in RetentionNumber::ALL {
@@ -1123,7 +1126,7 @@ impl SettingsModal {
                 .set_text(kind.value(config), window, cx);
         }
         self.saved = config.clone();
-        self.effective = Some(settings);
+        self.connection = connection;
         self.show_saved_choices(window, cx);
         cx.notify();
     }
@@ -1138,9 +1141,7 @@ impl SettingsModal {
                 show_choice(&preset.select, &saved, window, cx);
             }
         }
-        if let Some(settings) = &self.effective {
-            show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
-        }
+        show_choice(&self.auth_select, &self.auth_kind(), window, cx);
         show_choice(
             &self.template_match_select,
             &self.saved.server_template_match,
@@ -1371,17 +1372,14 @@ impl SettingsModal {
 
     /// The changes typed into the inputs on offer but not yet committed.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
-        let Some(settings) = &self.effective else {
-            return Vec::new();
-        };
-        let kind = settings.auth.kind.value;
+        let kind = self.auth_kind();
         let retention = RetentionNumber::ALL.into_iter().filter_map(|number| {
             self.retention_edit(number, self.retention_input(number).text(cx))
         });
         Field::ALL
             .into_iter()
             .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
-            .filter_map(|field| field.edit(self.inputs.get(field).text(cx), settings))
+            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx)))
             .chain(retention)
             .chain(self.generation_edits(cx))
             .collect()
@@ -1463,12 +1461,15 @@ impl SettingsModal {
         }
     }
 
+    /// The change that saves `text` as `field`, or `None` if it is what is saved already or the
+    /// environment sets the field.
+    fn field_edit(&self, field: Field, text: String) -> Option<SettingChange> {
+        (field.set_by(&self.environment).is_none() && field.value(&self.connection) != text)
+            .then(|| field.change(text))
+    }
+
     fn commit(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
-        let change = self
-            .effective
-            .as_ref()
-            .and_then(|settings| field.edit(text, settings));
-        if let Some(change) = change {
+        if let Some(change) = self.field_edit(field, text) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
@@ -1476,14 +1477,11 @@ impl SettingsModal {
     /// Switching the mode deletes the saved credentials of the old one, so when there are any it
     /// first asks. Cancelling leaves the file and the mode untouched.
     fn choose_auth_mode(&mut self, kind: AuthKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(settings) = &self.effective else {
-            return;
-        };
-        let current = settings.auth.kind.value;
+        let current = self.auth_kind();
         if kind == current {
             return;
         }
-        if !settings.holds_saved_secret() {
+        if !self.saved.auth.holds_secret() {
             cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
             return;
         }
@@ -1528,18 +1526,17 @@ impl SettingsModal {
     /// The select goes back to the saved mode; a confirmed switch moves it again once saved.
     fn end_auth_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_auth_switch = None;
-        if let Some(settings) = &self.effective {
-            show_choice(&self.auth_select, &settings.auth.kind.value, window, cx);
-        }
+        show_choice(&self.auth_select, &self.auth_kind(), window, cx);
         cx.notify();
+    }
+
+    fn auth_kind(&self) -> AuthKind {
+        self.connection.auth.kind()
     }
 
     fn conditions(&self) -> Conditions {
         Conditions {
-            auth: self
-                .effective
-                .as_ref()
-                .map_or(AuthKind::None, |settings| settings.auth.kind.value),
+            auth: self.auth_kind(),
             device_remembered: self.device_remembered,
         }
     }

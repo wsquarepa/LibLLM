@@ -3,7 +3,8 @@
 
 use adamantine_app::chat::{ChatConnection, ServerReports};
 use adamantine_app::probes::{self, StartupEvent};
-use adamantine_app::settings::EffectiveConnectionConfig;
+use adamantine_app::settings::Connection;
+use adamantine_core::sampling::SamplingOverrides;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::error::user_text;
@@ -51,7 +52,7 @@ impl AppView {
                     config_path: adamantine_config::config_path(),
                     presets: library.presets.clone(),
                     client,
-                    sampling_overrides: self.flags.sampling.clone(),
+                    sampling_overrides: SamplingOverrides::default(),
                     database_path: open.directory.database_path(),
                     database_key: open.keys.as_ref().map(|keys| keys.db_key().clone()),
                     server: ServerReports {
@@ -77,7 +78,7 @@ impl AppView {
     /// template match included.
     pub(super) fn probe_new_connection(
         &mut self,
-        connection: &EffectiveConnectionConfig,
+        connection: &Connection,
         client: ApiClient,
         window: &mut Window,
         cx: &mut Context<Self>,

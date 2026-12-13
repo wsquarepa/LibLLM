@@ -14,7 +14,6 @@ use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
 use adamantine_app::settings::{self, Environment, SettingChange};
-use adamantine_core::config::CliOverrides;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::text::error_chain;
@@ -423,7 +422,6 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> GlobalLibrary for Global<T>
         Ok(settings::write_settings(
             &adamantine_config::config_path(),
             &Environment::from_process(),
-            &CliOverrides::default(),
             &[SettingChange::DefaultPreset(T::KIND, id)],
         )?)
     }

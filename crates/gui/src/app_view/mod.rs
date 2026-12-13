@@ -56,12 +56,12 @@ use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::macro_migration::MacroMigrationReport;
-use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
+use adamantine_app::settings::Connection;
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
 use adamantine_core::commands::{Action, CommandInfo};
-use adamantine_core::config::{CliOverrides, Config, RESERVED_THEME_NAMES};
+use adamantine_core::config::{Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_protocol::client::ApiClient;
@@ -228,14 +228,13 @@ pub struct AppView {
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     process: ProcessInputs,
-    /// The app takes no connection flags, so nothing on the command line overrides a setting.
-    flags: CliOverrides,
-    effective: Option<EffectiveSettings>,
+    /// The connection in effect, once `config.toml` is read.
+    connection: Option<Connection>,
     client: Option<ApiClient>,
     /// The counter the server's tokenizer probe chose, once it has answered.
     token_counter: Option<TokenCounter>,
     /// The connection the latest probe asked about.
-    probed_connection: Option<EffectiveConnectionConfig>,
+    probed_connection: Option<Connection>,
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
     probe: Option<Task<()>>,
@@ -541,8 +540,7 @@ impl AppView {
             update_check,
             update_status: UpdateStatus::NotStarted,
             process,
-            flags: CliOverrides::default(),
-            effective: None,
+            connection: None,
             client: None,
             token_counter: None,
             probed_connection: None,

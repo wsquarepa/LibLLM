@@ -15,7 +15,7 @@ pub use appearance::{
     AppearanceConfig, ChatWidth, CustomThemeName, RESERVED_THEME_NAMES, ThemeChoice,
     ThemeChoiceError,
 };
-pub use auth::{Auth, AuthKind, AuthOverrides, resolve_auth};
+pub use auth::{Auth, AuthKind};
 pub use composer::ComposerConfig;
 pub use messages::MessagesConfig;
 pub use overrides::CliOverrides;

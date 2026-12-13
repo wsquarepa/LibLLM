@@ -502,15 +502,6 @@ fn next_speaker(
     })
 }
 
-/// Who answers a turn.
-#[derive(Clone, Copy)]
-enum Answers {
-    /// The speaker mode chooses who replies, until it ends the chain.
-    Chain,
-    /// The one member or character that the ask or the chat leaves no choice of.
-    One,
-}
-
 /// A turn whose message is posted. Every method blocks on the database.
 struct TurnSource {
     ctx: ChatContext,
@@ -518,7 +509,8 @@ struct TurnSource {
     turn: Turn,
     /// The end of the turn's branch: what it posted last, or else the session's head.
     head: Option<NodeId>,
-    answers: Answers,
+    /// Whether the speaker mode chooses who replies, until it ends the chain.
+    is_chain: bool,
 }
 
 impl TurnSource {
@@ -534,7 +526,7 @@ impl TurnSource {
         let (mut db, session) = open_session(&ctx, &turn.session_id)?;
         let mut source = Self {
             head: session.tree.head(),
-            answers: Answers::One,
+            is_chain: false,
             ctx,
             turn,
         };
@@ -544,7 +536,7 @@ impl TurnSource {
         if let (true, None, Placement::Next(_)) =
             (asked.session.is_group(), &asked.speaker, &asked.placement)
         {
-            source.answers = Answers::Chain;
+            source.is_chain = true;
             change = Some(&ActionValueChange::Renormalise);
         } else {
             db = source.answer(db, asked)?.storage.db;
@@ -666,7 +658,7 @@ impl Runner {
         let Some(_lane) = self.condense().await else {
             return TurnEnd::Stopped { node_id: None };
         };
-        if let Answers::Chain = self.source.answers {
+        if self.source.is_chain {
             return self.chain().await;
         }
         let source = Arc::clone(&self.source);
@@ -692,14 +684,12 @@ impl Runner {
             () = self.stop.stopped() => return None,
             lane = Arc::clone(&self.lane).lock_owned() => lane,
         };
-        if self.stop.is_summary_cancelled() {
-            return Some(lane);
-        }
         let source = Arc::clone(&self.source);
         let TurnSource { ctx, turn, .. } = &*self.source;
         let planned = tokio::select! {
             biased;
             () = self.stop.stopped() => return None,
+            () = self.stop.summary_cancelled() => return Some(lane),
             planned = condensing::plan_read(ctx, turn, move || source.open(source.head)) => planned,
         };
         let outcome = match planned {
@@ -1606,7 +1596,7 @@ mod tests {
                 ctx: group.ctx(&api_url(&server)),
                 turn: turn(SESSION, ANSWER),
                 head: None,
-                answers: Answers::Chain,
+                is_chain: true,
             }),
             lane: SessionLane::default(),
             stop: stop.clone(),

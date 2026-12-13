@@ -315,10 +315,6 @@ impl StopHandle {
         *self.0.borrow() == Stopped::Everything
     }
 
-    pub(crate) fn is_summary_cancelled(&self) -> bool {
-        *self.0.borrow() >= Stopped::Summary
-    }
-
     /// Resolves once [`Self::stop`] is called, or at once when it already was.
     pub(crate) async fn stopped(&self) {
         self.reached(Stopped::Everything).await;

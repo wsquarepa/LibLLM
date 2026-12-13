@@ -285,6 +285,31 @@ async fn general_describes_show_thinking_and_search_still_filters_settings(
 }
 
 #[gpui::test]
+async fn narrow_settings_keep_the_persona_label_and_both_controls_readable(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    visual.simulate_resize(size(
+        px(MIN_WINDOW_WIDTH - 40.),
+        px(MIN_WINDOW_HEIGHT - 40.),
+    ));
+    visual.run_until_parked();
+    open_settings(&mut visual);
+    type_text(&mut visual, "default persona");
+
+    let label = bounds_of(&mut visual, "settings-title-Default persona");
+    let select = bounds_of(&mut visual, DEFAULT_PERSONA_SELECTOR);
+    let edit = bounds_of(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+    let row = bounds_of(&mut visual, "settings-row-default-persona");
+    assert!(label.bottom() <= select.top(), "{label:?}, {select:?}");
+    assert!(
+        select.right() <= edit.left() && edit.right() <= row.right(),
+        "{select:?}, {edit:?}, {row:?}"
+    );
+}
+
+#[gpui::test]
 async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());

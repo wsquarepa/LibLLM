@@ -95,14 +95,16 @@ fn line(
     let selected = title.clone();
     h_flex()
         .w_full()
-        .gap(ROW_GAP)
+        .flex_wrap()
+        .gap_x(ROW_GAP)
+        .gap_y(ROW_TEXT_GAP)
         .py(ROW_PADDING_Y)
         .border_b(ROW_DIVIDER)
         .border_color(cx.theme().border)
         .child(
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(140.))
                 .gap(ROW_TEXT_GAP)
                 .child(
                     div()
@@ -130,7 +132,7 @@ fn line(
                 )
                 .children(note),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(div().max_w_full().flex_shrink_0().child(control))
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
@@ -162,6 +164,8 @@ where
     div()
         .debug_selector(move || selector.to_owned())
         .w(width)
+        .min_w_0()
+        .max_w_full()
         .h(CONTROL_HEIGHT)
         .child(
             // Without the halo, focus and the open state show as the frame's ring-colour border.
@@ -182,6 +186,7 @@ fn switch(selector: &'static str, switch: Switch) -> gpui::Div {
 fn button(selector: &'static str, button: Button) -> gpui::Div {
     div()
         .debug_selector(move || selector.to_owned())
+        .flex_shrink_0()
         .child(button)
 }
 
@@ -238,6 +243,7 @@ impl SettingsModal {
                 (
                     marker,
                     h_flex()
+                        .max_w_full()
                         .gap(ROW_TEXT_GAP)
                         .child(select_box(
                             DEFAULT_PERSONA_SELECTOR,
@@ -271,6 +277,7 @@ impl SettingsModal {
                 (
                     marker,
                     h_flex()
+                        .max_w_full()
                         .gap(ROW_TEXT_GAP)
                         .child(select_box(THEME_SELECTOR, SELECT_WIDTH, select))
                         .child(button(
@@ -374,6 +381,7 @@ impl SettingsModal {
                 (
                     warning,
                     h_flex()
+                        .max_w_full()
                         .gap(ROW_TEXT_GAP)
                         .child(select_box(
                             preset_select_selector(kind),
@@ -454,6 +462,7 @@ impl SettingsModal {
                 div()
                     .debug_selector(|| SUMMARY_API_URL_SELECTOR.to_owned())
                     .w(FIELD_WIDTH)
+                    .max_w_full()
                     .child(Styled::h(
                         self.summary_url
                             .element(disabled)
@@ -610,6 +619,7 @@ impl SettingsModal {
         div()
             .debug_selector(move || field.selector().to_owned())
             .w(FIELD_WIDTH)
+            .max_w_full()
             .child(Styled::h(input, CONTROL_HEIGHT))
     }
 

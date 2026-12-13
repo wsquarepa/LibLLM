@@ -11,8 +11,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 
 use adamantine_core::files::{
-    FileSummary, FileSummaryStatus, NullFileSummaryLookup, build_snapshot_body, content_hash_hex,
-    snapshot_inner_text,
+    FileSummary, FileSummaryStatus, build_snapshot_body, content_hash_hex, snapshot_inner_text,
 };
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_protocol::summarize::Summarizer;
@@ -107,11 +106,11 @@ fn cascade_delete_removes_summary_rows() {
 }
 
 #[test]
-fn null_lookup_renders_placeholder() {
+fn a_file_with_no_summary_renders_placeholder() {
     let snapshot_body = build_snapshot_body("doc.md", "RAW_BODY_PRESENT");
     let msgs = [Message::new(Role::System, snapshot_body)];
     let refs: Vec<&Message> = msgs.iter().collect();
-    let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &NullFileSummaryLookup);
+    let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
     assert!(prompt.contains("summary unavailable"));
     assert!(!prompt.contains("RAW_BODY_PRESENT"));
 }

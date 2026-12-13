@@ -1,9 +1,7 @@
-//! Pure file-summary types and lookup traits consumed by `Summarizer::format_prompt`.
+//! Pure file-summary types consumed by `Summarizer::format_prompt`.
 //!
 //! The stateful summarizer lives in `adamantine_app::file_summarizer` because it depends on
 //! both the database and the HTTP client.
-
-use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -65,28 +63,5 @@ impl FileToSummarize {
             basename,
             body,
         }
-    }
-}
-
-/// Look up a cached summary by `content_hash`. Implementations carry their
-/// own session scope.
-pub trait FileSummaryLookup: Send + Sync {
-    fn lookup(&self, content_hash: &str) -> Option<FileSummary>;
-}
-
-/// `FileSummaryLookup` impl for contexts that have no cache (e.g. tests,
-/// or single-run CLI paths). Always returns `None`.
-pub struct NullFileSummaryLookup;
-
-impl FileSummaryLookup for NullFileSummaryLookup {
-    fn lookup(&self, _content_hash: &str) -> Option<FileSummary> {
-        None
-    }
-}
-
-/// Summaries already read, keyed by content hash.
-impl FileSummaryLookup for HashMap<String, FileSummary> {
-    fn lookup(&self, content_hash: &str) -> Option<FileSummary> {
-        self.get(content_hash).cloned()
     }
 }

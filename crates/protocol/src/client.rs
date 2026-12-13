@@ -1029,7 +1029,7 @@ mod tests {
                         crate::tokenizer::HeuristicTokenizer::standard(),
                     ),
                 ),
-                &adamantine_core::files::NullFileSummaryLookup,
+                &std::collections::HashMap::new(),
             )
             .await
             .unwrap_err();

@@ -1,9 +1,11 @@
 //! Background conversation summarization engine.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::client::ApiClient;
 use crate::error::Result as ApiResult;
+use adamantine_core::files::FileSummary;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, Role};
 use adamantine_core::text::error_chain;
@@ -45,7 +47,7 @@ impl Summarizer {
         scenario: Option<&str>,
         instruction: &str,
         messages: &[&Message],
-        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
+        file_summaries: &HashMap<String, FileSummary>,
     ) -> String {
         let mut prompt = String::new();
         if let Some(s) = scenario
@@ -84,7 +86,7 @@ impl Summarizer {
         messages: &[&'a Message],
         token_budget: usize,
         counter: &crate::tokenizer::TokenCounter,
-        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
+        file_summaries: &HashMap<String, FileSummary>,
     ) -> ApiResult<Vec<&'a Message>> {
         if messages.is_empty() {
             return Ok(Vec::new());
@@ -132,7 +134,7 @@ impl Summarizer {
         messages: &[&Message],
         token_budget: usize,
         counter: &crate::tokenizer::TokenCounter,
-        file_summaries: &dyn adamantine_core::files::FileSummaryLookup,
+        file_summaries: &HashMap<String, FileSummary>,
     ) -> ApiResult<String> {
         let start = Instant::now();
         tracing::info!(
@@ -199,17 +201,14 @@ impl Summarizer {
     }
 }
 
-fn render_message_content(
-    msg: &Message,
-    lookup: &dyn adamantine_core::files::FileSummaryLookup,
-) -> String {
+fn render_message_content(msg: &Message, file_summaries: &HashMap<String, FileSummary>) -> String {
     let Some(file) = adamantine_core::files::snapshot_file(msg.role, &msg.content) else {
         return msg.content.clone();
     };
     let basename = file.name;
     let hash = adamantine_core::files::content_hash_hex(file.text.as_bytes());
-    let lookup_result = lookup.lookup(&hash);
-    let branch = match &lookup_result {
+    let lookup_result = file_summaries.get(&hash);
+    let branch = match lookup_result {
         Some(s)
             if s.status == adamantine_core::files::FileSummaryStatus::Done
                 && !s.summary.is_empty() =>
@@ -248,7 +247,6 @@ fn render_message_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adamantine_core::files::NullFileSummaryLookup;
 
     #[test]
     fn format_prompt_basic() {
@@ -258,8 +256,7 @@ mod tests {
             Message::new(Role::User, "How are you?".to_owned()),
         ];
         let refs: Vec<&Message> = msgs.iter().collect();
-        let prompt =
-            Summarizer::format_prompt(None, "Summarize this.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarize this.", &refs, &HashMap::new());
         assert!(prompt.contains("Summarize this."));
         assert!(prompt.contains("User: Hello"));
         assert!(prompt.contains("Assistant: Hi there!"));
@@ -271,7 +268,7 @@ mod tests {
     fn format_prompt_places_conversation_before_instruction() {
         let msgs = [Message::new(Role::User, "Hi".to_owned())];
         let refs: Vec<&Message> = msgs.iter().collect();
-        let prompt = Summarizer::format_prompt(None, "DO_SUMMARIZE", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "DO_SUMMARIZE", &refs, &HashMap::new());
         let conversation_idx = prompt.find("User: Hi").expect("conversation body");
         let instruction_idx = prompt.find("DO_SUMMARIZE").expect("instruction");
         assert!(
@@ -287,7 +284,7 @@ mod tests {
             Message::new(Role::User, "New message".to_owned()),
         ];
         let refs: Vec<&Message> = msgs.iter().collect();
-        let prompt = Summarizer::format_prompt(None, "Summarize.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarize.", &refs, &HashMap::new());
         assert!(prompt.contains("Previous summary: Old summary"));
         assert!(prompt.contains("User: New message"));
     }
@@ -305,19 +302,12 @@ mod tests {
         let refs: Vec<&Message> = vec![&m1, &m2, &m3];
 
         let instruction = "Summarize.";
-        let trimmed = Summarizer::shed_to_fit(
-            None,
-            instruction,
-            &refs,
-            150,
-            &counter,
-            &NullFileSummaryLookup,
-        )
-        .await
-        .expect("shed_to_fit");
+        let trimmed =
+            Summarizer::shed_to_fit(None, instruction, &refs, 150, &counter, &HashMap::new())
+                .await
+                .expect("shed_to_fit");
 
-        let rendered =
-            Summarizer::format_prompt(None, instruction, &trimmed, &NullFileSummaryLookup);
+        let rendered = Summarizer::format_prompt(None, instruction, &trimmed, &HashMap::new());
         let final_count = counter.count_authoritative(&rendered).await.unwrap();
         assert!(
             final_count <= 150,
@@ -327,17 +317,7 @@ mod tests {
         assert!(!trimmed.is_empty());
     }
 
-    use adamantine_core::files::{
-        FileSummary, FileSummaryLookup, FileSummaryStatus, build_snapshot_body,
-    };
-    use std::collections::HashMap;
-
-    struct MapLookup(HashMap<String, FileSummary>);
-    impl FileSummaryLookup for MapLookup {
-        fn lookup(&self, content_hash: &str) -> Option<FileSummary> {
-            self.0.get(content_hash).cloned()
-        }
-    }
+    use adamantine_core::files::{FileSummaryStatus, build_snapshot_body};
 
     #[test]
     fn format_prompt_substitutes_done_snapshot() {
@@ -360,9 +340,7 @@ mod tests {
                 status: FileSummaryStatus::Done,
             },
         );
-        let lookup = MapLookup(map);
-
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
+        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &map);
         assert!(prompt.contains("Cached summary of notes.md."));
         assert!(!prompt.contains("raw file content"));
         assert!(prompt.contains("User: hi"));
@@ -375,7 +353,7 @@ mod tests {
         let msgs = [Message::new(Role::System, snapshot_body)];
         let refs: Vec<&Message> = msgs.iter().collect();
 
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
         assert!(prompt.contains("summary unavailable"));
         assert!(!prompt.contains("raw file content"));
     }
@@ -384,7 +362,7 @@ mod tests {
     fn format_prompt_leaves_non_snapshot_system_messages_alone() {
         let msgs = [Message::new(Role::System, "You are helpful.".to_owned())];
         let refs: Vec<&Message> = msgs.iter().collect();
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
         assert!(prompt.contains("System: You are helpful."));
     }
 
@@ -397,7 +375,7 @@ mod tests {
         let msgs = [Message::new(Role::System, crafted.clone())];
         let refs: Vec<&Message> = msgs.iter().collect();
 
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &HashMap::new());
 
         assert!(prompt.contains(&format!("System: {crafted}")));
         assert!(!prompt.contains("summary unavailable"));
@@ -420,9 +398,7 @@ mod tests {
                 status: FileSummaryStatus::Done,
             },
         );
-        let lookup = MapLookup(map);
-
-        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &lookup);
+        let prompt = Summarizer::format_prompt(None, "Summarise.", &refs, &map);
         assert!(prompt.contains("summary unavailable"));
     }
 
@@ -433,7 +409,7 @@ mod tests {
             Some("A medieval tavern at dusk."),
             "Summarize.",
             &refs,
-            &NullFileSummaryLookup,
+            &HashMap::new(),
         );
         assert!(prompt.starts_with("Scenario:\nA medieval tavern at dusk.\n\n"));
     }
@@ -441,7 +417,7 @@ mod tests {
     #[test]
     fn format_prompt_omits_scenario_block_when_absent() {
         let refs: Vec<&Message> = vec![];
-        let prompt = Summarizer::format_prompt(None, "Summarize.", &refs, &NullFileSummaryLookup);
+        let prompt = Summarizer::format_prompt(None, "Summarize.", &refs, &HashMap::new());
         assert!(!prompt.contains("Scenario:"));
     }
 
@@ -449,7 +425,7 @@ mod tests {
     fn format_prompt_omits_scenario_block_when_whitespace_only() {
         let refs: Vec<&Message> = vec![];
         let prompt =
-            Summarizer::format_prompt(Some("   \n  "), "Summarize.", &refs, &NullFileSummaryLookup);
+            Summarizer::format_prompt(Some("   \n  "), "Summarize.", &refs, &HashMap::new());
         assert!(!prompt.contains("Scenario:"));
     }
 }

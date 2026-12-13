@@ -27,7 +27,7 @@ impl Library {
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,
     /// or the first. Finishing leads where `arrival` says: back to the list, or out of the
-    /// Library. Returns whether the editor opened, which it does not while another is open.
+    /// Library. Does nothing while another editor or an import is open.
     pub(crate) fn open_world_book_editor(
         &mut self,
         draft: WorldBookDraft,
@@ -35,9 +35,9 @@ impl Library {
         entry: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         self.open_editor(arrival, window, cx, |window, cx| {
             WorldBookEditor::new(draft, entry, window, cx)
-        })
+        });
     }
 }

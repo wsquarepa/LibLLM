@@ -433,7 +433,12 @@ impl LibraryEditor for RegexEditor {
     ) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
             .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(editor, draft)))
-            .map_err(|error| Refusal::Form(error.to_string()))
+            .map_err(|error| match error {
+                RuleError::EmptyName => Refusal::Name(error.to_string()),
+                RuleError::InvalidPattern(_) | RuleError::NoScope | RuleError::NoTarget => {
+                    Refusal::Form(error.to_string())
+                }
+            })
     }
 }
 

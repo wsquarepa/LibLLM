@@ -210,15 +210,15 @@ async fn a_draft_that_cannot_be_saved_stays_open_and_says_why(cx: &mut TestAppCo
 
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
-        editor_error(&view, &visual).as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("a sampling preset needs a name")
     );
 
     type_into_focus(&mut visual, "Creative");
-    assert_eq!(editor_error(&view, &visual), None);
+    assert_eq!(name_error(&view, &visual), None);
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
-        editor_error(&view, &visual).as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("a sampling preset named \"Creative\" already exists")
     );
 
@@ -439,7 +439,7 @@ async fn a_save_from_the_guard_that_is_refused_keeps_the_editor(cx: &mut TestApp
     click(&mut visual, UNSAVED_SAVE_SELECTOR);
 
     assert!(!guard_open(&mut visual));
-    assert!(editor_error(&view, &visual).is_some_and(|error| error.contains("already exists")));
+    assert!(name_error(&view, &visual).is_some_and(|error| error.contains("already exists")));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Sampling presets / New preset")
@@ -2226,7 +2226,7 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
     click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
-    let refusal = editor_error(&view, &visual);
+    let refusal = name_error(&view, &visual);
     assert_eq!(
         refusal.as_deref(),
         Some("another instruct preset is named \"alpaca\"")

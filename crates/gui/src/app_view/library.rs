@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
+use adamantine_app::preset_store::PresetSaveError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
@@ -30,8 +31,12 @@ use crate::portrait::PortraitId;
 
 /// What an editor says about its draft, which `error` kept from being stored.
 pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
+    let stored = match error.downcast_ref() {
+        Some(PresetSaveError::Database(error)) => Some(error),
+        Some(PresetSaveError::Blocked { .. }) | None => error.downcast_ref(),
+    };
     let reason = format!("{error:#}");
-    match error.downcast_ref() {
+    match stored {
         Some(
             DbError::NameInUse { .. }
             | DbError::BlankName { .. }

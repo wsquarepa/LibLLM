@@ -4,8 +4,9 @@
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
-    IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR, rail_selector,
+    CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
+    NEW_SELECTOR, rail_selector,
 };
 use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
 
@@ -162,6 +163,39 @@ async fn a_save_that_runs_shows_nothing_of_it(cx: &mut TestAppContext) {
     });
 
     assert_eq!(changed, STORED_KINDS.map(|(kind, _)| (kind, false)));
+}
+
+#[gpui::test]
+async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let kinds = STORED_KINDS.map(|(kind, _)| kind).into_iter();
+
+    let said: Vec<_> = kinds
+        .chain([Kind::Theme])
+        .map(|kind| {
+            show_section(&mut visual, kind);
+            click(&mut visual, NEW_SELECTOR);
+            press(&mut visual, SELECT_ALL_KEYS);
+            press(&mut visual, "backspace");
+            press(&mut visual, SAVE_DRAFT_KEYS);
+            let shown = [EDITOR_NAME_ERROR_SELECTOR, EDITOR_ERROR_SELECTOR]
+                .map(|selector| rendered(&mut visual, selector).is_some());
+            type_into_focus(&mut visual, "N");
+            assert_eq!(editor_name(&view, &visual), "N", "{kind:?} has the focus");
+            assert_eq!(name_error(&view, &visual), None, "{kind:?}");
+            click(&mut visual, EDITOR_BACK_SELECTOR);
+            click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+            (kind, shown)
+        })
+        .collect();
+
+    let elsewhere: Vec<_> = said
+        .iter()
+        .filter(|(_, shown)| *shown != [true, false])
+        .collect();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
 }
 
 #[gpui::test]

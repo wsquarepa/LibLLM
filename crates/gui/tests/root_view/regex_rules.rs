@@ -924,12 +924,9 @@ async fn the_compile_error_shows_while_typing_and_a_save_that_cannot_be_stored_i
     assert!(rendered(&mut visual, REGEX_EDITOR_PATTERN_ERROR_SELECTOR).is_some());
 
     press(&mut visual, SAVE_DRAFT_KEYS);
-    assert_eq!(
-        editor_error(&view, &visual).as_deref(),
-        Some("Name the rule")
-    );
+    assert_eq!(name_error(&view, &visual).as_deref(), Some("Name the rule"));
     type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "fresh");
-    assert_eq!(editor_error(&view, &visual), None);
+    assert_eq!(name_error(&view, &visual), None);
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
         editor_error(&view, &visual).as_deref(),
@@ -1059,19 +1056,13 @@ async fn typing_a_sample_keeps_why_the_save_was_refused(cx: &mut TestAppContext)
     let (view, mut visual, _) = open_regex_rules(cx, &three_rules());
     click(&mut visual, NEW_SELECTOR);
     press(&mut visual, SAVE_DRAFT_KEYS);
-    assert_eq!(
-        editor_error(&view, &visual).as_deref(),
-        Some("Name the rule")
-    );
+    assert_eq!(name_error(&view, &visual).as_deref(), Some("Name the rule"));
 
     type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "A colour");
-    assert_eq!(
-        editor_error(&view, &visual).as_deref(),
-        Some("Name the rule")
-    );
+    assert_eq!(name_error(&view, &visual).as_deref(), Some("Name the rule"));
 
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "colour");
-    assert_eq!(editor_error(&view, &visual), None);
+    assert_eq!(name_error(&view, &visual), None);
 }
 
 #[gpui::test]

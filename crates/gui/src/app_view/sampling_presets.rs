@@ -8,12 +8,13 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
+use super::library::refusal;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
-use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest, Refusal};
+use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest};
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -231,8 +232,7 @@ impl AppView {
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_save");
                     library.update(cx, |library, cx| {
-                        let refusal = Refusal::Form(format!("{error:#}"));
-                        library.refused(editor, refusal, window, cx);
+                        library.refused(editor, refusal(&error), window, cx);
                     });
                 }
             },

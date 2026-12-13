@@ -19,12 +19,12 @@ use uuid::Uuid;
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
+use super::library::refusal;
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{
     Arrival, EditorId, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
-    Refusal,
 };
 use crate::settings_modal::Section;
 
@@ -293,8 +293,7 @@ impl AppView {
                 Err(error) => {
                     log_failure::<T>("save", &error);
                     library.update(cx, |library, cx| {
-                        let refusal = Refusal::Form(format!("{error:#}"));
-                        library.refused(editor, refusal, window, cx);
+                        library.refused(editor, refusal(&error), window, cx);
                     });
                 }
             },

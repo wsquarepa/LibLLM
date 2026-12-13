@@ -2,8 +2,9 @@
 //! last message of `admc` says gets there. A POSIX shell runs the commands the messages name.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
+use adamantine_app::data_dir::cli_command;
 use adamantine_backup::index::{BackupIndex, save_index};
 use adamantine_backup::rekey::settle_rekey;
 
@@ -141,6 +142,89 @@ fn the_messages_lead_back_from_a_database_cut_short() {
 #[test]
 fn the_messages_lead_back_from_a_damaged_first_page() {
     assert_the_messages_lead_back_to_the_chat(Damage::FirstPage);
+}
+
+/// What can have happened to the index of a directory whose backup files are all there.
+#[derive(Clone, Copy, Debug)]
+enum IndexDamage {
+    Missing,
+    CutShort,
+    Emptied,
+}
+
+impl IndexDamage {
+    const ALL: [Self; 3] = [Self::Missing, Self::CutShort, Self::Emptied];
+
+    #[expect(clippy::unwrap_used, reason = "the fixture's index must be writable")]
+    fn inflict(self, data_dir: &Path) {
+        let index = data_dir.join("backups/index.json");
+        match self {
+            Self::Missing => std::fs::remove_file(index).unwrap(),
+            Self::CutShort => std::fs::write(index, "{").unwrap(),
+            Self::Emptied => save_index(&index, &BackupIndex::new()).unwrap(),
+        }
+    }
+}
+
+#[test]
+fn the_messages_lead_back_when_the_index_is_lost_too() {
+    for index_damage in IndexDamage::ALL {
+        for (damage, pending) in [
+            (Damage::Missing, false),
+            (Damage::Missing, true),
+            (Damage::FirstPage, false),
+            (Damage::FirstPage, true),
+        ] {
+            let dir = directory_with_a_pending_passkey_change(true);
+            if !pending {
+                finish_the_passkey_change(dir.path(), "new");
+            }
+            damage.inflict(dir.path());
+            index_damage.inflict(dir.path());
+            let search = format!("admc --data '{}' search lighthouse", dir.path().display());
+
+            follow_the_messages(&search, dir.path(), "new");
+        }
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "the test binary's own program runs")]
+fn admc(data_dir: &Path, passkey: Option<&str>, arguments: &[&str]) -> Output {
+    let mut command = Command::new(client_bin());
+    command
+        .arg("--data")
+        .arg(data_dir)
+        .args(arguments)
+        .env_remove("ADAMANTINE_ASKPASS")
+        .env_remove("ADAMANTINE_PASSKEY");
+    if let Some(passkey) = passkey {
+        command.env("ADAMANTINE_PASSKEY", passkey);
+    }
+    command.output().unwrap()
+}
+
+/// Checks that `output` is a refusal that names `admc <subcommand>` on `data_dir`.
+fn assert_names(output: &Output, data_dir: &Path, subcommand: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!("`{} {subcommand}", cli_command(data_dir));
+    assert!(
+        !output.status.success() && stderr.contains(&named),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn every_command_that_reads_a_lost_index_names_the_rebuild() {
+    for index_damage in IndexDamage::ALL {
+        let dir = directory_with_a_pending_passkey_change(false);
+        finish_the_passkey_change(dir.path(), "old");
+        index_damage.inflict(dir.path());
+        for arguments in [&["list"][..], &["verify"], &["restore", "an-id", "--yes"]] {
+            let output = admc(dir.path(), Some("old"), &[&["recover"], arguments].concat());
+
+            assert_names(&output, dir.path(), "recover rebuild-index`");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

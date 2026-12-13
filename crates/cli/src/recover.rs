@@ -12,8 +12,8 @@ use zeroize::Zeroizing;
 
 use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{
-    BackupEntry, BackupIndex, BackupType, KeyStatus, chain_root, key_status, known_plaintext_size,
-    load_index, open_index, open_index_read_only,
+    BackupEntry, BackupIndex, BackupType, KeyStatus, backup_file_ids, chain_root, key_status,
+    known_plaintext_size, load_index, open_index, open_index_read_only,
 };
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
@@ -154,7 +154,7 @@ fn interactive_restore(
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let backup_key = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, keys)?;
+    let index = require_listed_backups(data_dir, open_index(&index_path, keys))?;
 
     if index.entries.is_empty() {
         println!("No backup points found.");
@@ -286,14 +286,44 @@ fn restore_failure(error: RestoreError, data_dir: &Path, id: &str) -> anyhow::Er
     }
 }
 
+/// `opened`, the index of `data_dir`, or a refusal that names `rebuild-index` when the index is
+/// missing, unreadable or empty while there are backup files it should list.
+fn require_listed_backups(
+    data_dir: &Path,
+    opened: Result<BackupIndex, BackupError>,
+) -> Result<BackupIndex> {
+    let lists_nothing = match &opened {
+        Ok(index) => index.entries.is_empty(),
+        Err(error) => error.is_unreadable_index(),
+    };
+    let backups_dir = data_dir.join("backups");
+    if lists_nothing
+        && !backup_file_ids(&backups_dir)
+            .with_context(|| format!("failed to look for backups in {}", backups_dir.display()))?
+            .is_empty()
+    {
+        let refusal = format!(
+            "there are backups in {}, but the backup index does not list them; run `{} recover \
+             rebuild-index`, then run this again",
+            backups_dir.display(),
+            cli_command(data_dir)
+        );
+        return Err(match opened {
+            Ok(_) => anyhow::anyhow!(refusal),
+            Err(error) => anyhow::Error::new(error).context(refusal),
+        });
+    }
+    Ok(opened?)
+}
+
 /// Opens the backup index without writing it, for `list` and `verify`.
 ///
 /// # Errors
 ///
 /// Refuses with the maintenance message when a re-key journal is pending or the
 /// index format is older than this build: only a writing open, which the app
-/// runs after unlock and `rebuild-index` without one, resolves either. Other index
-/// errors pass through.
+/// runs after unlock and `rebuild-index` without one, resolves either. Errors
+/// otherwise as [`require_listed_backups`] does.
 fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
     match open_index_read_only(&data_dir.join("backups/index.json")) {
         Err(
@@ -306,7 +336,7 @@ fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
                 cli_command(data_dir)
             )
         }
-        result => Ok(result?),
+        result => require_listed_backups(data_dir, result),
     }
 }
 
@@ -368,7 +398,10 @@ fn interactive_verify(
     askpass_program: Option<&Path>,
     full: bool,
 ) -> Result<()> {
-    let index = open_index(&data_dir.join("backups/index.json"), keys)?;
+    let index = require_listed_backups(
+        data_dir,
+        open_index(&data_dir.join("backups/index.json"), keys),
+    )?;
     cmd_verify(data_dir, &index, keys, None, askpass_program, full)
 }
 
@@ -428,7 +461,7 @@ fn cmd_restore(
 ) -> Result<()> {
     let index_path = data_dir.join("backups").join("index.json");
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, keys)?;
+    let index = require_listed_backups(data_dir, open_index(&index_path, keys))?;
 
     let entry = index
         .find_entry(id)
@@ -551,13 +584,20 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
                 "recover.rebuild_index"
             );
 
-            let existing = load_index(&index_path)?;
-            if !existing.entries.is_empty() && rebuilt.entries.len() < existing.entries.len() {
+            let existing_count = match load_index(&index_path) {
+                Ok(existing) => existing.entries.len(),
+                Err(error) if error.is_unreadable_index() => {
+                    eprintln!("Warning: {}", error_chain(&error));
+                    0
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if rebuilt.entries.len() < existing_count {
                 let proceed = if interactive {
                     crate::interactive::confirm(
                         &format!(
                             "Existing index has {} entries; rebuild found {}. Replace anyway?",
-                            existing.entries.len(),
+                            existing_count,
                             rebuilt.entries.len()
                         ),
                         false,
@@ -569,13 +609,13 @@ fn cmd_rebuild_index(data_dir: &Path, keys: Option<&KeySet>, interactive: bool) 
                 if !proceed {
                     tracing::warn!(
                         phase = "refused",
-                        existing_count = existing.entries.len(),
+                        existing_count = existing_count,
                         rebuilt_count = rebuilt.entries.len(),
                         "recover.rebuild_index"
                     );
                     bail!(
                         "refusing to overwrite index ({} entries) with fewer ({}); a backup was saved to {}",
-                        existing.entries.len(),
+                        existing_count,
                         rebuilt.entries.len(),
                         backup_path.display()
                     );

@@ -308,17 +308,23 @@ impl AppView {
     }
 
     /// Closes the Library at its own request. Closing the dialog this way runs none of its
-    /// close handlers, so the view is let go here.
+    /// close handlers.
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.take().is_some() {
-            self._library_subscription = None;
-            self.preset_for_wizard = None;
-            self.world_book_for_chat = None;
+        if self.library.is_some() {
             window.close_dialog(cx);
-            self.publish_prompt_chip(cx);
-            self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
-            self.end_theme_preview(window, cx);
+            self.library_closed(window, cx);
         }
+    }
+
+    /// Lets the view of the closed Library go and shows what it may have changed.
+    fn library_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.library = None;
+        self._library_subscription = None;
+        self.preset_for_wizard = None;
+        self.world_book_for_chat = None;
+        self.publish_prompt_chip(cx);
+        self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
+        self.end_theme_preview(window, cx);
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,15 +556,7 @@ impl AppView {
                 })
                 .on_close(move |_, window, cx| {
                     closed
-                        .update(cx, |view, cx| {
-                            view.library = None;
-                            view._library_subscription = None;
-                            view.preset_for_wizard = None;
-                            view.publish_prompt_chip(cx);
-                            view.chat.update(cx, |chat, cx| chat.relist_macros(cx));
-                            view.world_book_for_chat = None;
-                            view.end_theme_preview(window, cx);
-                        })
+                        .update(cx, |view, cx| view.library_closed(window, cx))
                         .ok();
                 })
         });

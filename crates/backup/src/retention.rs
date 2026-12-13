@@ -115,15 +115,11 @@ mod tests {
 
     use crate::index::{BackupType, load_index};
 
-    fn make_entry(
-        id: &str,
-        entry_type: BackupType,
-        base_id: Option<&str>,
-        created_at: DateTime<Utc>,
-    ) -> BackupEntry {
-        let filename = match entry_type {
-            BackupType::Base => format!("{id}-base.bak"),
-            BackupType::Diff => format!("{id}-diff.bak"),
+    /// A base when `base_id` is `None`, otherwise a diff.
+    fn make_entry(id: &str, base_id: Option<&str>, created_at: DateTime<Utc>) -> BackupEntry {
+        let (entry_type, filename) = match base_id {
+            None => (BackupType::Base, format!("{id}-base.bak")),
+            Some(_) => (BackupType::Diff, format!("{id}-diff.bak")),
         };
         BackupEntry {
             id: id.to_string(),
@@ -152,137 +148,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn keeps_all_recent_backups() {
-        let config = default_config();
-        let now = Utc::now();
-
-        let mut index = BackupIndex::new();
-        // Two base entries within keep_all_days -- neither should be pruned.
-        index.entries.push(make_entry(
-            "b1",
-            BackupType::Base,
-            None,
-            now - Duration::days(1),
-        ));
-        index.entries.push(make_entry(
-            "b2",
-            BackupType::Base,
-            None,
-            now - Duration::hours(6),
-        ));
-
-        let prunable = compute_prunable_entries(&index, &config);
-        assert!(
-            prunable.is_empty(),
-            "recent entries should not be pruned: {prunable:?}"
-        );
-    }
-
-    #[test]
-    fn thins_daily_tier() {
-        let config = default_config();
-        let now = Utc::now();
-
-        let day_15_ago = (now - Duration::days(15))
-            .date_naive()
-            .and_hms_opt(1, 0, 0)
-            .unwrap()
-            .and_utc();
-        let day_15_ago_later = day_15_ago + Duration::hours(2);
-
-        let mut index = BackupIndex::new();
-        // Older entry on that day.
-        index
-            .entries
-            .push(make_entry("older", BackupType::Base, None, day_15_ago));
-        // More recent entry on the same day -- this should survive.
-        index.entries.push(make_entry(
-            "newer",
-            BackupType::Base,
-            None,
-            day_15_ago_later,
-        ));
-
-        let prunable = compute_prunable_entries(&index, &config);
-        assert!(
-            prunable.contains(&"older".to_string()),
-            "older same-day entry should be pruned"
-        );
-        assert!(
-            !prunable.contains(&"newer".to_string()),
-            "newer same-day entry should survive"
-        );
-    }
-
-    #[test]
-    fn thins_weekly_tier() {
-        let config = default_config();
-        let now = Utc::now();
-
-        // Three entries in the same ISO week, in the weekly tier (between keep_daily and keep_weekly).
-        // Pick a Monday in that range so all three days fall in the same ISO week.
-        let week_base = now - Duration::days(60);
-        // Find the Monday of that week.
-        let weekday_offset = week_base.weekday().num_days_from_monday() as i64;
-        let monday = week_base - Duration::days(weekday_offset);
-
-        let e1 = monday;
-        let e2 = monday + Duration::days(1);
-        let e3 = monday + Duration::days(2);
-
-        let mut index = BackupIndex::new();
-        index
-            .entries
-            .push(make_entry("e1", BackupType::Base, None, e1));
-        index
-            .entries
-            .push(make_entry("e2", BackupType::Base, None, e2));
-        index
-            .entries
-            .push(make_entry("e3", BackupType::Base, None, e3));
-
-        let prunable = compute_prunable_entries(&index, &config);
-
-        assert!(prunable.contains(&"e1".to_string()), "e1 should be pruned");
-        assert!(prunable.contains(&"e2".to_string()), "e2 should be pruned");
-        assert!(
-            !prunable.contains(&"e3".to_string()),
-            "e3 (most recent) should survive"
-        );
-    }
-
-    #[test]
-    fn never_prunes_sole_base() {
-        let config = default_config();
-        let now = Utc::now();
-
-        // Single base entry that is very old -- should be protected.
-        let ancient = now - Duration::days(365);
-
-        let mut index = BackupIndex::new();
-        index
-            .entries
-            .push(make_entry("sole_base", BackupType::Base, None, ancient));
-
-        let prunable = compute_prunable_entries(&index, &config);
-        assert!(
-            !prunable.contains(&"sole_base".to_string()),
-            "sole base must never be pruned"
-        );
-    }
-
-    /// An index of `(id, base_id, created_at)` points; one without a `base_id` is a base.
+    /// An index of `(id, base_id, created_at)` points.
     fn index_of(points: &[(&str, Option<&str>, DateTime<Utc>)]) -> BackupIndex {
         let mut index = BackupIndex::new();
         for &(id, base_id, created_at) in points {
-            let entry_type = match base_id {
-                Some(_) => BackupType::Diff,
-                None => BackupType::Base,
-            };
-            index
-                .entries
-                .push(make_entry(id, entry_type, base_id, created_at));
+            index.entries.push(make_entry(id, base_id, created_at));
         }
         index
     }
@@ -299,8 +169,26 @@ mod tests {
                 .and_utc()
         };
         let old_month = |day| days_ago(200).with_day(day).unwrap();
+        let monday = days_ago(60 + i64::from(days_ago(60).weekday().num_days_from_monday()));
 
         let cases = [
+            (
+                "the newest point of a day is kept",
+                vec![
+                    ("older", None, ten_days_ago(1)),
+                    ("newer", None, ten_days_ago(3)),
+                ],
+                vec!["older"],
+            ),
+            (
+                "the newest point of a week is kept",
+                vec![
+                    ("monday", None, monday),
+                    ("tuesday", None, monday + Duration::days(1)),
+                    ("wednesday", None, monday + Duration::days(2)),
+                ],
+                vec!["monday", "tuesday"],
+            ),
             (
                 "a base that lost its day is kept for its diffs",
                 vec![
@@ -383,15 +271,10 @@ mod tests {
                 _ if position == 0 => None,
                 _ => Some(format!("p{}", rng.random_range(0..position))),
             };
-            let entry_type = match base_id {
-                Some(_) => BackupType::Diff,
-                None => BackupType::Base,
-            };
             // Half an hour off the whole day keeps each point clear of a tier boundary.
             let created_at = now - Duration::hours(hours) - Duration::minutes(30);
             index.entries.push(make_entry(
                 &format!("p{position}"),
-                entry_type,
                 base_id.as_deref(),
                 created_at,
             ));
@@ -438,88 +321,28 @@ mod tests {
     }
 
     #[test]
-    fn apply_prune_removes_files_and_entries() {
+    fn apply_prune_removes_entries_and_the_files_that_exist() {
         let dir = TempDir::new().unwrap();
-        let backups_dir = dir.path();
-        let config = default_config();
+        let index_path = dir.path().join("index.json");
         let now = Utc::now();
+        let index = index_of(&[
+            ("missing_file", None, now),
+            ("pruned", None, now),
+            ("kept", None, now),
+        ]);
+        let pruned = dir.path().join("pruned-base.bak");
+        let kept = dir.path().join("kept-base.bak");
+        std::fs::write(&pruned, b"data").unwrap();
+        std::fs::write(&kept, b"data").unwrap();
 
-        // Place both old entries in the same month within the monthly tier so old_base loses
-        // the period election to old_base_newer and becomes prunable. Anchor to day 15 so the
-        // +1d neighbor never crosses a month boundary regardless of when the test runs.
-        let old_base_time = (now - Duration::days(200))
-            .date_naive()
-            .with_day(15)
-            .unwrap()
-            .and_hms_opt(1, 0, 0)
-            .unwrap()
-            .and_utc();
-        let old_base_newer_time = old_base_time + Duration::days(1);
-        // new_base is in the keep-all tier.
-        let new_time = now - Duration::days(1);
-
-        let mut index = BackupIndex::new();
-        index.entries.push(make_entry(
-            "old_base",
-            BackupType::Base,
-            None,
-            old_base_time,
-        ));
-        index.entries.push(make_entry(
-            "old_base_newer",
-            BackupType::Base,
-            None,
-            old_base_newer_time,
-        ));
-        index
-            .entries
-            .push(make_entry("new_base", BackupType::Base, None, new_time));
-
-        // Write dummy files to disk.
-        std::fs::write(backups_dir.join("old_base-base.bak"), b"data").unwrap();
-        std::fs::write(backups_dir.join("old_base_newer-base.bak"), b"data").unwrap();
-        std::fs::write(backups_dir.join("new_base-base.bak"), b"data").unwrap();
-
-        let prunable = compute_prunable_entries(&index, &config);
-        assert!(
-            prunable.contains(&"old_base".to_string()),
-            "old_base should be prunable"
-        );
-        assert!(
-            !prunable.contains(&"old_base_newer".to_string()),
-            "old_base_newer should survive as monthly winner"
-        );
-        assert!(
-            !prunable.contains(&"new_base".to_string()),
-            "new_base should survive (keep-all tier)"
-        );
-
-        let index_path = backups_dir.join("index.json");
+        let prunable = ["missing_file", "pruned"].map(String::from);
         apply_prune(index, &prunable, &index_path).unwrap();
-        let index = load_index(&index_path).unwrap();
 
-        assert!(
-            !backups_dir.join("old_base-base.bak").exists(),
-            "old file should be deleted"
-        );
-        assert!(
-            backups_dir.join("old_base_newer-base.bak").exists(),
-            "monthly winner file should remain"
-        );
-        assert!(
-            backups_dir.join("new_base-base.bak").exists(),
-            "new file should remain"
-        );
-        assert_eq!(index.entries.len(), 2);
-        let remaining_ids: Vec<&str> = index.entries.iter().map(|e| e.id.as_str()).collect();
-        assert!(
-            remaining_ids.contains(&"old_base_newer"),
-            "old_base_newer must remain in index"
-        );
-        assert!(
-            remaining_ids.contains(&"new_base"),
-            "new_base must remain in index"
-        );
+        assert!(!pruned.exists());
+        assert!(kept.exists());
+        let remaining = load_index(&index_path).unwrap().entries;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "kept");
     }
 
     #[test]
@@ -528,9 +351,7 @@ mod tests {
         let index_path = dir.path().join("index.json");
         let mut index = BackupIndex::new();
         for id in ["first", "fails", "third"] {
-            index
-                .entries
-                .push(make_entry(id, BackupType::Base, None, Utc::now()));
+            index.entries.push(make_entry(id, None, Utc::now()));
         }
         save_index(&index_path, &index).unwrap();
 
@@ -548,83 +369,5 @@ mod tests {
         assert!(!first.exists());
         assert!(third.exists());
         assert!(load_index(&index_path).unwrap().entries.is_empty());
-    }
-
-    #[test]
-    fn apply_prune_tolerates_missing_files() {
-        let dir = TempDir::new().unwrap();
-        let backups_dir = dir.path();
-        let config = default_config();
-        let now = Utc::now();
-
-        // Same time-placement strategy as apply_prune_removes_files_and_entries:
-        // anchor to day 15 so the +1d neighbor never crosses a month boundary.
-        let old_base_time = (now - Duration::days(200))
-            .date_naive()
-            .with_day(15)
-            .unwrap()
-            .and_hms_opt(1, 0, 0)
-            .unwrap()
-            .and_utc();
-        let old_base_newer_time = old_base_time + Duration::days(1);
-        let new_time = now - Duration::days(1);
-
-        let mut index = BackupIndex::new();
-        index.entries.push(make_entry(
-            "old_base",
-            BackupType::Base,
-            None,
-            old_base_time,
-        ));
-        index.entries.push(make_entry(
-            "old_base_newer",
-            BackupType::Base,
-            None,
-            old_base_newer_time,
-        ));
-        index
-            .entries
-            .push(make_entry("new_base", BackupType::Base, None, new_time));
-
-        // Write both non-prunable files to disk; intentionally omit old_base's file.
-        std::fs::write(backups_dir.join("old_base_newer-base.bak"), b"data").unwrap();
-        std::fs::write(backups_dir.join("new_base-base.bak"), b"data").unwrap();
-
-        let prunable = compute_prunable_entries(&index, &config);
-        assert!(
-            prunable.contains(&"old_base".to_string()),
-            "old_base must be in prunable set for this test to be meaningful"
-        );
-
-        // apply_prune must succeed even though old_base's backing file does not exist.
-        let index_path = backups_dir.join("index.json");
-        apply_prune(index, &prunable, &index_path).unwrap();
-        let index = load_index(&index_path).unwrap();
-
-        // The surviving file remains intact.
-        assert!(
-            backups_dir.join("old_base_newer-base.bak").exists(),
-            "monthly winner file should remain"
-        );
-        assert!(
-            backups_dir.join("new_base-base.bak").exists(),
-            "new file should remain"
-        );
-
-        // Both prunable entries are removed from the index even though one had no file.
-        assert_eq!(index.entries.len(), 2);
-        let remaining_ids: Vec<&str> = index.entries.iter().map(|e| e.id.as_str()).collect();
-        assert!(
-            !remaining_ids.contains(&"old_base"),
-            "old_base must be removed from index"
-        );
-        assert!(
-            remaining_ids.contains(&"old_base_newer"),
-            "old_base_newer must remain in index"
-        );
-        assert!(
-            remaining_ids.contains(&"new_base"),
-            "new_base must remain in index"
-        );
     }
 }

@@ -48,8 +48,7 @@ use crate::support::*;
 
 const RESTORE_QUESTION: &str = "Restore backup point";
 const DISCARD_QUESTION: &str = "Discard newer data";
-const RESTORED_TOAST: &str =
-    "The backup point is restored. The replaced data is kept as a safety copy.";
+const RESTORED: &str = "The backup point is restored. The replaced data is kept as a safety copy.";
 
 /// The form of the restore confirmation, while it is open.
 fn restore_form(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<RestoreDialog> {
@@ -232,7 +231,7 @@ async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_
     assert_eq!(safety_copies(), 1);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_eq!(questions_asked(&shown, DISCARD_QUESTION), 0);
-    assert_toast_text(&shown, RESTORED_TOAST);
+    assert_eq!(restore_result(&view, &visual).as_deref(), Some(RESTORED));
     assert_eq!(indexed_points_newest_first(), [point]);
 }
 
@@ -577,7 +576,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
     );
     assert_eq!(safety_copies(), 1);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
-    assert_toast_text(&shown, RESTORED_TOAST);
+    assert_eq!(restore_result(&view, &visual).as_deref(), Some(RESTORED));
 }
 
 #[gpui::test]
@@ -601,7 +600,7 @@ async fn a_backup_from_a_newer_build_is_refused_inline_and_the_database_stays_op
     click(&mut visual, RESTORE_CONFIRM_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let message = settings_error(&view, &visual).expect("Settings says why");
+    let message = restore_result(&view, &visual).expect("the row says why");
     assert!(
         message.contains("update the app to restore it"),
         "{message}"
@@ -631,8 +630,11 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
 
     assert!(!restore_dialog_open(&view, &visual));
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
-        Some("Wait for the index rebuild to finish before starting another data operation.")
+        restore_result(&view, &visual).as_deref(),
+        Some(
+            "The restore did not run\nWait for the index rebuild to finish before starting \
+             another data operation."
+        )
     );
     assert_eq!(safety_copies(), 0);
     drop(rebuilding);
@@ -657,8 +659,10 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
 
     assert!(!restore_dialog_open(&view, &visual));
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
-        Some("Wait for the reply to finish before restoring a backup point.")
+        restore_result(&view, &visual).as_deref(),
+        Some(
+            "The restore did not run\nWait for the reply to finish before restoring a backup point."
+        )
     );
     assert!(is_generating(&view, &visual));
     stream.release();
@@ -757,7 +761,7 @@ async fn a_restore_over_data_that_cannot_be_counted_asks_and_then_goes_through(
     assert_eq!(safety_copies(), 1);
     assert_eq!(schema_version(), current);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
-    assert_toast_text(&shown, RESTORED_TOAST);
+    assert_eq!(restore_result(&view, &visual).as_deref(), Some(RESTORED));
 }
 
 #[gpui::test]
@@ -807,7 +811,10 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     });
     let rebuilding = begin_rebuild(&visual);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert_eq!(settings_error(&view, &visual).as_deref(), Some(refused));
+    assert_eq!(
+        restore_result(&view, &visual).as_deref(),
+        Some(format!("The restore did not run\n{refused}").as_str())
+    );
 
     assert_eq!(safety_copies(), 0);
     assert_eq!(context_presets_named("Mine"), 1);

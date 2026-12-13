@@ -1,11 +1,13 @@
-//! A long data operation shown in the row of Data & security that started it: its progress
-//! in place of the row's description and a Cancel button in place of the row's own (ADR-0012,
-//! progress).
+//! An operation of Data & security shown in the row that started it: its progress, what it waits
+//! for, and how the last one ended, each in place of the row's description (ADR-0012,
+//! progress), and for a long one a Cancel button in place of the row's own.
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! Verify, Rebuild index and Export database use it.
+//! Verify, Rebuild index and Export database use it. Back up now and Restore say how they
+//! ended in the same way.
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
 use gpui_component::Disableable as _;
@@ -72,12 +74,59 @@ impl SettingsModal {
             .is_some_and(|operation| operation.row == row)
     }
 
-    /// The progress of the operation that runs from `row`, if one does.
+    /// An operation of `row` is about to start: how the last one ended is cleared.
+    pub(crate) fn begin_row(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.results.retain(|(shown, _)| *shown != row);
+        cx.notify();
+    }
+
+    /// Shows how the operation of `row` ended, in place of the result before.
+    pub(crate) fn show_result(&mut self, row: Row, result: RowStatus, cx: &mut Context<Self>) {
+        self.begin_row(row, cx);
+        self.results.push((row, result));
+    }
+
+    /// How the last operation of `row` ended, as the row says it. `None` before one has ended.
+    pub fn result_text(&self, row: Row) -> Option<&str> {
+        self.result(row).map(|result| result.text.as_str())
+    }
+
+    pub(super) fn result(&self, row: Row) -> Option<&RowStatus> {
+        let (_, result) = self.results.iter().find(|(shown, _)| *shown == row)?;
+        Some(result)
+    }
+
+    /// What `row` says in place of its description, as an operation row: the progress of the
+    /// operation that runs from it, what the data operation that runs instead makes it wait for,
+    /// or how its last one ended.
     pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
-        self.operation
+        if let Some(operation) = self
+            .operation
             .as_ref()
             .filter(|operation| operation.row == row)
-            .map(|operation| RowStatus::quiet(operation.progress_line()))
+        {
+            return Some(RowStatus::quiet(operation.progress_line()));
+        }
+        let running = self.backups.running();
+        if row == Row::BackUpNow && running == Some(DataOperation::Backup) {
+            return Some(RowStatus::quiet("Taking a backup…"));
+        }
+        // Reading the backup index is brief, and a rebuild that asks a question still holds the
+        // slot for its own row.
+        let unmentioned: &[DataOperation] = match row {
+            Row::BackUpNow => &[],
+            Row::RebuildIndex => &[DataOperation::BackupIndexRead, DataOperation::RebuildIndex],
+            _ => &[DataOperation::BackupIndexRead],
+        };
+        if let Some(running) = running.filter(|running| !unmentioned.contains(running)) {
+            return Some(RowStatus::quiet(running.wait_note()));
+        }
+        self.result(row).cloned()
+    }
+
+    /// What `row` says in place of its description.
+    pub fn status_text(&self, row: Row) -> Option<String> {
+        self.operation_status(row).map(|status| status.text)
     }
 
     /// The Cancel button that takes the place of the button of the row whose operation runs.

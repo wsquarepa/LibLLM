@@ -49,7 +49,9 @@ fn answer_save_dialog(visual: &mut VisualTestContext, path: &Path) -> PathBuf {
 }
 
 fn export_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.database_export_result())
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::ExportDatabase).map(str::to_owned)
+    })
 }
 
 fn wait_for_export_result(view: &Entity<AppView>, visual: &mut VisualTestContext) -> String {
@@ -92,7 +94,7 @@ fn personas_in_live_database(view: &Entity<AppView>, visual: &VisualTestContext)
 }
 
 #[gpui::test]
-async fn an_unencrypted_directory_exports_without_asking_and_toasts_the_path(
+async fn an_unencrypted_directory_exports_without_asking_and_says_the_path_in_its_row(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -105,7 +107,7 @@ async fn an_unencrypted_directory_exports_without_asking_and_toasts_the_path(
 
     click(&mut visual, EXPORT_DATABASE_SELECTOR);
     let opened_in = answer_save_dialog(&mut visual, &destination);
-    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    let result = wait_for_export_result(&view, &mut visual);
 
     assert_eq!(opened_in, dirs::home_dir().unwrap_or_default());
     assert!(
@@ -116,13 +118,13 @@ async fn an_unencrypted_directory_exports_without_asking_and_toasts_the_path(
         "{:?}",
         shown.borrow()
     );
-    assert_toast_text(
-        &shown,
-        &format!("Exported the database to {}", destination.display()),
+    assert_eq!(
+        result,
+        format!("Exported the database to {}", destination.display())
     );
+    assert_eq!(toast_count(&mut visual), 0);
     assert_eq!(entries(out.path()), vec![destination.clone()]);
     assert_eq!(personas_in_plaintext_copy(&destination), personas);
-    assert_eq!(export_result(&view, &visual), None);
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -176,11 +178,10 @@ async fn an_encrypted_directory_asks_first_with_cancel_focused_and_enter_does_no
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
-    assert_toast_text(
-        &shown,
-        &format!("Exported the database to {}", destination.display()),
+    assert_eq!(
+        wait_for_export_result(&view, &mut visual),
+        format!("Exported the database to {}", destination.display())
     );
     assert_eq!(personas_in_plaintext_copy(&destination), personas);
 }
@@ -251,6 +252,29 @@ async fn closing_settings_leaves_the_export_running_behind_a_gear_spinner_and_en
 }
 
 #[gpui::test]
+async fn an_export_cancelled_before_settings_closed_ends_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let out = tempfile::tempdir().expect("a folder to save in");
+    let destination = out.path().join("copy.sqlite");
+    let hold = ExportHold::new(&destination);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    answer_save_dialog(&mut visual, &destination);
+    wait_until(&mut visual, |_| hold.reached());
+    click(&mut visual, CANCEL_OPERATION_SELECTOR);
+
+    keys(&mut visual, "escape");
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
+    hold.release();
+
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    assert_toast_text(&shown, CANCELLED);
+    assert_eq!(entries(out.path()), Vec::<PathBuf>::new());
+}
+
+#[gpui::test]
 async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_row(
     cx: &mut TestAppContext,
 ) {
@@ -265,7 +289,7 @@ async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("The export failed: ")
+        result.starts_with("Export database failed\n")
             && result.contains("is the database being exported"),
         "{result}"
     );
@@ -290,7 +314,7 @@ async fn an_encrypted_directory_refuses_the_live_database_before_asking_to_confi
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("The export failed: ")
+        result.starts_with("Export database failed\n")
             && result.contains("is the database being exported"),
         "{result}"
     );

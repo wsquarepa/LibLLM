@@ -18,9 +18,10 @@ use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
 
+use super::AppView;
 use super::closing::CloseProgress;
+use super::row_operation::RowReport;
 use super::work::run_blocking;
-use super::{AppView, feedback};
 use crate::confirm;
 use crate::settings_modal::Row;
 
@@ -58,9 +59,6 @@ impl AppView {
                 return;
             }
         };
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.begin_rebuild(cx));
-        }
         let keys = self.keys().cloned();
         self.run_row_operation(
             Row::RebuildIndex,
@@ -171,8 +169,7 @@ impl AppView {
         }
     }
 
-    /// Shows how a rebuild went: in the Rebuild index row while Settings is open, and as a
-    /// toast once it has closed, with Details whenever the report holds more than its summary.
+    /// Says how a rebuild went, with Details whenever the report holds more than its summary.
     fn finish_rebuild(
         &mut self,
         outcome: anyhow::Result<RebuildReport>,
@@ -190,23 +187,24 @@ impl AppView {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.rebuild_index");
             }
         }
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.finish_rebuild(outcome, cx));
-            return;
-        }
-        match outcome {
+        let report = match outcome {
             Ok(report) => {
                 let details = report.details();
                 if details == report.summary() {
-                    feedback::success(details, window, cx);
+                    RowReport::Said(details)
                 } else {
-                    feedback::success_with_details(toast_title(&report.end), details, window, cx);
+                    RowReport::Reported {
+                        title: toast_title(&report.end),
+                        report: details,
+                    }
                 }
             }
-            Err(error) => {
-                feedback::failure("Rebuild index failed", format!("{error:#}"), window, cx);
-            }
-        }
+            Err(error) => RowReport::Failed {
+                title: "Rebuild index failed",
+                reason: format!("{error:#}"),
+            },
+        };
+        self.finish_row_operation(Row::RebuildIndex, report, window, cx);
     }
 }
 

@@ -14,10 +14,12 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CLOSE_SELECTOR, ERROR_SELECTOR, Field,
     INDEX_UNAVAILABLE_NOTE, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section,
-    VERIFY_SELECTOR, backup_point_selector, number_selector, section_selector,
+    VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector, section_selector,
+    settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -68,7 +70,10 @@ async fn back_up_now_takes_a_point_with_automatic_backups_off_and_lists_it(
         listed_points(&view, &visual),
         [(on_disk[0].clone(), "Unencrypted".to_owned())]
     );
-    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("A backup point was taken.")
+    );
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -91,7 +96,7 @@ async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
     click(&mut visual, BACK_UP_NOW_SELECTOR);
 
     let note = backup_note(&view, &visual).expect("the failure is shown");
-    assert!(note.starts_with("The backup failed: "), "{note}");
+    assert!(note.starts_with("Back up now failed\n"), "{note}");
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -182,8 +187,98 @@ async fn back_up_now_says_it_is_taking_a_backup_while_it_runs(cx: &mut TestAppCo
         Some("Taking a backup\u{2026}")
     );
     visual.run_until_parked();
-    assert_eq!(backup_note(&view, &visual), None);
+    assert_eq!(
+        backup_note(&view, &visual).as_deref(),
+        Some("A backup point was taken.")
+    );
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+fn wait_for_listed_points(view: &Entity<AppView>, visual: &mut VisualTestContext, count: usize) {
+    wait_until(visual, |visual| {
+        listed_point_count(view, visual) == Some(count)
+            && view
+                .read_with(visual, |view, _| view.data_operations().running())
+                .is_none()
+    });
+}
+
+/// Where the rows that report an operation and the list a restore reports above are laid out.
+fn reporting_rows(visual: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    let mut rows = operation_row_bounds(visual).to_vec();
+    rows.push(bounds_of(
+        visual,
+        leak(settings_row_selector(Row::BackupPoints)),
+    ));
+    rows
+}
+
+/// Takes a point, then fails to, and checks that what the row says of each moves no row.
+fn back_up_now_succeeds_then_fails_and_moves_no_row(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    wait_for_listed_points(view, visual, 1);
+    let idle = reporting_rows(visual);
+
+    click(visual, BACK_UP_NOW_SELECTOR);
+    assert_eq!(
+        backup_note(view, visual).as_deref(),
+        Some("A backup point was taken.")
+    );
+    wait_for_listed_points(view, visual, 2);
+    let taken = reporting_rows(visual);
+    assert_eq!(taken.len(), idle.len());
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+    start_back_up_now(view, visual);
+    visual.run_until_parked();
+    let failure = backup_note(view, visual).expect("the failure is shown");
+    assert!(failure.starts_with("Back up now failed\n"), "{failure}");
+    assert_eq!(reporting_rows(visual), taken);
+    std::fs::remove_file(adamantine_config::config_path()).expect("config is repaired");
+}
+
+#[gpui::test]
+async fn what_back_up_now_says_in_its_row_moves_no_row_at_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
+    show_listed_points(&view, &mut visual, 2);
+    // The buttons were last drawn while the point list was being read, which disabled them.
+    let modal = settings_modal(&view, &visual);
+    visual.update(|_, cx| modal.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    let before = reporting_rows(&mut visual);
+
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(
+        restore_result(&view, &visual).as_deref(),
+        Some("The backup point is restored. The replaced data is kept as a safety copy.")
+    );
+    wait_for_listed_points(&view, &mut visual, 2);
+    assert_eq!(reporting_rows(&mut visual), before);
 }
 
 #[gpui::test]

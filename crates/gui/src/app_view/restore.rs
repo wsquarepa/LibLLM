@@ -18,9 +18,11 @@ use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
 use super::database_loan::NothingToLend;
+use super::row_operation::RowReport;
 use super::{AppView, Modal, feedback};
 use crate::confirm;
 use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
+use crate::settings_modal::Row;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 const RESTORE_PROGRESS: &str =
@@ -95,10 +97,16 @@ impl AppView {
         self.loan_refusal(STREAMING_NOTE, cx)
     }
 
-    /// Says why a restore did not start or failed: in Settings while it is open, else as a
-    /// failure toast.
-    fn report_restore_problem(&self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.report_loan_problem(NOT_RUN, message, window, cx);
+    /// Says why a restore did not start or failed, under `title`.
+    fn report_restore_problem(
+        &self,
+        title: &'static str,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let report = RowReport::Failed { title, reason };
+        self.finish_row_operation(Row::BackupPoints, report, window, cx);
     }
 
     /// Asks whether to restore `point`, in a dialog over Settings, or says inline why it
@@ -113,7 +121,7 @@ impl AppView {
             return;
         }
         if let Some(note) = self.restore_refusal(cx) {
-            self.report_restore_problem(note, window, cx);
+            self.report_restore_problem(NOT_RUN, note, window, cx);
             return;
         }
         let form = cx.new(|cx| RestoreDialog::new(&point, window, cx));
@@ -253,6 +261,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_row(Row::BackupPoints, cx);
         self.lend_database(
             operation,
             RESTORE_PROGRESS,
@@ -278,14 +287,16 @@ impl AppView {
             Ok(restored) => restored,
             Err(nothing) => {
                 tracing::error!(error = %nothing, "app_view.restore");
-                self.report_restore_problem(format!("The restore failed: {nothing}"), window, cx);
+                let reason = format!("The restore failed: {nothing}");
+                self.report_restore_problem(NOT_RUN, reason, window, cx);
                 return;
             }
         };
         let question = match outcome {
             Ok(()) => {
                 tracing::info!(point_id = %point_id, result = "restored", "app_view.restore");
-                feedback::success(RESTORED, window, cx);
+                let report = RowReport::Said(RESTORED.to_owned());
+                self.finish_row_operation(Row::BackupPoints, report, window, cx);
                 return;
             }
             Err(RestoreError::WouldDiscardNewerData { predated }) => discarded_rows(&predated),
@@ -295,7 +306,7 @@ impl AppView {
             Err(error) => {
                 tracing::error!(point_id = %point_id, error = %error_chain(&error), "app_view.restore");
                 let (title, message) = failure_notice(&error);
-                self.report_loan_problem(title, message, window, cx);
+                self.report_restore_problem(title, message, window, cx);
                 return;
             }
         };
@@ -332,13 +343,13 @@ impl AppView {
             return;
         };
         if let Some(note) = self.restore_refusal(cx) {
-            self.report_restore_problem(note, window, cx);
+            self.report_restore_problem(NOT_RUN, note, window, cx);
             return;
         }
         let operation = match self.data_operations.begin(DataOperation::Restore) {
             Ok(operation) => operation,
             Err(busy) => {
-                self.report_restore_problem(busy.to_string(), window, cx);
+                self.report_restore_problem(NOT_RUN, busy.to_string(), window, cx);
                 return;
             }
         };

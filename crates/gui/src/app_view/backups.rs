@@ -12,7 +12,9 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
-use super::{AppView, feedback};
+use super::AppView;
+use super::row_operation::RowReport;
+use crate::settings_modal::Row;
 
 /// What a read of the backup points found.
 pub(super) type PointsRead = Result<Vec<BackupPoint>, ListBackupPointsError>;
@@ -104,9 +106,7 @@ impl AppView {
                 return;
             }
         };
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.begin_backup(cx));
-        }
+        self.begin_row(Row::BackUpNow, cx);
         self.back_up_in_background(
             (directory, self.keys().cloned()),
             operation,
@@ -167,31 +167,27 @@ impl AppView {
         );
     }
 
-    /// Shows how Back up now went: in its row while Settings is open, which also lists the new
-    /// point, and as a toast once Settings has closed.
+    /// Says how Back up now went. An open Settings also lists the new point.
     fn finish_back_up_now(
         &mut self,
         outcome: anyhow::Result<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match &outcome {
-            Ok(()) => tracing::info!(result = "ok", "app_view.back_up_now"),
+        let report = match outcome {
+            Ok(()) => {
+                tracing::info!(result = "ok", "app_view.back_up_now");
+                RowReport::Said("A backup point was taken.".to_owned())
+            }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.back_up_now");
-            }
-        }
-        match self.settings_modal().cloned() {
-            Some(modal) => {
-                modal.update(cx, |modal, cx| modal.finish_backup(outcome, cx));
-                self.load_backup_points(cx);
-            }
-            None => match outcome {
-                Ok(()) => feedback::success("A backup point was taken.", window, cx),
-                Err(error) => {
-                    feedback::failure("Back up now failed", format!("{error:#}"), window, cx);
+                RowReport::Failed {
+                    title: "Back up now failed",
+                    reason: format!("{error:#}"),
                 }
-            },
-        }
+            }
+        };
+        self.finish_row_operation(Row::BackUpNow, report, window, cx);
+        self.load_backup_points(cx);
     }
 }

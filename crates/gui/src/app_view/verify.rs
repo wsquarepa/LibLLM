@@ -16,7 +16,8 @@ use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
-use super::{AppView, Modal, feedback};
+use super::row_operation::RowReport;
+use super::{AppView, Modal};
 use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
 use crate::settings_modal::Row;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -54,7 +55,6 @@ impl AppView {
                 return;
             }
         };
-        self.begin_verify(cx);
         let keys = self.keys().cloned();
         self.run_row_operation(
             Row::Verify,
@@ -197,7 +197,6 @@ impl AppView {
         let Some(directory) = self.session.directory().cloned() else {
             return;
         };
-        self.begin_verify(cx);
         let keys = self.keys().cloned();
         self.run_row_operation(
             Row::Verify,
@@ -220,14 +219,7 @@ impl AppView {
         );
     }
 
-    fn begin_verify(&self, cx: &mut Context<Self>) {
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.begin_verify(cx));
-        }
-    }
-
-    /// Shows how a check went: in the Verify row while Settings is open, and as a toast with
-    /// Details, which shows the report the row would have, once it has closed.
+    /// Says how a check went, with the report under Details.
     fn finish_verify(
         &mut self,
         outcome: anyhow::Result<VerifyReport>,
@@ -245,28 +237,24 @@ impl AppView {
             ),
             Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.finish_verify(outcome, cx));
-            return;
-        }
-        match outcome {
-            Ok(report) if !report.errors.is_empty() => feedback::failure(
-                "The backup check found errors",
-                report.details(),
-                window,
-                cx,
-            ),
-            Ok(report) => {
-                let title = if report.cancelled {
+        let report = match outcome {
+            Ok(report) if !report.errors.is_empty() => RowReport::FailedReport {
+                title: "The backup check found errors",
+                report: report.details(),
+            },
+            Ok(report) => RowReport::Reported {
+                title: if report.cancelled {
                     "The backup check was cancelled"
                 } else {
                     "The backup check finished"
-                };
-                feedback::success_with_details(title, report.details(), window, cx);
-            }
-            Err(error) => {
-                feedback::failure("The backup check failed", format!("{error:#}"), window, cx)
-            }
-        }
+                },
+                report: report.details(),
+            },
+            Err(error) => RowReport::Failed {
+                title: "The backup check failed",
+                reason: format!("{error:#}"),
+            },
+        };
+        self.finish_row_operation(Row::Verify, report, window, cx);
     }
 }

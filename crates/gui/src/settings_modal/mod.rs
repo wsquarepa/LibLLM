@@ -59,15 +59,13 @@ use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
 pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
-use self::database_export::DatabaseExportRow;
 pub use self::database_export::EXPORT_DATABASE_SELECTOR;
-pub(crate) use self::database_export::ExportStopped;
 pub use self::field::{Field, FieldView};
 pub use self::page::ERROR_SELECTOR;
 pub use self::rebuild_index::REBUILD_INDEX_SELECTOR;
-use self::rebuild_index::RebuildRow;
 pub use self::row_operation::CANCEL_OPERATION_SELECTOR;
 pub(crate) use self::row_operation::RowOperation;
+pub(crate) use self::rows::RowStatus;
 use self::text::{TextEntry, TextSetting};
 use self::verify::VerifyRow;
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
@@ -549,8 +547,8 @@ pub struct SettingsModal {
     passkey_button_focus: FocusHandle,
     backups: Backups,
     verify: VerifyRow,
-    rebuild: RebuildRow,
-    database_export: DatabaseExportRow,
+    /// How the last operation of each of the rows that run one ended.
+    results: Vec<(Row, RowStatus)>,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     /// An input for each of [`TextSetting::all`], in its order.
@@ -685,8 +683,7 @@ impl SettingsModal {
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
             verify: VerifyRow::default(),
-            rebuild: RebuildRow::default(),
-            database_export: DatabaseExportRow::default(),
+            results: Vec::new(),
             operation: None,
             texts,
             focus: cx.focus_handle(),

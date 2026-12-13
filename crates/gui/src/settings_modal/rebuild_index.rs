@@ -1,73 +1,19 @@
-//! The Rebuild index row of the Backups group: its button and the result of the last rebuild.
+//! The Rebuild index row of the Backups group: its button. The result of the last rebuild is
+//! the row's result (see [`super::row_operation`]).
 //!
 //! [`AppView`](crate::app_view::AppView) runs the rebuild; while it runs, the row shows its
 //! progress and Cancel (see [`super::row_operation`]).
 
-use adamantine_app::backup_rebuild::RebuildReport;
-use adamantine_app::data_operation::DataOperation;
 use gpui::{AnyElement, Context};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
 use super::row_operation::action_button;
-use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
 
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
 
-/// The Rebuild index row's own state: the outcome of the last rebuild, its report or why it
-/// could not run.
-#[derive(Default)]
-pub(super) struct RebuildRow {
-    result: Option<Result<RebuildReport, String>>,
-}
-
 impl SettingsModal {
-    /// What the Rebuild index row shows of the last rebuild: the report's summary, where the
-    /// old index was copied and every file that could not be used, one per line, or why it
-    /// could not run. `None` before a rebuild has ended.
-    pub fn rebuild_result(&self) -> Option<String> {
-        self.rebuild.result.as_ref().map(|result| match result {
-            Ok(report) => report.details(),
-            Err(error) => format!("The rebuild failed: {error}"),
-        })
-    }
-
-    /// A rebuild has started: the result shown before is cleared.
-    pub(crate) fn begin_rebuild(&mut self, cx: &mut Context<Self>) {
-        self.rebuild.result = None;
-        cx.notify();
-    }
-
-    /// A rebuild has ended, with its report or why it could not run.
-    pub(crate) fn finish_rebuild(
-        &mut self,
-        result: anyhow::Result<RebuildReport>,
-        cx: &mut Context<Self>,
-    ) {
-        self.rebuild.result = Some(result.map_err(|error| format!("{error:#}")));
-        cx.notify();
-    }
-
-    /// What the Rebuild index row says in place of its description: the progress of the rebuild
-    /// that runs, what it waits for, or the result of the last one.
-    pub(super) fn rebuild_status(&self) -> Option<RowStatus> {
-        if let Some(progress) = self.operation_status(Row::RebuildIndex) {
-            return Some(progress);
-        }
-        if let Some(running) = self.backups.running()
-            && !matches!(
-                running,
-                DataOperation::BackupIndexRead | DataOperation::RebuildIndex
-            )
-        {
-            return Some(RowStatus::quiet(format!("Wait for {running} to finish.")));
-        }
-        let failed = self.rebuild.result.as_ref()?.is_err();
-        let text = self.rebuild_result()?;
-        Some(RowStatus::outcome(text, failed))
-    }
-
     /// Rebuild index, or Cancel while the rebuild runs.
     pub(super) fn rebuild_control(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.runs_from(Row::RebuildIndex) {

@@ -472,7 +472,7 @@ async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
     wait_until(&mut visual, |visual| {
-        !input_blocked(&view, visual) && toast_count(visual) > 0
+        !input_blocked(&view, visual) && restore_result(&view, visual).is_some()
     });
     drop(hold);
     settle_stored_work(&mut visual);
@@ -502,7 +502,7 @@ async fn a_list_still_being_read_when_the_database_is_lent_is_read_again(cx: &mu
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
-        !input_blocked(&view, visual) && toast_count(visual) > 0
+        !input_blocked(&view, visual) && restore_result(&view, visual).is_some()
     });
     settle_stored_work(&mut visual);
 

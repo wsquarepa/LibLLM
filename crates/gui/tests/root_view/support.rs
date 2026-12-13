@@ -1483,7 +1483,8 @@ pub(crate) fn listed_points(
 }
 
 pub(crate) fn backup_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.backup_note())
+    settings_modal(view, visual)
+        .read_with(visual, |settings, _| settings.status_text(Row::BackUpNow))
 }
 
 pub(crate) fn automatic_backups_off() -> Config {
@@ -1614,7 +1615,9 @@ pub(crate) fn backup_points_status(
 
 /// What the Verify row shows of its last result, once there is one.
 pub(crate) fn verify_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.verify_result())
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::Verify).map(str::to_owned)
+    })
 }
 
 /// Waits for the check that runs to end and returns what the Verify row shows of it.
@@ -1730,7 +1733,9 @@ pub(crate) const ARCHIVED_PASSKEY: &str = "the passkey before this one";
 
 /// What the Rebuild index row shows of its last result, once there is one.
 pub(crate) fn rebuild_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.rebuild_result())
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::RebuildIndex).map(str::to_owned)
+    })
 }
 
 pub(crate) fn backup_index_path() -> PathBuf {
@@ -3465,6 +3470,13 @@ pub(crate) fn refusal(
     row: Row,
 ) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |s, _| s.refusal(row).map(str::to_owned))
+}
+
+/// What Backup points says of the last restore, once there is something to say.
+pub(crate) fn restore_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::BackupPoints).map(str::to_owned)
+    })
 }
 
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {

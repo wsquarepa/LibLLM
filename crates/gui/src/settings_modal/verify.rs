@@ -1,77 +1,29 @@
-//! The Verify row of the Backups group: the Full check option, Verify, and the result of the
-//! last check, which "Check with its passkey…" on an archived point shows here too.
+//! The Verify row of the Backups group: the Full check option and Verify. The result of the
+//! last check, which "Check with its passkey…" on an archived point shows here too, is the
+//! row's result (see [`super::row_operation`]).
 //!
 //! [`AppView`](crate::app_view::AppView) runs the check; while it runs, the row shows its
 //! progress and Cancel (see [`super::row_operation`]).
 
-use adamantine_app::backup_verify::{VerifyReport, VerifyScope};
-use adamantine_app::data_operation::DataOperation;
+use adamantine_app::backup_verify::VerifyScope;
 use gpui::{AnyElement, Context, div, prelude::*};
 use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable as _, h_flex};
 
 use super::row_operation::action_button;
-use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
 
 pub const VERIFY_SELECTOR: &str = "settings-verify";
 pub const FULL_CHECK_SELECTOR: &str = "settings-full-check";
 
-/// The Verify row's own state.
+/// The Verify row's own state: whether the next check is a full one.
 #[derive(Default)]
 pub(super) struct VerifyRow {
     full: bool,
-    /// The outcome of the last check: its report, or why it could not run.
-    result: Option<Result<VerifyReport, String>>,
 }
 
 impl SettingsModal {
-    /// What the Verify row shows of the last check: the report's summary and then every
-    /// archived chain left out and every error, one per line, or why it could not run. `None`
-    /// before a check has ended.
-    pub fn verify_result(&self) -> Option<String> {
-        self.verify.result.as_ref().map(|result| match result {
-            Ok(report) => report.details(),
-            Err(error) => format!("The check failed: {error}"),
-        })
-    }
-
-    /// A check has started: the result shown before is cleared.
-    pub(crate) fn begin_verify(&mut self, cx: &mut Context<Self>) {
-        self.verify.result = None;
-        cx.notify();
-    }
-
-    /// A check has ended, with its report or why it could not run.
-    pub(crate) fn finish_verify(
-        &mut self,
-        result: anyhow::Result<VerifyReport>,
-        cx: &mut Context<Self>,
-    ) {
-        self.verify.result = Some(result.map_err(|error| format!("{error:#}")));
-        cx.notify();
-    }
-
-    /// What the Verify row says in place of its description: the progress of the check that
-    /// runs, what it waits for, or the result of the last one.
-    pub(super) fn verify_status(&self) -> Option<RowStatus> {
-        if let Some(progress) = self.operation_status(Row::Verify) {
-            return Some(progress);
-        }
-        if let Some(running) = self.backups.running()
-            && running != DataOperation::BackupIndexRead
-        {
-            return Some(RowStatus::quiet(format!("Wait for {running} to finish.")));
-        }
-        let failed = match self.verify.result.as_ref()? {
-            Ok(report) => !report.errors.is_empty(),
-            Err(_) => true,
-        };
-        let text = self.verify_result()?;
-        Some(RowStatus::outcome(text, failed))
-    }
-
     /// The Full check option and Verify, or Cancel while the check runs.
     pub(super) fn verify_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.runs_from(Row::Verify);

@@ -17,18 +17,18 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::db::export::{ExportCancel, export_database, refuse_source_as_destination};
 use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
-use gpui_component::notification::NotificationType;
 
+use super::AppView;
+use super::row_operation::RowReport;
 use super::work::{DATABASE_CLOSED, run_blocking};
-use super::{AppView, feedback};
 use crate::confirm;
-use crate::settings_modal::{ExportStopped, Row};
+use crate::settings_modal::Row;
 
 const EXPORT_PROGRESS: &str = "Exporting";
 const CONFIRM_TITLE: &str = "Export database";
 const CONFIRM_VERB: &str = "Export unencrypted copy";
 const FAILURE_TITLE: &str = "Export database failed";
-const CANCELLED_TOAST: &str = "Export database was cancelled. No file was written.";
+const CANCELLED: &str = "The export was cancelled. No file was written.";
 
 /// What the confirmation of an encrypted directory says about exporting to `destination`.
 fn consequence(destination: &Path) -> String {
@@ -55,7 +55,7 @@ impl AppView {
                 Ok(None) => {}
                 Err(error) => {
                     let message = format!("The save dialog did not open: {error:#}");
-                    view.stop_database_export(ExportStopped::Failed(message), window, cx);
+                    view.fail_database_export(message, window, cx);
                 }
             })
             .ok();
@@ -78,11 +78,7 @@ impl AppView {
             return;
         }
         let Some((source, _key)) = self.database_location() else {
-            self.stop_database_export(
-                ExportStopped::Failed(DATABASE_CLOSED.to_owned()),
-                window,
-                cx,
-            );
+            self.fail_database_export(DATABASE_CLOSED.to_owned(), window, cx);
             return;
         };
         let checked = run_blocking(cx, {
@@ -93,10 +89,7 @@ impl AppView {
             let checked = checked.await;
             this.update_in(cx, |view, window, cx| match checked {
                 Ok(()) => view.ask_to_export_unencrypted(destination, window, cx),
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    view.stop_database_export(ExportStopped::Failed(message), window, cx);
-                }
+                Err(error) => view.fail_database_export(format!("{error:#}"), window, cx),
             })
             .ok();
         })
@@ -134,11 +127,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some((source, key)) = self.database_location() else {
-            self.stop_database_export(
-                ExportStopped::Failed(DATABASE_CLOSED.to_owned()),
-                window,
-                cx,
-            );
+            self.fail_database_export(DATABASE_CLOSED.to_owned(), window, cx);
             return;
         };
         let operation = match self.data_operations.begin(DataOperation::DatabaseExport) {
@@ -149,13 +138,18 @@ impl AppView {
                     result = "refused",
                     "app_view.export_database"
                 );
-                self.show_database_export_stop(ExportStopped::Failed(busy.to_string()), window, cx);
+                self.finish_row_operation(
+                    Row::ExportDatabase,
+                    RowReport::Failed {
+                        title: FAILURE_TITLE,
+                        reason: busy.to_string(),
+                    },
+                    window,
+                    cx,
+                );
                 return;
             }
         };
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.begin_database_export(cx));
-        }
         let target = destination.clone();
         self.run_row_operation(
             Row::ExportDatabase,
@@ -177,7 +171,7 @@ impl AppView {
         );
     }
 
-    /// Toasts the copy at `destination` and remembers its folder for the next export, or shows
+    /// Says where the copy at `destination` is and remembers its folder for the next export, or
     /// why there is none.
     fn finish_database_export(
         &mut self,
@@ -191,54 +185,34 @@ impl AppView {
                 tracing::info!(result = "exported", "app_view.export_database");
                 self.exported_to(&destination);
                 let message = format!("Exported the database to {}", destination.display());
-                feedback::file_written(NotificationType::Success, message, destination, window, cx);
+                let report = RowReport::Written {
+                    message,
+                    path: destination,
+                };
+                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
             }
             Ok(Err(DbError::ExportCancelled)) => {
-                self.stop_database_export(ExportStopped::Cancelled, window, cx);
-            }
-            Ok(Err(error)) => {
-                self.stop_database_export(ExportStopped::Failed(error_chain(&error)), window, cx);
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
-                self.stop_database_export(ExportStopped::Failed(message), window, cx);
-            }
-        }
-    }
-
-    /// Logs an export that wrote no copy, then shows it ([`Self::show_database_export_stop`]).
-    fn stop_database_export(
-        &mut self,
-        stopped: ExportStopped,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match &stopped {
-            ExportStopped::Cancelled => {
                 tracing::info!(result = "cancelled", "app_view.export_database");
+                let report = RowReport::Said(CANCELLED.to_owned());
+                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
             }
-            ExportStopped::Failed(error) => {
-                tracing::error!(error = %error, "app_view.export_database");
-            }
+            Ok(Err(error)) => self.fail_database_export(error_chain(&error), window, cx),
+            Err(error) => self.fail_database_export(format!("{error:#}"), window, cx),
         }
-        self.show_database_export_stop(stopped, window, cx);
     }
 
-    /// Shows an export that wrote no copy in its row while Settings is open, and as a toast
-    /// once it has closed: a failure sticks, with the reason under Details.
-    fn show_database_export_stop(
+    /// Logs and says why an export wrote no copy.
+    fn fail_database_export(
         &mut self,
-        stopped: ExportStopped,
+        reason: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.stop_database_export(stopped, cx));
-            return;
-        }
-        match stopped {
-            ExportStopped::Cancelled => feedback::success(CANCELLED_TOAST, window, cx),
-            ExportStopped::Failed(error) => feedback::failure(FAILURE_TITLE, error, window, cx),
-        }
+        tracing::error!(error = %reason, "app_view.export_database");
+        let report = RowReport::Failed {
+            title: FAILURE_TITLE,
+            reason,
+        };
+        self.finish_row_operation(Row::ExportDatabase, report, window, cx);
     }
 }

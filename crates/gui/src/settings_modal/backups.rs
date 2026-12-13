@@ -24,7 +24,6 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::rows::RowStatus;
 use super::{SettingsEvent, SettingsModal};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
@@ -127,8 +126,6 @@ pub(super) struct Backups {
     unavailable: Option<IndexUnavailable>,
     /// `None` until the backup points have been read.
     points: Option<Result<Vec<BackupPoint>, String>>,
-    /// Why the last Back up now failed.
-    failure: Option<String>,
     /// The selected row.
     cursor: Option<usize>,
     focus: FocusHandle,
@@ -142,7 +139,6 @@ impl Backups {
             operations,
             unavailable: None,
             points: None,
-            failure: None,
             cursor: None,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
@@ -171,18 +167,6 @@ impl Backups {
     /// The context menu of the point rows, drawn once by the modal.
     pub(super) fn row_menu(&self) -> &Entity<RowMenu> {
         &self.row_menu
-    }
-
-    /// The line of Back up now: its progress, what it waits for, or why it failed.
-    pub(super) fn note(&self) -> Option<String> {
-        match self.operations.running() {
-            Some(DataOperation::Backup) => Some("Taking a backup…".to_owned()),
-            Some(other) => Some(format!("Wait for {other} to finish.")),
-            None => self
-                .failure
-                .as_ref()
-                .map(|error| format!("The backup failed: {error}")),
-        }
     }
 
     fn listed(&self) -> &[BackupPoint] {
@@ -231,11 +215,6 @@ impl SettingsModal {
         &self.backups.focus
     }
 
-    /// What the Back up now row says in place of its description, if anything.
-    pub fn backup_note(&self) -> Option<String> {
-        self.backups.note()
-    }
-
     /// Shows why the backup index cannot open, or that it can.
     pub(crate) fn show_backup_index_unavailable(
         &mut self,
@@ -243,18 +222,6 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) {
         self.backups.unavailable = unavailable;
-        cx.notify();
-    }
-
-    /// Back up now has started: a failure it showed before is cleared.
-    pub(crate) fn begin_backup(&mut self, cx: &mut Context<Self>) {
-        self.backups.failure = None;
-        cx.notify();
-    }
-
-    /// Back up now has ended, with the reason when it failed.
-    pub(crate) fn finish_backup(&mut self, outcome: anyhow::Result<()>, cx: &mut Context<Self>) {
-        self.backups.failure = outcome.err().map(|error| format!("{error:#}"));
         cx.notify();
     }
 
@@ -272,14 +239,6 @@ impl SettingsModal {
             .filter(|_| count > 0)
             .map(|at| at.min(count - 1));
         cx.notify();
-    }
-
-    /// What the Back up now row says in place of its description.
-    pub(super) fn backup_status(&self) -> Option<RowStatus> {
-        let failed = self.backups.failure.is_some() && self.backups.running().is_none();
-        self.backups
-            .note()
-            .map(|text| RowStatus::outcome(text, failed))
     }
 
     fn move_backup_cursor(&mut self, direction: CursorDirection, cx: &mut Context<Self>) {

@@ -29,7 +29,7 @@ use super::{
     preset_edit_selector, preset_select_selector, preset_unresolved_selector,
     prompt_expand_selector, prompt_reset_selector, settings_row_selector, settings_status_selector,
 };
-use crate::feedback_line::{Tone, feedback_line};
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
@@ -50,26 +50,19 @@ const ROW_TEXT_GAP: Pixels = px(2.);
 
 /// What a row says in place of its description: how an operation runs, how the last one ended,
 /// or why the row cannot act.
-pub(super) struct RowStatus {
+#[derive(Clone)]
+pub(crate) struct RowStatus {
     /// One line, or a report whose first line sums it up.
-    pub(super) text: String,
-    pub(super) tone: Tone,
+    pub(crate) text: String,
+    pub(crate) tone: Tone,
 }
 
 impl RowStatus {
     /// A status that reports no failure.
-    pub(super) fn quiet(text: impl Into<String>) -> Self {
+    pub(crate) fn quiet(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             tone: Tone::Quiet,
-        }
-    }
-
-    /// How an operation ended.
-    pub(super) fn outcome(text: String, failed: bool) -> Self {
-        Self {
-            text,
-            tone: if failed { Tone::Failed } else { Tone::Quiet },
         }
     }
 }
@@ -509,9 +502,17 @@ impl SettingsModal {
             ),
             Row::ExportDatabase => (locked_note, self.database_export_control(cx)),
             Row::BackupPoints => {
-                return self
-                    .backup_point_list(cx)
-                    .debug_selector(move || settings_row_selector(row))
+                // What a restore says, in room the list always keeps for it.
+                let restored = self
+                    .result(row)
+                    .cloned()
+                    .map(|result| status_line(row, result, cx));
+                return v_flex()
+                    .child(kept_line(restored))
+                    .child(
+                        self.backup_point_list(cx)
+                            .debug_selector(move || settings_row_selector(row)),
+                    )
                     .into_any_element();
             }
             Row::BackupsEnabled => (
@@ -533,10 +534,9 @@ impl SettingsModal {
             Row::OsSignIn => self.os_sign_in_status(),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
-            Row::BackUpNow => self.backup_status(),
-            Row::Verify => self.verify_status(),
-            Row::RebuildIndex => self.rebuild_status(),
-            Row::ExportDatabase => self.database_export_status(),
+            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ExportDatabase => {
+                self.operation_status(row)
+            }
             Row::TestConnection => self.connection_status(),
             _ => self.refusal(row).map(|refusal| RowStatus {
                 text: refusal.to_owned(),

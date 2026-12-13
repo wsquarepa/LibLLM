@@ -12,7 +12,7 @@ mod rows;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use adamantine_app::data_operation::DataOperations;
+use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_app::import::{
     self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ParsedFile, Resolution, StoredNames,
@@ -438,10 +438,7 @@ impl ImportView {
         }
         let (imported, done, total) = self.commit_counts();
         match self.phase {
-            Phase::Choosing => self
-                .data_operations
-                .running()
-                .map(|running| format!("Wait for {running} to finish.")),
+            Phase::Choosing => self.data_operations.running().map(DataOperation::wait_note),
             Phase::Committing => Some(format!("Importing {} of {total}…", (done + 1).min(total))),
             Phase::Finished => Some(format!("Imported {imported} of {total}")),
         }

@@ -52,6 +52,13 @@ impl fmt::Display for DataOperation {
     }
 }
 
+impl DataOperation {
+    /// What a row or form says beside what it cannot do while this operation runs.
+    pub fn wait_note(self) -> String {
+        format!("Wait for {self} to finish.")
+    }
+}
+
 /// Why [`DataOperations::begin`] refused: another operation runs, or waits to run next.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 #[error("Wait for {running} to finish before starting another data operation.")]

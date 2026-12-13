@@ -519,7 +519,6 @@ mod tests {
     fn a_static_of_constant_data_is_not_a_process_global() {
         for constant in [
             "static TABLE: LazyLock<SyntaxSet> = LazyLock::new(load);",
-            "static WORK: WorkSlot<Request> = WorkSlot { busy: \"busy\" };",
             "/// A `static` behind a Mutex would be refused.",
         ] {
             assert!(

@@ -588,6 +588,11 @@ pub fn store_unsaved_reply(db: &mut Database, reply: &UnsavedReply) -> Result<No
 }
 
 impl UnsavedReply {
+    /// The reply as it would be stored.
+    pub fn text(&self) -> &str {
+        &self.message.content
+    }
+
     /// Stores it under the message it answers, wherever the session's head is by then: condensing
     /// may have added a Summary meanwhile, and another turn a message.
     fn store(&self, db: &mut Database) -> Result<NodeId, DbError> {

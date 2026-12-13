@@ -602,8 +602,8 @@ impl From<Ask> for Request {
     }
 }
 
-/// A generation the view is following. Dropping it, whether the view moved to another session or
-/// went away, ends the generation, even one whose request is still being stored.
+/// A generation the view is following. Dropping it ends the generation, even one whose request is
+/// still being stored.
 struct ActiveGeneration {
     stop: StopHandle,
     request: Request,
@@ -615,7 +615,9 @@ struct ActiveGeneration {
     replies: usize,
     /// Held until the view has followed the request to its end.
     _in_flight: InFlightGuard,
-    _events: Task<()>,
+    events: Task<()>,
+    /// Whether another session was opened since, so that its events are no longer shown.
+    left: Rc<Cell<bool>>,
     /// Redraws that line as the seconds pass.
     _tick: Task<()>,
 }
@@ -1406,8 +1408,13 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Ends the generation for another session to be shown. What it cannot store is still
+    /// reported.
     fn abandon_generation(&mut self) {
-        self.generation = None;
+        if let Some(mut generation) = self.generation.take() {
+            generation.left.set(true);
+            std::mem::replace(&mut generation.events, Task::ready(())).detach();
+        }
         self.queued = None;
         self.forget_draft();
     }
@@ -1746,12 +1753,20 @@ impl ChatView {
             });
             anyhow::Ok((display, events))
         });
+        let left = Rc::new(Cell::new(false));
+        let (is_left, ask) = (left.clone(), request.ask.clone());
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = started.await.map_err(anyhow::Error::from).flatten();
             let events = this.update_in(cx, |view, window, cx| match started {
                 Ok((display, events)) => {
-                    view.adopt_turn_display(display, cx);
+                    if !is_left.get() {
+                        view.adopt_turn_display(display, cx);
+                    }
                     Some(events)
+                }
+                Err(error) if is_left.get() => {
+                    turn::report_not_sent(&ask, &format!("{error:#}"), window, cx);
+                    None
                 }
                 Err(error) => {
                     view.request_refused(format!("{error:#}"), window, cx);
@@ -1761,9 +1776,22 @@ impl ChatView {
             let Ok(Some(mut events)) = events else {
                 return;
             };
-            Self::follow(&this, &mut events, cx).await;
-            this.update(cx, |view, cx| view.ended_without_result(cx))
-                .ok();
+            while let Some(event) = events.recv().await {
+                let applied = this.update_in(cx, |view, window, cx| {
+                    if is_left.get() {
+                        turn::report_if_lost(&ask, &event, window, cx);
+                    } else {
+                        view.apply(event, window, cx);
+                    }
+                });
+                if applied.is_err() {
+                    return;
+                }
+            }
+            if !is_left.get() {
+                this.update(cx, |view, cx| view.ended_without_result(cx))
+                    .ok();
+            }
         });
         self.generation = Some(ActiveGeneration {
             stop,
@@ -1772,7 +1800,8 @@ impl ChatView {
             started_at: cx.background_executor().now(),
             replies: 0,
             _in_flight: self.in_flight.guard(),
-            _events: events,
+            events,
+            left,
             _tick: Self::tick_status(cx),
         });
         cx.notify();

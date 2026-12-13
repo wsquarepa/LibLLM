@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR,
+};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
     MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector,
@@ -658,5 +660,46 @@ async fn leaving_a_reply_that_is_not_stored_for_another_session_asks_first(
         settle_stored_work(&mut visual);
         assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[0]));
         assert_eq!(draft(&view, &visual), None);
+    }
+}
+
+#[gpui::test]
+async fn what_a_turn_left_for_another_session_cannot_store_is_in_a_report(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for (title, text) in [
+        ("A reply is not saved", "Half a"),
+        ("A message was not sent", "Hello"),
+    ] {
+        let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
+        let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+        type_message(&mut visual, "Hello");
+        let (release, holder) = if text == "Half a" {
+            press_enter(&mut visual);
+            wait_for_draft(&view, &mut visual, text);
+            hold_write_lock_then(refusing_message(text))
+        } else {
+            let held = hold_write_lock_then(refusing_message(text));
+            press_enter(&mut visual);
+            held
+        };
+        click_unsettled(&mut visual, leak(row_selector(&ids[0])));
+        wait_until(&mut visual, |visual| {
+            open_id(&view, visual).as_ref() == Some(&ids[0])
+        });
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+
+        wait_until(&mut visual, |visual| {
+            rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
+        });
+        // A toast takes its clicks once it has finished appearing.
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+        assert_report_text(&feedback, title, &["injected message failure", text]);
+        assert_eq!(chat_error(&view, &visual), None);
     }
 }

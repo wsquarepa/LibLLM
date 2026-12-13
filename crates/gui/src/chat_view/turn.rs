@@ -10,14 +10,39 @@ use adamantine_app::message_header::sent_label;
 use adamantine_core::character::CharacterId;
 use adamantine_core::session::{NodeId, Role, now_iso8601};
 use adamantine_core::text::error_chain;
-use gpui::{AsyncWindowContext, Context, SharedString, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, SharedString, WeakEntity, Window};
 use tokio::sync::mpsc;
 
 use super::{Answerer, ChatMessage, ChatView, DraftReasoning, DraftSpeaker, Failure};
+use crate::app_view::feedback;
 use crate::composer_chips::ChainTurn;
 
 const EMPTY_REPLY: &str = "The model returned an empty reply";
 const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
+
+/// Reports what the user loses by `event` of a turn whose session is no longer shown: the reply
+/// that arrived, or the message that `ask` posts.
+pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, cx: &mut App) {
+    match event {
+        TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. }) => {
+            let report = format!("{message}\n\n{}", reply.text());
+            feedback::failure("A reply is not saved", report, window, cx);
+        }
+        TurnEvent::Ended(TurnEnd::Refused(error)) => {
+            report_not_sent(ask, &error_chain(error), window, cx);
+        }
+        _ => {}
+    }
+}
+
+/// Reports that `ask`, of a session no longer shown, was refused for `reason`, when it posts a
+/// message.
+pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: &mut App) {
+    if let Ask::Send { text, .. } | Ask::Edit { text, .. } = ask {
+        let report = format!("{reason}\n\n{text}");
+        feedback::failure("A message was not sent", report, window, cx);
+    }
+}
 
 impl ChatView {
     /// Shows who is about to answer `ask`, with no text yet. Its reply row appears at once when
@@ -58,7 +83,7 @@ impl ChatView {
         Some(DraftSpeaker { id, name })
     }
 
-    /// Applies the events of a turn or of condensing until there are no more, or the view is gone.
+    /// Applies the events of condensing until there are no more, or the view is gone.
     pub(super) async fn follow(
         this: &WeakEntity<Self>,
         events: &mut mpsc::Receiver<TurnEvent>,

@@ -1,14 +1,16 @@
 //! Questions asked in a modal before stored data or a draft is thrown away. Focus starts on
-//! Cancel, Escape answers Cancel, and Enter activates nothing but the focused button.
+//! Cancel, Escape answers Cancel, and Enter activates nothing but the focused button. A text too
+//! long for the window scrolls above the buttons, by the arrow and page keys too.
 
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, Render, SharedString, WeakEntity, Window, div,
-    prelude::*, px,
+    App, AppContext as _, Context, FocusHandle, Pixels, Render, ScrollHandle, SharedString,
+    WeakEntity, Window, div, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_component::dialog::DialogId;
+use gpui_component::dialog::{Dialog, DialogId};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::app_view::feedback;
@@ -16,6 +18,8 @@ use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::CONFIRMATION_CONTEXT;
 
 pub const CONFIRM_BODY_SELECTOR: &str = "confirm-body";
+/// The whole text of the body, which moves when the body scrolls.
+pub const CONFIRM_TEXT_SELECTOR: &str = "confirm-text";
 pub const CONFIRM_ACCEPT_SELECTOR: &str = "confirm-accept";
 pub const CONFIRM_CANCEL_SELECTOR: &str = "confirm-cancel";
 pub const CONFIRM_ERROR_SELECTOR: &str = "confirm-error";
@@ -23,9 +27,9 @@ pub const UNSAVED_SAVE_SELECTOR: &str = "unsaved-save";
 pub const UNSAVED_DISCARD_SELECTOR: &str = "unsaved-discard";
 pub const UNSAVED_CANCEL_SELECTOR: &str = "unsaved-cancel";
 
-const WIDTH: gpui::Pixels = px(420.);
-/// A longer body scrolls, so that the buttons stay in view.
-const BODY_MAX_HEIGHT: gpui::Pixels = px(240.);
+const WIDTH: Pixels = px(420.);
+/// The room the dialog leaves beside its contents, which the scrollbar stands in.
+const PADDING: Pixels = px(16.);
 
 /// The user's answer to [`unsaved_changes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,9 +168,9 @@ type Reporting = Rc<dyn Fn(Reported, &mut Window, &mut App)>;
 
 struct ReportedQuestion {
     title: &'static str,
-    body: SharedString,
     verb: &'static str,
     stage: Stage,
+    scroll: ScrollHandle,
     /// The dialog it is asked in, once that is open.
     dialog: Option<DialogId>,
     cancel_focus: FocusHandle,
@@ -258,7 +262,7 @@ impl Render for ReportedQuestion {
                     })),
             ));
         }
-        layout(self.body.clone(), failure, buttons, cx)
+        actions(&self.scroll, failure, buttons, cx)
     }
 }
 
@@ -275,11 +279,12 @@ pub fn destructive_reported(
 ) {
     let body = consequence.into();
     feedback::asked(cx, title, &body);
+    let scroll = ScrollHandle::new();
     let question = cx.new(|cx| ReportedQuestion {
         title,
-        body,
         verb,
         stage: Stage::Asking,
+        scroll: scroll.clone(),
         dialog: None,
         cancel_focus: cx.focus_handle().tab_stop(true),
         accept_focus: cx.focus_handle().tab_stop(true),
@@ -289,14 +294,9 @@ pub fn destructive_reported(
     let asked = question.downgrade();
     let opened = window.open_dialog(cx, move |dialog, _, _| {
         let working = question.clone();
-        dialog
-            .title(title)
-            .w(WIDTH)
-            .close_button(false)
-            .overlay_closable(false)
-            .on_ok(|_, _, _| false)
+        frame(dialog, title, &body, &scroll)
             .on_cancel(move |_, _, cx| working.read(cx).stage != Stage::Working)
-            .child(question.clone())
+            .footer(question.clone())
     });
     asked
         .update(cx, |question, _| question.dialog = Some(opened))
@@ -321,27 +321,23 @@ fn ask(
             .collect(),
     );
     let cancel_focus = answers[0].1.clone();
+    let scroll = ScrollHandle::new();
     let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let escaped = escaped.clone();
-        dialog
-            .title(title)
-            .w(WIDTH)
-            .close_button(false)
-            .overlay_closable(false)
-            .on_ok(|_, _, _| false)
+        frame(dialog, title, &body, &scroll)
             .on_cancel(move |_, window, cx| {
                 escaped(window, cx);
                 true
             })
-            .child(question(&body, &answers, cx))
+            .footer(answer_buttons(&answers, &scroll, cx))
     });
     window.focus(&cancel_focus, cx);
     dialog
 }
 
-fn question(
-    body: &SharedString,
+fn answer_buttons(
     answers: &[(Answer, FocusHandle)],
+    scroll: &ScrollHandle,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let buttons = answers.iter().map(|(answer, focus)| {
@@ -361,27 +357,76 @@ fn question(
             });
         (selector, button)
     });
-    layout(body.clone(), None, buttons, cx)
+    actions(scroll, None, buttons, cx)
 }
 
-/// A question's body, why its work did not happen when it did not, and its buttons, each named
-/// by its selector so headless tests can find it.
-fn layout(
-    body: SharedString,
+/// `dialog` as the frame of a question, asking `body`. The dialog is never taller than the window,
+/// and its footer, which holds the [`actions`], keeps its height, so a long body scrolls in what
+/// is left.
+fn frame(
+    dialog: Dialog,
+    title: &'static str,
+    body: &SharedString,
+    scroll: &ScrollHandle,
+) -> Dialog {
+    let (body, scroll) = (body.clone(), scroll.clone());
+    dialog
+        .title(title)
+        .w(WIDTH)
+        .px(PADDING)
+        // The actions bring the room above them, where a failure is shown.
+        .gap_0()
+        .close_button(false)
+        .overlay_closable(false)
+        .on_ok(|_, _, _| false)
+        .content(move |content, _, _| {
+            content.pr_0().overflow_hidden().child(
+                v_flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
+                    .child(
+                        div()
+                            .id(CONFIRM_BODY_SELECTOR)
+                            .flex_1()
+                            .pr(PADDING)
+                            .track_scroll(&scroll)
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .debug_selector(|| CONFIRM_TEXT_SELECTOR.to_owned())
+                                    .child(body.clone()),
+                            ),
+                    )
+                    .vertical_scrollbar(&scroll),
+            )
+        })
+}
+
+/// Why a question's work did not happen when it did not, and its buttons, each named by its
+/// selector so headless tests can find it. The focus is always on one of them, so the keys that
+/// scroll the body are taken here.
+fn actions(
+    scroll: &ScrollHandle,
     failure: Option<SharedString>,
     buttons: impl IntoIterator<Item = (&'static str, Button)>,
     cx: &App,
 ) -> gpui::Div {
+    let scroll = scroll.clone();
     v_flex()
         .key_context(CONFIRMATION_CONTEXT)
-        .child(
-            div()
-                .id(CONFIRM_BODY_SELECTOR)
-                .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
-                .max_h(BODY_MAX_HEIGHT)
-                .overflow_y_scroll()
-                .child(body),
-        )
+        .on_key_down(move |pressed, window, cx| {
+            let line = window.line_height();
+            let Some(down) = scrolled_by(&pressed.keystroke.key, line, scroll.bounds().size.height)
+            else {
+                return;
+            };
+            let offset = scroll.offset();
+            let y = (offset.y - down).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(point(offset.x, y));
+            window.refresh();
+            cx.stop_propagation();
+        })
         // Stands as the space above the buttons while nothing failed.
         .child(div().py_1().child(kept_line(failure.map(|failure| {
             feedback_line(
@@ -402,4 +447,16 @@ fn layout(
                         .child(button)
                 })),
         )
+}
+
+/// How far down `key` scrolls a text of which `page` is in view, or `None` when it scrolls
+/// nothing. A page keeps one line of the last in view.
+fn scrolled_by(key: &str, line: Pixels, page: Pixels) -> Option<Pixels> {
+    match key {
+        "up" => Some(-line),
+        "down" => Some(line),
+        "pageup" => Some(line - page),
+        "pagedown" => Some(page - line),
+        _ => None,
+    }
 }

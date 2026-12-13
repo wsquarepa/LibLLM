@@ -8,7 +8,9 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_gui::app_view::{AppView, FeedbackText};
 #[cfg(unix)]
 use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_BODY_SELECTOR, CONFIRM_TEXT_SELECTOR,
+};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section};
@@ -475,7 +477,7 @@ async fn a_rebuild_without_the_salt_is_refused_and_offers_no_empty_index(cx: &mu
 }
 
 #[gpui::test]
-async fn the_question_about_many_unusable_files_keeps_its_buttons_in_the_smallest_window(
+async fn a_question_too_long_for_the_window_keeps_its_buttons_and_scrolls_by_keyboard(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -500,6 +502,31 @@ async fn the_question_about_many_unusable_files_keeps_its_buttons_in_the_smalles
     assert!(
         accept.bottom() <= window.height && accept.right() <= window.width,
         "{accept:?} outside {window:?}"
+    );
+    let body = bounds_of(&mut visual, CONFIRM_BODY_SELECTOR);
+    assert!(
+        body.bottom() <= accept.top() && body.size.height > px(0.),
+        "{body:?} over {accept:?}"
+    );
+
+    let mut text_top = |keys: &str| {
+        visual.simulate_keystrokes(keys);
+        bounds_of(&mut visual, CONFIRM_TEXT_SELECTOR).top()
+    };
+    let top = text_top("up");
+    let line_down = text_top("down");
+    let page_down = text_top("pagedown");
+    assert!(
+        page_down < line_down && line_down < top,
+        "{top} {line_down} {page_down}"
+    );
+    assert_eq!(text_top("pageup up up"), top);
+
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let in_a_larger_window = bounds_of(&mut visual, CONFIRM_BODY_SELECTOR);
+    assert!(
+        in_a_larger_window.size.height > body.size.height,
+        "{in_a_larger_window:?}"
     );
 }
 

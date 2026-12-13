@@ -314,8 +314,9 @@ impl AppView {
         }
     }
 
-    /// Lets the view of a Library go that is no longer on screen.
+    /// Lets the view of a Library go that is no longer on screen, with what would open in it next.
     pub(super) fn put_library_away(&mut self, cx: &mut Context<Self>) {
+        self.work.forget_what_opens_next();
         if let Some(library) = self.library.take() {
             library.update(cx, |library, cx| library.put_away(cx));
         }

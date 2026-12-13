@@ -454,6 +454,42 @@ async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut Test
     }
 }
 
+#[gpui::test]
+async fn closing_the_library_drops_the_editor_or_question_that_waits_to_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let ada = import_card(&stored_database(), ADA_CARD);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+
+    let after_each = ["f2", "delete"].map(|asks| {
+        press_library_button(&mut visual);
+        show_section(&mut visual, Kind::SamplingPreset);
+        click(&mut visual, preset_row(creative));
+        let held = hold_write_lock();
+        press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+        click_unsettled(&mut visual, leak(rail_selector(Kind::Character)));
+        click_unsettled(
+            &mut visual,
+            leak(card_selector(Kind::Character, ada.uuid())),
+        );
+        press_unsettled(&mut visual, asks);
+
+        click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+        store_what_waits(held, &mut visual);
+
+        type_text(&mut visual, asks);
+        (dialog_open(&mut visual), composer_text(&view, &visual))
+    });
+
+    assert_eq!(
+        after_each,
+        [(false, "f2".to_owned()), (false, "f2delete".to_owned())]
+    );
+}
+
 #[cfg(unix)]
 #[gpui::test]
 async fn a_picture_being_converted_holds_up_a_close_and_no_write(cx: &mut TestAppContext) {

@@ -1,6 +1,7 @@
 //! Installing a release over the running binary, and the confirmations that come first.
 
 use std::io::{self, IsTerminal};
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -31,29 +32,40 @@ fn is_running_build(
     }
 }
 
-/// Downloads `asset` and puts it in place of the running binary. The new file is written next to
-/// it first, so a failed write leaves the old binary untouched, and the old binary is moved back
-/// when the final rename fails.
+/// Downloads `asset` and puts it in place of the running binary.
 async fn replace_running_binary(client: &reqwest::Client, asset: &Asset) -> Result<()> {
     let bytes = download_asset(client, asset, "binary").await?;
-
-    let install_start = Instant::now();
     let exe_path =
         std::env::current_exe().context("failed to determine current executable path")?;
-    let tmp_path = with_suffix(&exe_path, ".tmp");
-    let old_path = with_suffix(&exe_path, ".old");
+    replace_binary(&exe_path, &bytes)
+}
 
-    write_executable(&tmp_path, &bytes, "temporary file")?;
+/// Puts `bytes` in place of the binary at `exe_path`. The new file is written next to it first,
+/// so a failed write leaves the old binary untouched, and the old binary is moved back when the
+/// final rename fails. When that fails too, the error names where the old binary is.
+fn replace_binary(exe_path: &Path, bytes: &[u8]) -> Result<()> {
+    let install_start = Instant::now();
+    let tmp_path = with_suffix(exe_path, ".tmp");
+    let old_path = with_suffix(exe_path, ".old");
+
+    write_executable(&tmp_path, bytes, "temporary file")?;
 
     if old_path.exists() {
         let _ = std::fs::remove_file(&old_path);
     }
-    std::fs::rename(&exe_path, &old_path).context("failed to move current binary aside")?;
-    if let Err(e) = std::fs::rename(&tmp_path, &exe_path) {
-        let _ = std::fs::rename(&old_path, &exe_path);
+    std::fs::rename(exe_path, &old_path).context("failed to move current binary aside")?;
+    if let Err(e) = std::fs::rename(&tmp_path, exe_path) {
+        let moved_back = std::fs::rename(&old_path, exe_path);
         let install_elapsed = install_start.elapsed().as_secs_f64() * 1000.0;
         tracing::error!(phase = "rollback", result = "error", exe_path = %exe_path.display(), elapsed_ms = install_elapsed, err = %error_chain(&e), "update.install");
-        return Err(e).context("failed to install new binary");
+        let failed = Err(e).context("failed to install new binary");
+        return match moved_back {
+            Ok(()) => failed,
+            Err(error) => failed.context(format!(
+                "the old binary could not be moved back ({error}); it is at {}",
+                old_path.display()
+            )),
+        };
     }
     let _ = std::fs::remove_file(&old_path);
 
@@ -256,6 +268,31 @@ pub(super) fn confirm(risk: &Risk<'_>, yes: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_binary_leaves_no_other_file_beside_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let exe = dir.path().join("admc");
+        std::fs::write(&exe, b"old").expect("the running binary");
+        std::fs::write(with_suffix(&exe, ".old"), b"older").expect("a leftover");
+
+        replace_binary(&exe, b"new").expect("replaced");
+
+        assert_eq!(std::fs::read(&exe).expect("read"), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("listed").count(), 1);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_binary() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let exe = dir.path().join("admc");
+        std::fs::write(&exe, b"old").expect("the running binary");
+        std::fs::create_dir(with_suffix(&exe, ".tmp")).expect("something in the way");
+
+        replace_binary(&exe, b"new").expect_err("the new file cannot be written");
+
+        assert_eq!(std::fs::read(&exe).expect("read"), b"old");
+    }
 
     fn release_targeting(target_commitish: &str) -> Release {
         serde_json::from_value(serde_json::json!({

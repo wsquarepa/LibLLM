@@ -3,6 +3,7 @@
 use crate::update;
 use crate::update::asset::{download_asset, release_asset, write_executable};
 use crate::validation::{self, PasskeyKind};
+use adamantine_app::data_dir::with_suffix;
 use adamantine_app::data_dir_validation::legacy_dir_count;
 use adamantine_app::update_check::{DEFAULT_API_BASE, REPO, build_client, fetch_release_by_tag};
 use anyhow::{Context, Result};
@@ -204,7 +205,11 @@ async fn download_migrate_binary(dest: &Path, github_token: Option<&str>) -> Res
 
     eprintln!("Downloading {}...", asset.name);
     let bytes = download_asset(&client, asset, "migration utility").await?;
-    write_executable(dest, &bytes, "migration utility")?;
+    // A later run uses whatever is at `dest` without downloading, so only a whole file goes there.
+    let unfinished = with_suffix(dest, ".tmp");
+    write_executable(&unfinished, &bytes, "migration utility")?;
+    std::fs::rename(&unfinished, dest).context("failed to put the migration utility in place")?;
+    tracing::info!(phase = "download", result = "ok", path = %dest.display(), "legacy.migration");
 
     eprintln!("Saved to {}", dest.display());
     Ok(())

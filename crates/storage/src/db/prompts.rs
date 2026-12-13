@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::sessions::HAS_CHARACTER;
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 const SELECT_PROMPT: &str = "SELECT id, name, content, builtin FROM system_prompts";
 
@@ -27,17 +27,11 @@ pub(super) fn list(conn: &Connection) -> Result<Vec<SystemPrompt>> {
         .prepare(&format!(
             "{SELECT_PROMPT} ORDER BY builtin DESC, name_folded"
         ))
-        .map_err(|source| DbError::Query {
-            context: "failed to prepare the system prompt list".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to prepare the system prompt list"))?;
     let prompts = statement
         .query_map([], read_prompt)
         .and_then(Iterator::collect)
-        .map_err(|source| DbError::Query {
-            context: "failed to list system prompts".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to list system prompts"))?;
     Ok(prompts)
 }
 
@@ -56,10 +50,9 @@ fn write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &str) -
             name: name.to_owned(),
         }
     } else {
-        DbError::Query {
-            context: format!("failed to {operation} system prompt {id} named {name:?}"),
-            source,
-        }
+        query_error(format_args!(
+            "failed to {operation} system prompt {id} named {name:?}"
+        ))(source)
     }
 }
 
@@ -77,10 +70,9 @@ fn load(conn: &Connection, id: Uuid) -> Result<SystemPrompt> {
         read_prompt,
     )
     .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to load system prompt {id}"),
-        source,
-    })?
+    .map_err(query_error(format_args!(
+        "failed to load system prompt {id}"
+    )))?
     .ok_or(DbError::SystemPromptNotFound { id })
 }
 
@@ -108,10 +100,9 @@ impl Database {
                 read_prompt,
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load the system prompt of session {session_id}"),
-                source,
-            })?
+            .map_err(query_error(format_args!(
+                "failed to load the system prompt of session {session_id}"
+            )))?
             .ok_or_else(|| DbError::SessionNotFound {
                 id: session_id.to_owned(),
             })
@@ -132,12 +123,9 @@ impl Database {
                 if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
                     DbError::SystemPromptNotFound { id: prompt_id }
                 } else {
-                    DbError::Query {
-                        context: format!(
-                            "failed to link session {session_id} to system prompt {prompt_id}"
-                        ),
-                        source,
-                    }
+                    query_error(format_args!(
+                        "failed to link session {session_id} to system prompt {prompt_id}"
+                    ))(source)
                 }
             })?;
         if changed == 0 {
@@ -193,10 +181,8 @@ impl Database {
     /// Errors with [`DbError::SystemPromptNotFound`] when no prompt has `id`, and with
     /// [`DbError::DeleteBuiltinSystemPrompt`] when it is a built-in.
     pub fn delete_system_prompt(&self, id: Uuid) -> Result<()> {
-        let deletion_error = |source| DbError::Query {
-            context: format!("failed to delete system prompt {id}"),
-            source,
-        };
+        let deletion_error =
+            |source| query_error(format_args!("failed to delete system prompt {id}"))(source);
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(deletion_error)?;
         if load(&transaction, id)?.builtin {
@@ -215,10 +201,9 @@ impl Database {
                     built_in_for(CharacterPresence::WithoutCharacter).to_string(),
                 ],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to relink sessions using system prompt {id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to relink sessions using system prompt {id}"
+            )))?;
         let changed = transaction
             .execute("DELETE FROM system_prompts WHERE id = ?1", [id.to_string()])
             .map_err(deletion_error)?;

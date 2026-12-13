@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, Row, TransactionBehavior, ffi, params_from_ite
 use uuid::Uuid;
 
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 /// A preset kind as its table stores it.
 pub trait PresetRow: NamedPreset {
@@ -67,13 +67,10 @@ fn named_write_error<T: PresetRow>(
             name: name.to_owned(),
         }
     } else {
-        DbError::Query {
-            context: format!(
-                "failed to {operation} {} preset {id} named {name:?}",
-                T::KIND
-            ),
-            source,
-        }
+        query_error(format_args!(
+            "failed to {operation} {} preset {id} named {name:?}",
+            T::KIND
+        ))(source)
     }
 }
 

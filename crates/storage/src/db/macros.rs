@@ -8,7 +8,7 @@ use adamantine_core::text::folded_name;
 use rusqlite::{Connection, OptionalExtension, Row, ffi, params};
 
 use super::{Database, is_constraint};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 fn valid_name(name: &str) -> Result<&str> {
     check_macro_name(name).map_err(|reason| DbError::InvalidMacroName {
@@ -31,10 +31,9 @@ fn named_write_error(source: rusqlite::Error, name: &str, operation: &str) -> Db
             name: name.to_owned(),
         }
     } else {
-        DbError::Query {
-            context: format!("failed to {operation} the macro named {name:?}"),
-            source,
-        }
+        query_error(format_args!(
+            "failed to {operation} the macro named {name:?}"
+        ))(source)
     }
 }
 
@@ -66,10 +65,7 @@ impl Database {
                 .query_map([], read_macro)?
                 .collect::<rusqlite::Result<_>>()
         };
-        query().map_err(|source| DbError::Query {
-            context: "failed to list the macros".to_owned(),
-            source,
-        })
+        query().map_err(query_error("failed to list the macros"))
     }
 
     /// The Macro whose name equals `name` ignoring case and surrounding whitespace, if any.
@@ -81,10 +77,9 @@ impl Database {
                 read_macro,
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to look up the macro named {name:?}"),
-                source,
-            })
+            .map_err(query_error(format_args!(
+                "failed to look up the macro named {name:?}"
+            )))
     }
 
     /// Stores `stored` as a new Macro.
@@ -128,10 +123,9 @@ impl Database {
                 "DELETE FROM macros WHERE name_key = ?1",
                 [folded_name(name)],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to delete the macro named {name:?}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to delete the macro named {name:?}"
+            )))?;
         require_macro(changed, name)
     }
 }

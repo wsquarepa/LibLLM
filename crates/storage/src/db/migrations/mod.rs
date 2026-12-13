@@ -46,19 +46,11 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
 pub const CURRENT_VERSION: i64 = v27::VERSION;
-
-/// Maps a SQLite failure to [`DbError::Query`] with `context`.
-fn query_error(context: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
-    move |source| DbError::Query {
-        context: context.to_owned(),
-        source,
-    }
-}
 
 /// The migrations SQLite only allows with foreign keys off (see [`without_foreign_keys`]): adding
 /// a column referencing another table with a non-NULL default, and rebuilding a table that
@@ -187,10 +179,7 @@ pub(super) fn run_migrations_with_inputs(
                 version INTEGER NOT NULL
             );",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to create schema_version table".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to create schema_version table"))?;
 
         let version: i64 = conn
             .query_row(
@@ -198,10 +187,7 @@ pub(super) fn run_migrations_with_inputs(
                 [],
                 |row| row.get(0),
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to read schema version".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to read schema version"))?;
 
         let mut applied = 0usize;
         for &(target, migrate) in MIGRATIONS {
@@ -241,10 +227,7 @@ pub fn schema_version_in(conn: &Connection, schema: &str) -> Result<i64> {
             [],
             |row| row.get(0),
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to look for the schema_version table".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to look for the schema_version table"))?;
     if !has_table {
         return Ok(0);
     }
@@ -253,10 +236,7 @@ pub fn schema_version_in(conn: &Connection, schema: &str) -> Result<i64> {
         [],
         |row| row.get(0),
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to read schema version".to_owned(),
-        source,
-    })
+    .map_err(query_error("failed to read schema version"))
 }
 
 fn stamp_version(conn: &Connection, version: i64) -> Result<()> {
@@ -264,10 +244,7 @@ fn stamp_version(conn: &Connection, version: i64) -> Result<()> {
         "INSERT INTO schema_version (version) VALUES (?1)",
         rusqlite::params![version],
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to record schema version".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to record schema version"))?;
     Ok(())
 }
 
@@ -278,19 +255,12 @@ fn apply_migration(
     version: i64,
     migrate: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<()> {
-    let tx =
-        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|source| {
-            DbError::Query {
-                context: "failed to begin migration transaction".to_owned(),
-                source,
-            }
-        })?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(query_error("failed to begin migration transaction"))?;
     migrate(conn)?;
     stamp_version(conn, version)?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit migration transaction".to_owned(),
-        source,
-    })?;
+    tx.commit()
+        .map_err(query_error("failed to commit migration transaction"))?;
     Ok(())
 }
 
@@ -300,10 +270,9 @@ fn apply_migration(
 fn without_foreign_keys(conn: &Connection, migrate: impl FnOnce() -> Result<()>) -> Result<()> {
     let enabled: bool = conn
         .pragma_query_value(None, "foreign_keys", |row| row.get(0))
-        .map_err(|source| DbError::Query {
-            context: "failed to read the foreign key setting before a migration".to_owned(),
-            source,
-        })?;
+        .map_err(query_error(
+            "failed to read the foreign key setting before a migration",
+        ))?;
     set_foreign_keys(conn, false)?;
     let migrated = migrate();
     after_restore(migrated, set_foreign_keys(conn, enabled))
@@ -311,10 +280,9 @@ fn without_foreign_keys(conn: &Connection, migrate: impl FnOnce() -> Result<()>)
 
 fn set_foreign_keys(conn: &Connection, enabled: bool) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", enabled)
-        .map_err(|source| DbError::Query {
-            context: format!("failed to set foreign key enforcement to {enabled} for a migration"),
-            source,
-        })
+        .map_err(query_error(format_args!(
+            "failed to set foreign key enforcement to {enabled} for a migration"
+        )))
 }
 
 /// The outcome of a migration followed by restoring a connection setting. The migration's error
@@ -338,6 +306,7 @@ mod tests {
 
     use super::run_migrations;
     use super::{CURRENT_VERSION, MIGRATIONS, MigrationInputs};
+    use crate::error::query_error;
 
     #[test]
     fn migration_table_is_strictly_ascending_and_ends_at_current_version() {
@@ -351,12 +320,7 @@ mod tests {
 
     #[test]
     fn a_failed_migration_is_reported_over_a_failed_foreign_key_restore() {
-        let failed = |context: &str| {
-            Err(crate::error::DbError::Query {
-                context: context.to_owned(),
-                source: rusqlite::Error::InvalidQuery,
-            })
-        };
+        let failed = |context: &str| Err(query_error(context)(rusqlite::Error::InvalidQuery));
         let reported = |migrated, restored| {
             super::after_restore(migrated, restored)
                 .err()

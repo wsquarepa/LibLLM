@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, ffi, par
 use uuid::Uuid;
 
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 const SELECT_PRESET: &str = "SELECT id, name, temperature, top_k, top_p, min_p,
                                    repeat_last_n, repeat_penalty, max_tokens
@@ -60,10 +60,9 @@ fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &
             name: name.to_owned(),
         }
     } else {
-        DbError::Query {
-            context: format!("failed to {operation} sampling preset {id} named {name:?}"),
-            source,
-        }
+        query_error(format_args!(
+            "failed to {operation} sampling preset {id} named {name:?}"
+        ))(source)
     }
 }
 
@@ -183,9 +182,14 @@ impl Database {
             [id.to_string()],
             |row| row.get(0),
         )?;
-        usize::try_from(count).map_err(|source| DbError::Query {
-            context: format!("sampling preset {id} has a session count of {count}"),
-            source: rusqlite::Error::FromSqlConversionFailure(0, Type::Integer, Box::new(source)),
+        usize::try_from(count).map_err(|source| {
+            query_error(format_args!(
+                "sampling preset {id} has a session count of {count}"
+            ))(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                Type::Integer,
+                Box::new(source),
+            ))
         })
     }
 
@@ -239,12 +243,9 @@ pub(super) fn link_session(conn: &Connection, session_id: &str, preset_id: Uuid)
             if is_constraint(&source, ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
                 DbError::SamplingPresetNotFound { id: preset_id }
             } else {
-                DbError::Query {
-                    context: format!(
-                        "failed to link session {session_id} to sampling preset {preset_id}"
-                    ),
-                    source,
-                }
+                query_error(format_args!(
+                    "failed to link session {session_id} to sampling preset {preset_id}"
+                ))(source)
             }
         })?;
     if changed == 0 {

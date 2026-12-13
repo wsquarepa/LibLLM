@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::migrated_id;
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 21;
 
@@ -70,10 +70,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          );
          CREATE INDEX idx_session_worldbooks_worldbook ON session_worldbooks(worldbook_id);",
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to rebuild the World book tables keyed by UUID".to_owned(),
-        source,
-    })?;
+    .map_err(query_error(
+        "failed to rebuild the World book tables keyed by UUID",
+    ))?;
 
     let (names, renamed) = distinct_names(&books);
     let mut ids = HashSet::new();
@@ -91,10 +90,10 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 book.updated_at
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to key the World book {:?} by UUID {id}", book.slug),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to key the World book {:?} by UUID {id}",
+            book.slug
+        )))?;
         ids.insert(id);
     }
     if renamed > 0 {
@@ -157,10 +156,9 @@ fn attach(
             "INSERT INTO session_worldbooks (session_id, worldbook_id) VALUES (?1, ?2)",
             params![session_id, id.to_string()],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to attach World book {id} to session {session_id}"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to attach World book {id} to session {session_id}"
+        )))?;
     }
     Ok(dropped)
 }
@@ -175,8 +173,7 @@ fn read_rows<T>(
             .query_map([], read)?
             .collect::<rusqlite::Result<_>>()
     };
-    query().map_err(|source| DbError::Query {
-        context: format!("failed to read the 3.x World books: {sql}"),
-        source,
-    })
+    query().map_err(query_error(format_args!(
+        "failed to read the 3.x World books: {sql}"
+    )))
 }

@@ -4,7 +4,7 @@
 use rusqlite::{Connection, params};
 
 use crate::db::picture_key;
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 15;
 
@@ -18,23 +18,17 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          ALTER TABLE personas DROP COLUMN picture_png;
          ALTER TABLE personas RENAME COLUMN picture_png_after_key TO picture_png;",
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to add the persona picture key column".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to add the persona picture key column"))?;
     key_stored_pictures(conn)
 }
 
 /// Keys the pictures one at a time, so that only one is held in memory.
 fn key_stored_pictures(conn: &Connection) -> Result<()> {
-    let query_error = |source| DbError::Query {
-        context: "failed to key the stored persona pictures".to_owned(),
-        source,
-    };
+    let failed = query_error("failed to key the stored persona pictures");
     let slugs: Vec<String> = conn
         .prepare("SELECT slug FROM personas WHERE picture_png IS NOT NULL")
         .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     for slug in slugs {
         let png: Vec<u8> = conn
             .query_row(
@@ -42,12 +36,12 @@ fn key_stored_pictures(conn: &Connection) -> Result<()> {
                 [&slug],
                 |row| row.get(0),
             )
-            .map_err(query_error)?;
+            .map_err(&failed)?;
         conn.execute(
             "UPDATE personas SET picture_key = ?1 WHERE slug = ?2",
             params![picture_key(&png), slug],
         )
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     }
     Ok(())
 }

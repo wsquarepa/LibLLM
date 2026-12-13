@@ -4,9 +4,9 @@
 use rusqlite::Connection;
 use uuid::Uuid;
 
-use super::{MigrationInputs, query_error};
+use super::MigrationInputs;
 use crate::db::regex_rules;
-use crate::error::Result;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 20;
 

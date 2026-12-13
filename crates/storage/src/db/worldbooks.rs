@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, ffi, params};
 use uuid::Uuid;
 
 use super::{Database, is_constraint, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 /// A stored World book's identity and name, as lists and lookups by name return it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,10 +54,9 @@ fn named_write_error(source: rusqlite::Error, id: Uuid, name: &str, operation: &
             name: name.to_owned(),
         }
     } else {
-        DbError::Query {
-            context: format!("failed to {operation} World book {id} named {name:?}"),
-            source,
-        }
+        query_error(format_args!(
+            "failed to {operation} World book {id} named {name:?}"
+        ))(source)
     }
 }
 
@@ -99,10 +98,7 @@ impl Database {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load World book {id}"),
-                source,
-            })?
+            .map_err(query_error(format_args!("failed to load World book {id}")))?
             .ok_or(DbError::WorldbookNotFound { id })?;
         let entries = serde_json::from_str(&entries).map_err(|source| DbError::Json {
             context: format!("failed to decode the entries of World book {id}"),
@@ -126,10 +122,9 @@ impl Database {
                 },
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to look up the World book named {name:?}"),
-                source,
-            })
+            .map_err(query_error(format_args!(
+                "failed to look up the World book named {name:?}"
+            )))
     }
 
     /// Every World book, ordered by name case-insensitively.
@@ -145,10 +140,7 @@ impl Database {
                 })?
                 .collect::<rusqlite::Result<_>>()
         };
-        query().map_err(|source| DbError::Query {
-            context: "failed to list World books".to_owned(),
-            source,
-        })
+        query().map_err(query_error("failed to list World books"))
     }
 
     /// Every World book in the order [`Self::list_worldbooks`] gives, with its entry, enabled
@@ -184,10 +176,9 @@ impl Database {
                 })?
                 .collect::<rusqlite::Result<_>>()
         };
-        query().map_err(|source| DbError::Query {
-            context: "failed to count the entries and sessions of the World books".to_owned(),
-            source,
-        })
+        query().map_err(query_error(
+            "failed to count the entries and sessions of the World books",
+        ))
     }
 
     /// Replaces the name and entries of the World book `id`, keeping its UUID and so every
@@ -239,10 +230,9 @@ impl Database {
         let changed = self
             .conn
             .execute("DELETE FROM worldbooks WHERE id = ?1", [id.to_string()])
-            .map_err(|source| DbError::Query {
-                context: format!("failed to delete World book {id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to delete World book {id}"
+            )))?;
         tracing::debug!(%id, changed, "db.worldbook.delete");
         require_book(changed, id)
     }

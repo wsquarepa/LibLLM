@@ -12,7 +12,7 @@ use adamantine_core::text::error_chain;
 
 use super::migrations::schema_version_in;
 use super::require_current_schema;
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 /// Where a cancellable run stands. A cancel before the run starts or between its statements is
 /// seen at its next check, and one during a statement interrupts it.
@@ -233,10 +233,10 @@ fn copy_to(
 ) -> Result<()> {
     // SQLCipher gives an attached database the main connection's open flags, so the copy is the
     // main database and the source the attached one, which can then be opened read-only.
-    let mut conn = Connection::open(temp).map_err(|source| DbError::Query {
-        context: format!("failed to create the copy: {}", temp.display()),
-        source,
-    })?;
+    let mut conn = Connection::open(temp).map_err(query_error(format_args!(
+        "failed to create the copy: {}",
+        temp.display()
+    )))?;
     restrict(temp)?;
     cancel.start(conn.get_interrupt_handle())?;
     #[cfg(feature = "test-support")]
@@ -267,13 +267,10 @@ fn attach_source(conn: &Connection, source: &Path, key: Option<&DerivedKey>) -> 
         "ATTACH DATABASE ?1 AS source KEY ?2",
         (uri.as_str(), key.as_str()),
     )
-    .map_err(|error| DbError::Query {
-        context: format!(
-            "failed to attach the database to export: {}",
-            source.display()
-        ),
-        source: error,
-    })?;
+    .map_err(query_error(format_args!(
+        "failed to attach the database to export: {}",
+        source.display()
+    )))?;
     Ok(())
 }
 
@@ -297,21 +294,19 @@ fn read_only_uri(path: &Path) -> Result<url::Url> {
 
 /// Checks the source's schema and copies it, both in one read transaction.
 fn export_in_one_read(conn: &mut Connection, source: &Path) -> Result<()> {
-    let transaction = conn.transaction().map_err(|error| DbError::Query {
-        context: "failed to begin the export's read transaction".to_owned(),
-        source: error,
-    })?;
+    let transaction = conn
+        .transaction()
+        .map_err(query_error("failed to begin the export's read transaction"))?;
     require_current_schema(schema_version_in(&transaction, "source")?, source)?;
     transaction
         .execute_batch("SELECT sqlcipher_export('main', 'source');")
-        .map_err(|error| DbError::Query {
-            context: format!("failed to export the database: {}", source.display()),
-            source: error,
-        })?;
-    transaction.commit().map_err(|error| DbError::Query {
-        context: "failed to commit the exported copy".to_owned(),
-        source: error,
-    })
+        .map_err(query_error(format_args!(
+            "failed to export the database: {}",
+            source.display()
+        )))?;
+    transaction
+        .commit()
+        .map_err(query_error("failed to commit the exported copy"))
 }
 
 fn rename_into_place(temp: &Path, destination: &Path) -> Result<()> {

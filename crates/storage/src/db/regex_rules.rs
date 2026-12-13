@@ -9,7 +9,7 @@ use rusqlite::{Connection, Row, TransactionBehavior, params, types::Type};
 use uuid::Uuid;
 
 use super::{Database, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 const SELECT_RULE: &str = "SELECT id, name, pattern, replacement, scopes, targets, enabled
                            FROM regex_rules";
@@ -50,9 +50,8 @@ fn encode_sets(id: Uuid, rule: &RegexRule) -> Result<(String, String)> {
     ))
 }
 
-fn write_error(id: Uuid, operation: &str) -> impl FnOnce(rusqlite::Error) -> DbError {
-    let context = format!("failed to {operation} regex rule {id}");
-    move |source| DbError::Query { context, source }
+fn write_error(id: Uuid, operation: &str) -> impl Fn(rusqlite::Error) -> DbError {
+    query_error(format!("failed to {operation} regex rule {id}"))
 }
 
 fn require_rule(changed: usize, id: Uuid) -> Result<()> {
@@ -106,18 +105,15 @@ fn index_of(ids: &[Uuid], id: Uuid) -> Result<usize> {
 /// Numbers the rules 0, 1, 2... in the order of `ids`, which names every rule. The positions
 /// are first moved out of the way, below zero, so no two rows share one at any step.
 fn rewrite_positions(conn: &Connection, ids: &[Uuid]) -> Result<()> {
-    let failed = |source| DbError::Query {
-        context: "failed to rewrite the regex rule positions".to_owned(),
-        source,
-    };
+    let failed = query_error("failed to rewrite the regex rule positions");
     conn.execute("UPDATE regex_rules SET position = -1 - position", [])
-        .map_err(failed)?;
+        .map_err(&failed)?;
     for (position, id) in (0_i64..).zip(ids) {
         conn.execute(
             "UPDATE regex_rules SET position = ?1 WHERE id = ?2",
             params![position, id.to_string()],
         )
-        .map_err(failed)?;
+        .map_err(&failed)?;
     }
     Ok(())
 }

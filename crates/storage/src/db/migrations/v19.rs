@@ -10,9 +10,9 @@ use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::{migrated_id, query_error};
+use super::migrated_id;
 use crate::db::read_uuid;
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 19;
 
@@ -197,13 +197,10 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 now
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!(
+        .map_err(query_error(format_args!(
                 "failed to store the system prompt {} named {:?} made from session text",
                 prompt.id, prompt.name
-            ),
-            source,
-        })?;
+            )))?;
     }
     conn.execute_batch(&format!(
         "ALTER TABLE sessions ADD COLUMN system_prompt_id TEXT NOT NULL
@@ -218,10 +215,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             "UPDATE sessions SET system_prompt_id = ?1 WHERE id = ?2",
             params![prompt.to_string(), session],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to link session {session} to system prompt {prompt}"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to link session {session} to system prompt {prompt}"
+        )))?;
     }
     conn.execute_batch("ALTER TABLE sessions DROP COLUMN system_prompt;")
         .map_err(query_error(

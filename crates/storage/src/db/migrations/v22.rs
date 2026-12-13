@@ -28,8 +28,8 @@ use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::{migrated_id, query_error};
-use crate::error::{DbError, Result};
+use super::migrated_id;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 22;
 
@@ -78,10 +78,9 @@ fn read_rows<T>(
             .query_map([], read)?
             .collect::<rusqlite::Result<_>>()
     };
-    query().map_err(|source| DbError::Query {
-        context: format!("failed to read the slug-keyed rows: {sql}"),
-        source,
-    })
+    query().map_err(query_error(format_args!(
+        "failed to read the slug-keyed rows: {sql}"
+    )))
 }
 
 fn keyed_rows(conn: &Connection, table: &str) -> Result<Vec<KeyedRow>> {
@@ -157,10 +156,10 @@ fn rekey_characters(conn: &Connection) -> Result<(MigratedCards, usize)> {
              FROM characters_by_slug WHERE slug = ?4",
             params![id.to_string(), name, folded_name(name), row.slug],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to key the character {:?} by UUID {id}", row.slug),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to key the character {:?} by UUID {id}",
+            row.slug
+        )))?;
         cards.by_slug.insert(row.slug.clone(), id);
         cards.by_stored_name.entry(row.name.clone()).or_insert(id);
     }
@@ -202,10 +201,10 @@ fn rekey_personas(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)> {
              FROM personas_by_slug WHERE slug = ?4",
             params![id.to_string(), name, folded_name(name), row.slug],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to key the persona {:?} by UUID {id}", row.slug),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to key the persona {:?} by UUID {id}",
+            row.slug
+        )))?;
         ids.insert(row.slug.clone(), id);
     }
     conn.execute_batch("DROP TABLE personas_by_slug;")
@@ -251,12 +250,9 @@ impl CharacterReferences<'_> {
                      VALUES (?1, ?2, ?3, '', '', '', '', '', '', '', '[]', ?4, ?4, ?4)",
                     params![id.to_string(), name, folded_name(name), self.now],
                 )
-                .map_err(|source| DbError::Query {
-                    context: format!(
-                        "failed to store the deleted character {id} for the reference {stored:?}"
-                    ),
-                    source,
-                })?;
+                .map_err(query_error(format_args!(
+                    "failed to store the deleted character {id} for the reference {stored:?}"
+                )))?;
         }
         Ok(Some(id))
     }
@@ -413,10 +409,9 @@ fn store_casts(
                     action_points
                 ],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to store character {id} in the cast of {session_id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to store character {id} in the cast of {session_id}"
+            )))?;
         }
     }
     Ok((solo, left))
@@ -478,10 +473,9 @@ fn link_sessions(
                 session_id
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to link session {session_id} by UUID"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to link session {session_id} by UUID"
+        )))?;
     }
     conn.execute_batch(
         "ALTER TABLE sessions DROP COLUMN character;
@@ -557,10 +551,9 @@ fn link_messages(
                 message_id
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to link message {message_id} of session {session_id}"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to link message {message_id} of session {session_id}"
+        )))?;
     }
     conn.execute_batch("ALTER TABLE messages DROP COLUMN speaker_slug;")
         .map_err(query_error("failed to drop the messages' slug speaker"))?;
@@ -597,10 +590,9 @@ fn rename_listings(conn: &Connection) -> Result<()> {
             "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
             params![listed_name(&names), session_id],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to rename the listing of session {session_id}"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to rename the listing of session {session_id}"
+        )))?;
     }
     Ok(())
 }
@@ -614,10 +606,9 @@ fn read_cast_names(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
         .query_map([session_id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()
     };
-    query().map_err(|source| DbError::Query {
-        context: format!("failed to read the cast names of session {session_id}"),
-        source,
-    })
+    query().map_err(query_error(format_args!(
+        "failed to read the cast names of session {session_id}"
+    )))
 }
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {

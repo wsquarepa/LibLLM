@@ -1,5 +1,6 @@
 //! Typed error type for the storage layer.
 
+use std::fmt::Display;
 use std::path::PathBuf;
 
 use adamantine_core::character::CharacterId;
@@ -230,6 +231,15 @@ pub enum DbError {
 
 /// Convenience alias used throughout the storage crate.
 pub type Result<T> = std::result::Result<T, DbError>;
+
+/// Maps a SQLite failure to [`DbError::Query`] with `context`, for `map_err`. The context is
+/// rendered only when the query fails, so pass `format_args!` for a formatted one.
+pub(crate) fn query_error(context: impl Display) -> impl Fn(rusqlite::Error) -> DbError {
+    move |source| DbError::Query {
+        context: context.to_string(),
+        source,
+    }
+}
 
 /// The result of a lookup with a missing record turned into `None`. Every other error, such as a
 /// row that cannot be read, is kept.

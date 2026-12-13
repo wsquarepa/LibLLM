@@ -5,7 +5,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 use super::v6::table_columns;
 
@@ -16,9 +16,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         }
         conn.execute("ALTER TABLE sessions ADD COLUMN custom_name TEXT", [])
             .map(drop)
-            .map_err(|source| DbError::Query {
-                context: "failed to add custom_name column to sessions".to_owned(),
-                source,
-            })
+            .map_err(query_error("failed to add custom_name column to sessions"))
     })
 }

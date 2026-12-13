@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v3" ; {
@@ -10,9 +10,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE messages
              ADD COLUMN thought_seconds INTEGER;",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to run migration v3".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to run migration v3"))
     })
 }

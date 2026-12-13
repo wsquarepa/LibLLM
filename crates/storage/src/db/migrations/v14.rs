@@ -4,7 +4,7 @@ use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRE
 use rusqlite::{Connection, params};
 
 use super::MigrationInputs;
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 14;
 
@@ -22,10 +22,7 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
             max_tokens INTEGER NOT NULL
         );",
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to create sampling presets".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to create sampling presets"))?;
 
     let sampling = &inputs.sampling;
     conn.execute(
@@ -44,18 +41,14 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
             sampling.max_tokens,
         ],
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to seed the Default sampling preset".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to seed the Default sampling preset"))?;
 
     conn.execute_batch(&format!(
         "ALTER TABLE sessions ADD COLUMN sampling_preset_id TEXT NOT NULL
              DEFAULT '{DEFAULT_SAMPLING_PRESET_ID}' REFERENCES sampling_presets(id);
          CREATE INDEX idx_sessions_sampling_preset ON sessions(sampling_preset_id);",
     ))
-    .map_err(|source| DbError::Query {
-        context: "failed to link sessions to the Default sampling preset".to_owned(),
-        source,
-    })
+    .map_err(query_error(
+        "failed to link sessions to the Default sampling preset",
+    ))
 }

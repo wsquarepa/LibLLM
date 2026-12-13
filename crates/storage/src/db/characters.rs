@@ -8,7 +8,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 
 use super::{Database, is_constraint, picture_key, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
 use adamantine_core::text::folded_name;
@@ -72,10 +72,9 @@ fn named_write_error(
             Err(error) => return error,
         }
     }
-    DbError::Query {
-        context: format!("failed to {operation} character {id} named {name:?}"),
-        source,
-    }
+    query_error(format_args!(
+        "failed to {operation} character {id} named {name:?}"
+    ))(source)
 }
 
 fn require_live(changed: usize, id: &CharacterId) -> Result<()> {
@@ -107,10 +106,9 @@ fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedChar
         },
     )
     .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to resolve character {id}"),
-        source,
-    })?
+    .map_err(query_error(format_args!(
+        "failed to resolve character {id}"
+    )))?
     .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
 }
 
@@ -125,10 +123,9 @@ fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, 
         |row| Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
     )
     .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to look up the character named {name:?}"),
-        source,
-    })
+    .map_err(query_error(format_args!(
+        "failed to look up the character named {name:?}"
+    )))
 }
 
 /// Overwrites every field of the live card `id` but its picture, and, when the name changes,
@@ -188,17 +185,15 @@ fn begin<'c>(
     operation: &str,
 ) -> Result<Transaction<'c>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|source| DbError::Query {
-            context: format!("failed to begin {operation} character {id}"),
-            source,
-        })
+        .map_err(query_error(format_args!(
+            "failed to begin {operation} character {id}"
+        )))
 }
 
 fn commit(tx: Transaction<'_>, id: &CharacterId, operation: &str) -> Result<()> {
-    tx.commit().map_err(|source| DbError::Query {
-        context: format!("failed to commit {operation} character {id}"),
-        source,
-    })
+    tx.commit().map_err(query_error(format_args!(
+        "failed to commit {operation} character {id}"
+    )))
 }
 
 impl Database {
@@ -239,10 +234,9 @@ impl Database {
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 Err(DbError::CharacterNotFound { id: id.clone() })
             }
-            Err(source) => Err(DbError::Query {
-                context: format!("failed to load the picture of character {id}"),
-                source,
-            }),
+            Err(source) => Err(query_error(format_args!(
+                "failed to load the picture of character {id}"
+            ))(source)),
         }
     }
 
@@ -355,10 +349,7 @@ impl Database {
             )
             .map_err(|source| match source {
                 rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound { id: id.clone() },
-                source => DbError::Query {
-                    context: format!("failed to load character {id}"),
-                    source,
-                },
+                source => query_error(format_args!("failed to load character {id}"))(source),
             })?;
 
             let alternate_greetings: Vec<String> =
@@ -407,10 +398,9 @@ impl Database {
                  WHERE id = ?4 AND deleted_at IS NULL",
                 params![png, now_iso8601(), picture_key(png), id.to_string()],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to set the picture of character {id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to set the picture of character {id}"
+            )))?;
         require_live(changed, id)
     }
 
@@ -426,10 +416,7 @@ impl Database {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
             };
-            let entries = query().map_err(|source| DbError::Query {
-                context: "failed to list characters".to_owned(),
-                source,
-            })?;
+            let entries = query().map_err(query_error("failed to list characters"))?;
             tracing::debug!(count = entries.len(), "db.character.list");
             Ok(entries)
         })
@@ -445,10 +432,9 @@ impl Database {
             )
             .optional()
             .map(Option::flatten)
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load the picture key of character {id}"),
-                source,
-            })
+            .map_err(query_error(format_args!(
+                "failed to load the picture key of character {id}"
+            )))
     }
 
     /// Overwrites every field of the live card `id` but its picture, in place, so a changed name
@@ -479,10 +465,9 @@ impl Database {
             "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE id = ?3",
             params![picture_png, picture_png.map(picture_key), id.to_string()],
         )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to replace the picture of character {id}"),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to replace the picture of character {id}"
+        )))?;
         commit(tx, id, "replacing")
     }
 
@@ -512,10 +497,7 @@ impl Database {
                         id.to_string()
                     ],
                 )
-                .map_err(|source| DbError::Query {
-                    context: format!("failed to delete character {id}"),
-                    source,
-                })?;
+                .map_err(query_error(format_args!("failed to delete character {id}")))?;
             require_live(changed, id)?;
             let sessions = super::sessions::release_deleted_character(&tx, id)?;
             commit(tx, id, "deleting")?;

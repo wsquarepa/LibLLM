@@ -4,7 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Database;
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 use adamantine_core::files::{content_hash_hex, is_snapshot, snapshot_inner_text};
 use adamantine_core::session::now_iso8601;
 
@@ -40,10 +40,7 @@ pub fn insert_pending(
              VALUES (?1, ?2, ?3, '', 'pending', ?4, ?4)",
             params![session_id, content_hash, basename, now],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert file_summaries row".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to insert file_summaries row"))?;
     let inserted = changes == 1;
     if inserted {
         tracing::debug!(
@@ -59,18 +56,19 @@ pub fn insert_pending(
 /// Copies into `fork_id` the `done` and `failed` rows of `source_id` for the file snapshots
 /// `fork_id` holds. A `pending` row is left out, since nothing in the fork would resolve it.
 pub(crate) fn copy_for_fork(conn: &Connection, source_id: &str, fork_id: &str) -> Result<()> {
-    let query_error = |source| DbError::Query {
-        context: format!("failed to copy the file summaries of session {source_id}"),
-        source,
+    let failed = |source| {
+        query_error(format_args!(
+            "failed to copy the file summaries of session {source_id}"
+        ))(source)
     };
     let mut contents = conn
         .prepare("SELECT content FROM messages WHERE session_id = ?1 AND role = 'system'")
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     let hashes = contents
         .query_map(params![fork_id], |row| row.get::<_, String>(0))
-        .map_err(query_error)?
+        .map_err(&failed)?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(query_error)?
+        .map_err(&failed)?
         .into_iter()
         .filter(|content| is_snapshot(content))
         .map(|content| content_hash_hex(snapshot_inner_text(&content).as_bytes()));
@@ -82,10 +80,10 @@ pub(crate) fn copy_for_fork(conn: &Connection, source_id: &str, fork_id: &str) -
              FROM file_summaries
              WHERE session_id = ?2 AND content_hash = ?3 AND status != 'pending'",
         )
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     for hash in hashes {
         copy.execute(params![fork_id, source_id, hash])
-            .map_err(query_error)?;
+            .map_err(&failed)?;
     }
     Ok(())
 }
@@ -112,20 +110,18 @@ pub fn lookup(
             },
         )
         .optional()
-        .map_err(|source| DbError::Query {
-            context: "failed to lookup file_summaries row".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to lookup file_summaries row"))?;
     match row {
         None => Ok(None),
         Some((basename, summary, status, updated_at)) => {
-            let status = FileSummaryStatus::parse(&status).map_err(|e| DbError::Query {
-                context: format!("invalid file_summaries.status value: {e}"),
-                source: rusqlite::Error::InvalidColumnType(
-                    2,
-                    status.clone(),
-                    rusqlite::types::Type::Text,
-                ),
+            let status = FileSummaryStatus::parse(&status).map_err(|e| {
+                query_error(format_args!("invalid file_summaries.status value: {e}"))(
+                    rusqlite::Error::InvalidColumnType(
+                        2,
+                        status.clone(),
+                        rusqlite::types::Type::Text,
+                    ),
+                )
             })?;
             Ok(Some(FileSummaryRow {
                 basename,
@@ -175,10 +171,7 @@ impl Database {
                  WHERE session_id = ?3 AND content_hash = ?4",
                 params![summary, now, session_id, content_hash],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to set file_summaries done".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to set file_summaries done"))?;
         if n == 1 {
             tracing::debug!(
                 session_id = %session_id,
@@ -213,10 +206,7 @@ impl Database {
                  WHERE session_id = ?3 AND content_hash = ?4",
                 params![reason, now, session_id, content_hash],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to set file_summaries failed".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to set file_summaries failed"))?;
         if n == 1 {
             tracing::debug!(
                 session_id = %session_id,
@@ -251,10 +241,7 @@ impl Database {
                  WHERE session_id = ?3 AND content_hash = ?4 AND status = 'pending'",
                 params![reason, now, session_id, content_hash],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to fail pending file_summaries row".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to fail pending file_summaries row"))?;
         tracing::debug!(
             session_id = %session_id,
             content_hash = %content_hash,
@@ -278,10 +265,7 @@ impl Database {
                  WHERE session_id = ?1 AND content_hash = ?2 AND status = 'pending'",
                 params![session_id, content_hash],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to delete pending file_summaries row".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to delete pending file_summaries row"))?;
         tracing::debug!(
             session_id = %session_id,
             content_hash = %content_hash,
@@ -308,10 +292,7 @@ impl Database {
                    AND updated_at = ?3",
                 params![session_id, content_hash, updated_at],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to delete abandoned file_summaries row".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to delete abandoned file_summaries row"))?;
         tracing::debug!(
             session_id = %session_id,
             content_hash = %content_hash,
@@ -335,10 +316,7 @@ impl Database {
                  WHERE session_id = ?1 AND content_hash = ?2 AND status != 'pending'",
                 params![session_id, content_hash],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to delete settled file_summaries row".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to delete settled file_summaries row"))?;
         tracing::debug!(
             session_id = %session_id,
             content_hash = %content_hash,

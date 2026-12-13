@@ -12,9 +12,9 @@ use adamantine_core::macros::{Macro, MacroNameError, check_macro_name};
 use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::Connection;
 
-use super::{MigrationInputs, query_error};
+use super::MigrationInputs;
 use crate::db::macros;
-use crate::error::Result;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 25;
 

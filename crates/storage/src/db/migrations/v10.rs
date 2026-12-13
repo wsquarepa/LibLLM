@@ -6,7 +6,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v10" ; {
@@ -26,10 +26,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             ALTER TABLE dismissed_template_prompts_new
                 RENAME TO dismissed_template_prompts;",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to rebuild dismissed_template_prompts with NOT NULL constraint"
-                .to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to rebuild dismissed_template_prompts with NOT NULL constraint"))
     })
 }

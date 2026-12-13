@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     adamantine_core::timed_result!(tracing::Level::INFO, "db.migrate", phase = "v4" ; {
@@ -12,9 +12,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 dismissed_at INTEGER NOT NULL
             );",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to create dismissed_template_prompts table".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to create dismissed_template_prompts table"))
     })
 }

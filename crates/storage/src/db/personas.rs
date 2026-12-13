@@ -7,7 +7,7 @@
 use rusqlite::{OptionalExtension, TransactionBehavior, ffi, params};
 
 use super::{Database, is_constraint, picture_key, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::now_iso8601;
 use adamantine_core::text::folded_name;
@@ -36,10 +36,9 @@ fn named_write_error(
             Err(error) => return error,
         }
     }
-    DbError::Query {
-        context: format!("failed to {operation} persona {id} named {name:?}"),
-        source,
-    }
+    query_error(format_args!(
+        "failed to {operation} persona {id} named {name:?}"
+    ))(source)
 }
 
 fn require_persona(changed: usize, id: &PersonaId) -> Result<()> {
@@ -62,10 +61,9 @@ impl Database {
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 Err(DbError::PersonaNotFound { id: id.clone() })
             }
-            Err(source) => Err(DbError::Query {
-                context: format!("failed to load the picture of persona {id}"),
-                source,
-            }),
+            Err(source) => Err(query_error(format_args!(
+                "failed to load the picture of persona {id}"
+            ))(source)),
         }
     }
 
@@ -133,10 +131,7 @@ impl Database {
             )
             .map_err(|source| match source {
                 rusqlite::Error::QueryReturnedNoRows => DbError::PersonaNotFound { id: id.clone() },
-                source => DbError::Query {
-                    context: format!("failed to load persona {id}"),
-                    source,
-                },
+                source => query_error(format_args!("failed to load persona {id}"))(source),
             })
         })
     }
@@ -151,10 +146,9 @@ impl Database {
                 |row| Ok((PersonaId::from_uuid(read_uuid(row, 0)?), row.get(1)?)),
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to look up the persona named {name:?}"),
-                source,
-            })
+            .map_err(query_error(format_args!(
+                "failed to look up the persona named {name:?}"
+            )))
     }
 
     /// Returns the stored content key for a persona's picture, if present.
@@ -167,10 +161,9 @@ impl Database {
             )
             .optional()
             .map(Option::flatten)
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load the picture key of persona {id}"),
-                source,
-            })
+            .map_err(query_error(format_args!(
+                "failed to load the picture key of persona {id}"
+            )))
     }
 
     /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
@@ -180,10 +173,7 @@ impl Database {
                 "UPDATE personas SET picture_png = ?1, updated_at = ?2, picture_key = ?3 WHERE id = ?4",
                 params![png, now_iso8601(), picture_key(png), id.to_string()],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to set the picture of persona {id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!("failed to set the picture of persona {id}")))?;
         require_persona(changed, id)
     }
 
@@ -197,10 +187,7 @@ impl Database {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
             };
-            let entries = query().map_err(|source| DbError::Query {
-                context: "failed to list personas".to_owned(),
-                source,
-            })?;
+            let entries = query().map_err(query_error("failed to list personas"))?;
             tracing::debug!(count = entries.len(), "db.persona.list");
             Ok(entries)
         })
@@ -264,19 +251,16 @@ impl Database {
     /// how many sessions used it. Errors with [`DbError::PersonaNotFound`] when there is none.
     pub fn delete_persona(&mut self, id: &PersonaId) -> Result<usize> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
-            let query_error = |operation: &str| {
-                let context = format!("failed to {operation} persona {id}");
-                move |source| DbError::Query { context, source }
-            };
+            let failed = |operation: &str| query_error(format!("failed to {operation} persona {id}"));
             let tx = self.conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(query_error("begin deleting"))?;
+                .map_err(failed("begin deleting"))?;
             let sessions = super::session_usage::with_persona(&tx, id)?;
             let changed = tx
                 .execute("DELETE FROM personas WHERE id = ?1", params![id.to_string()])
-                .map_err(query_error("delete"))?;
+                .map_err(failed("delete"))?;
             require_persona(changed, id)?;
-            tx.commit().map_err(query_error("commit deleting"))?;
+            tx.commit().map_err(failed("commit deleting"))?;
             tracing::debug!(id = %id, sessions, "db.persona.delete");
             Ok(sessions)
         })

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use super::{Database, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 /// The stored fields the Library displays, read without parsing the prompt definition. `Id` is
 /// the id type of the object's kind.
@@ -88,8 +88,5 @@ fn entries<Id>(
             })?
             .collect::<rusqlite::Result<_>>()
     };
-    query().map_err(|source| DbError::Query {
-        context: context.to_owned(),
-        source,
-    })
+    query().map_err(query_error(context))
 }

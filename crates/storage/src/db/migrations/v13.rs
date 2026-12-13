@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     // Keep the key before the BLOB so an index lookup can read it before any picture overflow pages.
@@ -12,9 +12,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          ALTER TABLE characters ADD COLUMN picture_png BLOB;
          ALTER TABLE personas ADD COLUMN picture_png BLOB;",
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to add character and persona picture columns and character creator notes"
-            .to_owned(),
-        source,
-    })
+    .map_err(query_error(
+        "failed to add character and persona picture columns and character creator notes",
+    ))
 }

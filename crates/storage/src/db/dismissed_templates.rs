@@ -4,7 +4,7 @@
 use rusqlite::params;
 
 use super::Database;
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 use adamantine_core::timed_result;
 
 impl Database {
@@ -17,10 +17,7 @@ impl Database {
                     params![template_hash],
                     |row| row.get(0),
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to query dismissed_template_prompts".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to query dismissed_template_prompts"))?;
             Ok(exists)
         })
     }
@@ -38,10 +35,7 @@ impl Database {
                      ON CONFLICT(template_hash) DO UPDATE SET dismissed_at = excluded.dismissed_at",
                     params![template_hash, now],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to record template dismissal".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to record template dismissal"))?;
             Ok(())
         })
     }
@@ -51,10 +45,7 @@ impl Database {
             let affected = self
                 .conn
                 .execute("DELETE FROM dismissed_template_prompts", [])
-                .map_err(|source| DbError::Query {
-                    context: "failed to clear dismissed_template_prompts".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to clear dismissed_template_prompts"))?;
             Ok(affected as u64)
         })
     }
@@ -68,10 +59,7 @@ impl Database {
                 [],
                 |row| row.get(0),
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to count dismissed_template_prompts".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to count dismissed_template_prompts"))?;
         Ok(count.unsigned_abs())
     }
 }

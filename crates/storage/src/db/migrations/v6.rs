@@ -6,25 +6,20 @@
 
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let pragma = format!("PRAGMA table_info({table})");
     conn.prepare(&pragma)
-        .map_err(|source| DbError::Query {
-            context: format!("failed to prepare PRAGMA table_info({table})"),
-            source,
-        })?
+        .map_err(query_error(format_args!(
+            "failed to prepare PRAGMA table_info({table})"
+        )))?
         .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|source| DbError::Query {
-            context: format!("failed to query {table} columns"),
-            source,
-        })?
+        .map_err(query_error(format_args!("failed to query {table} columns")))?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|source| DbError::Query {
-            context: format!("failed to collect {table} columns"),
-            source,
-        })
+        .map_err(query_error(format_args!(
+            "failed to collect {table} columns"
+        )))
 }
 
 fn ensure_column(
@@ -37,10 +32,9 @@ fn ensure_column(
     if columns.iter().any(|c| c == name) {
         return Ok(());
     }
-    conn.execute(ddl, []).map_err(|source| DbError::Query {
-        context: format!("failed to add {name} column to {table}"),
-        source,
-    })?;
+    conn.execute(ddl, []).map_err(query_error(format_args!(
+        "failed to add {name} column to {table}"
+    )))?;
     Ok(())
 }
 

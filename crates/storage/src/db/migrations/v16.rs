@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::MigrationInputs;
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 
 pub(super) const VERSION: i64 = 16;
 
@@ -53,10 +53,7 @@ pub(super) fn migrate(conn: &Connection, inputs: &MigrationInputs) -> Result<()>
             separator TEXT NOT NULL
         );",
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to create the preset tables".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to create the preset tables"))?;
 
     keep_default(conn, "instruct", DEFAULT_INSTRUCT_PRESET_ID)?;
     keep_default(conn, "context", DEFAULT_CONTEXT_PRESET_ID)?;
@@ -108,13 +105,10 @@ fn insert_instruct(conn: &Connection, stored: &Stored<InstructPreset>) -> Result
             preset.sequences_as_stop_strings,
         ],
     )
-    .map_err(|source| DbError::Query {
-        context: format!(
-            "failed to insert instruct preset {id} named {:?}",
-            preset.name
-        ),
-        source,
-    })?;
+    .map_err(query_error(format_args!(
+        "failed to insert instruct preset {id} named {:?}",
+        preset.name
+    )))?;
     Ok(())
 }
 
@@ -125,13 +119,10 @@ fn insert_context(conn: &Connection, stored: &Stored<ContextPreset>) -> Result<(
          VALUES (?1, ?2, ?3, '', '')",
         params![id.to_string(), preset.name, preset.story_string],
     )
-    .map_err(|source| DbError::Query {
-        context: format!(
-            "failed to insert context preset {id} named {:?}",
-            preset.name
-        ),
-        source,
-    })?;
+    .map_err(query_error(format_args!(
+        "failed to insert context preset {id} named {:?}",
+        preset.name
+    )))?;
     Ok(())
 }
 
@@ -142,13 +133,10 @@ fn insert_reasoning(conn: &Connection, stored: &Stored<ReasoningPreset>) -> Resu
          VALUES (?1, ?2, ?3, ?4, '')",
         params![id.to_string(), preset.name, preset.prefix, preset.suffix],
     )
-    .map_err(|source| DbError::Query {
-        context: format!(
-            "failed to insert reasoning preset {id} named {:?}",
-            preset.name
-        ),
-        source,
-    })?;
+    .map_err(query_error(format_args!(
+        "failed to insert reasoning preset {id} named {:?}",
+        preset.name
+    )))?;
     Ok(())
 }
 
@@ -161,10 +149,9 @@ fn keep_default(conn: &Connection, kind: &str, id: Uuid) -> Result<()> {
              SELECT RAISE(ABORT, 'the default {kind} preset cannot be deleted');
          END;",
     ))
-    .map_err(|source| DbError::Query {
-        context: format!("failed to protect the default {kind} preset"),
-        source,
-    })
+    .map_err(query_error(format_args!(
+        "failed to protect the default {kind} preset"
+    )))
 }
 
 #[cfg(test)]

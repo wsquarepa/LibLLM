@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use super::{Database, sampling_presets};
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{
@@ -91,9 +91,10 @@ fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
 /// would derive now, so that a renamed card's sessions are listed under its new name before they
 /// are next saved. A name the user chose stays in front of it, and the activity time is kept.
 pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) -> Result<()> {
-    let query_error = |context: &str| {
-        let context = format!("failed to {context} of the sessions of character {id}");
-        move |source| DbError::Query { context, source }
+    let failed = |context: &str| {
+        query_error(format!(
+            "failed to {context} of the sessions of character {id}"
+        ))
     };
     let sessions: Vec<String> = conn
         .prepare(
@@ -106,7 +107,7 @@ pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) 
                 .query_map([id.to_string()], |row| row.get(0))?
                 .collect()
         })
-        .map_err(query_error("list the names"))?;
+        .map_err(failed("list the names"))?;
     for session_id in sessions {
         store_derived_name(conn, &session_id)?;
     }
@@ -121,10 +122,9 @@ fn store_derived_name(conn: &Connection, session_id: &str) -> Result<()> {
         "UPDATE sessions SET display_name = ?1 WHERE id = ?2",
         params![name, session_id],
     )
-    .map_err(|source| DbError::Query {
-        context: format!("failed to store the derived name of session {session_id}"),
-        source,
-    })?;
+    .map_err(query_error(format_args!(
+        "failed to store the derived name of session {session_id}"
+    )))?;
     Ok(())
 }
 
@@ -139,9 +139,10 @@ fn store_derived_name(conn: &Connection, session_id: &str) -> Result<()> {
 /// It writes more than once, so a caller runs it inside the transaction that deletes `id`.
 pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     let linked = super::session_usage::with_character(conn, id)?;
-    let query_error = |context: &str| {
-        let context = format!("failed to {context} character {id} leaving the group casts");
-        move |source| DbError::Query { context, source }
+    let failed = |context: &str| {
+        query_error(format!(
+            "failed to {context} character {id} leaving the group casts"
+        ))
     };
     let groups: Vec<String> = conn
         .prepare(
@@ -157,13 +158,13 @@ pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> 
                 .query_map([id.to_string()], |row| row.get(0))?
                 .collect()
         })
-        .map_err(query_error("list the groups of"))?;
+        .map_err(failed("list the groups of"))?;
     for session_id in groups {
         conn.execute(
             "DELETE FROM session_characters WHERE session_id = ?1 AND character_id = ?2",
             params![session_id, id.to_string()],
         )
-        .map_err(query_error("take out"))?;
+        .map_err(failed("take out"))?;
         conn.execute(
             "UPDATE sessions SET character_id = (
                  SELECT character_id FROM session_characters WHERE session_id = ?1
@@ -172,16 +173,14 @@ pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> 
                AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
             params![session_id],
         )
-        .map_err(query_error(
-            "make a one-character session of a group without",
-        ))?;
+        .map_err(failed("make a one-character session of a group without"))?;
         conn.execute(
             "UPDATE session_characters SET attach_index = 0, talkativeness = ?2, action_points = 0
              WHERE session_id = ?1
                AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
             params![session_id, f64::from(DEFAULT_TALKATIVENESS)],
         )
-        .map_err(query_error("reset the remaining member of a group without"))?;
+        .map_err(failed("reset the remaining member of a group without"))?;
         store_derived_name(conn, &session_id)?;
     }
     Ok(linked)
@@ -257,10 +256,7 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session, name: &str
             note_at_top,
         ],
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to insert session row".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to insert session row"))?;
     Ok(())
 }
 
@@ -317,10 +313,7 @@ fn upsert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             note_at_top,
         ],
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to upsert session row".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to upsert session row"))?;
     Ok(())
 }
 
@@ -347,10 +340,7 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
                 node.message.pre_turn_action_points,
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert message row".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to insert message row"))?;
     }
 
     // A book deleted while this copy of the session was open has had its attachment removed
@@ -362,10 +352,7 @@ fn write_messages_and_worldbooks(conn: &Connection, id: &str, session: &Session)
                  SELECT ?1, id FROM worldbooks WHERE id = ?2",
                 params![id, worldbook_id.to_string()],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to insert session_worldbooks row".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to insert session_worldbooks row"))?;
         if inserted == 0 {
             tracing::debug!(session = %id, worldbook = %worldbook_id, "db.session.worldbook_link_dropped");
         }
@@ -385,10 +372,7 @@ fn write_session_characters(
         "DELETE FROM session_characters WHERE session_id = ?1",
         params![id],
     )
-    .map_err(|source| DbError::Query {
-        context: "failed to clear session_characters".to_owned(),
-        source,
-    })?;
+    .map_err(query_error("failed to clear session_characters"))?;
 
     for (idx, attachment) in characters.iter().enumerate() {
         conn.execute(
@@ -402,10 +386,7 @@ fn write_session_characters(
                 attachment.action_points as f64,
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert session_characters row".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to insert session_characters row"))?;
     }
     Ok(())
 }
@@ -419,10 +400,7 @@ fn write_session_characters(
 /// Errors with [`DbError::Query`] when the lock is still held elsewhere once that timeout ends.
 fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|source| DbError::Query {
-            context: "failed to begin write transaction".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to begin write transaction"))
 }
 
 fn insert(
@@ -448,10 +426,7 @@ fn insert(
             if let Some(preset) = sampling_preset {
                 sampling_presets::link_session(&tx, id, preset)?;
             }
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit session insert".to_owned(),
-                source,
-            })?;
+            tx.commit().map_err(query_error("failed to commit session insert"))?;
             Ok(())
         }
     )
@@ -460,9 +435,10 @@ fn insert(
 /// The ids of the branch path that ends in `leaf`, first message first, or nothing when the
 /// session has no such message.
 fn path_to(conn: &Connection, session_id: &str, leaf: NodeId) -> Result<Vec<i64>> {
-    let query_error = |source| DbError::Query {
-        context: format!("failed to read the path to message {leaf} of session {session_id}"),
-        source,
+    let failed = |source| {
+        query_error(format_args!(
+            "failed to read the path to message {leaf} of session {session_id}"
+        ))(source)
     };
     let mut statement = conn
         .prepare(
@@ -475,20 +451,20 @@ fn path_to(conn: &Connection, session_id: &str, leaf: NodeId) -> Result<Vec<i64>
              )
              SELECT id FROM path ORDER BY steps DESC",
         )
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     let rows = statement
         .query_map(params![session_id, leaf as i64], |row| row.get(0))
-        .map_err(query_error)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(query_error)
+        .map_err(&failed)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(&failed)
 }
 
 /// Copies the messages of `path` into the session `fork_id` as one branch, numbered from zero
 /// because the message tree is loaded by position.
 fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) -> Result<()> {
-    let query_error = |source| DbError::Query {
-        context: format!("failed to copy messages of session {source_id}"),
-        source,
+    let failed = |source| {
+        query_error(format_args!(
+            "failed to copy messages of session {source_id}"
+        ))(source)
     };
     let mut statement = conn
         .prepare(
@@ -496,14 +472,14 @@ fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) ->
              SELECT ?1, ?2, ?3, ?4, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points
              FROM messages WHERE session_id = ?5 AND id = ?6",
         )
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     for (position, &source_node) in path.iter().enumerate() {
         let id = position as i64;
         let parent = (position > 0).then(|| id - 1);
         let child = (position + 1 < path.len()).then(|| id + 1);
         statement
             .execute(params![id, fork_id, parent, child, source_id, source_node])
-            .map_err(query_error)?;
+            .map_err(&failed)?;
     }
     Ok(())
 }
@@ -517,10 +493,9 @@ fn session_name(conn: &Connection, id: &str) -> Result<String> {
         |row| row.get(0),
     )
     .optional()
-    .map_err(|source| DbError::Query {
-        context: format!("failed to read the name of session {id}"),
-        source,
-    })?
+    .map_err(query_error(format_args!(
+        "failed to read the name of session {id}"
+    )))?
     .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })
 }
 
@@ -536,10 +511,7 @@ fn load_message_tree(
             "SELECT id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points
              FROM messages WHERE session_id = ?1 ORDER BY id",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to prepare message query".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to prepare message query"))?;
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut preferred_child: HashMap<NodeId, NodeId> = HashMap::new();
@@ -567,10 +539,7 @@ fn load_message_tree(
                 pre_turn_action_points,
             ))
         })
-        .map_err(|source| DbError::Query {
-            context: "failed to query messages".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to query messages"))?;
 
     for row in rows {
         let (
@@ -583,18 +552,16 @@ fn load_message_tree(
             thought_seconds,
             speaker,
             pre_turn_action_points,
-        ) = row.map_err(|source| DbError::Query {
-            context: "failed to read message row".to_owned(),
-            source,
-        })?;
+        ) = row.map_err(query_error("failed to read message row"))?;
 
-        let role: Role = role_str.parse().map_err(|_| DbError::Query {
-            context: format!("invalid role in message {msg_id}: {role_str}"),
-            source: rusqlite::Error::InvalidColumnType(
-                3,
-                role_str.clone(),
-                rusqlite::types::Type::Text,
-            ),
+        let role: Role = role_str.parse().map_err(|_| {
+            query_error(format_args!("invalid role in message {msg_id}: {role_str}"))(
+                rusqlite::Error::InvalidColumnType(
+                    3,
+                    role_str.clone(),
+                    rusqlite::types::Type::Text,
+                ),
+            )
         })?;
         let thought_seconds: Option<u32> =
             thought_seconds.and_then(|seconds| u32::try_from(seconds).ok());
@@ -637,22 +604,13 @@ fn load_message_tree(
 fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<Uuid>> {
     let mut wb_stmt = conn
         .prepare("SELECT worldbook_id FROM session_worldbooks WHERE session_id = ?1 ORDER BY rowid")
-        .map_err(|source| DbError::Query {
-            context: "failed to prepare worldbooks query".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to prepare worldbooks query"))?;
     let wb_rows = wb_stmt
         .query_map(params![session_id], |row| super::read_uuid(row, 0))
-        .map_err(|source| DbError::Query {
-            context: "failed to query worldbooks".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to query worldbooks"))?;
     wb_rows
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|source| DbError::Query {
-            context: "failed to read worldbook row".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to read worldbook row"))
 }
 
 /// Group-chat character attachments ordered by `attach_index`. When the
@@ -669,10 +627,7 @@ fn load_session_characters(
              FROM session_characters WHERE session_id = ?1
              ORDER BY attach_index",
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to prepare session_characters query".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to prepare session_characters query"))?;
     let ch_rows = ch_stmt
         .query_map(params![session_id], |row| {
             let id = CharacterId::from_uuid(super::read_uuid(row, 0)?);
@@ -684,16 +639,10 @@ fn load_session_characters(
                 action_points: action_points as f32,
             })
         })
-        .map_err(|source| DbError::Query {
-            context: "failed to query session_characters".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to query session_characters"))?;
     let mut characters: Vec<adamantine_core::group_chat::CharacterAttachment> = ch_rows
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|source| DbError::Query {
-            context: "failed to read session_characters row".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to read session_characters row"))?;
 
     if characters.is_empty()
         && let Some(id) = legacy_character
@@ -727,10 +676,9 @@ fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
             },
         )
         .optional()
-        .map_err(|source| DbError::Query {
-            context: format!("failed to load the cast of session {id}"),
-            source,
-        })?
+        .map_err(query_error(format_args!(
+            "failed to load the cast of session {id}"
+        )))?
         .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
     let characters = load_session_characters(conn, id, character.as_ref())?;
     Ok(Session {
@@ -750,10 +698,7 @@ fn stored_chat_mode(column: Option<&str>) -> ChatMode {
 
 /// The cast of every group, in order, by session id.
 fn load_group_casts(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId>>> {
-    let query_error = |source| DbError::Query {
-        context: "failed to list the casts of the group sessions".to_owned(),
-        source,
-    };
+    let failed = query_error("failed to list the casts of the group sessions");
     let mut statement = conn
         .prepare(
             "SELECT session_id, character_id FROM session_characters
@@ -763,16 +708,16 @@ fn load_group_casts(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId
              )
              ORDER BY session_id, attach_index",
         )
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     let rows = statement
         .query_map([], |row| {
             let session: String = row.get(0)?;
             Ok((session, CharacterId::from_uuid(super::read_uuid(row, 1)?)))
         })
-        .map_err(query_error)?;
+        .map_err(&failed)?;
     let mut casts: HashMap<String, Vec<CharacterId>> = HashMap::new();
     for row in rows {
-        let (session, member) = row.map_err(query_error)?;
+        let (session, member) = row.map_err(&failed)?;
         casts.entry(session).or_default().push(member);
     }
     Ok(casts)
@@ -842,13 +787,10 @@ fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<(
                 node.message.pre_turn_action_points,
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!(
-                "failed to replace message {} of session {session_id}",
-                node.id
-            ),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to replace message {} of session {session_id}",
+            node.id
+        )))?;
     if updated == 0 {
         insert_message(conn, session_id, node)?;
     }
@@ -872,10 +814,7 @@ fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()
             node.message.pre_turn_action_points,
         ],
     )
-    .map_err(|source| DbError::Query {
-        context: format!("failed to insert message {}", node.id),
-        source,
-    })?;
+    .map_err(query_error(format_args!("failed to insert message {}", node.id)))?;
     Ok(())
 }
 
@@ -888,10 +827,10 @@ fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Res
                 params![session_id, node.id as i64],
                 |row| row.get(0),
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to check whether message {} exists", node.id),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to check whether message {} exists",
+                node.id
+            )))?;
         if taken {
             return Err(DbError::MessageIdTaken {
                 session_id: session_id.to_owned(),
@@ -919,10 +858,7 @@ fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> 
             "UPDATE sessions SET head_id = ?1, updated_at = ?2 WHERE id = ?3",
             params![head_id.map(|h| h as i64), now, session_id],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to update session head".to_owned(),
-            source,
-        });
+        .map_err(query_error("failed to update session head"));
     match &result {
         Ok(affected) => tracing::debug!(
             session_id = session_id,
@@ -952,10 +888,7 @@ fn update_preferred_child(
             "UPDATE messages SET preferred_child_id = ?1 WHERE session_id = ?2 AND id = ?3",
             params![child_id as i64, session_id, parent_id as i64],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to update preferred_child".to_owned(),
-            source,
-        });
+        .map_err(query_error("failed to update preferred_child"));
     match &result {
         Ok(affected) => tracing::debug!(
             session_id = session_id,
@@ -1078,10 +1011,7 @@ impl Database {
                         .to_string(),
                     ],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to set the session character".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to set the session character"))?;
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
@@ -1089,25 +1019,16 @@ impl Database {
                 "DELETE FROM session_characters WHERE session_id = ?1",
                 params![id],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to clear session_characters".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to clear session_characters"))?;
             if let Some(character) = character {
                 tx.execute(
                     "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
                      VALUES (?1, ?2, 0, 1.0, 0.0)",
                     params![id, character],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to insert session_characters row".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to insert session_characters row"))?;
             }
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit session character".to_owned(),
-                source,
-            })
+            tx.commit().map_err(query_error("failed to commit session character"))
         })
     }
 
@@ -1131,20 +1052,14 @@ impl Database {
                     "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
                     params![chat_mode.as_db_str(), scenario, id],
                 )
-                .map_err(|source| DbError::Query {
-                    context: format!("failed to store the speaker mode and scenario of session {id}"),
-                    source,
-                })?;
+                .map_err(query_error(format_args!("failed to store the speaker mode and scenario of session {id}")))?;
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
             let stored = load_session_characters(&tx, id, None)?;
             write_session_characters(&tx, id, &cast(&stored))?;
             store_derived_name(&tx, id)?;
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit replace_session_cast".to_owned(),
-                source,
-            })
+            tx.commit().map_err(query_error("failed to commit replace_session_cast"))
         })
     }
 
@@ -1173,10 +1088,7 @@ impl Database {
                 "DELETE FROM session_worldbooks WHERE session_id = ?1 AND worldbook_id = ?2"
             };
             self.conn.execute(sql, params![id, worldbook.to_string()])
-                .map_err(|source| DbError::Query {
-                    context: "failed to set a session World book".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to set a session World book"))?;
             if attached && !load_session_worldbooks(&self.conn, id)?.contains(&worldbook) {
                 return Err(DbError::WorldbookNotFound { id: worldbook });
             }
@@ -1197,24 +1109,15 @@ impl Database {
                 let tx = begin_write(&mut self.conn)?;
                 upsert_session_row(&tx, id, session)?;
                 tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
-                    .map_err(|source| DbError::Query {
-                        context: "failed to clear messages".to_owned(),
-                        source,
-                    })?;
+                    .map_err(query_error("failed to clear messages"))?;
                 tx.execute(
                     "DELETE FROM session_worldbooks WHERE session_id = ?1",
                     params![id],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to clear session_worldbooks".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to clear session_worldbooks"))?;
                 write_messages_and_worldbooks(&tx, id, session)?;
                 write_session_characters(&tx, id, &session.characters)?;
-                tx.commit().map_err(|source| DbError::Query {
-                    context: "failed to commit session save".to_owned(),
-                    source,
-                })?;
+                tx.commit().map_err(query_error("failed to commit session save"))?;
                 Ok(())
             }
         )
@@ -1258,10 +1161,7 @@ impl Database {
                      FROM sessions WHERE id = ?5",
                     params![fork_id, fork_name(&name), head as i64, now, source_id],
                 )
-                .map_err(|source| DbError::Query {
-                    context: format!("failed to copy the row of session {source_id}"),
-                    source,
-                })?;
+                .map_err(query_error(format_args!("failed to copy the row of session {source_id}")))?;
                 copy_path(&tx, source_id, fork_id, &path)?;
                 super::file_summaries::copy_for_fork(&tx, source_id, fork_id)?;
                 for links in [
@@ -1273,15 +1173,9 @@ impl Database {
                      ORDER BY rowid",
                 ] {
                     tx.execute(links, params![fork_id, source_id])
-                        .map_err(|source| DbError::Query {
-                            context: format!("failed to copy the links of session {source_id}"),
-                            source,
-                        })?;
+                        .map_err(query_error(format_args!("failed to copy the links of session {source_id}")))?;
                 }
-                tx.commit().map_err(|source| DbError::Query {
-                    context: "failed to commit session fork".to_owned(),
-                    source,
-                })?;
+                tx.commit().map_err(query_error("failed to commit session fork"))?;
                 Ok(())
             }
         )
@@ -1320,10 +1214,7 @@ impl Database {
                             ))
                         },
                     )
-                    .map_err(|source| DbError::Query {
-                        context: format!("session not found: {id}"),
-                        source,
-                    })?;
+                    .map_err(query_error(format_args!("session not found: {id}")))?;
 
                 let chat_mode = stored_chat_mode(chat_mode_str.as_deref());
 
@@ -1362,10 +1253,7 @@ impl Database {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
-            .map_err(|source| DbError::Query {
-                context: format!("failed to load the author's note of session {id}"),
-                source,
-            })?
+            .map_err(query_error(format_args!("failed to load the author's note of session {id}")))?
             .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
         Ok(AuthorNote {
             text: text.unwrap_or_default(),
@@ -1384,10 +1272,7 @@ impl Database {
                  WHERE id = ?4",
                 params![text, note.depth, note.at_top, id],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to store the author's note of session {id}"),
-                source,
-            })?;
+            .map_err(query_error(format_args!("failed to store the author's note of session {id}")))?;
         if affected == 0 {
             return Err(DbError::SessionNotFound { id: id.to_owned() });
         }
@@ -1409,10 +1294,7 @@ impl Database {
                      GROUP BY s.id
                      ORDER BY s.updated_at DESC, s.rowid DESC",
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to prepare list_sessions query".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to prepare list_sessions query"))?;
 
             let rows = stmt
                 .query_map([], |row| {
@@ -1436,17 +1318,11 @@ impl Database {
                         last_message,
                     })
                 })
-                .map_err(|source| DbError::Query {
-                    context: "failed to query sessions".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to query sessions"))?;
 
             let mut entries = rows
                 .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|source| DbError::Query {
-                    context: "failed to read session row".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to read session row"))?;
             let mut casts = load_group_casts(&self.conn)?;
             for entry in &mut entries {
                 entry.cast = casts.remove(&entry.id).unwrap_or_default();
@@ -1460,10 +1336,7 @@ impl Database {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.delete", session_id = id ; {
             let affected = self.conn
                 .execute("DELETE FROM sessions WHERE id = ?1", params![id])
-                .map_err(|source| DbError::Query {
-                    context: "failed to delete session".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to delete session"))?;
             tracing::debug!(session_id = id, affected = affected, "db.session.delete");
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
@@ -1481,10 +1354,7 @@ impl Database {
                     "UPDATE sessions SET custom_name = ?1 WHERE id = ?2",
                     params![name, id],
                 )
-                .map_err(|source| DbError::Query {
-                    context: "failed to rename session".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to rename session"))?;
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
@@ -1506,10 +1376,7 @@ impl Database {
             ; {
                 let tx = begin_write(&mut self.conn)?;
                 replace_message(&tx, session_id, node)?;
-                tx.commit().map_err(|source| DbError::Query {
-                    context: "failed to commit upsert_message".to_owned(),
-                    source,
-                })?;
+                tx.commit().map_err(query_error("failed to commit upsert_message"))?;
                 Ok(())
             }
         )
@@ -1530,10 +1397,8 @@ impl Database {
     pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
         let tx = begin_write(&mut self.conn)?;
         write_appended(&tx, session_id, nodes)?;
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit append_nodes".to_owned(),
-            source,
-        })
+        tx.commit()
+            .map_err(query_error("failed to commit append_nodes"))
     }
 
     /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change`
@@ -1559,15 +1424,14 @@ impl Database {
                     member.action_points as f64
                 ],
             )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to store the action value of {}", member.id),
-                source,
-            })?;
+            .map_err(query_error(format_args!(
+                "failed to store the action value of {}",
+                member.id
+            )))?;
         }
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit append_nodes_changing_action_values".to_owned(),
-            source,
-        })
+        tx.commit().map_err(query_error(
+            "failed to commit append_nodes_changing_action_values",
+        ))
     }
 
     /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
@@ -1600,10 +1464,7 @@ impl Database {
                     message.pre_turn_action_points,
                 ],
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to insert the spliced message".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to insert the spliced message"))?;
         if inserted == 0 {
             return Err(DbError::MessageNotFound {
                 session_id: session_id.to_owned(),
@@ -1614,15 +1475,10 @@ impl Database {
             "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
             params![id as i64, session_id, parent as i64],
         )
-        .map_err(|source| DbError::Query {
-            context: "failed to move children under the spliced message".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to move children under the spliced message"))?;
         update_preferred_child(&tx, session_id, parent, id)?;
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit splice_message".to_owned(),
-            source,
-        })
+        tx.commit()
+            .map_err(query_error("failed to commit splice_message"))
     }
 
     /// Makes `head` the session head and records each (parent, child) pair of `choices` as the
@@ -1638,10 +1494,8 @@ impl Database {
             update_preferred_child(&tx, session_id, parent, child)?;
         }
         update_head(&tx, session_id, Some(head))?;
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit select_branch".to_owned(),
-            source,
-        })
+        tx.commit()
+            .map_err(query_error("failed to commit select_branch"))
     }
 
     pub fn session_exists(&self, id: &str) -> Result<bool> {
@@ -1652,10 +1506,7 @@ impl Database {
                 params![id],
                 |row| row.get(0),
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to check session existence".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to check session existence"))?;
         tracing::debug!(
             session_id = id,
             result = "ok",
@@ -1678,16 +1529,10 @@ impl Database {
                     OR (custom_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
                  ORDER BY id",
             )
-            .map_err(|source| DbError::Query {
-                context: "failed to prepare session lookup".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to prepare session lookup"))?;
         let rows = stmt
             .query_map(params![escaped], |row| row.get::<_, String>(0))
-            .map_err(|source| DbError::Query {
-                context: "failed to execute session lookup".to_owned(),
-                source,
-            })?;
+            .map_err(query_error("failed to execute session lookup"))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(DbError::Sqlite)
     }

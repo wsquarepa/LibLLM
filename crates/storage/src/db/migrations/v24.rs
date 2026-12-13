@@ -3,8 +3,7 @@
 
 use rusqlite::Connection;
 
-use super::query_error;
-use crate::error::Result;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 24;
 

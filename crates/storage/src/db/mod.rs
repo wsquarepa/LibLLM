@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use rusqlite::{Connection, OpenFlags, Row, types::Type};
 use uuid::Uuid;
 
-use crate::error::{DbError, Result};
+use crate::error::{DbError, Result, query_error};
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::session::{SaveMode, Session};
 use adamantine_core::text::error_chain;
@@ -99,10 +99,7 @@ pub(crate) fn read_optional_uuid(row: &Row<'_>, index: usize) -> rusqlite::Resul
 
 fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
     conn.execute_batch(&key.key_pragma())
-        .map_err(|source| DbError::Query {
-            context: "failed to set database encryption key".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to set database encryption key"))
 }
 
 fn require_current_schema(found: i64, path: &Path) -> Result<()> {
@@ -119,10 +116,10 @@ fn require_current_schema(found: i64, path: &Path) -> Result<()> {
 /// Opens the connection at `path` with the key, WAL journaling, owner-only file permissions and
 /// foreign keys that every database handle uses. The schema is left as it is.
 fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
-    let conn = Connection::open(path).map_err(|source| DbError::Query {
-        context: format!("failed to open database: {}", path.display()),
-        source,
-    })?;
+    let conn = Connection::open(path).map_err(query_error(format_args!(
+        "failed to open database: {}",
+        path.display()
+    )))?;
 
     adamantine_core::crypto::chmod_0600(path).map_err(|source| DbError::Io {
         context: format!("failed to restrict permissions: {}", path.display()),
@@ -134,10 +131,7 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
     }
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
-        .map_err(|source| DbError::Query {
-            context: "failed to enable WAL mode".to_owned(),
-            source,
-        })?;
+        .map_err(query_error("failed to enable WAL mode"))?;
 
     let path_wal = {
         let mut s = path.as_os_str().to_owned();
@@ -169,10 +163,7 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
 
 fn enable_foreign_keys(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|source| DbError::Query {
-            context: "failed to enable foreign keys".to_owned(),
-            source,
-        })
+        .map_err(query_error("failed to enable foreign keys"))
 }
 
 /// Result set returned by `Database::execute_query`.
@@ -278,10 +269,7 @@ impl Database {
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
-                .map_err(|source| DbError::Query {
-                    context: format!("failed to open database read-only: {}", path.display()),
-                    source,
-                })?;
+                .map_err(query_error(format_args!("failed to open database read-only: {}", path.display())))?;
                 if let Some(key) = key {
                     apply_key(&conn, key)?;
                 }
@@ -349,10 +337,7 @@ impl Database {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.rekey", ; {
             self.conn
                 .execute_batch(&new_key.rekey_pragma())
-                .map_err(|source| DbError::Query {
-                    context: "failed to rekey database".to_owned(),
-                    source,
-                })?;
+                .map_err(query_error("failed to rekey database"))?;
             let Err(source) = Self::open_read_only_at_any_version(&self.path, Some(new_key)) else {
                 return Ok(());
             };
@@ -378,21 +363,17 @@ impl Database {
     /// `INSERT ... RETURNING`, bare `VALUES`, and comment-leading SQL uniformly,
     /// so callers must not reintroduce a leading-keyword heuristic.
     pub fn execute_query(&self, sql: &str) -> Result<QueryRows> {
-        let mut stmt = self.conn.prepare(sql).map_err(|source| DbError::Query {
-            context: "failed to prepare query".to_owned(),
-            source,
-        })?;
+        let mut stmt = self
+            .conn
+            .prepare(sql)
+            .map_err(query_error("failed to prepare query"))?;
         let headers: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
         let column_count = headers.len();
         let mut rows = Vec::new();
-        let mut cursor = stmt.query([]).map_err(|source| DbError::Query {
-            context: "failed to execute query".to_owned(),
-            source,
-        })?;
-        while let Some(row) = cursor.next().map_err(|source| DbError::Query {
-            context: "failed to read row".to_owned(),
-            source,
-        })? {
+        let mut cursor = stmt
+            .query([])
+            .map_err(query_error("failed to execute query"))?;
+        while let Some(row) = cursor.next().map_err(query_error("failed to read row"))? {
             let mut values = Vec::with_capacity(column_count);
             for idx in 0..column_count {
                 values.push(row.get::<_, rusqlite::types::Value>(idx)?);
@@ -405,10 +386,9 @@ impl Database {
     /// Execute a single SQL statement that does not return rows.
     /// Returns the number of affected rows.
     pub fn execute_statement(&self, sql: &str) -> Result<usize> {
-        self.conn.execute(sql, []).map_err(|source| DbError::Query {
-            context: "failed to execute statement".to_owned(),
-            source,
-        })
+        self.conn
+            .execute(sql, [])
+            .map_err(query_error("failed to execute statement"))
     }
 
     /// Number of rows affected by the most recent INSERT/UPDATE/DELETE
@@ -434,23 +414,17 @@ impl Database {
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
         self.conn
             .execute_batch(sql)
-            .map_err(|source| DbError::Query {
-                context: "failed to execute batch".to_owned(),
-                source,
-            })
+            .map_err(query_error("failed to execute batch"))
     }
 
     fn purge_table_in_txn(&self, table_name: &'static str, sql: &'static str) -> Result<u64> {
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|source| DbError::Query {
-                context: format!("{table_name}: begin txn"),
-                source,
-            })?;
-        let affected = self.conn.execute(sql, []).map_err(|source| DbError::Query {
-            context: format!("failed to purge {table_name}"),
-            source,
-        });
+            .map_err(query_error(format_args!("{table_name}: begin txn")))?;
+        let affected = self
+            .conn
+            .execute(sql, [])
+            .map_err(query_error(format_args!("failed to purge {table_name}")));
         match affected {
             Ok(n) => {
                 if let Err(commit_err) = self.conn.execute_batch("COMMIT") {
@@ -462,10 +436,9 @@ impl Database {
                             "db.purge.rollback_failed"
                         );
                     }
-                    return Err(DbError::Query {
-                        context: format!("{table_name}: commit txn"),
-                        source: commit_err,
-                    });
+                    return Err(query_error(format_args!("{table_name}: commit txn"))(
+                        commit_err,
+                    ));
                 }
                 Ok(n as u64)
             }

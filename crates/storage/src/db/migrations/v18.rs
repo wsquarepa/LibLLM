@@ -18,8 +18,8 @@ use adamantine_core::text::{first_free_name, folded_name};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::{migrated_id, query_error};
-use crate::error::{DbError, Result};
+use super::migrated_id;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 18;
 
@@ -173,13 +173,10 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
                 row.updated_at,
             ],
         )
-        .map_err(|source| DbError::Query {
-            context: format!(
-                "failed to store system prompt {} named {:?}",
-                row.id, row.name
-            ),
-            source,
-        })?;
+        .map_err(query_error(format_args!(
+            "failed to store system prompt {} named {:?}",
+            row.id, row.name
+        )))?;
     }
     Ok(())
 }

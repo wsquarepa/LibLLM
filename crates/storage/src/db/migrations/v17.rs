@@ -3,7 +3,7 @@
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use rusqlite::Connection;
 
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 17;
 
@@ -15,8 +15,5 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
              SELECT RAISE(ABORT, 'the default sampling preset cannot be deleted');
          END;",
     ))
-    .map_err(|source| DbError::Query {
-        context: "failed to protect the default sampling preset".into(),
-        source,
-    })
+    .map_err(query_error("failed to protect the default sampling preset"))
 }

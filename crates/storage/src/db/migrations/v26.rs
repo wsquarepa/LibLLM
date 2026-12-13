@@ -12,8 +12,8 @@ use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::text::folded_name;
 use rusqlite::{Connection, params};
 
-use super::{query_error, v23};
-use crate::error::Result;
+use super::v23;
+use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 26;
 

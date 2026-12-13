@@ -9,23 +9,21 @@ use rusqlite::{Connection, ToSql, types::Type};
 use uuid::Uuid;
 
 use super::{Database, read_uuid};
-use crate::error::{DbError, Result};
+use crate::error::{Result, query_error};
 
 /// The rows of a `SELECT COUNT(...)` query.
 fn count(conn: &Connection, sql: &str, params: &[&dyn ToSql], context: &str) -> Result<usize> {
     let count: i64 = conn
         .query_row(sql, params, |row| row.get(0))
-        .map_err(|source| DbError::Query {
-            context: context.to_owned(),
-            source,
-        })?;
+        .map_err(query_error(context))?;
     to_count(count, context)
 }
 
 fn to_count(count: i64, context: &str) -> Result<usize> {
-    usize::try_from(count).map_err(|source| DbError::Query {
-        context: format!("{context}: a count of {count}"),
-        source: rusqlite::Error::FromSqlConversionFailure(0, Type::Integer, Box::new(source)),
+    usize::try_from(count).map_err(|source| {
+        query_error(format_args!("{context}: a count of {count}"))(
+            rusqlite::Error::FromSqlConversionFailure(0, Type::Integer, Box::new(source)),
+        )
     })
 }
 
@@ -87,18 +85,15 @@ impl Database {
     /// links has no entry.
     pub fn count_sessions_by_system_prompt(&self) -> Result<HashMap<Uuid, usize>> {
         let context = "failed to count the sessions with each system prompt";
-        let query_error = |source| DbError::Query {
-            context: context.to_owned(),
-            source,
-        };
+        let failed = query_error(context);
         let mut statement = self
             .conn
             .prepare("SELECT system_prompt_id, COUNT(*) FROM sessions GROUP BY system_prompt_id")
-            .map_err(query_error)?;
+            .map_err(&failed)?;
         let rows = statement
             .query_map([], |row| Ok((read_uuid(row, 0)?, row.get::<_, i64>(1)?)))
             .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-            .map_err(query_error)?;
+            .map_err(&failed)?;
         rows.into_iter()
             .map(|(id, count)| Ok((id, to_count(count, context)?)))
             .collect()

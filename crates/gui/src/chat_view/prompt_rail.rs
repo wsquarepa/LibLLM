@@ -315,7 +315,7 @@ fn preview_card(text: &str, cx: &mut Context<ChatView>) -> AnyElement {
                         div()
                             .debug_selector(|| text.clone())
                             .line_clamp(PREVIEW_LINES)
-                            .child(text.clone()),
+                            .child(text),
                     ),
             ),
     )

@@ -1,8 +1,6 @@
 //! Taking files dropped from the platform, and the "Drop to import" overlay shown while they are
 //! over a place that imports them.
 
-use std::rc::Rc;
-
 use gpui::{
     App, Canvas, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseUpEvent, Role, Stateful, Window,
     canvas, div, prelude::*,
@@ -24,11 +22,9 @@ pub const IMPORT_DROP_OVERLAY_SELECTOR: &str = "import-drop-overlay";
 /// dragged files are not part of the event: the caller keeps them from its `on_drag_move` of
 /// `ExternalPaths`, which also tells a file drag from any other drag.
 pub(crate) fn file_drop_layer(dropped: impl Fn(&mut Window, &mut App) + 'static) -> Canvas<Hitbox> {
-    let dropped = Rc::new(dropped);
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
-            let dropped = dropped.clone();
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && cx.has_active_drag()

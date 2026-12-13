@@ -154,10 +154,9 @@ fn block_hover(pointer: Entity<Pointer>) -> impl IntoElement {
                 }
             }
             let on_move = set.clone();
-            let moved = block.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    on_move(Pointer::of(&moved, window), cx);
+                    on_move(Pointer::of(&block, window), cx);
                 }
             });
             // A scroll proves the pointer is in the window, and the frame it causes places it.

@@ -90,6 +90,7 @@ impl Database {
         Ok(presets)
     }
 
+    /// The preset `id`. Errors with [`DbError::NotFound`] when there is none.
     pub fn get_sampling_preset(&self, id: Uuid) -> Result<SamplingPreset> {
         Ok(self.get_preset(id)?.preset)
     }
@@ -116,6 +117,7 @@ impl Database {
         self.save_preset(id, &named(id, name, sampling))
     }
 
+    /// How many sessions use the preset `id`, which deleting it moves to Default.
     pub fn count_sessions_using_sampling_preset(&self, id: Uuid) -> Result<usize> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM sessions WHERE sampling_preset_id = ?1",
@@ -133,6 +135,10 @@ impl Database {
         })
     }
 
+    /// Moves every session using the preset `id` to Default and deletes the preset in one
+    /// transaction, and returns how many sessions it moved. Errors with
+    /// [`DbError::DeleteDefaultSamplingPreset`] for Default and with [`DbError::NotFound`] when
+    /// there is no preset `id`; nothing changes then.
     pub fn delete_sampling_preset(&mut self, id: Uuid) -> Result<usize> {
         if id == DEFAULT_SAMPLING_PRESET_ID {
             return Err(DbError::DeleteDefaultSamplingPreset);
@@ -152,6 +158,8 @@ impl Database {
         Ok(moved)
     }
 
+    /// The preset the session `session_id` uses. Errors with [`DbError::SessionNotFound`] when
+    /// there is no such session.
     pub fn session_sampling_preset(&self, session_id: &str) -> Result<SamplingPreset> {
         self.conn
             .query_row(
@@ -168,6 +176,8 @@ impl Database {
             })
     }
 
+    /// Makes the session `session_id` use the preset `preset_id`. Errors with
+    /// [`DbError::SessionNotFound`] or [`DbError::NotFound`] when either is missing.
     pub fn set_session_sampling_preset(&self, session_id: &str, preset_id: Uuid) -> Result<()> {
         link_session(&self.conn, session_id, preset_id)
     }

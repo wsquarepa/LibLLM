@@ -351,7 +351,8 @@ impl Database {
         })
     }
 
-    /// Returns the stored content key for a character's picture, if present.
+    /// Returns the stored content key for a character's picture without loading its PNG bytes.
+    /// A missing character or picture returns `None`.
     pub fn load_character_picture_key(&self, id: &CharacterId) -> Result<Option<String>> {
         pictures::load_key(&self.conn, &CHARACTERS, id.uuid())
     }

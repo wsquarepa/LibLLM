@@ -93,7 +93,8 @@ impl Database {
         PERSONAS.find(&self.conn, name)
     }
 
-    /// Returns the stored content key for a persona's picture, if present.
+    /// Returns the stored content key for a persona's picture without loading its PNG bytes.
+    /// A missing persona or picture returns `None`.
     pub fn load_persona_picture_key(&self, id: &PersonaId) -> Result<Option<String>> {
         pictures::load_key(&self.conn, &PERSONAS, id.uuid())
     }

@@ -1133,6 +1133,8 @@ impl Database {
         })
     }
 
+    /// Deletes the session and, by cascade, its messages. Errors with [`DbError::SessionNotFound`]
+    /// when there is none.
     pub fn delete_session(&self, id: &str) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.delete", session_id = id ; {
             let affected = self.conn

@@ -236,7 +236,12 @@ fn import_fails_only_the_prompt_whose_name_is_taken_ignoring_case() {
 
     assert!(!output.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    for name in ["Muse", "Assistant"] {
+        assert!(
+            stderr.contains(&format!("a System prompt named \"{name}\" already exists")),
+            "stderr: {stderr}"
+        );
+    }
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     assert_eq!(
         prompt_contents(&db),
@@ -269,7 +274,10 @@ fn import_system_prompt_alias_names_by_trimmed_stem_and_fails_a_taken_name() {
 
     assert!(!again.status.success(), "a taken name fails the file");
     let stderr = String::from_utf8_lossy(&again.stderr);
-    assert!(stderr.contains("already exists"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("a System prompt named \"Muse\" already exists"),
+        "stderr: {stderr}"
+    );
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
     assert_eq!(
         prompt_contents(&db),
@@ -624,7 +632,7 @@ fn import_fails_only_the_item_whose_name_is_taken() {
     assert!(!output.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("taken.json") && stderr.contains("already exists"),
+        stderr.contains("taken.json: a Character card named \"Ada\" already exists"),
         "stderr: {stderr}"
     );
     let db = Database::open(&data_dir.join("data.db"), None).expect("open db");
@@ -794,7 +802,14 @@ fn a_master_export_imported_twice_fails_every_item_whose_name_is_taken() {
 
     assert!(!again.status.success());
     let stderr = String::from_utf8_lossy(&again.stderr);
-    assert!(stderr.contains("already exists"), "{stderr}");
+    for taken in [
+        "an Instruct preset named \"Master ChatML\" already exists",
+        "a Context preset named \"Master Story\" already exists",
+        "a Reasoning preset named \"Master Think\" already exists",
+        "a System prompt named \"Master Prompt\" already exists",
+    ] {
+        assert!(stderr.contains(taken), "{taken}: {stderr}");
+    }
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();
     assert_eq!(
         preset_names::<InstructPreset>(&db)

@@ -147,13 +147,12 @@ fn config(dir: &Path) -> toml::Table {
         .unwrap_or_default()
 }
 
-/// The built-in's name as another preset of the kind cannot have it: in any case for the kinds
-/// that fold case, exactly for sampling.
-fn taken_name(kind: &Kind) -> String {
+/// How storage refuses `name` for a preset of `kind` because another one has it.
+fn name_in_use(kind: &Kind, name: &str) -> String {
     if kind.name == "sampling" {
-        kind.kept.to_owned()
+        format!("a sampling preset named {name:?} already exists")
     } else {
-        kind.kept.to_uppercase()
+        format!("another {} preset is named {name:?}", kind.name)
     }
 }
 
@@ -311,15 +310,16 @@ fn rename_changes_only_the_name_and_refuses_what_the_app_refuses() {
         assert_eq!(nameless(shown(dir.path(), &kind, "Mine")), before);
         assert!(!listed_names(dir.path(), &kind).contains(&copy));
 
-        let taken = taken_name(&kind);
-        let clash = refused(preset(dir.path(), "rename", &kind, &["Mine", &taken]));
-        assert!(
-            clash.contains(&format!("\"{taken}\"")),
-            "{}: {clash}",
-            kind.name
+        let taken = kind.kept.to_uppercase();
+        assert_eq!(
+            refused(preset(dir.path(), "rename", &kind, &["Mine", &taken])),
+            format!("Error: {}\n", name_in_use(&kind, &taken))
         );
-        let blank = refused(preset(dir.path(), "rename", &kind, &["Mine", "   "]));
-        assert!(blank.contains("needs a name"), "{}: {blank}", kind.name);
+        let article = if kind.name == "sampling" { "a" } else { "the" };
+        assert_eq!(
+            refused(preset(dir.path(), "rename", &kind, &["Mine", "   "])),
+            format!("Error: {article} {} preset needs a name\n", kind.name)
+        );
         assert!(listed_names(dir.path(), &kind).contains(&"Mine".to_owned()));
     }
     for (kind, locked) in [(INSTRUCT, "Raw"), (REASONING, "Off")] {
@@ -535,13 +535,10 @@ fn edit_refuses_what_the_app_refuses_and_keeps_the_stored_preset() {
             succeeds(preset(dir.path(), "duplicate", &kind, &[kind.kept]));
         }
         let mut renamed = shown(dir.path(), &kind, &copy);
-        renamed["name"] = taken_name(&kind).into();
+        let taken = kind.kept.to_uppercase();
+        renamed["name"] = taken.as_str().into();
         let clash = refused(edit(dir.path(), &kind, &copy, &renamed.to_string()));
-        assert!(
-            clash.contains(&format!("\"{}\"", taken_name(&kind))),
-            "{}: {clash}",
-            kind.name
-        );
+        assert!(clash.contains(&name_in_use(&kind, &taken)), "{clash}");
         assert!(listed_names(dir.path(), &kind).contains(&copy));
     }
     let broken = refused(edit(dir.path(), &INSTRUCT, "ChatML", "not json"));
@@ -1013,7 +1010,11 @@ fn a_preset_import_whose_name_is_taken_fails_and_keeps_the_stored_preset() {
             &[file.to_str().unwrap()],
         ));
 
-        assert!(stderr.contains("already exists"), "{}: {stderr}", kind.name);
+        assert!(
+            stderr.contains(&format!("preset named \"{name}\" already exists")),
+            "{}: {stderr}",
+            kind.name
+        );
         assert_eq!(shown(dir.path(), &kind, name), before, "{}", kind.name);
     }
 }

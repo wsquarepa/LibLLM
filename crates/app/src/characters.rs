@@ -1513,6 +1513,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refused_save_or_read_says_why_in_the_words_of_its_role() {
+        let (_dir, mut db) = database();
+        import_card(&db, "Bob", "", "");
+        import_persona(&db, "Bob", "");
+        let card = |name: &str| CharacterCard {
+            name: name.to_owned(),
+            ..CharacterCard::default()
+        };
+        let (character, persona) = (CharacterId::generate(), PersonaId::generate());
+
+        let refused = [
+            create_character(&db, &card(" "), None)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            create_character(&db, &card("BOB"), None)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            update_character(&mut db, &character, &card("Ada"), None).map_err(|e| e.to_string()),
+            character_to_edit(&db, &character)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            create_persona(&db, &written(" ", ""), None)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            create_persona(&db, &written("BOB", ""), None)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            update_persona(&db, &persona, &written("Ada", ""), None).map_err(|e| e.to_string()),
+            persona_to_edit(&db, &persona)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+        ];
+
+        assert_eq!(
+            refused.map(Result::unwrap_err),
+            [
+                "a character needs a name".to_owned(),
+                r#"a character named "Bob" already exists"#.to_owned(),
+                "this character no longer exists, so the changes cannot be saved to it".to_owned(),
+                format!("character not found: {character}"),
+                "a persona needs a name".to_owned(),
+                r#"a persona named "Bob" already exists"#.to_owned(),
+                "this persona no longer exists, so the changes cannot be saved to it".to_owned(),
+                format!("persona not found: {persona}"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_persona_update_refuses_a_blank_taken_or_unknown_persona_and_keeps_the_picture_it_does_not_replace()
      {
         let (_dir, db) = database();
@@ -1535,10 +1584,6 @@ pub(crate) mod tests {
         assert!(
             matches!(&error, PersonaSaveError::NotFound { id } if *id == ghost),
             "{error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            "this persona no longer exists, so the changes cannot be saved to it"
         );
         assert_eq!(db.load_persona(&ada).expect("read").persona, "Counts.");
 

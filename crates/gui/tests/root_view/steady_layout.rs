@@ -8,8 +8,9 @@ use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
 use adamantine_core::session::{Message, MessageTree, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    DRAFT_BODY_SELECTOR, attachment_chip_selector, author_selector, body_selector,
-    display_rules_badge_selector, header_portrait_selector, shown_actions_selector,
+    COMPOSER_CARD_SELECTOR, DRAFT_BODY_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
+    attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
+    drawer_name_selector, header_portrait_selector, mention_row_selector, shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -184,4 +185,46 @@ async fn the_action_pill_lies_over_no_chip_and_no_badge(cx: &mut TestAppContext)
         let chip = bounds_of(&mut visual, leak(attachment_chip_selector(0, 0)));
         assert!(!pill.intersects(&chip), "{window:?} {pill:?} {chip:?}");
     }
+}
+
+#[gpui::test]
+async fn the_status_line_cuts_the_name_and_never_what_its_owner_does(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chat_with(cx, &stream.api_url, &[LONG_NAME], &[]);
+    type_message(&mut visual, "Go on");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    resize(&mut visual, WIDE);
+    let whole = bounds_of(&mut visual, WRITING_ACTIVITY_SELECTOR).size;
+
+    resize(&mut visual, NARROWEST);
+
+    let activity = bounds_of(&mut visual, WRITING_ACTIVITY_SELECTOR);
+    let stop = bounds_of(&mut visual, STATUS_STOP_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert_eq!(activity.size, whole);
+    assert!(activity.right() <= stop.left(), "{activity:?} {stop:?}");
+    assert!(stop.right() <= card.right(), "{stop:?} {card:?}");
+}
+
+#[gpui::test]
+async fn a_long_name_in_the_mention_drawer_ends_inside_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let longest = format!("{LONG_NAME} of {LONG_NAME}");
+    let (_view, mut visual) = open_chat_with(cx, "http://127.0.0.1:9/v1", &[&longest, "Sam"], &[]);
+    resize(&mut visual, NARROWEST);
+
+    type_message(&mut visual, "@");
+
+    let [long_row, row] = [&*longest, "Sam"].map(mention_row_selector);
+    let [long, short] = [&long_row, &row].map(|row| leak(drawer_name_selector(row)));
+    let (long_row, long) = (
+        bounds_of(&mut visual, leak(long_row)),
+        bounds_of(&mut visual, long),
+    );
+    assert!(long.right() <= long_row.right(), "{long:?} {long_row:?}");
+    assert_eq!(long.size.height, bounds_of(&mut visual, short).size.height);
 }

@@ -55,7 +55,7 @@ use self::command_drawer::MacroListing;
 pub use self::command_drawer::{
     COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, DrawerOption,
     MACRO_LIST_FAILURE_SELECTOR, NEW_MACRO_ROW_SELECTOR, drawer_category_selector,
-    drawer_macro_row_selector, drawer_row_selector,
+    drawer_macro_row_selector, drawer_name_selector, drawer_row_selector,
 };
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
 use self::condensing::ActiveCondensing;
@@ -165,6 +165,8 @@ pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
 pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
+/// Names the part of that line after the writer's name.
+pub const WRITING_ACTIVITY_SELECTOR: &str = "chat-writing-activity";
 /// Names the live region of that line that announces who is replying in a group.
 pub const REPLYING_STATUS_SELECTOR: &str = "chat-replying-status";
 /// Names the "Stop (Esc)" text of that line.

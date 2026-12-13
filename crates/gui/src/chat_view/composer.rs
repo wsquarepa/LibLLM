@@ -21,7 +21,7 @@ use super::{
     Answerer, CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
     COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR,
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use crate::dialog_controls::ErrorLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
@@ -126,14 +126,6 @@ pub(super) fn placeholder_for(character: Option<&str>) -> SharedString {
     )
 }
 
-fn writing_label(name: &str, seconds: u64) -> String {
-    format!("{name} is writing\u{2026} {seconds}s")
-}
-
-fn choosing_label(seconds: u64) -> String {
-    format!("Choosing who speaks\u{2026} {seconds}s")
-}
-
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens, with the draft and its attached files in it, against
@@ -155,9 +147,15 @@ impl ChatView {
     /// runs. Between a group's replies, while its turn chain has no reply streaming, it says the
     /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
+        self.writer_and_activity(cx).map(|parts| parts.concat())
+    }
+
+    /// [`Self::writing_status`] as the writer's name, if it has one, and what follows it, which a
+    /// narrow chat never cuts short.
+    fn writer_and_activity(&self, cx: &App) -> Option<[String; 2]> {
         let running = self.open.turn.running()?;
         if self.open.summarizing {
-            return Some(CONDENSING_STATUS.to_owned());
+            return Some([String::new(), CONDENSING_STATUS.to_owned()]);
         }
         let seconds = cx
             .background_executor()
@@ -165,11 +163,15 @@ impl ChatView {
             .saturating_duration_since(running.started_at)
             .as_secs();
         if running.draft.is_none() && self.answerer() == Answerer::Cast {
-            return Some(choosing_label(seconds));
+            let choosing = format!("Choosing who speaks\u{2026} {seconds}s");
+            return Some([String::new(), choosing]);
         }
         let authors = &self.shown()?.authors;
         let writer = authors.author(Role::Assistant, self.draft_speaker());
-        Some(writing_label(writer.name, seconds))
+        Some([
+            writer.name.to_owned(),
+            format!(" is writing\u{2026} {seconds}s"),
+        ])
     }
 
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is
@@ -276,7 +278,8 @@ impl ChatView {
         docked: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.drawn_status = self.writing_status(cx);
+        let status = self.writer_and_activity(cx);
+        self.drawn_status = status.as_ref().map(|parts| parts.concat());
         let list = self.list_bounds.get();
         let background = cx.theme().background;
         // A docked banner can leave the list less than the line's height, as the list was last
@@ -285,10 +288,7 @@ impl ChatView {
             let missing = list.map_or(px(0.), |list| (height - list.size.height).max(px(0.)));
             floating_layer().mb(-missing).bg(background).child(line)
         };
-        let status = self
-            .drawn_status
-            .clone()
-            .map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
+        let status = status.map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
         let failure = self
             .failure_line(cx)
             .map(|line| over_list(line, FAILURE_HEIGHT));
@@ -569,7 +569,7 @@ impl ChatView {
         )
     }
 
-    fn status_line(&self, status: String, cx: &mut Context<Self>) -> Div {
+    fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let stop = Button::new(STATUS_STOP_SELECTOR)
             .text()
@@ -603,7 +603,17 @@ impl ChatView {
                     .rounded_full()
                     .bg(theme.success),
             )
-            .child(div().min_w_0().truncate().child(status))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(writer))
+                    .child(
+                        div()
+                            .debug_selector(|| WRITING_ACTIVITY_SELECTOR.to_owned())
+                            .flex_shrink_0()
+                            .child(activity),
+                    ),
+            )
             .when_some(self.replying_announcement(), |line, announcement| {
                 line.child(
                     div()

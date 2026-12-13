@@ -80,6 +80,11 @@ pub fn drawer_macro_row_selector(name: &str) -> String {
     format!("command-drawer-macro-{name}")
 }
 
+/// Names the name in the drawer row that `row` names.
+pub fn drawer_name_selector(row: &str) -> String {
+    format!("{row}-name")
+}
+
 /// One row of a drawer as assistive technology hears it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawerOption {
@@ -131,6 +136,7 @@ pub(super) fn row_layout(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    let name_selector = drawer_name_selector(&selector);
     h_flex()
         .debug_selector(move || selector)
         .flex_1()
@@ -147,7 +153,9 @@ pub(super) fn row_layout(
         )
         .child(
             div()
-                .flex_shrink_0()
+                .debug_selector(move || name_selector)
+                .min_w_0()
+                .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.foreground)
                 .child(name.to_owned()),

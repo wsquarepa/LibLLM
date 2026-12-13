@@ -40,7 +40,7 @@ pub fn talkativeness_notches(character_count: usize) -> u8 {
     (character_count.saturating_mul(2)).min(u8::MAX as usize) as u8
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CharacterAttachment {
     pub id: CharacterId,
     pub talkativeness: f32,
@@ -216,8 +216,7 @@ pub fn notch_to_talkativeness(notch: u8, notches: u8) -> f32 {
     n as f32 / notches as f32
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ChatMode {
     #[default]
     ActionValue,
@@ -770,37 +769,8 @@ mod tests {
     }
 
     #[test]
-    fn chat_mode_serde_all_variants() {
-        for (mode, label) in [
-            (ChatMode::ActionValue, "\"action_value\""),
-            (ChatMode::RoundRobin, "\"round_robin\""),
-            (ChatMode::WeightedRandom, "\"weighted_random\""),
-            (ChatMode::Directed, "\"directed\""),
-        ] {
-            let s = serde_json::to_string(&mode).unwrap();
-            assert_eq!(s, label);
-            let back: ChatMode = serde_json::from_str(&s).unwrap();
-            assert_eq!(back, mode);
-        }
-    }
-
-    #[test]
     fn chat_mode_default_is_action_value() {
         assert_eq!(ChatMode::default(), ChatMode::ActionValue);
-    }
-
-    #[test]
-    fn character_attachment_serde_round_trip() {
-        let a = CharacterAttachment {
-            id: id("alice"),
-            talkativeness: 0.7,
-            action_points: 0.3,
-        };
-        let s = serde_json::to_string(&a).unwrap();
-        let back: CharacterAttachment = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.id, id("alice"));
-        assert!((back.talkativeness - 0.7).abs() < f32::EPSILON);
-        assert!((back.action_points - 0.3).abs() < f32::EPSILON);
     }
 
     #[test]

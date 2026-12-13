@@ -2813,8 +2813,8 @@ pub(crate) mod tests {
         assert_eq!(fragment, " a time");
         let after = stored(&store);
         assert_eq!(
-            serde_json::to_value(&after.tree.node(original.id).unwrap().message).unwrap(),
-            serde_json::to_value(&original.message).unwrap()
+            after.tree.node(original.id).unwrap().message,
+            original.message
         );
         let extended = after.tree.node(*node_id).unwrap();
         assert_eq!(extended.parent, original.parent);

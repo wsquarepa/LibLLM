@@ -1,18 +1,14 @@
 //! Arena-backed branching message tree used by [`super::Session`].
 
 use std::collections::HashMap;
-#[cfg(debug_assertions)]
-use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
-
-use super::message::{Message, Role};
+use super::message::Message;
 
 /// Index into the `MessageTree` arena, identifying a single node.
 pub type NodeId = usize;
 
 /// An arena-allocated node in the message tree, holding one message and its parent/child links.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Node {
     pub id: NodeId,
     pub parent: Option<NodeId>,
@@ -20,61 +16,50 @@ pub struct Node {
     pub message: Message,
 }
 
-#[cfg(debug_assertions)]
-#[derive(Debug, Clone, Default)]
-struct CacheDebugState {
-    rebuild_count: u64,
-    total_rebuild_us: u128,
-    last_rebuild_us: u128,
-    branch_hits: std::cell::Cell<u64>,
-    user_branch_hits: std::cell::Cell<u64>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct TreeRuntimeCache {
-    branch_ids: Vec<NodeId>,
-    user_branch_ids: Vec<NodeId>,
-    #[cfg(debug_assertions)]
-    debug: CacheDebugState,
-}
-
 /// Arena-backed branching message tree where `/retry` and `/edit` create sibling branches.
 ///
 /// Nodes are stored in a flat `Vec<Node>` indexed by `NodeId`. The `head` points to the
 /// currently active leaf. `preferred_child` tracks which branch was last visited at each
 /// fork so that `switch_to` can restore the user's previous path.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct MessageTree {
     nodes: Vec<Node>,
     head: Option<NodeId>,
-    #[serde(default)]
     preferred_child: HashMap<NodeId, NodeId>,
-    #[serde(skip)]
-    runtime: TreeRuntimeCache,
+    /// The path from the start to `head`, kept in step with it by [`Self::set_head`].
+    branch_ids: Vec<NodeId>,
 }
 
 impl MessageTree {
     pub fn new() -> Self {
-        Self {
-            nodes: Vec::new(),
-            head: None,
-            preferred_child: HashMap::new(),
-            runtime: TreeRuntimeCache::default(),
-        }
+        Self::default()
     }
 
+    /// A tree of `nodes`, each at the index its id gives. A `head` that names no node is none,
+    /// a branch choice that names no child of its parent is dropped, and without any choice the
+    /// branch that ends in `head` is the one chosen.
     pub fn from_parts(
         nodes: Vec<Node>,
         head: Option<NodeId>,
-        preferred_child: HashMap<NodeId, NodeId>,
+        mut preferred_child: HashMap<NodeId, NodeId>,
     ) -> Self {
+        let head = head.filter(|&id| id < nodes.len());
+        preferred_child.retain(|&parent, child| {
+            *child < nodes.len()
+                && nodes
+                    .get(parent)
+                    .is_some_and(|node| node.children.contains(child))
+        });
+        let branch_ids = path_to(&nodes, head);
         let mut tree = Self {
             nodes,
             head,
             preferred_child,
-            runtime: TreeRuntimeCache::default(),
+            branch_ids,
         };
-        tree.rehydrate_runtime_state();
+        if tree.preferred_child.is_empty() {
+            tree.prefer_current_branch();
+        }
         tree
     }
 
@@ -82,175 +67,34 @@ impl MessageTree {
         &self.nodes
     }
 
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn preferred_child_map(&self) -> &HashMap<NodeId, NodeId> {
         &self.preferred_child
-    }
-
-    #[cfg(debug_assertions)]
-    fn bump_cache_hit(&self, accessor: &'static str, counter: &std::cell::Cell<u64>) {
-        let hits = counter.get() + 1;
-        counter.set(hits);
-        if hits.is_power_of_two() {
-            tracing::debug!(
-                phase = "hit",
-                accessor = accessor,
-                hits = hits,
-                rebuilds = self.runtime.debug.rebuild_count,
-                "session.cache",
-            );
-        }
-    }
-
-    fn validate_preferred_children(&mut self) {
-        let nodes = &self.nodes;
-        self.preferred_child.retain(|&parent_id, child_id| {
-            let child_id = *child_id;
-            parent_id < nodes.len()
-                && child_id < nodes.len()
-                && nodes[parent_id].children.contains(&child_id)
-        });
-    }
-
-    pub fn update_preferred_children(&mut self) {
-        let Some(head) = self.head else { return };
-        let mut current = head;
-        while let Some(pid) = self.nodes[current].parent {
-            self.preferred_child.insert(pid, current);
-            current = pid;
-        }
-    }
-
-    fn refresh_runtime_caches(&mut self) {
-        #[cfg(debug_assertions)]
-        let rebuild_start = Instant::now();
-        self.runtime.branch_ids.clear();
-        self.runtime.user_branch_ids.clear();
-
-        let Some(head) = self.head else {
-            return;
-        };
-
-        let max_steps = self.nodes.len();
-        let mut current = head;
-        for _ in 0..max_steps {
-            self.runtime.branch_ids.push(current);
-            match self.nodes.get(current).and_then(|n| n.parent) {
-                Some(parent) => current = parent,
-                None => break,
-            }
-        }
-        self.runtime.branch_ids.reverse();
-
-        for &id in &self.runtime.branch_ids {
-            let node = &self.nodes[id];
-            if node.message.role == Role::User {
-                self.runtime.user_branch_ids.push(id);
-            }
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            let elapsed_us = rebuild_start.elapsed().as_micros();
-            self.runtime.debug.rebuild_count += 1;
-            self.runtime.debug.total_rebuild_us += elapsed_us;
-            self.runtime.debug.last_rebuild_us = elapsed_us;
-            let elapsed_ms = elapsed_us as f64 / 1000.0;
-            let total_elapsed_ms = self.runtime.debug.total_rebuild_us as f64 / 1000.0;
-            tracing::debug!(
-                phase = "rebuild",
-                rebuilds = self.runtime.debug.rebuild_count,
-                elapsed_ms = elapsed_ms,
-                total_elapsed_ms = total_elapsed_ms,
-                node_count = self.nodes.len(),
-                branch_count = self.runtime.branch_ids.len(),
-                user_branch_count = self.runtime.user_branch_ids.len(),
-                branch_hits = self.runtime.debug.branch_hits.get(),
-                user_branch_hits = self.runtime.debug.user_branch_hits.get(),
-                "session.cache",
-            );
-        }
-    }
-
-    fn rehydrate_runtime_state(&mut self) {
-        if let Some(head) = self.head
-            && head >= self.nodes.len()
-        {
-            self.head = None;
-        }
-        self.validate_preferred_children();
-        if self.preferred_child.is_empty() {
-            self.update_preferred_children();
-        }
-        self.refresh_runtime_caches();
     }
 
     pub fn head(&self) -> Option<NodeId> {
         self.head
     }
 
-    fn update_head(&mut self, new_head: Option<NodeId>) {
-        self.head = new_head;
-        self.update_preferred_children();
-        self.refresh_runtime_caches();
+    pub fn set_head(&mut self, id: Option<NodeId>) {
+        self.head = id;
+        self.branch_ids = path_to(&self.nodes, id);
+        self.prefer_current_branch();
     }
 
-    pub fn node(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(id)
+    fn prefer_current_branch(&mut self) {
+        let choices = self.branch_ids.windows(2).map(|pair| (pair[0], pair[1]));
+        self.preferred_child.extend(choices);
     }
 
-    pub fn set_message_content(&mut self, id: NodeId, content: String) -> bool {
-        let Some(node) = self.nodes.get_mut(id) else {
-            return false;
-        };
-        node.message.content = content;
-        self.refresh_runtime_caches();
-        true
-    }
-
-    pub fn set_message_thought_seconds(
-        &mut self,
-        id: NodeId,
-        thought_seconds: Option<u32>,
-    ) -> bool {
-        let Some(node) = self.nodes.get_mut(id) else {
-            return false;
-        };
-        node.message.thought_seconds = thought_seconds;
-        self.refresh_runtime_caches();
-        true
-    }
-
-    pub fn duplicate_subtree(&mut self, root_id: NodeId) -> Option<NodeId> {
-        let parent = self.nodes.get(root_id)?.parent;
-        let mut queue = std::collections::VecDeque::new();
-        let mut id_map = HashMap::new();
-        let new_root = self.insert(parent, self.nodes[root_id].message.clone());
-        id_map.insert(root_id, new_root);
-        queue.push_back((root_id, new_root));
-        while let Some((orig, new_parent)) = queue.pop_front() {
-            let children = self.nodes[orig].children.clone();
-            for child_id in children {
-                let new_child = self.insert(Some(new_parent), self.nodes[child_id].message.clone());
-                id_map.insert(child_id, new_child);
-                queue.push_back((child_id, new_child));
-            }
-        }
-
-        for (&orig_id, &new_id) in &id_map {
-            let Some(&orig_preferred_child) = self.preferred_child.get(&orig_id) else {
-                continue;
-            };
-            let Some(&new_preferred_child) = id_map.get(&orig_preferred_child) else {
-                continue;
-            };
-            self.preferred_child.insert(new_id, new_preferred_child);
-        }
-
-        self.refresh_runtime_caches();
-        Some(new_root)
-    }
-
-    fn insert(&mut self, parent: Option<NodeId>, message: Message) -> NodeId {
+    pub fn push(&mut self, parent: Option<NodeId>, message: Message) -> NodeId {
         let id = self.nodes.len();
         self.nodes.push(Node {
             id,
@@ -258,150 +102,22 @@ impl MessageTree {
             children: Vec::new(),
             message,
         });
-        if let Some(parent_id) = parent {
-            self.nodes[parent_id].children.push(id);
+        if let Some(parent) = parent {
+            self.nodes[parent].children.push(id);
         }
+        self.set_head(Some(id));
         id
-    }
-
-    pub fn push(&mut self, parent: Option<NodeId>, message: Message) -> NodeId {
-        let id = self.insert(parent, message);
-        self.head = Some(id);
-        self.update_preferred_children();
-        self.refresh_runtime_caches();
-        id
-    }
-
-    /// Splices a new node into the tree between `parent_id` and its current children, so
-    /// that after the call `parent_id.children == [new_id]` and `new_id.children` is the
-    /// former child list (with each reparented to the new node). Head is preserved, so the
-    /// descendants below the former children remain reachable from `head`.
-    ///
-    /// Used by auto-summarization to replace a prefix of the conversation with a single
-    /// `Role::Summary` node while keeping the continuation in-path.
-    pub fn splice_between(&mut self, parent_id: NodeId, message: Message) -> NodeId {
-        let old_children = std::mem::take(&mut self.nodes[parent_id].children);
-        let new_id = self.nodes.len();
-        self.nodes.push(Node {
-            id: new_id,
-            parent: Some(parent_id),
-            children: old_children.clone(),
-            message,
-        });
-        self.nodes[parent_id].children = vec![new_id];
-        for &child_id in &old_children {
-            self.nodes[child_id].parent = Some(new_id);
-        }
-        self.preferred_child.remove(&parent_id);
-        self.update_preferred_children();
-        self.refresh_runtime_caches();
-        new_id
-    }
-
-    /// Remove `node_id` from the tree, re-parenting its children to its parent
-    /// (or promoting them to roots if parent is `None`). If `head == Some(node_id)`,
-    /// head moves to the removed node's parent (which may be `None`).
-    /// The arena is compacted so every surviving node remains reachable from a
-    /// root. Returns `true` if the node existed and was removed.
-    pub fn remove_node(&mut self, node_id: NodeId) -> bool {
-        if node_id >= self.nodes.len() {
-            return false;
-        }
-        let parent = self.nodes[node_id].parent;
-        let children = self.nodes[node_id].children.clone();
-
-        if let Some(parent_id) = parent {
-            self.nodes[parent_id].children.retain(|&c| c != node_id);
-            for &child in &children {
-                self.nodes[parent_id].children.push(child);
-            }
-        }
-        for &child in &children {
-            self.nodes[child].parent = parent;
-        }
-        self.nodes[node_id].parent = None;
-        self.nodes[node_id].children.clear();
-
-        if self.head == Some(node_id) {
-            self.head = parent;
-        }
-        self.preferred_child.remove(&node_id);
-        self.preferred_child.retain(|_, &mut v| v != node_id);
-
-        self.compact_arena(node_id);
-        self.update_preferred_children();
-        self.refresh_runtime_caches();
-        true
-    }
-
-    fn compact_arena(&mut self, detached: NodeId) {
-        let mut reachable: Vec<NodeId> = Vec::new();
-        let mut stack: Vec<NodeId> = (0..self.nodes.len())
-            .filter(|&id| self.nodes[id].parent.is_none() && id != detached)
-            .collect();
-        while let Some(id) = stack.pop() {
-            reachable.push(id);
-            for &child in &self.nodes[id].children {
-                stack.push(child);
-            }
-        }
-
-        let mut remap: HashMap<NodeId, NodeId> = HashMap::with_capacity(reachable.len());
-        for (new_id, &old_id) in reachable.iter().enumerate() {
-            remap.insert(old_id, new_id);
-        }
-
-        let mut new_nodes: Vec<Node> = Vec::with_capacity(reachable.len());
-        for (new_id, &old_id) in reachable.iter().enumerate() {
-            let old = &self.nodes[old_id];
-            let new_parent = old.parent.and_then(|p| remap.get(&p).copied());
-            let new_children: Vec<NodeId> = old
-                .children
-                .iter()
-                .filter_map(|c| remap.get(c).copied())
-                .collect();
-            new_nodes.push(Node {
-                id: new_id,
-                parent: new_parent,
-                children: new_children,
-                message: old.message.clone(),
-            });
-        }
-        self.nodes = new_nodes;
-        self.head = self.head.and_then(|h| remap.get(&h).copied());
-        let old_preferred = std::mem::take(&mut self.preferred_child);
-        for (parent_id, child_id) in old_preferred {
-            if let (Some(&np), Some(&nc)) = (remap.get(&parent_id), remap.get(&child_id)) {
-                self.preferred_child.insert(np, nc);
-            }
-        }
     }
 
     pub fn branch_path(&self) -> Vec<&Message> {
-        self.messages_for_ids(self.current_branch_ids())
+        self.branch_ids
+            .iter()
+            .map(|&id| &self.nodes[id].message)
+            .collect()
     }
 
     pub fn current_branch_ids(&self) -> &[NodeId] {
-        #[cfg(debug_assertions)]
-        self.bump_cache_hit("current_branch_ids", &self.runtime.debug.branch_hits);
-        &self.runtime.branch_ids
-    }
-
-    pub fn current_user_branch_ids(&self) -> &[NodeId] {
-        #[cfg(debug_assertions)]
-        self.bump_cache_hit(
-            "current_user_branch_ids",
-            &self.runtime.debug.user_branch_hits,
-        );
-        &self.runtime.user_branch_ids
-    }
-
-    /// Zero-based position of `id` among its siblings, and how many there are, itself included.
-    /// Returns `None` if `id` does not belong to the tree.
-    pub fn sibling_info(&self, id: NodeId) -> Option<(usize, usize)> {
-        let siblings = self.siblings_of(id);
-        let index = siblings.iter().position(|&sibling| sibling == id)?;
-        Some((index, siblings.len()))
+        &self.branch_ids
     }
 
     pub fn switch_to(&mut self, id: NodeId) {
@@ -417,46 +133,7 @@ impl MessageTree {
                 .copied()
                 .unwrap_or(self.nodes[current].children[0]);
         }
-        self.update_head(Some(current));
-    }
-
-    pub fn switch_sibling(&mut self, offset: isize) {
-        let branch = self.current_branch_ids().iter().rev().find_map(|&id| {
-            let siblings = self.siblings_of(id);
-            if siblings.len() <= 1 {
-                return None;
-            }
-            let index = siblings.iter().position(|&sibling| sibling == id)?;
-            Some((siblings, index))
-        });
-        let Some((siblings, index)) = branch else {
-            return;
-        };
-        let step = offset.rem_euclid(siblings.len() as isize) as usize;
-        let new_node = siblings[(index + step) % siblings.len()];
-
-        self.switch_to(new_node);
-    }
-
-    pub fn retreat_head(&mut self) -> Option<&Message> {
-        let head = self.head?;
-        self.update_head(self.nodes[head].parent);
-        Some(&self.nodes[head].message)
-    }
-
-    pub fn set_head(&mut self, id: Option<NodeId>) {
-        self.update_head(id);
-    }
-
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
-    pub fn clear(&mut self) {
-        self.nodes.clear();
-        self.head = None;
-        self.preferred_child.clear();
-        self.refresh_runtime_caches();
+        self.set_head(Some(current));
     }
 
     /// The messages that share a parent with `id`, itself included, in the order they were added.
@@ -476,34 +153,27 @@ impl MessageTree {
                 .collect(),
         }
     }
-
-    pub fn messages_for_ids<'a>(&'a self, ids: &[NodeId]) -> Vec<&'a Message> {
-        ids.iter().map(|&id| &self.nodes[id].message).collect()
-    }
-
-    pub fn from_messages(messages: Vec<Message>) -> Self {
-        let mut tree = Self::new();
-        let mut parent: Option<NodeId> = None;
-        for msg in messages {
-            let id = tree.push(parent, msg);
-            parent = Some(id);
-        }
-        tree
-    }
 }
 
-impl Default for MessageTree {
-    fn default() -> Self {
-        Self::new()
-    }
+/// The ids from the start of the tree to `leaf`, or nothing for no leaf. Stops after as many
+/// steps as there are nodes, so damaged parent links that form a loop still end.
+fn path_to(nodes: &[Node], leaf: Option<NodeId>) -> Vec<NodeId> {
+    let mut path: Vec<NodeId> =
+        std::iter::successors(leaf, |&id| nodes.get(id).and_then(|node| node.parent))
+            .take(nodes.len())
+            .collect();
+    path.reverse();
+    path
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Role;
 
     struct BranchingIds {
         branch_parent: NodeId,
+        left_branch: NodeId,
     }
 
     fn build_branching_tree() -> (MessageTree, BranchingIds) {
@@ -518,11 +188,10 @@ mod tests {
             Message::new(Role::User, "branch here".to_owned()),
         );
 
-        tree.push(
+        let left_branch = tree.push(
             Some(branch_parent),
             Message::new(Role::Assistant, "left branch".to_owned()),
         );
-        tree.set_head(Some(branch_parent));
 
         let right_branch = tree.push(
             Some(branch_parent),
@@ -537,35 +206,68 @@ mod tests {
             Message::new(Role::Assistant, "right leaf".to_owned()),
         );
 
-        (tree, BranchingIds { branch_parent })
+        (
+            tree,
+            BranchingIds {
+                branch_parent,
+                left_branch,
+            },
+        )
     }
 
     #[test]
-    fn duplicate_subtree_preserves_nested_branch_selection() {
+    fn switching_to_a_message_restores_the_branch_last_chosen_below_it() {
         let (mut tree, ids) = build_branching_tree();
+        let right_leaf = tree.head();
 
-        let new_root = tree
-            .duplicate_subtree(ids.branch_parent)
-            .expect("subtree should duplicate");
-        tree.switch_to(new_root);
+        tree.switch_to(ids.branch_parent);
+        assert_eq!(tree.head(), right_leaf);
 
-        let head = tree.head().expect("head should exist");
-        let head_message = &tree
-            .node(head)
-            .expect("head node should exist")
-            .message
-            .content;
-
-        assert_eq!(head_message, "right leaf");
+        tree.switch_to(ids.left_branch);
+        tree.switch_to(ids.branch_parent);
+        assert_eq!(tree.head(), Some(ids.left_branch));
     }
 
     #[test]
-    fn an_unknown_node_does_not_have_root_siblings() {
-        let mut tree = MessageTree::default();
+    fn a_tree_from_parts_drops_a_head_and_branch_choices_that_name_no_message() {
+        let (tree, ids) = build_branching_tree();
+        let right_branch = tree.current_branch_ids()[3];
+        let choices = [
+            (ids.branch_parent, right_branch),
+            (ids.left_branch, right_branch),
+            (ids.branch_parent + 1, 99),
+            (99, 0),
+        ];
+
+        let loaded =
+            MessageTree::from_parts(tree.nodes().to_vec(), Some(99), HashMap::from(choices));
+
+        assert_eq!(loaded.head(), None);
+        assert!(loaded.current_branch_ids().is_empty());
+        assert_eq!(
+            loaded.preferred_child_map(),
+            &HashMap::from([(ids.branch_parent, right_branch)])
+        );
+    }
+
+    #[test]
+    fn a_tree_from_parts_without_branch_choices_follows_the_branch_of_its_head() {
+        let (tree, ids) = build_branching_tree();
+
+        let mut loaded =
+            MessageTree::from_parts(tree.nodes().to_vec(), tree.head(), HashMap::new());
+        loaded.switch_to(ids.branch_parent);
+
+        assert_eq!(loaded.head(), tree.head());
+    }
+
+    #[test]
+    fn an_unknown_node_has_no_siblings() {
+        let mut tree = MessageTree::new();
         tree.push(None, Message::new(Role::User, "first root".into()));
         tree.push(None, Message::new(Role::User, "second root".into()));
 
-        assert_eq!(tree.sibling_info(99), None);
+        assert!(tree.siblings_of(99).is_empty());
     }
 
     #[test]
@@ -578,308 +280,22 @@ mod tests {
             Message::new(Role::Assistant, "answer".to_owned()),
         );
 
-        assert_eq!(tree.sibling_info(abandoned), Some((0, 2)));
-        assert_eq!(tree.sibling_info(kept), Some((1, 2)));
-        assert_eq!(tree.siblings_of(abandoned), vec![abandoned, kept]);
+        assert_eq!(tree.siblings_of(abandoned), [abandoned, kept]);
+        assert_eq!(tree.siblings_of(kept), [abandoned, kept]);
     }
 
     #[test]
-    fn clear_empties_nodes_head_branch_and_preferred_branches() {
-        let (mut tree, _) = build_branching_tree();
-
-        tree.clear();
-
-        assert!(tree.nodes().is_empty());
-        assert_eq!(tree.head(), None);
-        assert!(tree.current_branch_ids().is_empty());
-        assert!(tree.current_user_branch_ids().is_empty());
-        assert!(tree.preferred_child_map().is_empty());
-    }
-
-    #[test]
-    fn splice_between_preserves_head_and_keeps_continuation_in_branch() {
-        let mut tree = MessageTree::new();
-        let m1 = tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        let m2 = tree.push(Some(m1), Message::new(Role::Assistant, "m2".to_owned()));
-        let m3 = tree.push(Some(m2), Message::new(Role::User, "m3".to_owned()));
-        let m4 = tree.push(Some(m3), Message::new(Role::Assistant, "m4".to_owned()));
-        let m5 = tree.push(Some(m4), Message::new(Role::User, "m5".to_owned()));
-        let m6 = tree.push(Some(m5), Message::new(Role::Assistant, "m6".to_owned()));
-
-        let summary_id =
-            tree.splice_between(m3, Message::new(Role::Summary, "prefix summary".to_owned()));
-
-        assert_eq!(tree.head(), Some(m6), "head must remain the original leaf");
-        assert_eq!(
-            tree.current_branch_ids(),
-            &[m1, m2, m3, summary_id, m4, m5, m6],
-            "summary must appear in-path between parent and former children"
-        );
-        assert_eq!(tree.node(m3).unwrap().children, vec![summary_id]);
-        assert_eq!(tree.node(summary_id).unwrap().children, vec![m4]);
-        assert_eq!(tree.node(m4).unwrap().parent, Some(summary_id));
-    }
-
-    #[test]
-    fn splice_between_produces_no_sibling_pagination_on_new_node() {
-        let mut tree = MessageTree::new();
-        let m1 = tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        let m2 = tree.push(Some(m1), Message::new(Role::Assistant, "m2".to_owned()));
-        let _m3 = tree.push(Some(m2), Message::new(Role::User, "m3".to_owned()));
-
-        let summary_id =
-            tree.splice_between(m1, Message::new(Role::Summary, "sole summary".to_owned()));
-
-        let (_, total) = tree.sibling_info(summary_id).expect("summary exists");
-        assert_eq!(
-            total, 1,
-            "spliced summary must be the sole child of its parent"
-        );
-    }
-
-    #[test]
-    fn splice_between_reparents_all_existing_children_including_alt_branches() {
-        let mut tree = MessageTree::new();
-        let root = tree.push(None, Message::new(Role::User, "root".to_owned()));
-        let alt_a = tree.push(
-            Some(root),
-            Message::new(Role::Assistant, "alt a".to_owned()),
-        );
-        let alt_b = tree.push(
-            Some(root),
-            Message::new(Role::Assistant, "alt b".to_owned()),
-        );
-        tree.set_head(Some(alt_a));
-
-        let summary_id = tree.splice_between(root, Message::new(Role::Summary, "sum".to_owned()));
-
-        assert_eq!(tree.node(root).unwrap().children, vec![summary_id]);
-        assert_eq!(
-            tree.node(summary_id).unwrap().children,
-            vec![alt_a, alt_b],
-            "both alternates must reparent to the new node"
-        );
-        assert_eq!(tree.node(alt_a).unwrap().parent, Some(summary_id));
-        assert_eq!(tree.node(alt_b).unwrap().parent, Some(summary_id));
-        assert_eq!(tree.head(), Some(alt_a));
-    }
-
-    #[test]
-    fn remove_node_on_leaf_moves_head_to_parent() {
-        let mut tree = MessageTree::new();
-        let m1 = tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        let m2 = tree.push(Some(m1), Message::new(Role::Assistant, "m2".to_owned()));
-
-        let removed = tree.remove_node(m2);
-        assert!(removed);
-        assert_eq!(tree.head(), Some(0), "head must move to remapped parent");
-        assert_eq!(tree.nodes().len(), 1);
-        assert_eq!(tree.node(0).unwrap().message.content, "m1");
-        assert!(tree.node(0).unwrap().children.is_empty());
-    }
-
-    #[test]
-    fn remove_node_in_middle_reparents_children_to_grandparent() {
-        let mut tree = MessageTree::new();
-        let m1 = tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        let m2 = tree.push(Some(m1), Message::new(Role::Assistant, "m2".to_owned()));
-        let m3 = tree.push(Some(m2), Message::new(Role::User, "m3".to_owned()));
-        let m4 = tree.push(Some(m3), Message::new(Role::Assistant, "m4".to_owned()));
-
-        let removed = tree.remove_node(m2);
-        assert!(removed);
-        assert_eq!(tree.nodes().len(), 3);
-        assert_eq!(tree.head(), Some(2));
-
-        let branch = tree.current_branch_ids();
-        assert_eq!(branch.len(), 3);
-        let contents: Vec<&str> = branch
-            .iter()
-            .map(|&id| tree.node(id).unwrap().message.content.as_str())
-            .collect();
-        assert_eq!(contents, vec!["m1", "m3", "m4"]);
-
-        let _ = (m2, m3, m4);
-    }
-
-    #[test]
-    fn remove_node_on_root_with_single_child_promotes_child() {
-        let mut tree = MessageTree::new();
-        let root = tree.push(None, Message::new(Role::User, "root".to_owned()));
-        let child = tree.push(
-            Some(root),
-            Message::new(Role::Assistant, "child".to_owned()),
-        );
-
-        let removed = tree.remove_node(root);
-        assert!(removed);
-        assert_eq!(tree.nodes().len(), 1);
-        assert_eq!(tree.node(0).unwrap().message.content, "child");
-        assert_eq!(tree.node(0).unwrap().parent, None);
-        assert_eq!(tree.head(), Some(0));
-
-        let _ = child;
-    }
-
-    #[test]
-    fn remove_node_on_root_with_multiple_children_leaves_multiple_roots() {
-        let mut tree = MessageTree::new();
-        let root = tree.push(None, Message::new(Role::User, "root".to_owned()));
-        let alt_a = tree.push(
-            Some(root),
-            Message::new(Role::Assistant, "alt_a".to_owned()),
-        );
-        let _alt_b = tree.push(
-            Some(root),
-            Message::new(Role::Assistant, "alt_b".to_owned()),
-        );
-        tree.set_head(Some(alt_a));
-
-        let removed = tree.remove_node(root);
-        assert!(removed);
-        assert_eq!(tree.nodes().len(), 2);
-        for node in tree.nodes() {
-            assert_eq!(node.parent, None, "both survivors must be roots");
-        }
-        assert!(tree.head().is_some());
-        let head_content = tree
-            .node(tree.head().unwrap())
-            .unwrap()
-            .message
-            .content
-            .clone();
-        assert_eq!(head_content, "alt_a");
-    }
-
-    #[test]
-    fn remove_node_drops_preferred_child_entries_pointing_at_removed_id() {
-        let mut tree = MessageTree::new();
-        let m1 = tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        let m2 = tree.push(Some(m1), Message::new(Role::Assistant, "m2".to_owned()));
-        let _m3 = tree.push(Some(m1), Message::new(Role::Assistant, "m3".to_owned()));
-        tree.set_head(Some(m2));
-
-        let removed = tree.remove_node(m2);
-        assert!(removed);
-        for (&parent_id, &child_id) in tree.preferred_child_map() {
-            assert!(
-                tree.node(parent_id).is_some(),
-                "preferred_child parent must be a live node"
-            );
-            assert!(
-                tree.node(child_id).is_some(),
-                "preferred_child must point at a live node"
-            );
-        }
-    }
-
-    #[test]
-    fn remove_node_returns_false_for_unknown_id() {
-        let mut tree = MessageTree::new();
-        tree.push(None, Message::new(Role::User, "m1".to_owned()));
-        assert!(!tree.remove_node(42));
-    }
-
-    #[test]
-    fn current_branch_ids_linear_path() {
-        let mut tree = MessageTree::new();
-        let a = tree.push(None, Message::new(Role::User, "a".into()));
-        let b = tree.push(Some(a), Message::new(Role::Assistant, "b".into()));
-        let c = tree.push(Some(b), Message::new(Role::User, "c".into()));
-
-        assert_eq!(tree.current_branch_ids(), &[a, b, c]);
-    }
-
-    #[test]
-    fn current_branch_ids_after_branch() {
+    fn the_current_branch_is_the_path_to_the_head() {
         let mut tree = MessageTree::new();
         let root = tree.push(None, Message::new(Role::User, "root".into()));
         let left = tree.push(Some(root), Message::new(Role::Assistant, "left".into()));
-        tree.set_head(Some(root));
         let right = tree.push(Some(root), Message::new(Role::Assistant, "right".into()));
+        assert_eq!(tree.current_branch_ids(), [root, right]);
 
-        assert_eq!(tree.current_branch_ids(), &[root, right]);
-        let _ = left;
-    }
+        tree.set_head(Some(left));
+        assert_eq!(tree.current_branch_ids(), [root, left]);
 
-    #[test]
-    fn current_user_branch_ids_filters_roles() {
-        let mut tree = MessageTree::new();
-        let u1 = tree.push(None, Message::new(Role::User, "u1".into()));
-        let a1 = tree.push(Some(u1), Message::new(Role::Assistant, "a1".into()));
-        let u2 = tree.push(Some(a1), Message::new(Role::User, "u2".into()));
-
-        assert_eq!(tree.current_user_branch_ids(), &[u1, u2]);
-    }
-
-    #[test]
-    fn switch_sibling_wraps_around() {
-        let mut tree = MessageTree::new();
-        let root = tree.push(None, Message::new(Role::User, "root".into()));
-        let first = tree.push(Some(root), Message::new(Role::Assistant, "first".into()));
-        tree.set_head(Some(root));
-        let second = tree.push(Some(root), Message::new(Role::Assistant, "second".into()));
-
-        assert_eq!(tree.head(), Some(second));
-        tree.switch_sibling(1);
-        assert_eq!(tree.head(), Some(first));
-        tree.switch_sibling(-1);
-        assert_eq!(tree.head(), Some(second));
-    }
-
-    #[test]
-    fn retry_with_file_parent_puts_sibling_on_user() {
-        // Simulates cmd_retry + start_retry_streaming for a tree with a file
-        // snapshot parenting the user message. The retry branch must share the
-        // File node so the [N/M] sibling indicator lands on User, not File.
-        let mut tree = MessageTree::new();
-        let file = tree.push(
-            None,
-            Message::new(Role::System, "<file>README</file>".into()),
-        );
-        let user1 = tree.push(Some(file), Message::new(Role::User, "hi".into()));
-        let assistant1 = tree.push(Some(user1), Message::new(Role::Assistant, "hello".into()));
-
-        assert_eq!(tree.head(), Some(assistant1));
-
-        // retreat_trailing_assistant: head = user1
-        while tree
-            .head()
-            .and_then(|id| tree.node(id))
-            .is_some_and(|n| n.message.role == Role::Assistant)
-        {
-            tree.retreat_head();
-        }
-        assert_eq!(tree.head(), Some(user1));
-
-        // retreat_head: head = file
-        tree.retreat_head();
-        assert_eq!(tree.head(), Some(file));
-
-        // start_retry_streaming pushes a new user segment at head.
-        let user2 = tree.push(tree.head(), Message::new(Role::User, "hi".into()));
-        let assistant2 = tree.push(Some(user2), Message::new(Role::Assistant, "again".into()));
-
-        assert_eq!(tree.current_branch_ids(), &[file, user2, assistant2]);
-        assert_eq!(tree.sibling_info(file), Some((0, 1)));
-        assert_eq!(tree.sibling_info(user2), Some((1, 2)));
-        assert_eq!(tree.sibling_info(assistant2), Some((0, 1)));
-    }
-
-    #[test]
-    fn from_messages_builds_linear_tree() {
-        let messages = vec![
-            Message::new(Role::User, "first".into()),
-            Message::new(Role::Assistant, "second".into()),
-            Message::new(Role::User, "third".into()),
-        ];
-        let tree = MessageTree::from_messages(messages);
-
-        let ids = tree.current_branch_ids();
-        assert_eq!(ids.len(), 3);
-        assert_eq!(tree.node(ids[0]).unwrap().message.content, "first");
-        assert_eq!(tree.node(ids[1]).unwrap().message.content, "second");
-        assert_eq!(tree.node(ids[2]).unwrap().message.content, "third");
-        assert_eq!(tree.head(), Some(ids[2]));
+        tree.set_head(None);
+        assert!(tree.current_branch_ids().is_empty());
     }
 }

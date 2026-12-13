@@ -8,8 +8,6 @@ pub use message::{Message, ParseRoleError, Role};
 pub use time::{now_compact, now_iso8601};
 pub use tree::{MessageTree, Node, NodeId};
 
-use serde::{Deserialize, Serialize};
-
 use crate::character::CharacterId;
 use crate::persona::PersonaId;
 use crate::system_prompt::CharacterPresence;
@@ -48,25 +46,17 @@ impl SaveMode {
 }
 
 /// A conversation session: a message tree plus metadata (model, character, worldbooks, etc.).
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 pub struct Session {
     pub tree: MessageTree,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub character: Option<CharacterId>,
     /// The World books the session attaches, in attaching order.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub worldbooks: Vec<uuid::Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub persona: Option<PersonaId>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scenario: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub characters: Vec<crate::group_chat::CharacterAttachment>,
-    #[serde(default)]
     pub chat_mode: crate::group_chat::ChatMode,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub author_note: Option<crate::author_note::AuthorNote>,
 }
 
@@ -83,16 +73,6 @@ impl Session {
     /// Whether this is a group chat, which it is from its second attached character.
     pub fn is_group(&self) -> bool {
         self.characters.len() >= 2
-    }
-
-    pub fn retreat_trailing_assistant(&mut self) {
-        while self.tree.head().is_some_and(|id| {
-            self.tree
-                .node(id)
-                .is_some_and(|n| n.message.role == Role::Assistant)
-        }) {
-            self.tree.retreat_head();
-        }
     }
 }
 
@@ -138,47 +118,5 @@ mod tests {
             [0, 1, 2, 3].map(|count| with(count).is_group()),
             [false, false, true, true]
         );
-    }
-
-    #[test]
-    fn session_serde_round_trip_with_characters() {
-        let s = Session {
-            characters: vec![
-                crate::group_chat::CharacterAttachment {
-                    id: CharacterId::generate(),
-                    talkativeness: 0.7,
-                    action_points: 0.3,
-                },
-                crate::group_chat::CharacterAttachment {
-                    id: CharacterId::generate(),
-                    talkativeness: 0.4,
-                    action_points: 0.0,
-                },
-            ],
-            chat_mode: crate::group_chat::ChatMode::WeightedRandom,
-            ..Default::default()
-        };
-        let json = serde_json::to_string(&s).unwrap();
-        let back: Session = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.characters.len(), 2);
-        assert_eq!(back.characters[0].id, s.characters[0].id);
-        assert!((back.characters[0].talkativeness - 0.7).abs() < f32::EPSILON);
-        assert!((back.characters[0].action_points - 0.3).abs() < f32::EPSILON);
-        assert!(matches!(
-            back.chat_mode,
-            crate::group_chat::ChatMode::WeightedRandom
-        ));
-    }
-
-    #[test]
-    fn session_deserializes_legacy_json_without_new_fields() {
-        let json = r#"{"tree":{"nodes":[],"head":null,"preferred_child":{}}}"#;
-        let s: Session = serde_json::from_str(json).unwrap();
-        assert!(s.characters.is_empty());
-        assert!(matches!(
-            s.chat_mode,
-            crate::group_chat::ChatMode::ActionValue
-        ));
-        assert!(s.scenario.is_none());
     }
 }

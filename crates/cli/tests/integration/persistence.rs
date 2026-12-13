@@ -2,7 +2,7 @@ use crate::common;
 
 use adamantine_core::crypto;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
-use adamantine_core::session::{MessageTree, Role, Session};
+use adamantine_core::session::{Role, Session};
 use adamantine_storage::db::Database;
 
 #[test]
@@ -62,49 +62,6 @@ fn session_empty_round_trip() {
 
     assert_eq!(loaded.tree.branch_path().len(), 0);
     assert!(loaded.tree.head().is_none());
-}
-
-#[test]
-fn session_duplicate_subtree() {
-    let mut tree = MessageTree::new();
-    let n0 = tree.push(None, common::user_msg("first"));
-    let n1 = tree.push(Some(n0), common::assistant_msg("second"));
-    let _n2 = tree.push(Some(n1), common::user_msg("third"));
-
-    let copy_root = tree.duplicate_subtree(n1).expect("duplicate_subtree");
-
-    assert_ne!(copy_root, n1);
-
-    tree.set_message_content(copy_root, "modified copy".to_string());
-    let original = tree.node(n1).expect("original node");
-    assert_eq!(original.message.content, "second");
-
-    let copy = tree.node(copy_root).expect("copy node");
-    assert_eq!(copy.message.content, "modified copy");
-}
-
-#[test]
-fn session_set_message_content() {
-    let dir = common::temp_dir();
-    let db_path = dir.path().join("data.db");
-    let mut db = Database::open(&db_path, None).expect("open db");
-
-    let mut session = common::linear_session(vec![
-        common::user_msg("original"),
-        common::assistant_msg("reply"),
-    ]);
-
-    let head_id = session.tree.head().expect("has head");
-    let updated = session
-        .tree
-        .set_message_content(head_id, "edited reply".to_string());
-    assert!(updated, "set_message_content should return true");
-
-    db.insert_session("edit-1", &session).expect("insert");
-    let loaded = db.load_session("edit-1").expect("load");
-
-    let messages = loaded.tree.branch_path();
-    assert_eq!(messages[1].content, "edited reply");
 }
 
 #[test]

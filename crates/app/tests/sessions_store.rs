@@ -3,7 +3,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::presets::PresetLibrary;
@@ -298,10 +298,7 @@ fn a_fork_holds_only_the_branch_path_to_the_message_as_stored() {
 
     let forked = open_session(&db, &fork).unwrap();
     let expected = [0, 2, 3].map(|id| &original.tree.node(id).unwrap().message);
-    assert_eq!(
-        serde_json::to_value(forked.tree.branch_path()).unwrap(),
-        serde_json::to_value(expected).unwrap(),
-    );
+    assert_eq!(forked.tree.branch_path(), expected,);
     assert_eq!(forked.tree.node_count(), 3, "no sibling and nothing later");
     assert_eq!(forked.tree.head(), Some(2));
 }
@@ -452,12 +449,17 @@ fn a_fork_of_a_session_the_user_never_named_is_named_after_its_listed_name() {
     );
 }
 
-/// The stored session as a whole: its settings, links, messages, branch choices and head.
-fn whole_session(db: &Database, id: &str) -> (String, serde_json::Value, String) {
+/// The stored session as a whole: its settings, links, messages, head and branch choices.
+fn whole_session(db: &Database, id: &str) -> (String, String, String) {
     let session = open_session(db, id).unwrap();
+    let choices: BTreeMap<_, _> = session.tree.preferred_child_map().iter().collect();
     (
         settings_of(&session),
-        serde_json::to_value(&session.tree).unwrap(),
+        format!(
+            "{:?} {:?} {choices:?}",
+            session.tree.nodes(),
+            session.tree.head()
+        ),
         sampling_presets::for_session(db, id).unwrap().name,
     )
 }
@@ -1237,10 +1239,7 @@ fn an_upgrade_drops_the_instruct_preset_name_sessions_stored_and_keeps_the_sessi
         .database;
 
     let kept = open_session(&db, "kept").unwrap();
-    assert_eq!(
-        serde_json::to_value(kept.tree.branch_path()).unwrap(),
-        serde_json::to_value(stored.tree.branch_path()).unwrap(),
-    );
+    assert_eq!(kept.tree.branch_path(), stored.tree.branch_path(),);
     let columns = column_names(&database, "sessions");
     assert!(
         !columns.iter().any(|name| name == "template"),

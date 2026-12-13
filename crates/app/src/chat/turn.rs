@@ -2315,7 +2315,8 @@ mod tests {
         let reply = session.tree.head().unwrap();
         let original = session.tree.node(reply).unwrap().message.clone();
 
-        let edited = branches::edit_reply(&ctx, SESSION, reply, "Hello there.").unwrap();
+        let mut db = Database::open(group.db.path(), None).unwrap();
+        let edited = branches::edit_reply(&mut db, SESSION, reply, "Hello there.").unwrap();
 
         let session = group.stored();
         let message = &session.tree.node(edited).unwrap().message;

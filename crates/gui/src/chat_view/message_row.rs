@@ -305,7 +305,8 @@ fn row_editor(editing: &Editing, role: Role) -> AnyElement {
                 .with_size(EDITOR_SIZE)
                 .text_size(MESSAGE_BODY_SIZE)
                 .line_height(MESSAGE_LINE_HEIGHT)
-                .aria_label(label),
+                .aria_label(label)
+                .readonly(editing.is_saving()),
         )
         .into_any_element()
 }

@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::AppView;
 use super::roles::ReadPicture;
 use super::work::{Asked, Read};
-use crate::chat_view::{ChatMessage, ShownSession, visible_messages};
+use crate::chat_view::{ChatMessage, RowEdit, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::edit_group::GroupChoices;
 use crate::new_chat::missing_default_persona;
@@ -242,6 +242,7 @@ pub(super) enum SessionWrite {
         name: String,
     },
     Delete(String),
+    EditMessage(RowEdit),
     SwitchBranch {
         session: String,
         at: NodeId,
@@ -332,6 +333,26 @@ impl AppView {
             |view, message, _, cx| {
                 view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
+            },
+            cx,
+        );
+    }
+
+    /// Stores `edit`, then shows its session with it. An edit that cannot be stored goes on in its
+    /// editor.
+    pub(super) fn save_edit(&mut self, edit: RowEdit, cx: &mut Context<Self>) {
+        let (stored, refused) = (edit.clone(), edit.clone());
+        self.write_sessions(
+            "edit_message",
+            SessionWrite::EditMessage(edit.clone()),
+            move |db| edit.store(db),
+            move |view, (), _, cx| {
+                view.chat.update(cx, |chat, _| chat.edit_stored(&stored));
+                view.refresh_open_session(cx);
+            },
+            move |view, reason, _, cx| {
+                view.chat
+                    .update(cx, |chat, cx| chat.edit_refused(&refused, &reason, cx));
             },
             cx,
         );

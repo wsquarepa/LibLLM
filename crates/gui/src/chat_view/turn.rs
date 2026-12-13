@@ -245,7 +245,6 @@ impl ChatView {
     fn retry_of_current(&self, partial: Option<NodeId>) -> Option<Ask> {
         self.generation
             .as_ref()
-            .and_then(|generation| generation.request.ask())
-            .map(|ask| ask.after_failure(partial))
+            .map(|generation| generation.request.ask.after_failure(partial))
     }
 }

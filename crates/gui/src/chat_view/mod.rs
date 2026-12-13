@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
-use adamantine_app::chat::turn::{Ask, Storing, Turn, TurnEvent, read_prompt, run_turn};
+use adamantine_app::chat::turn::{Ask, Storing, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{
-    self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, SessionLane, StopHandle,
+    self, ChatConnection, ChatError, Direction, NextPrompt, SessionLane, StopHandle,
     TokenizerState, TurnOverrides, UnsavedReply,
 };
 use adamantine_app::conversation_export::ExportFormat;
@@ -37,10 +37,10 @@ use gpui::{
     Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Enter, Escape, InputContent, InputEvent, Position, TextareaState};
+use gpui_component::input::{Enter, Escape, InputContent, InputEvent, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, v_flex};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 pub use self::attach::thumbnail_selector;
 use self::attachment_viewer::AttachmentViewer;
@@ -68,13 +68,15 @@ use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
+use self::row_edit::Editing;
+pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};
 use self::steering::WhoSpeaksNext;
 pub use self::steering::{
     NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
 };
 pub use self::summary_row::{
-    NOT_SENT_DIVIDER_SELECTOR, SUMMARY_SAVE_WAITS, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, summary_failure_selector, summary_regenerate_selector,
+    summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
@@ -108,6 +110,7 @@ mod pending_attachments;
 mod pending_write;
 mod portrait_viewer;
 mod prompt_rail;
+mod row_edit;
 mod steering;
 mod summary_row;
 mod template_banner;
@@ -430,6 +433,9 @@ pub enum ChatViewEvent {
     StartSession,
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
+    /// A reply or Summary was edited in its row. The owner stores the edit, answers with
+    /// [`ChatView::edit_stored`] or [`ChatView::edit_refused`], and shows the session again.
+    SaveEdit(RowEdit),
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
     /// The composer submitted a Macro invocation for the owner to expand.
@@ -574,94 +580,19 @@ impl Failure {
     }
 }
 
-/// What the user asked of the model or the stored branch.
+/// What the user asked the model for.
 #[derive(Clone)]
-enum Request {
-    /// Asks the model for replies.
-    Ask {
-        ask: Ask,
-        /// Where the name of the speaker an [`Ask::Send`] names is in its text, which was typed
-        /// as a mention chip.
-        mention: Option<Range<usize>>,
-    },
-    /// Edits a Summary in place or stores an edited reply as a sibling, from the message's row.
-    /// Neither asks for a reply, and `role` is never [`Role::User`].
-    Edit {
-        node_id: NodeId,
-        role: Role,
-        /// The stored text the edit started from.
-        original: String,
-        text: String,
-    },
+struct Request {
+    ask: Ask,
+    /// Where the name of the speaker an [`Ask::Send`] names is in its text, which was typed as a
+    /// mention chip.
+    mention: Option<Range<usize>>,
 }
 
 impl From<Ask> for Request {
     fn from(ask: Ask) -> Self {
-        Self::Ask { ask, mention: None }
+        Self { ask, mention: None }
     }
-}
-
-impl Request {
-    /// What it asks the model for, or `None` for an edit that asks for no reply.
-    fn ask(&self) -> Option<&Ask> {
-        match self {
-            Self::Ask { ask, .. } => Some(ask),
-            Self::Edit { .. } => None,
-        }
-    }
-
-    /// Starts it in the session `session_id`, a turn in `lane`. A turn holds `in_flight` until
-    /// nothing of it is left to store, even once nobody follows it. An edit stores its text at
-    /// once, beside whatever runs in the lane.
-    fn run(
-        self,
-        ctx: ChatContext,
-        session_id: String,
-        lane: SessionLane,
-        stop: StopHandle,
-        in_flight: InFlightGuard,
-    ) -> anyhow::Result<Started> {
-        match self {
-            Self::Ask { ask, .. } => {
-                let turn = Turn {
-                    session_id,
-                    ask,
-                    overrides: TurnOverrides::default(),
-                    storing: Storing::MessageFirst,
-                };
-                let (work, events) = run_turn(ctx, turn, lane, stop);
-                tokio::spawn(async move {
-                    let _in_flight = in_flight;
-                    work.await;
-                });
-                return Ok(Started::Turn(events));
-            }
-            Self::Edit {
-                node_id,
-                role: Role::Summary,
-                original,
-                text,
-            } => {
-                adamantine_app::condensing::edit_summary(
-                    &ctx,
-                    &session_id,
-                    node_id,
-                    &original,
-                    &text,
-                )?;
-            }
-            Self::Edit { node_id, text, .. } => {
-                branches::edit_reply(&ctx, &session_id, node_id, &text)?;
-            }
-        }
-        Ok(Started::Stored)
-    }
-}
-
-/// What a request left running.
-enum Started {
-    Turn(mpsc::Receiver<TurnEvent>),
-    Stored,
 }
 
 /// A generation the view is following. Dropping it, whether the view moved to another session or
@@ -678,32 +609,14 @@ struct ActiveGeneration {
     /// Held until the view has followed the request to its end.
     _in_flight: InFlightGuard,
     _events: Task<()>,
-    /// Redraws that line as the seconds pass, while a reply is wanted.
-    _tick: Option<Task<()>>,
+    /// Redraws that line as the seconds pass.
+    _tick: Task<()>,
 }
 
 impl Drop for ActiveGeneration {
     fn drop(&mut self) {
         self.stop.stop();
     }
-}
-
-/// An edit that was refused while another message was open in the editor, which takes it back
-/// once that message is closed there.
-struct HeldEdit {
-    node_id: NodeId,
-    role: Role,
-    original: String,
-    text: String,
-}
-
-/// A message whose text is being edited in place.
-struct Editing {
-    node_id: NodeId,
-    role: Role,
-    original: String,
-    state: Entity<TextareaState>,
-    _subscription: Subscription,
 }
 
 /// The rendered markdown of one row and what it was prepared from, so that a row whose text has
@@ -807,7 +720,7 @@ pub struct ChatView {
     failure: Option<Failure>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
     unavailable: Option<SharedString>,
-    /// A retry or edit asked for while a generation runs, started once that generation has ended
+    /// A retry asked for while a generation runs, started once that generation has ended
     /// and the owner has shown what it stored.
     queued: Option<Request>,
     /// Whether a generation has ended and the owner has not yet shown the session as stored
@@ -837,7 +750,6 @@ pub struct ChatView {
     /// Where the composer card's top edge was painted, which the drawer rests on.
     card_top: Rc<Cell<Option<Pixels>>>,
     editing: Option<Editing>,
-    held_edit: Option<HeldEdit>,
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
     /// An edit refused while another was open in the composer, opened once that one is
@@ -995,7 +907,6 @@ impl ChatView {
             list_bounds: Rc::default(),
             card_top: Rc::default(),
             editing: None,
-            held_edit: None,
             composer_edit: None,
             held_composer_edit: None,
             composer,
@@ -1402,6 +1313,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let reloaded = self.end_awaited_reload();
+        self.close_stored_edit(window, cx);
         let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
         let shown = match (shown, self.shown.take()) {
             (Some(mut incoming), Some(current)) if same_session && self.generation.is_some() => {
@@ -1432,7 +1344,6 @@ impl ChatView {
             self.portrait_focus.clear();
             self.chip_focus.clear();
             self.editing = None;
-            self.held_edit = None;
             self.raw.clear();
             self.expanded_summaries.clear();
             self.cut_summaries.clear();
@@ -1457,7 +1368,6 @@ impl ChatView {
         });
         if !editing_is_shown {
             self.editing = None;
-            self.held_edit = None;
         }
         let composer_edit_is_shown = self.composer_edit_node().is_none_or(|node_id| {
             self.messages()
@@ -1490,6 +1400,7 @@ impl ChatView {
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_stored_edit(window, cx);
         if self.end_awaited_reload()
             && let Some(request) = self.queued.take()
         {
@@ -1530,7 +1441,7 @@ impl ChatView {
     /// `/next` given a name in a group, is refused with its text kept for fixing, anything else is
     /// sent as a message. A command the open chat cannot run, such as `/next` outside a group, is
     /// handed on and refused by its own handler, which clears the composer as every command
-    /// run does. While a reply is saved everything stays as typed.
+    /// run does. During a Save everything stays as typed.
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         if text.trim().is_empty() || self.waits_for_save(cx) {
@@ -1615,7 +1526,7 @@ impl ChatView {
             }
             self.clear_composer(window, cx);
         }
-        let request = Request::Ask {
+        let request = Request {
             ask,
             mention: mention.map(|mention| mention.range),
         };
@@ -1730,18 +1641,29 @@ impl ChatView {
         }
     }
 
-    /// Whether what the user asks for has to wait for the unsaved reply to be saved, which a note
-    /// then says. It is not queued, so what they typed for it stays where they see it.
-    fn waits_for_save(&mut self, cx: &mut Context<Self>) -> bool {
-        let saving = self.reply_save.is_some();
-        if saving {
-            self.show_note(composer::SAVING_REPLY_REASON, cx);
+    /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
+    fn saving_reason(&self) -> Option<&'static str> {
+        if self.reply_save.is_some() {
+            Some(composer::SAVING_REPLY_REASON)
+        } else if self.editing.as_ref().is_some_and(Editing::is_saving) {
+            Some(composer::SAVING_EDIT_REASON)
+        } else {
+            None
         }
-        saving
+    }
+
+    /// Whether what the user asks for has to wait for a Save to end, which a note then says. It is
+    /// not queued, so what they typed for it stays where they see it.
+    fn waits_for_save(&mut self, cx: &mut Context<Self>) -> bool {
+        let reason = self.saving_reason();
+        if let Some(reason) = reason {
+            self.show_note(reason, cx);
+        }
+        reason.is_some()
     }
 
     /// Runs `request`, after ending the generation in progress. What that one posted stays stored,
-    /// and so does what it had received, as a branch. Nothing runs while a reply is saved.
+    /// and so does what it had received, as a branch. Nothing runs during a Save.
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         if self.waits_for_save(cx) {
             return;
@@ -1796,7 +1718,7 @@ impl ChatView {
     }
 
     fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if request.ask().is_some() && self.character_deleted(cx) {
+        if self.character_deleted(cx) {
             self.show_note(dock::CHARACTER_DELETED, cx);
             return;
         }
@@ -1809,23 +1731,25 @@ impl ChatView {
         self.note = None;
         self.who_speaks_next = WhoSpeaksNext::Hidden;
         self.forget_draft();
-        if let Some(ask) = request.ask() {
-            self.show_who_answers(ask, cx);
-        }
+        self.show_who_answers(&request.ask, cx);
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
-        if let Some(ask) = request.ask() {
-            self.show_pending(ask);
-        }
+        self.show_pending(&request.ask);
 
         let stop = StopHandle::default();
-        let sent = request.clone();
-        let blocking_stop = stop.clone();
+        let turn = Turn {
+            session_id,
+            ask: request.ask.clone(),
+            overrides: TurnOverrides::default(),
+            storing: Storing::MessageFirst,
+        };
+        let turn_stop = stop.clone();
         let last_write = self.last_write.clone();
         let lane = self.lane.clone();
+        // Held until nothing of the turn is left to store, even once nobody follows it.
         let in_flight = self.in_flight.guard();
         // It runs whether or not the view is there to follow it, so what it posts is stored.
         let started = tokio_bridge::spawn_blocking(cx, move || {
@@ -1834,22 +1758,19 @@ impl ChatView {
             }
             let context = connection.read_context()?;
             let display = Arc::new(DisplaySettings::of_turn(&context));
-            let started = sent.run(context, session_id, lane, blocking_stop, in_flight)?;
-            anyhow::Ok((display, started))
+            let (work, events) = run_turn(context, turn, lane, turn_stop);
+            tokio::spawn(async move {
+                let _in_flight = in_flight;
+                work.await;
+            });
+            anyhow::Ok((display, events))
         });
         let events = cx.spawn_in(window, async move |this, cx| {
             let started = started.await.map_err(anyhow::Error::from).flatten();
             let events = this.update_in(cx, |view, window, cx| match started {
-                Ok((display, started)) => {
+                Ok((display, events)) => {
                     view.adopt_turn_display(display, cx);
-                    match started {
-                        Started::Turn(events) => Some(events),
-                        Started::Stored => {
-                            view.forget_fixed_summary_failure();
-                            view.finish_generation(cx);
-                            None
-                        }
-                    }
+                    Some(events)
                 }
                 Err(error) => {
                     view.request_refused(format!("{error:#}"), window, cx);
@@ -1863,7 +1784,6 @@ impl ChatView {
             this.update(cx, |view, cx| view.ended_without_result(cx))
                 .ok();
         });
-        let tick = request.ask().map(|_| Self::tick_status(cx));
         self.generation = Some(ActiveGeneration {
             stop,
             request,
@@ -1872,7 +1792,7 @@ impl ChatView {
             replies: 0,
             _in_flight: self.in_flight.guard(),
             _events: events,
-            _tick: tick,
+            _tick: Self::tick_status(cx),
         });
         cx.notify();
     }
@@ -1943,39 +1863,30 @@ impl ChatView {
 
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer with its attachments (to the draft set aside, during an edit), an edited
-    /// user message back to the composer as an edit, and an edited reply or Summary back to its
-    /// row's editor, instead of being lost. While another edit is open where it would go back to,
-    /// it waits for that one to be closed.
+    /// the composer with its attachments (to the draft set aside, during an edit), and an edited
+    /// message back to the composer as an edit, instead of being lost. While another edit is open
+    /// there, it waits for that one to be closed.
     fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_mut() else {
             return;
         };
-        let request = generation.request.clone();
+        let Request { ask, mention } = generation.request.clone();
         if let Some(shown) = self.shown.as_mut() {
             shown.messages = std::mem::take(&mut generation.before);
         }
-        match request {
-            Request::Ask {
-                ask:
-                    Ask::Send {
-                        text,
-                        attachments,
-                        speaker,
-                    },
-                mention,
+        match ask {
+            Ask::Send {
+                text,
+                attachments,
+                speaker,
             } => {
                 let chip = speaker.as_ref().zip(mention);
                 self.return_refused_send(&text, attachments, chip, window, cx);
             }
-            Request::Ask {
-                ask:
-                    Ask::Edit {
-                        node_id,
-                        text,
-                        attachments,
-                    },
-                ..
+            Ask::Edit {
+                node_id,
+                text,
+                attachments,
             } => {
                 let held = HeldComposerEdit {
                     node_id,
@@ -1984,24 +1895,7 @@ impl ChatView {
                 };
                 self.return_refused_composer_edit(held, window, cx);
             }
-            Request::Ask {
-                ask: Ask::Answer { .. } | Ask::RetryReply(_) | Ask::Continue,
-                ..
-            } => {}
-            Request::Edit {
-                node_id,
-                role,
-                original,
-                text,
-            } => {
-                let held = HeldEdit {
-                    node_id,
-                    role,
-                    original,
-                    text,
-                };
-                self.return_refused_row_edit(held, window, cx);
-            }
+            Ask::Answer { .. } | Ask::RetryReply(_) | Ask::Continue => {}
         }
         self.failure = Some(Failure::plain(message, None));
         self.finish_generation(cx);
@@ -2066,28 +1960,6 @@ impl ChatView {
         }
     }
 
-    /// Opens a refused reply or Summary edit in its row's editor again, or holds it until the
-    /// message open there is closed.
-    fn return_refused_row_edit(
-        &mut self,
-        held: HeldEdit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.editing.is_none() {
-            self.show_editor(
-                held.node_id,
-                held.role,
-                held.original,
-                held.text,
-                window,
-                cx,
-            );
-        } else {
-            self.held_edit = Some(held);
-        }
-    }
-
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.
     fn show_active_entries(&mut self, cx: &mut Context<Self>) {
         let active = self
@@ -2136,7 +2008,6 @@ impl ChatView {
     /// Drops what belongs to the Branch on screen before the stored path moves away from it.
     fn leave_branch(&mut self) {
         self.editing = None;
-        self.held_edit = None;
         // A reply that failed or could not be stored answers the branch on screen, not the next
         // one.
         self.failure = None;
@@ -2272,120 +2143,14 @@ impl ChatView {
         let Some(message) = self.messages().get(index) else {
             return;
         };
-        let Some(node_id) = message.node_id else {
-            return;
-        };
         if message.role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
             if let Some(connection) = self.connection.clone() {
                 self.open_composer_edit(index, &connection, window, cx);
             }
-            return;
+        } else {
+            self.open_row_editor(index, window, cx);
         }
-        let (role, original) = (message.role, message.stored_text.clone());
-        self.show_editor(node_id, role, original.clone(), original, window, cx);
-    }
-
-    /// Opens the editor on message `node_id` holding `text`, with the caret after it. `original`
-    /// is the stored text, which saving unchanged text is compared against. A user message is
-    /// never edited here but in the composer (ADR-0032), so `role` is never [`Role::User`].
-    fn show_editor(
-        &mut self,
-        node_id: NodeId,
-        role: Role,
-        original: String,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        debug_assert_ne!(role, Role::User, "user messages are edited in the composer");
-        let state = cx.new(|cx| {
-            // The row grows with its text and the transcript scrolls, so there is no row cap.
-            TextareaState::new(window, cx)
-                .auto_grow(1, usize::MAX)
-                .submit_on_enter(true)
-        });
-        let last_line = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
-        state.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            // The column is clamped to the line's end, which puts the caret after the text.
-            state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
-        });
-        let subscription =
-            cx.subscribe_in(&state, window, |view, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    view.commit_edit(window, cx);
-                }
-            });
-        window.focus(&state.read(cx).focus_handle(cx), cx);
-        self.editing = Some(Editing {
-            node_id,
-            role,
-            original,
-            state,
-            _subscription: subscription,
-        });
-        cx.notify();
-    }
-
-    /// Closes the editor, which then takes back an edit held for it whose message is shown.
-    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.take().is_none() {
-            return;
-        }
-        let held = self.held_edit.take().filter(|held| {
-            self.messages()
-                .iter()
-                .any(|message| message.node_id == Some(held.node_id))
-        });
-        match held {
-            Some(held) => {
-                self.show_editor(
-                    held.node_id,
-                    held.role,
-                    held.original,
-                    held.text,
-                    window,
-                    cx,
-                );
-            }
-            None => {
-                window.focus(&self.composer.read(cx).focus_handle(cx), cx);
-                cx.notify();
-            }
-        }
-    }
-
-    /// Stores the edited text. Text that is blank stays in the editor, and text that did not
-    /// change closes it without storing anything.
-    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.editing.as_ref() else {
-            return;
-        };
-        let text = editing.state.read(cx).value().to_string();
-        if text.trim().is_empty() {
-            return;
-        }
-        if text == editing.original {
-            self.cancel_edit(window, cx);
-            return;
-        }
-        let request = Request::Edit {
-            node_id: editing.node_id,
-            role: editing.role,
-            original: editing.original.clone(),
-            text,
-        };
-        let is_summary = editing.role == Role::Summary;
-        if self.waits_for_save(cx) {
-            return;
-        }
-        if is_summary && !self.can_condense() {
-            self.show_note(SUMMARY_SAVE_WAITS, cx);
-            return;
-        }
-        self.cancel_edit(window, cx);
-        self.begin(request, window, cx);
     }
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
@@ -2873,16 +2638,10 @@ impl Render for ChatView {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_app::chat::turn::TurnEvent;
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-
-    fn stored(node_id: NodeId, role: Role, text: &str) -> ChatMessage {
-        ChatMessage {
-            node_id: Some(node_id),
-            ..ChatMessage::pending(role, text, &DisplaySettings::new(&[], None), None)
-        }
-    }
 
     /// A chat window showing a stored session of `messages`.
     fn chat_showing(
@@ -2909,48 +2668,6 @@ mod tests {
             );
         });
         (chat, visual)
-    }
-
-    #[gpui::test]
-    fn an_edit_refused_while_another_message_is_in_the_editor_comes_back_once_it_closes(
-        cx: &mut TestAppContext,
-    ) {
-        let (chat, visual) = chat_showing(
-            vec![
-                stored(0, Role::User, "Question"),
-                stored(1, Role::Assistant, "Answer"),
-                stored(2, Role::User, "Another"),
-                stored(3, Role::Assistant, "Second answer"),
-            ],
-            cx,
-        );
-        let refused = HeldEdit {
-            node_id: 3,
-            role: Role::Assistant,
-            original: "Second answer".to_owned(),
-            text: "Second answer, edited".to_owned(),
-        };
-        let editor_text = |visual: &mut VisualTestContext| {
-            chat.read_with(visual, |chat, cx| chat.editor_text(cx))
-        };
-
-        chat.update_in(visual, |chat, window, cx| {
-            chat.open_editor(1, window, cx);
-            chat.return_refused_row_edit(refused, window, cx);
-        });
-
-        assert_eq!(
-            editor_text(visual).as_deref(),
-            Some("Answer"),
-            "the open editor keeps what it holds"
-        );
-        chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
-        assert_eq!(
-            editor_text(visual).as_deref(),
-            Some("Second answer, edited")
-        );
-        chat.update_in(visual, |chat, window, cx| chat.cancel_edit(window, cx));
-        assert_eq!(editor_text(visual), None);
     }
 
     #[gpui::test]

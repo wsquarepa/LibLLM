@@ -71,7 +71,7 @@ pub enum CondenseError {
 /// `original` is the stored text the edit started from. Errors if the text is blank, the
 /// Summary has changed, or it cannot be read or stored.
 pub fn edit_summary(
-    ctx: &ChatContext,
+    db: &mut Database,
     session_id: &str,
     node_id: NodeId,
     original: &str,
@@ -80,7 +80,9 @@ pub fn edit_summary(
     if text.trim().is_empty() {
         return Err(CondenseError::BlankEdit);
     }
-    let (mut db, session) = open_session(ctx, session_id).map_err(CondenseError::Read)?;
+    let session = db
+        .load_session(session_id)
+        .map_err(|error| CondenseError::Read(error.into()))?;
     let summary = summary_node(&session, session_id, node_id)?;
     if summary.message.content != original {
         return Err(CondenseError::BranchChanged {
@@ -88,7 +90,7 @@ pub fn edit_summary(
             node_id,
         });
     }
-    store_summary_text(&mut db, session_id, summary, text)
+    store_summary_text(db, session_id, summary, text)
 }
 
 fn summary_node<'a>(
@@ -1124,9 +1126,14 @@ mod tests {
                 Message::new(Role::Summary, "They met.".to_owned()),
             ],
         );
-        let ctx = offline_context(&store);
-        let edit = |node_id, original: &str, text: &str| {
-            edit_summary(&ctx, &store.session_id, node_id, original, text)
+        let mut edit = |node_id, original: &str, text: &str| {
+            edit_summary(
+                &mut store.reader,
+                &store.session_id,
+                node_id,
+                original,
+                text,
+            )
         };
 
         let blank = edit(ids[1], "They met.", " \n ");

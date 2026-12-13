@@ -73,6 +73,7 @@ const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
 pub(super) const SAVING_REPLY_REASON: &str = "Wait for the reply to be saved.";
+pub(super) const SAVING_EDIT_REASON: &str = "Wait for the edit to be saved.";
 const MOVING_BRANCH_REASON: &str = "Wait for the Branch to be stored.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
@@ -154,10 +155,7 @@ impl ChatView {
     /// runs. Between a group's replies, while its turn chain has no reply streaming, it says the
     /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
-        let generation = self
-            .generation
-            .as_ref()
-            .filter(|generation| generation.request.ask().is_some())?;
+        let generation = self.generation.as_ref()?;
         if self.summarizing {
             return Some(CONDENSING_STATUS.to_owned());
         }
@@ -259,8 +257,8 @@ impl ChatView {
             Some(CHARACTER_DELETED.into())
         } else if self.path_writes > 0 {
             Some(MOVING_BRANCH_REASON.into())
-        } else if self.reply_save.is_some() {
-            Some(SAVING_REPLY_REASON.into())
+        } else if let Some(reason) = self.saving_reason() {
+            Some(reason.into())
         } else if self.attachments.is_reading() {
             Some(READING_ATTACHMENTS_REASON.into())
         } else if self.composer.read(cx).value().trim().is_empty() {

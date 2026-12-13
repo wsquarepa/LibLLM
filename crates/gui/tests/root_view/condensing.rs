@@ -10,10 +10,10 @@ use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
-    DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, NOT_SENT_DIVIDER_SELECTOR,
-    SAVE_UNSAVED_SELECTOR, STATUS_STOP_SELECTOR, SUMMARY_SAVE_WAITS, body_selector, copy_selector,
-    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
-    summary_toggle_selector,
+    DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, EDIT_SAVE_WAITS,
+    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STATUS_STOP_SELECTOR, body_selector,
+    copy_selector, edit_selector, message_selector, summary_failure_selector,
+    summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -457,21 +457,39 @@ async fn a_quit_from_the_platform_while_a_send_waits_stores_its_message(cx: &mut
 }
 
 #[gpui::test]
-async fn a_reply_edited_during_condensing_is_stored_though_another_session_is_opened(
+async fn a_reply_edited_during_condensing_waits_in_its_editor_and_condensing_goes_on(
     cx: &mut TestAppContext,
 ) {
     let mut waiting = WaitingSend::condensing(cx);
     wait_for_idle_chat(&waiting.view, &mut waiting.visual);
+    let editor = |waiting: &WaitingSend| {
+        chat_value(&waiting.view, &waiting.visual, |chat, cx| {
+            chat.editor_text(cx)
+        })
+    };
 
     focus_message(&mut waiting.visual, 1);
     keys(&mut waiting.visual, "e");
     waiting.visual.simulate_input(" there");
     press_enter(&mut waiting.visual);
-    waiting.open_another_session();
 
+    assert_eq!(
+        chat_note(&waiting.view, &waiting.visual).as_deref(),
+        Some(EDIT_SAVE_WAITS)
+    );
+    assert_eq!(editor(&waiting).as_deref(), Some("Hi there"));
+    waiting.held.release();
     wait_until(&mut waiting.visual, |_| {
-        stored_messages(&waiting.id).contains(&(Role::Assistant, "Hi there".to_owned()))
+        !stored_summaries(&waiting.id).is_empty()
     });
+    settle_stored_work(&mut waiting.visual);
+    assert_eq!(editor(&waiting).as_deref(), Some("Hi there"));
+
+    press_enter(&mut waiting.visual);
+    settle_stored_work(&mut waiting.visual);
+
+    assert_eq!(editor(&waiting), None);
+    assert!(stored_messages(&waiting.id).contains(&(Role::Assistant, "Hi there".to_owned())));
 }
 
 #[gpui::test]
@@ -1403,7 +1421,7 @@ async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_save
 
     assert_eq!(
         chat_value(&view, &visual, |chat, _| chat.note().map(str::to_owned)),
-        Some(SUMMARY_SAVE_WAITS.to_owned())
+        Some(EDIT_SAVE_WAITS.to_owned())
     );
     assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
     assert_eq!(stored_summaries(&id)[0].0, SUMMARY);

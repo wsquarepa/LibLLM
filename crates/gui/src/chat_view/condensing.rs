@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use adamantine_app::chat::{SessionLane, StopHandle};
 use adamantine_app::condensing::{self, CondenseError, Condensed, Wanted};
-use adamantine_core::session::{NodeId, Role};
+use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{ChatView, ChatViewEvent, Request};
+use super::{ChatView, ChatViewEvent};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
@@ -93,10 +93,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Whether condensing, or saving an unsaved reply, can start now: neither of them nor a request
-    /// is running, since each stores messages.
+    /// Whether condensing, or saving an unsaved reply or an edit, can start now: none of them nor a
+    /// request is running, since each stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.condensing.is_none() && self.generation.is_none() && self.reply_save.is_none()
+        self.condensing.is_none() && self.generation.is_none() && self.saving_reason().is_none()
     }
 
     /// Shows how making a Summary ended, on its own or in a turn.
@@ -144,20 +144,6 @@ impl ChatView {
             self.summarizing = false;
             self.condense_failure = Some("Condensing ended without a result.".into());
             cx.notify();
-        }
-    }
-
-    /// Forgets why the last regeneration of a Summary failed once the edit of it that the
-    /// generation in progress made has stored the user's own text in its place.
-    pub(super) fn forget_fixed_summary_failure(&mut self) {
-        if let Some(generation) = &self.generation
-            && let Request::Edit {
-                node_id,
-                role: Role::Summary,
-                ..
-            } = &generation.request
-        {
-            self.summary_failures.remove(node_id);
         }
     }
 

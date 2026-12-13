@@ -15,6 +15,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 use gpui_kit_assets::IconName;
 
 use super::message_row;
+use super::row_edit::Editing;
 use super::summary_row::summary_regenerate_selector;
 use super::{
     ChatMessage, ChatView, ChatViewEvent, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
@@ -165,13 +166,15 @@ fn offered_actions(row: RowKind<'_>, state: ActionState) -> Vec<Offered> {
     }
     actions.push(offer(MessageAction::Copy, true));
     if stored && message.role == Role::Summary {
-        actions.push(offer(MessageAction::Edit, connected && !state.regenerating));
+        actions.push(offer(MessageAction::Edit, !state.regenerating));
         actions.push(offer(
             MessageAction::Regenerate,
             connected && state.can_condense && !state.editing,
         ));
     } else if stored {
-        actions.push(offer(MessageAction::Edit, connected));
+        // The edit of a user message asks for a reply.
+        let editable = connected || message.role != Role::User;
+        actions.push(offer(MessageAction::Edit, editable));
         actions.push(offer(MessageAction::Fork, true));
         actions.push(offer(MessageAction::Raw, true));
     }
@@ -303,7 +306,7 @@ impl ChatView {
             return Some(
                 Self::pill_frame(index, true, cx)
                     .child(self.edit_save_button(index, cx))
-                    .child(Self::edit_cancel_button(index, cx)),
+                    .child(self.edit_cancel_button(index, cx)),
             );
         }
         let shown = self.shows_actions(index, window, cx);
@@ -328,30 +331,28 @@ impl ChatView {
         Some(pill)
     }
 
-    /// Saves the edit of row `index`. A Summary cannot be saved while a reply or condensing
-    /// stores messages.
+    /// Saves the edit of row `index`. While it cannot, its tooltip says why.
     fn edit_save_button(&self, index: usize, cx: &Context<Self>) -> AnyElement {
-        let waits = self
-            .messages()
-            .get(index)
-            .is_some_and(|message| message.role == Role::Summary && !self.can_condense());
-        let label = SharedString::from("Save");
+        let waits = self.edit_waits();
+        let label = "Save";
         let button = Button::new(("chat-edit-save", index))
             .icon(IconName::Check)
             .ghost()
             .xsmall()
-            .disabled(waits)
-            .accessibility_label(label.clone())
+            .disabled(waits.is_some())
+            .accessibility_label(label)
             .on_click(cx.listener(|view, _, window, cx| view.commit_edit(window, cx)));
-        tooltipped(EDIT_SAVE_SELECTOR, Some(label), button).into_any_element()
+        let tooltip = SharedString::from(waits.unwrap_or(label));
+        tooltipped(EDIT_SAVE_SELECTOR, Some(tooltip), button).into_any_element()
     }
 
-    fn edit_cancel_button(index: usize, cx: &Context<Self>) -> AnyElement {
+    fn edit_cancel_button(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let label = SharedString::from("Cancel");
         let button = Button::new(("chat-edit-cancel", index))
             .icon(IconName::Close)
             .ghost()
             .xsmall()
+            .disabled(self.editing.as_ref().is_some_and(Editing::is_saving))
             .accessibility_label(label.clone())
             .on_click(cx.listener(|view, _, window, cx| view.cancel_edit(window, cx)));
         tooltipped(EDIT_CANCEL_SELECTOR, Some(label), button).into_any_element()

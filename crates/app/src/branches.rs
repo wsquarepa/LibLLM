@@ -11,7 +11,7 @@ use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::db::{Database, SessionChanges, Under};
 
 use crate::attachments::Attachment;
-use crate::chat::{ChatContext, ChatError, Direction, open_session, snapshot_messages};
+use crate::chat::{ChatError, Direction, snapshot_messages};
 use crate::condensing::is_file_snapshot;
 
 /// Where `node_id` stands among the versions of its message as (zero-based index, how many there
@@ -234,7 +234,7 @@ fn edited(original: &Message, text: &str) -> Message {
 /// [`ChatError::SessionNotFound`] for an unknown session, and [`ChatError::Storage`] when the
 /// database cannot be read or written.
 pub fn edit_reply(
-    ctx: &ChatContext,
+    db: &mut Database,
     session_id: &str,
     node_id: NodeId,
     new_text: &str,
@@ -242,7 +242,7 @@ pub fn edit_reply(
     if new_text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
-    let (mut db, session) = open_session(ctx, session_id)?;
+    let session = db.load_session(session_id)?;
     let original = session
         .tree
         .node(node_id)
@@ -265,12 +265,12 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::chat::StopHandle;
     use crate::chat::tests::{
         self, Store, all_events, api_url, contents, context, refusal, sse_body, start, store,
         stored,
     };
     use crate::chat::turn::{Ask, TurnEvent};
+    use crate::chat::{ChatContext, StopHandle};
 
     /// Serves one reply per request, in the order given.
     async fn replies(texts: &[&str]) -> MockServer {
@@ -456,13 +456,18 @@ mod tests {
 
     #[tokio::test]
     async fn editing_a_reply_adds_a_sibling_without_asking_the_model() {
-        let store = store();
+        let mut store = store();
         let server = replies(&["alpha"]).await;
         let ctx = context(&store, &api_url(&server));
         let reply = say(&ctx, &store, "Hello").await;
 
-        let node_id =
-            edit_reply(&ctx, &store.session_id, reply, "  my own words\n").expect("edit is stored");
+        let node_id = edit_reply(
+            &mut store.reader,
+            &store.session_id,
+            reply,
+            "  my own words\n",
+        )
+        .expect("edit is stored");
 
         let session = reload(&store.path, &store.session_id);
         assert_eq!(
@@ -552,14 +557,14 @@ mod tests {
             }
         ));
         assert!(matches!(
-            edit_reply(&ctx, &store.session_id, 0, "text"),
+            edit_reply(&mut store.reader, &store.session_id, 0, "text"),
             Err(ChatError::NotEditable {
                 node_id: 0,
                 role: Role::User
             })
         ));
         assert!(matches!(
-            edit_reply(&ctx, &store.session_id, 1, " "),
+            edit_reply(&mut store.reader, &store.session_id, 1, " "),
             Err(ChatError::EmptyMessage)
         ));
         assert_eq!(stored(&store).tree.node_count(), 3);

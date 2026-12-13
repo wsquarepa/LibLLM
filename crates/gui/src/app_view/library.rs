@@ -341,9 +341,10 @@ impl AppView {
         self.open_library_editing(LibraryStart::Browse, window, cx);
     }
 
-    /// Opens the Library directly at a system prompt draft. Saving passes its stored UUID to
-    /// `on_saved` after returning to the caller. Cancelling drops the callback. An open Library
-    /// takes the editor in place when it is free to, and a toast says why when it is not.
+    /// Opens the Library directly at a system prompt draft. Every save passes the
+    /// stored UUID to `on_saved`, with the editor still open when the form changed meanwhile.
+    /// Cancelling drops the callback. An open Library takes the editor in place when it is free
+    /// to, and a toast says why when it is not.
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,

@@ -138,9 +138,11 @@ impl DraftHead {
         &self.title
     }
 
-    /// Titles the editor `name`, which its draft is now stored under.
+    /// Titles the editor `name`, which its draft is now stored under, and forgets why a save before
+    /// was refused. What is said of the name stays: it may be about one typed since.
     pub(super) fn stored_as(&mut self, name: &str) {
         self.title = name.to_owned().into();
+        self.error = None;
     }
 
     /// The text the Name field holds.

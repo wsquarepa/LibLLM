@@ -205,6 +205,14 @@ async fn a_picture_that_arrives_around_a_save_stays_in_the_draft(cx: &mut TestAp
             click_unsettled(&mut visual, change_picture);
             visual.simulate_path_prompt_response(|_| Some(vec![path]));
             wait_until(&mut visual, |_| picture.has_reader());
+            stored_database()
+                .execute_batch(&refuse_every_new_object())
+                .expect("the triggers are created");
+            press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+            wait_until(&mut visual, |visual| {
+                rendered(visual, EDITOR_ERROR_SELECTOR).is_some()
+            });
+            allow_new_objects();
             let held = hold_write_lock();
             let has_picture =
                 |visual: &mut VisualTestContext| draft_picture(&view, visual, kind).is_some();
@@ -230,6 +238,11 @@ async fn a_picture_that_arrives_around_a_save_stays_in_the_draft(cx: &mut TestAp
 
             assert_eq!(kept_has_picture(table), Ok(false), "{case}");
             assert!(has_picture(&mut visual), "{case}");
+            let refused = rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some();
+            assert!(
+                !refused,
+                "{case}: the refusal outlived the save that went through"
+            );
             press(&mut visual, SAVE_DRAFT_KEYS);
             assert_eq!(open_name(&view, &visual), None, "{case}");
             assert_eq!(kept_has_picture(table), Ok(true), "{case}");

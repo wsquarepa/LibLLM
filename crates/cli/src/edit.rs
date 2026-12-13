@@ -36,20 +36,23 @@ async fn edit_character(name: &str, db: &mut Database) -> Result<()> {
         .find_character(name)?
         .ok_or_else(|| anyhow::anyhow!("no character is named {name:?}"))?;
     let card = db.load_character(&id)?;
-    let edited = edit_in_editor(&id.to_string(), &serde_json::to_string_pretty(&card)?).await?;
-    let edited_card: CharacterCard = serde_json::from_str(&edited)
-        .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
-    db.update_character(&id, &edited_card)?;
-    tracing::info!(
-        kind = "character",
-        %id,
-        renamed = edited_card.name.trim() != card.name,
-        bytes = edited.len(),
-        result = "ok",
-        "edit.save"
-    );
-    eprintln!("Saved character: {}", edited_card.name.trim());
-    Ok(())
+    let json = serde_json::to_string_pretty(&card)?;
+    edit_in_editor(&id.to_string(), &json, |edited| {
+        let edited_card: CharacterCard = serde_json::from_str(edited)
+            .map_err(|e| anyhow::anyhow!("Invalid character JSON: {e}"))?;
+        db.update_character(&id, &edited_card)?;
+        tracing::info!(
+            kind = "character",
+            %id,
+            renamed = edited_card.name.trim() != card.name,
+            bytes = edited.len(),
+            result = "ok",
+            "edit.save"
+        );
+        eprintln!("Saved character: {}", edited_card.name.trim());
+        Ok(())
+    })
+    .await
 }
 
 /// Edits the World book named `name` in any capitalisation as its normalized JSON, which holds
@@ -63,46 +66,75 @@ async fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
         .find_worldbook(name)?
         .ok_or_else(|| anyhow::anyhow!("no World book is named {name:?}"))?;
     let book = db.get_worldbook(found.id)?;
-    let edited =
-        edit_in_editor(&found.id.to_string(), &serde_json::to_string_pretty(&book)?).await?;
-    let book: WorldBook = serde_json::from_str(&edited)
-        .map_err(|e| anyhow::anyhow!("Invalid worldbook JSON: {e}"))?;
-    db.save_worldbook(found.id, &book)?;
-    tracing::info!(
-        kind = "worldbook",
-        id = %found.id,
-        bytes = edited.len(),
-        result = "ok",
-        "edit.save"
-    );
-    eprintln!("Saved worldbook: {}", book.name.trim());
-    Ok(())
+    let json = serde_json::to_string_pretty(&book)?;
+    edit_in_editor(&found.id.to_string(), &json, |edited| {
+        let book: WorldBook = serde_json::from_str(edited)
+            .map_err(|e| anyhow::anyhow!("Invalid worldbook JSON: {e}"))?;
+        db.save_worldbook(found.id, &book)?;
+        tracing::info!(
+            kind = "worldbook",
+            id = %found.id,
+            bytes = edited.len(),
+            result = "ok",
+            "edit.save"
+        );
+        eprintln!("Saved worldbook: {}", book.name.trim());
+        Ok(())
+    })
+    .await
 }
 
-/// Hands `json` to `$EDITOR` (default `vi`) as a file named after `stem` and returns what the
-/// editor left. The file is in a directory of its own in the data directory, readable only by its
-/// owner, which is removed, with whatever the editor wrote beside the file, before this returns.
+/// Hands `json` to `$EDITOR` (default `vi`) as a file named after `stem`, then passes what the
+/// editor left to `save`. The file is in a directory of its own in the data directory, readable
+/// only by its owner.
+///
+/// Text the user typed that cannot be read back or that `save` refuses stays there, and the error
+/// names the file. In every other case the directory is removed, with whatever the editor wrote
+/// beside the file, before this returns.
+///
 /// Errors when the file cannot be written or read, when the editor fails to run or exits
-/// unsuccessfully, and when `admc` is told to stop while the editor is open.
-pub(crate) async fn edit_in_editor(stem: &str, json: &str) -> Result<String> {
+/// unsuccessfully, when `save` fails, and when `admc` is told to stop while the editor is open.
+pub(crate) async fn edit_in_editor(
+    stem: &str,
+    json: &str,
+    save: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
     // Listening starts before the copy exists and ends after it is gone, so no signal can end the
     // process in between.
     let mut stopped = pin!(stop_signal()?);
     let copy = private_dir()?;
-    let path = copy.path().join(format!("{stem}.json"));
+    let file_name = format!("{stem}.json");
+    let path = copy.path().join(&file_name);
     create_file_restricted(&path)?.write_all(json.as_bytes())?;
     tracing::debug!(phase = "write", result = "ok", path = %path.display(), bytes = json.len(), "edit.temp_file");
 
-    let edited = tokio::select! {
-        closed = run_editor(&path) => {
-            closed.and_then(|()| Ok(std::fs::read_to_string(&path)?))
-        }
+    let closed = tokio::select! {
+        closed = run_editor(&path) => closed,
         () = &mut stopped => Err(anyhow::anyhow!(
             "stopped while the editor was open; nothing was saved"
         )),
     };
-    remove(copy);
-    edited
+    if let Err(error) = closed {
+        remove(copy);
+        return Err(error);
+    }
+
+    let edited = std::fs::read_to_string(&path);
+    let typed = match &edited {
+        Ok(text) => text != json,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    let saved = edited.map_err(Into::into).and_then(|text| save(&text));
+    match saved {
+        Err(error) if typed => Err(error.context(format!(
+            "the edit was not saved; your text is in {}",
+            copy.keep().join(file_name).display()
+        ))),
+        saved => {
+            remove(copy);
+            saved
+        }
+    }
 }
 
 /// A new directory in the data directory that only its owner can enter. Its name is never one an

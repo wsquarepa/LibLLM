@@ -315,8 +315,11 @@ async fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Resul
         }
         .into());
     }
-    let edited = crate::edit::edit_in_editor(&id.to_string(), &library.json(db, id)?).await?;
-    library.save_json(db, id, &edited)?;
+    let json = library.json(db, id)?;
+    crate::edit::edit_in_editor(&id.to_string(), &json, |edited| {
+        library.save_json(db, id, edited)
+    })
+    .await?;
     println!(
         "Saved the {} preset \"{}\".",
         library.kind(),

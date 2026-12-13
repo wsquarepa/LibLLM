@@ -12,6 +12,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::preset_store;
+use adamantine_core::preset::ContextPreset;
+use adamantine_storage::db::Database;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::common;
@@ -21,6 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const CHARACTER: &[&str] = &["edit", "character", "Ada"];
 const WORLD_BOOK: &[&str] = &["edit", "worldbook", "Lore"];
 const PRESET: &[&str] = &["preset", "edit", "--kind", "instruct", "ChatML"];
+const NO_COPIES: [PathBuf; 0] = [];
 const ITEMS: [&[&str]; 3] = [CHARACTER, WORLD_BOOK, PRESET];
 
 /// A data directory, with a space in its path, that holds every one of [`ITEMS`] and a second
@@ -123,6 +127,51 @@ fn finish(mut admc: Child) -> Output {
 }
 
 #[test]
+fn text_that_cannot_be_saved_is_kept_privately_and_its_path_printed() {
+    let (_dir, data) = data_dir();
+    let unfinished = r#"{"name": "half a"#;
+    let taken_name = r#"{"name": "Bob", "description": "typed for an hour"}"#;
+
+    for (item, typed) in [
+        (CHARACTER, unfinished),
+        (WORLD_BOOK, unfinished),
+        (PRESET, unfinished),
+        (CHARACTER, taken_name),
+    ] {
+        let before = stored(&data, item);
+        let earlier = copies(&data);
+
+        let output = edit(&data, item, r#"printf '%s' "$TYPED" > "$1""#)
+            .env("TYPED", typed)
+            .output()
+            .unwrap();
+
+        let stderr = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{item:?}: {stderr}");
+        let kept: Vec<_> = copies(&data)
+            .into_iter()
+            .filter(|copy| !earlier.contains(copy))
+            .collect();
+        let [kept] = kept.as_slice() else {
+            panic!("{item:?} kept {kept:?}: {stderr}");
+        };
+        assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let [file] = std::fs::read_dir(kept)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(
+            stderr.contains(file.to_str().unwrap()),
+            "{item:?}: {stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
+        assert_eq!(stored(&data, item), before);
+    }
+}
+
+#[test]
 fn the_decrypted_copy_is_private_and_goes_with_what_the_editor_left_beside_it() {
     let (_dir, data) = data_dir();
 
@@ -145,9 +194,30 @@ fn the_decrypted_copy_is_private_and_goes_with_what_the_editor_left_beside_it() 
             );
             let mode = std::fs::read_to_string(data.with_file_name("mode")).unwrap();
             assert_eq!(mode, "-rw-------\n");
-            assert_eq!(copies(&data), [PathBuf::new(); 0], "{item:?}, {outcome}");
+            assert_eq!(copies(&data), NO_COPIES, "{item:?}, {outcome}");
         }
     }
+}
+
+/// An import stores a preset the editor's save refuses, so closing it unchanged is refused too.
+#[test]
+fn an_unchanged_edit_that_is_refused_leaves_no_copy() {
+    let (_dir, data) = data_dir();
+    let db = Database::open(&data.join("data.db"), None).unwrap();
+    let unclosed = ContextPreset {
+        name: "Unclosed".to_owned(),
+        story_string: "{{#if persona}}{{persona}}".to_owned(),
+    };
+    preset_store::create(&db, &unclosed).unwrap();
+    drop(db);
+    let item = ["preset", "edit", "--kind", "context", "Unclosed"];
+
+    let output = edit(&data, &item, ":").output().unwrap();
+
+    let stderr = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot be saved"), "{stderr}");
+    assert_eq!(copies(&data), NO_COPIES);
 }
 
 #[test]
@@ -193,12 +263,7 @@ fn stopping_admc_removes_the_decrypted_copy_and_saves_nothing() {
 
         let output = finish(admc);
         assert!(!output.status.success(), "{signal:?}");
-        assert_eq!(
-            copies(&data),
-            [PathBuf::new(); 0],
-            "{signal:?}: {}",
-            stderr(&output)
-        );
+        assert_eq!(copies(&data), NO_COPIES, "{signal:?}: {}", stderr(&output));
         assert_eq!(stored(&data, item), before, "{signal:?}");
     }
 }
@@ -215,5 +280,5 @@ cp "$1" "$OUT/copy"; touch "$OUT/ready"; while :; do sleep 0.05; done"#;
 
     assert_saved(&finish(admc));
     assert!(stored(&data, CHARACTER).contains("A programmer."));
-    assert_eq!(copies(&data), [PathBuf::new(); 0]);
+    assert_eq!(copies(&data), NO_COPIES);
 }

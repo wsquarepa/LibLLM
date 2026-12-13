@@ -243,7 +243,7 @@ fn a_copy_left_by_a_killed_run_is_never_reused() {
     let (_dir, data) = data_dir();
     let admc = start(
         &data,
-        edit(&data, CHARACTER, r#"touch "$OUT/ready"; exec sleep 30"#),
+        edit(&data, CHARACTER, r#": > "$OUT/ready"; exec sleep 30"#),
     );
     kill_process(Pid::from_child(&admc), Signal::KILL).unwrap();
     finish(admc);
@@ -274,7 +274,7 @@ fn stopping_admc_removes_the_decrypted_copy_and_saves_nothing() {
     ] {
         let (_dir, data) = data_dir();
         let before = stored(&data, item);
-        let script = r#"echo typed >> "$1"; touch "$OUT/ready"; exec sleep 30"#;
+        let script = r#"echo typed >> "$1"; : > "$OUT/ready"; exec sleep 30"#;
         let admc = start(&data, edit(&data, item, script));
 
         send(Pid::from_child(&admc), signal).unwrap();
@@ -291,7 +291,7 @@ fn stopping_admc_removes_the_decrypted_copy_and_saves_nothing() {
 fn ctrl_c_that_the_editor_survives_does_not_end_the_edit() {
     let (_dir, data) = data_dir();
     let script = r#"trap 'sed "s/mathematician/programmer/" "$OUT/copy" > "$1"; exit 0' INT
-cp "$1" "$OUT/copy"; touch "$OUT/ready"; while :; do sleep 0.05; done"#;
+cp "$1" "$OUT/copy"; : > "$OUT/ready"; while :; do sleep 0.05; done"#;
     let admc = start(&data, edit(&data, CHARACTER, script));
 
     kill_process_group(Pid::from_child(&admc), Signal::INT).unwrap();

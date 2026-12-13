@@ -152,8 +152,6 @@ enum Stage {
     Working,
     /// The work failed for this reason; only Close is left.
     Failed(SharedString),
-    /// The work could not start for this reason, and may be confirmed again.
-    Refused(SharedString),
     Closed,
 }
 
@@ -184,28 +182,11 @@ impl Reported {
 
     /// Shows why the work failed under the question, leaving only Close, which takes the focus.
     pub fn fail(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-        self.stop(message.into(), Stage::Failed, window, cx);
-    }
-
-    /// Shows why the work could not start under the question, leaving Cancel and the danger
-    /// button to answer it again. Cancel takes the focus.
-    pub fn refuse(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-        self.stop(message.into(), Stage::Refused, window, cx);
-    }
-
-    /// Moves a question whose work is under way to the `stage` that says `message`, and gives
-    /// Cancel or Close the focus.
-    fn stop(
-        &self,
-        message: SharedString,
-        stage: fn(SharedString) -> Stage,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+        let message = message.into();
         self.0.update(cx, |question, cx| {
             if question.stage == Stage::Working {
                 feedback::asked_and_failed(cx, question.title, &message);
-                question.stage = stage(message);
+                question.stage = Stage::Failed(message);
                 window.focus(&question.cancel_focus, cx);
                 cx.notify();
             }
@@ -215,7 +196,7 @@ impl Reported {
 
 impl ReportedQuestion {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.stage, Stage::Asking | Stage::Refused(_)) {
+        if self.stage != Stage::Asking {
             return;
         }
         self.stage = Stage::Working;
@@ -240,7 +221,7 @@ impl Render for ReportedQuestion {
         };
         let failed = matches!(self.stage, Stage::Failed(_));
         let failure = match &self.stage {
-            Stage::Failed(message) | Stage::Refused(message) => Some(message.clone()),
+            Stage::Failed(message) => Some(message.clone()),
             Stage::Asking | Stage::Working | Stage::Closed => None,
         };
         let mut buttons = vec![(
@@ -399,69 +380,4 @@ fn layout(
                         .child(button)
                 })),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use gpui_component::Root;
-
-    use super::*;
-
-    struct Blank;
-
-    impl Render for Blank {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full()
-        }
-    }
-
-    fn click(visual: &mut VisualTestContext, selector: &'static str) {
-        let bounds = visual.debug_bounds(selector).expect("the button is drawn");
-        visual.simulate_click(bounds.center(), Modifiers::none());
-        visual.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn a_refused_confirmation_says_why_and_can_be_confirmed_again(cx: &mut TestAppContext) {
-        cx.update(gpui_component::init);
-        let window = cx.add_window(|window, cx| {
-            let blank = cx.new(|_| Blank);
-            Root::new(blank, window, cx)
-        });
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        let confirmations = Rc::new(Cell::new(0));
-        let counted = confirmations.clone();
-        visual.update(|window, cx| {
-            destructive_reported(
-                "Delete thing",
-                "Delete the thing?",
-                "Delete",
-                window,
-                cx,
-                move |reported, window, cx| {
-                    counted.set(counted.get() + 1);
-                    if counted.get() == 1 {
-                        reported.refuse("Something else is under way.", window, cx);
-                    } else {
-                        reported.finish(window, cx);
-                    }
-                },
-            );
-        });
-        visual.run_until_parked();
-
-        click(visual, CONFIRM_ACCEPT_SELECTOR);
-
-        assert_eq!(confirmations.get(), 1);
-        assert!(visual.debug_bounds(CONFIRM_ERROR_SELECTOR).is_some());
-        assert!(visual.debug_bounds(CONFIRM_CANCEL_SELECTOR).is_some());
-
-        click(visual, CONFIRM_ACCEPT_SELECTOR);
-
-        assert_eq!(confirmations.get(), 2);
-        assert!(visual.debug_bounds(CONFIRM_ACCEPT_SELECTOR).is_none());
-    }
 }

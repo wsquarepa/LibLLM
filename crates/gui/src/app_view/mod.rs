@@ -423,7 +423,9 @@ impl AppView {
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, cx),
                 ChatViewEvent::ListMacros => view.list_macros_for_drawer(cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(window, cx),
-                ChatViewEvent::ReviewRoles => view.open_library(window, cx),
+                ChatViewEvent::ReviewRoles => {
+                    view.open_library(window, cx);
+                }
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));
@@ -586,7 +588,9 @@ impl AppView {
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewChat => self.open_new_chat(window, cx),
-            SidebarEvent::OpenLibrary => self.open_library(window, cx),
+            SidebarEvent::OpenLibrary => {
+                self.open_library(window, cx);
+            }
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, window, cx);
             }

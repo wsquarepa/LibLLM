@@ -202,10 +202,7 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        if self.library().is_none() {
-            self.open_library(window, cx);
-        }
-        let Some(library) = self.library().cloned() else {
+        let Some(library) = self.open_library(window, cx) else {
             return;
         };
         if library.read(cx).import_committing(cx) {
@@ -459,10 +456,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library().is_none() {
-            self.open_library(window, cx);
-        }
-        if let Some(library) = self.library().cloned() {
+        if let Some(library) = self.open_library(window, cx) {
             library.update(cx, |library, cx| {
                 library.show_import(import, Arrival::Outside, window, cx)
             });

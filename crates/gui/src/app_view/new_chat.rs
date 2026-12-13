@@ -12,6 +12,7 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
+use super::library::LibraryStart;
 use super::modals::Modal;
 use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
@@ -162,10 +163,12 @@ impl AppView {
                     });
                 }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
-                WizardEvent::CreateCharacter => view.open_new_character_editor(window, cx),
+                WizardEvent::CreateCharacter => {
+                    view.open_library_editing(LibraryStart::NewCharacter, window, cx);
+                }
                 WizardEvent::NewSamplingPreset => {
                     let blank = EditorStart::Unsaved(PresetDraft::default());
-                    view.open_preset_editor(blank, window, cx);
+                    view.open_library_editing(LibraryStart::Preset(blank), window, cx);
                     view.preset_for_wizard = view
                         .library()
                         .and_then(|library| library.read(cx).editor_id())

@@ -13,14 +13,14 @@ use adamantine_storage::db::Database;
 use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
-use super::library::{CardStart, LibraryStart};
+use super::library::LibraryStart;
 use super::modals::{Modal, Newcomer};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::edit_group::Next;
-use crate::library::{Arrival, Leave};
+use crate::library::Leave;
 use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
@@ -220,11 +220,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = LibraryStart::Card(
-            CardStart::EditPersona(id),
-            Arrival::Settings(Section::General),
-        );
-        self.open_library_editing(start, window, cx);
+        self.open_library_editing(LibraryStart::DefaultPersona(id), window, cx);
     }
 
     pub(super) fn publish_presets(

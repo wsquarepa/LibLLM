@@ -636,8 +636,8 @@ mod while_held {
         unlocked_database(changed.db_key());
     }
 
-    /// Settings waits for a `config.toml` that could not be read as the app opened, and the group is
-    /// changed meanwhile.
+    /// Settings waits for a `config.toml` that could not be read as the app opened, and the group
+    /// is changed meanwhile.
     #[gpui::test]
     async fn settings_that_read_first_ask_about_a_group_changed_meanwhile(cx: &mut TestAppContext) {
         let _data_dir = isolated_data_dir();

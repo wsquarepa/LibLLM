@@ -22,10 +22,9 @@ use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
-    ThemeEditor, ThemeEditorStart, ThemeRequest,
+    EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest, ThemeEditor,
+    ThemeEditorStart, ThemeRequest,
 };
-use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
 
 const THEME_EXPORT_FAILED: &str = "Could not export the theme";
@@ -86,8 +85,7 @@ enum ThemeChangeError {
 
 impl AppView {
     pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library(window, cx);
-        if let Some(library) = self.library().cloned()
+        if let Some(library) = self.open_library(window, cx)
             && !library.update(cx, |library, cx| library.browse_themes(window, cx))
         {
             feedback::failure(
@@ -317,11 +315,7 @@ impl AppView {
             Some(name) => ThemeEditorStart::Edit(name),
             None => ThemeEditorStart::Duplicate(theme::built_in_name_for(&choice, window, cx)),
         };
-        self.open_library_editing(
-            LibraryStart::Theme(start, Arrival::Settings(Section::Appearance)),
-            window,
-            cx,
-        );
+        self.open_library_editing(LibraryStart::Theme(start), window, cx);
     }
 
     /// Stores `draft`, a new theme or an edit of a stored one, off the foreground, and shows the

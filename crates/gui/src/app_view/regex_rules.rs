@@ -79,8 +79,7 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
 impl AppView {
     /// Opens the Library on its Regex rules.
     pub(super) fn open_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library(window, cx);
-        if let Some(library) = self.library().cloned() {
+        if let Some(library) = self.open_library(window, cx) {
             library.update(cx, |library, cx| {
                 library.switch_kind(Kind::RegexRule, window, cx)
             });

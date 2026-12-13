@@ -15,6 +15,7 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
 
 use super::AppView;
+use super::library::LibraryStart;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
@@ -124,12 +125,13 @@ impl AppView {
             ChipEvent::Character(character) => self.replace_deleted_character(&id, character, cx),
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
-                self.open_preset_editor(EditorStart::Stored(preset), window, cx);
+                let stored = EditorStart::Stored(preset);
+                self.open_library_editing(LibraryStart::Preset(stored), window, cx);
             }
             ChipEvent::DuplicateSamplingPreset(preset) => self.edit_preset_copy(preset, cx),
             ChipEvent::NewSamplingPreset => {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
-                self.open_preset_editor(blank, window, cx);
+                self.open_library_editing(LibraryStart::Preset(blank), window, cx);
             }
             ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
             ChipEvent::EditSystemPrompt(prompt) => {
@@ -145,18 +147,28 @@ impl AppView {
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             ChipEvent::EditStoredCharacter(character) => {
-                self.open_character_editor(character, window, cx);
+                self.open_library_editing(LibraryStart::Character(character), window, cx);
             }
-            ChipEvent::NewCharacter => self.open_new_character_editor(window, cx),
+            ChipEvent::NewCharacter => {
+                self.open_library_editing(LibraryStart::NewCharacter, window, cx);
+            }
             ChipEvent::EditGroup => self.open_edit_group(&id, window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }
             ChipEvent::EditWorldBook(book) => {
-                self.edit_world_book_from_chip(book, None, window, cx);
+                let start = LibraryStart::WorldBook {
+                    id: book,
+                    entry: None,
+                };
+                self.open_library_editing(start, window, cx);
             }
             ChipEvent::OpenActiveEntry { book, entry } => {
-                self.edit_world_book_from_chip(book, Some(entry), window, cx);
+                let start = LibraryStart::WorldBook {
+                    id: book,
+                    entry: Some(entry),
+                };
+                self.open_library_editing(start, window, cx);
             }
             ChipEvent::NewWorldBook => self.new_world_book_from_chip(&id, window, cx),
         }

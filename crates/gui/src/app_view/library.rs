@@ -26,6 +26,7 @@ use crate::library::{
     SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
 use crate::portrait::PortraitId;
+use crate::settings_modal::Section;
 
 /// What an editor says about its draft, which `error` kept from being stored.
 pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
@@ -44,95 +45,27 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     }
 }
 
+/// The editor that the Library opens at for a user who asked for it from outside. Finishing it
+/// leads out of the Library, or back to Settings for what only Settings asks for.
 pub(super) enum LibraryStart {
-    Browse,
     Preset(EditorStart),
     /// The editor of an instruct, context or reasoning preset.
     GlobalPreset(PendingEditor),
+    /// The editor of a system prompt. Every save passes the stored UUID to the callback, with the
+    /// editor still open when the form changed meanwhile. Cancelling drops it.
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
-    /// The theme editor, which finishing leaves as the arrival says.
-    Theme(ThemeEditorStart, Arrival),
-    /// The editor of a character or persona, which finishing leaves as the arrival says.
-    Card(CardStart, Arrival),
-    /// A new Macro draft, which finishing it leaves for the composer.
+    /// The theme editor, from Settings.
+    Theme(ThemeEditorStart),
+    Character(CharacterId),
+    NewCharacter,
+    /// The editor of the default persona, from Settings.
+    DefaultPersona(PersonaId),
     NewMacro,
-    /// The editor of a stored World book at the entry in position `entry` of its list, which
-    /// finishing leaves for the chat.
+    /// The editor of a stored World book at the entry in position `entry` of its list.
     WorldBook {
         id: Uuid,
         entry: Option<usize>,
     },
-}
-
-impl LibraryStart {
-    /// Whether the start has to read what it opens an editor on before it can open it. The
-    /// Library then stays unshown until that read lands, so that its first frame is the editor.
-    fn reads_before_opening(&self) -> bool {
-        match self {
-            Self::Browse | Self::Theme(..) | Self::NewMacro => false,
-            Self::Preset(start) => matches!(start, EditorStart::Stored(_)),
-            Self::GlobalPreset(_) | Self::WorldBook { .. } => true,
-            Self::Prompt(start, _) => !matches!(start, SystemPromptEditorStart::New),
-            Self::Card(start, _) => !matches!(start, CardStart::NewCharacter),
-        }
-    }
-}
-
-/// A [`LibraryStart`] split by the section that opens it, each of which waits for its own
-/// listing before it opens the editor.
-#[derive(Default)]
-struct StartParts {
-    preset: Option<EditorStart>,
-    global: Option<PendingEditor>,
-    prompt: Option<(SystemPromptEditorStart, SystemPromptSaved)>,
-    theme: Option<(ThemeEditorStart, Arrival)>,
-    card: Option<(CardStart, Arrival)>,
-    new_macro: bool,
-    world_book: Option<(Uuid, Option<usize>)>,
-}
-
-impl From<LibraryStart> for StartParts {
-    fn from(start: LibraryStart) -> Self {
-        let none = Self::default();
-        match start {
-            LibraryStart::Browse => none,
-            LibraryStart::Preset(start) => Self {
-                preset: Some(start),
-                ..none
-            },
-            LibraryStart::GlobalPreset(pending) => Self {
-                global: Some(pending),
-                ..none
-            },
-            LibraryStart::Prompt(start, on_saved) => Self {
-                prompt: Some((start, on_saved)),
-                ..none
-            },
-            LibraryStart::Theme(start, arrival) => Self {
-                theme: Some((start, arrival)),
-                ..none
-            },
-            LibraryStart::Card(start, arrival) => Self {
-                card: Some((start, arrival)),
-                ..none
-            },
-            LibraryStart::NewMacro => Self {
-                new_macro: true,
-                ..none
-            },
-            LibraryStart::WorldBook { id, entry } => Self {
-                world_book: Some((id, entry)),
-                ..none
-            },
-        }
-    }
-}
-
-/// The character or persona editor that a Library opened from outside starts on.
-pub(super) enum CardStart {
-    EditCharacter(CharacterId),
-    NewCharacter,
-    EditPersona(PersonaId),
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -224,69 +157,27 @@ fn prompt_for_picture(
 }
 
 impl AppView {
-    /// Opens the Library straight at a sampling preset editor, so that finishing there returns
-    /// to where the user was.
-    pub(super) fn open_preset_editor(
-        &mut self,
-        start: EditorStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.library().cloned() {
-            Some(library) => library.update(cx, |library, cx| {
-                library.edit_preset_from_outside(start, window, cx);
-            }),
-            None => self.open_library_editing(LibraryStart::Preset(start), window, cx),
-        }
-    }
-
-    /// Opens the Library straight at the editor of the stored character `id`, so that finishing
-    /// there returns to where the user was. The Character chip's Edit and the Cast menu's use it.
-    pub(super) fn open_character_editor(
-        &mut self,
-        id: CharacterId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.library().cloned() {
-            Some(library) => self.edit_character(&library, id, Arrival::Outside, cx),
-            None => {
-                let start = LibraryStart::Card(CardStart::EditCharacter(id), Arrival::Outside);
-                self.open_library_editing(start, window, cx);
-            }
-        }
-    }
-
-    /// Opens the Library straight at the editor of a new, unsaved character.
-    pub(super) fn open_new_character_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.library().cloned() {
-            Some(library) => library.update(cx, |library, cx| {
-                library.open_new_character(Arrival::Outside, window, cx);
-            }),
-            None => {
-                let start = LibraryStart::Card(CardStart::NewCharacter, Arrival::Outside);
-                self.open_library_editing(start, window, cx);
-            }
-        }
-    }
-
     /// Whether `library`, which asked for something, is still the one that is open.
     pub(super) fn shows_library(&self, library: &Entity<Library>) -> bool {
         self.library() == Some(library)
     }
 
-    pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library_editing(LibraryStart::Browse, window, cx);
+    /// The open Library, opened first at its default section when it is closed. `None` when it
+    /// cannot be opened now.
+    pub(super) fn open_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Library>> {
+        if let Some(library) = self.library() {
+            return Some(library.clone());
+        }
+        let library = self.hold_library(window, cx)?;
+        self.reveal_library(&library, window, cx);
+        Some(library)
     }
 
-    /// Opens the Library directly at a system prompt draft. Every save passes the
-    /// stored UUID to `on_saved`, with the editor still open when the form changed meanwhile.
-    /// Cancelling drops the callback. An open Library takes the editor in place when it is free
-    /// to, and a toast says why when it is not.
+    /// Opens the Library at a system prompt editor: see [`LibraryStart::Prompt`].
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,
@@ -294,39 +185,101 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.library().cloned() {
-            Some(library) => {
-                let opened = library.update(cx, |library, cx| {
-                    library.edit_system_prompt_from_outside(start, on_saved, window, cx)
-                });
-                if let Err(refused) = opened {
-                    system_prompts::prompt_editor_refused(refused, window, cx);
-                }
-            }
-            None => self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx),
-        }
+        self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx);
     }
 
-    /// Opens the Library at the editor `start` asks for, or at its default section for a plain
-    /// browse, over the new-chat wizard or in place of any other modal. Its first frame is always
-    /// final: a start whose editor needs a read (a stored object, or a listing) builds the
-    /// Library without a dialog and shows it once the read has opened the editor, so no other
-    /// section is painted meanwhile. The other starts open their editor before the dialog opens.
-    /// Why not open at the section with a loading line: the editor would then replace that line
-    /// a frame or two later, which is the flash again.
+    /// Opens the editor `start` asks for in the open Library, when that is free to, or in one
+    /// opened for it. The first frame of a Library opened for it is always final: one whose editor
+    /// needs a read (a stored object, or a listing) has no dialog until the read has opened the
+    /// editor, so no other section is painted meanwhile. Why not open at the section with a
+    /// loading line: the editor would then replace that line a frame or two later, which is the
+    /// flash again.
     pub(super) fn open_library_editing(
         &mut self,
         start: LibraryStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library().is_some() || self.session.open.is_none() {
-            return;
-        }
-        let Some(returns_focus) = self.make_way(Newcomer::Library, window, cx) else {
+        let open = self.library().cloned();
+        let Some(library) = open.or_else(|| self.hold_library(window, cx)) else {
             return;
         };
-        let reads = start.reads_before_opening();
+        let reads_first = match start {
+            LibraryStart::Preset(start @ EditorStart::Unsaved(_)) => {
+                library.update(cx, |library, cx| {
+                    library.edit_preset_from_outside(start, window, cx);
+                });
+                false
+            }
+            LibraryStart::Preset(stored @ EditorStart::Stored(_)) => {
+                self.show_library_presets(&library, Some(stored), cx);
+                true
+            }
+            LibraryStart::GlobalPreset(pending) => {
+                self.pending_global_editor = Some(pending);
+                self.show_library_global_presets(&library, cx);
+                true
+            }
+            LibraryStart::Prompt(start @ SystemPromptEditorStart::New, on_saved) => {
+                let opened = library.update(cx, |library, cx| {
+                    library.edit_system_prompt_from_outside(start, on_saved, window, cx)
+                });
+                if let Err(refused) = opened {
+                    system_prompts::prompt_editor_refused(refused, window, cx);
+                }
+                false
+            }
+            LibraryStart::Prompt(stored, on_saved) => {
+                self.show_library_system_prompts(&library, Some((stored, on_saved)), cx);
+                true
+            }
+            LibraryStart::Theme(start) => {
+                let arrival = Arrival::Settings(Section::Appearance);
+                library.update(cx, |library, cx| {
+                    library.edit_theme_from_outside(start, arrival, window, cx);
+                });
+                false
+            }
+            LibraryStart::Character(id) => {
+                self.edit_character(&library, id, Arrival::Outside, cx);
+                true
+            }
+            LibraryStart::NewCharacter => {
+                library.update(cx, |library, cx| {
+                    library.open_new_character(Arrival::Outside, window, cx);
+                });
+                false
+            }
+            LibraryStart::DefaultPersona(id) => {
+                self.edit_persona(&library, id, Arrival::Settings(Section::General), cx);
+                true
+            }
+            LibraryStart::NewMacro => {
+                library.update(cx, |library, cx| {
+                    library.new_macro(Arrival::Outside, window, cx);
+                });
+                false
+            }
+            LibraryStart::WorldBook { id, entry } => {
+                self.edit_world_book(&library, id, entry, Arrival::Outside, cx);
+                true
+            }
+        };
+        if !reads_first {
+            self.reveal_library(&library, window, cx);
+        }
+    }
+
+    /// Takes a new Library into the slot, over the new-chat wizard or in place of any other modal,
+    /// and lists in it what is stored. [`Self::reveal_library`] shows it. `None` when it cannot
+    /// open now: see [`Self::make_way`].
+    fn hold_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Library>> {
+        self.session.open.as_ref()?;
+        let returns_focus = self.make_way(Newcomer::Library, window, cx)?;
         let operations = self.data_operations.clone();
         let settings = self.settings.clone();
         let library = cx.new(|cx| Library::new(operations, settings, window, cx));
@@ -413,79 +366,17 @@ impl AppView {
                 }
             },
         );
-        let StartParts {
-            preset,
-            global,
-            prompt,
-            theme,
-            card,
-            new_macro,
-            world_book,
-        } = StartParts::from(start);
         self.hold_modal(Modal::Library(library.clone()), returns_focus, events);
-        let listed_for_preset = match preset {
-            Some(start @ EditorStart::Unsaved(_)) => {
-                library.update(cx, |library, cx| {
-                    library.edit_preset_from_outside(start, window, cx);
-                });
-                None
-            }
-            stored => stored,
-        };
-        self.show_library_presets(&library, listed_for_preset, cx);
-        self.pending_global_editor = global;
+        self.show_library_presets(&library, None, cx);
+        self.pending_global_editor = None;
         self.show_library_global_presets(&library, cx);
-        let listed_for_prompt = match prompt {
-            Some((SystemPromptEditorStart::New, on_saved)) => {
-                let opened = library.update(cx, |library, cx| {
-                    library.edit_system_prompt_from_outside(
-                        SystemPromptEditorStart::New,
-                        on_saved,
-                        window,
-                        cx,
-                    )
-                });
-                if let Err(refused) = opened {
-                    system_prompts::prompt_editor_refused(refused, window, cx);
-                }
-                None
-            }
-            listed => listed,
-        };
-        self.show_library_system_prompts(&library, listed_for_prompt, cx);
+        self.show_library_system_prompts(&library, None, cx);
         self.show_library_regex_rules(&library, cx);
         self.show_library_macros(&library, cx);
-        if new_macro {
-            library.update(cx, |library, cx| {
-                library.new_macro(Arrival::Outside, window, cx);
-            });
-        }
         self.show_library_world_books(&library, cx);
         self.show_library_themes(&library, cx);
-        if let Some((start, arrival)) = theme {
-            library.update(cx, |library, cx| {
-                library.edit_theme_from_outside(start, arrival, window, cx);
-            });
-        }
-        if let Some((id, entry)) = world_book {
-            self.edit_world_book(&library, id, entry, Arrival::Outside, cx);
-        }
-        match card {
-            Some((CardStart::EditCharacter(id), arrival)) => {
-                self.edit_character(&library, id, arrival, cx);
-            }
-            Some((CardStart::NewCharacter, arrival)) => library.update(cx, |library, cx| {
-                library.open_new_character(arrival, window, cx);
-            }),
-            Some((CardStart::EditPersona(id), arrival)) => {
-                self.edit_persona(&library, id, arrival, cx);
-            }
-            None => {}
-        }
         self.reload_library_entries(cx);
-        if !reads {
-            self.reveal_library(&library, window, cx);
-        }
+        Some(library)
     }
 
     /// Shows the Library if it has no dialog yet. The focus goes to the editor the start opened,

@@ -1398,7 +1398,7 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
             );
         });
     });
-    visual.run_until_parked();
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
     assert_toast_text(&shown, "Could not open the system prompt editor");
     assert_eq!(

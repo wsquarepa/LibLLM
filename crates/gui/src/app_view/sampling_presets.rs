@@ -8,7 +8,7 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
-use super::library::refusal;
+use super::library::{LibraryStart, refusal};
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
@@ -294,7 +294,8 @@ impl AppView {
                         name,
                         params,
                     };
-                    view.open_preset_editor(EditorStart::Unsaved(draft), window, cx);
+                    let copy = LibraryStart::Preset(EditorStart::Unsaved(draft));
+                    view.open_library_editing(copy, window, cx);
                 }
                 Err(error) => duplicate_failed(&error, window, cx),
             },

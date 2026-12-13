@@ -6,7 +6,6 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use uuid::Uuid;
 
-use super::library::LibraryStart;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
@@ -68,26 +67,6 @@ impl AppView {
         );
     }
 
-    /// Opens the Library at the editor of the stored book, at the entry in position `entry` of
-    /// its list when given, which Save and Cancel leave for the chat.
-    pub(super) fn edit_world_book_from_chip(
-        &mut self,
-        book: Uuid,
-        entry: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.library().cloned() {
-            Some(library) => {
-                self.edit_world_book(&library, book, entry, Arrival::Outside, cx);
-            }
-            None => {
-                let start = LibraryStart::WorldBook { id: book, entry };
-                self.open_library_editing(start, window, cx);
-            }
-        }
-    }
-
     /// Opens the Library at the editor of a new book, which saving also attaches to the open
     /// session.
     pub(super) fn new_world_book_from_chip(
@@ -104,7 +83,7 @@ impl AppView {
             .iter()
             .map(|book| book.name.clone())
             .collect();
-        let Some(library) = self.library_for_chip(window, cx) else {
+        let Some(library) = self.open_library(window, cx) else {
             return;
         };
         let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
@@ -117,18 +96,6 @@ impl AppView {
                 .editor_id()
                 .map(|editor| (editor, session_id.to_owned()));
         }
-    }
-
-    /// The open Library, opened first when it is closed.
-    fn library_for_chip(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Entity<crate::library::Library>> {
-        if self.library().is_none() {
-            self.open_library(window, cx);
-        }
-        self.library().cloned()
     }
 
     /// Tells the user that a book was stored but not attached to the chat it was made from.

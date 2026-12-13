@@ -34,8 +34,7 @@ const INVALID_TEMPLATE_EXPORTED: &str =
 
 impl AppView {
     pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library(window, cx);
-        if let Some(library) = self.library() {
+        if let Some(library) = self.open_library(window, cx) {
             library.update(cx, |library, cx| library.browse_macros(window, cx));
         }
     }

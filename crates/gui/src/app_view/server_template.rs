@@ -285,8 +285,7 @@ impl AppView {
                 self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
             }
             TemplateBannerAction::OpenInstructPresets => {
-                self.open_library(window, cx);
-                if let Some(library) = self.library().cloned() {
+                if let Some(library) = self.open_library(window, cx) {
                     library.update(cx, |library, cx| {
                         library.switch_kind(Kind::InstructPreset, window, cx);
                     });

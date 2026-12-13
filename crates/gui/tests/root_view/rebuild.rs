@@ -14,7 +14,8 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section};
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 
 use crate::support::*;
 
@@ -433,6 +434,35 @@ async fn a_rebuild_that_can_use_no_file_asks_with_the_reasons_and_then_starts_an
     );
     take_points(1);
     assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
+async fn the_question_about_many_unusable_files_keeps_its_buttons_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let backups = adamantine_config::data_dir().join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups folder is created");
+    for minute in 10..50 {
+        let name = format!("20200101T00{minute}00.000Z-base.bak");
+        std::fs::write(backups.join(name), "damaged").expect("a damaged backup is written");
+    }
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let window = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    visual.simulate_resize(window);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click_in_settings(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    let accept = bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert!(
+        accept.bottom() <= window.height && accept.right() <= window.width,
+        "{accept:?} outside {window:?}"
+    );
 }
 
 #[gpui::test]

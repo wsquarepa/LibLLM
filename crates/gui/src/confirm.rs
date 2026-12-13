@@ -24,6 +24,8 @@ pub const UNSAVED_DISCARD_SELECTOR: &str = "unsaved-discard";
 pub const UNSAVED_CANCEL_SELECTOR: &str = "unsaved-cancel";
 
 const WIDTH: gpui::Pixels = px(420.);
+/// A longer body scrolls, so that the buttons stay in view.
+const BODY_MAX_HEIGHT: gpui::Pixels = px(240.);
 
 /// The user's answer to [`unsaved_changes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,7 +376,10 @@ fn layout(
         .key_context(CONFIRMATION_CONTEXT)
         .child(
             div()
+                .id(CONFIRM_BODY_SELECTOR)
                 .debug_selector(|| CONFIRM_BODY_SELECTOR.to_owned())
+                .max_h(BODY_MAX_HEIGHT)
+                .overflow_y_scroll()
                 .child(body),
         )
         // Stands as the space above the buttons while nothing failed.

@@ -379,6 +379,34 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_that_lost_its_database_names_the_restore_and_keeps_the_salt() {
+        for emptied in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(".salt"), [0; 16]).unwrap();
+            std::fs::create_dir(dir.path().join("backups")).unwrap();
+            std::fs::write(dir.path().join("backups/index.json"), "{}").unwrap();
+            if emptied {
+                std::fs::write(dir.path().join("data.db"), "").unwrap();
+            }
+            for target in [
+                Target::explicit(dir.path()),
+                Target::platform_default(dir.path()),
+            ] {
+                let Startup::Failed(failure) = acquire(&target) else {
+                    panic!("a directory without a database was opened");
+                };
+
+                let restore = format!(
+                    "{} recover restore",
+                    super::data_dir::cli_command(dir.path())
+                );
+                assert!(failure.message.contains(&restore), "{}", failure.message);
+                assert!(!failure.message.contains("remove"), "{}", failure.message);
+            }
+        }
+    }
+
+    #[test]
     fn a_held_directory_fails_with_the_holder_and_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();
         let holder = WriterLock::acquire(dir.path()).unwrap();

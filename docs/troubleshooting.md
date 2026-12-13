@@ -112,6 +112,8 @@ admc recover verify
 admc recover restore <id>
 ```
 
+This also works when `data.db` is missing or damaged. Keep the directory's `.salt` file: the keys of every encrypted backup are derived from it, so no encrypted backup opens without it.
+
 For encrypted backups from an older passkey, use `--archived-passkey` or `ADAMANTINE_ARCHIVED_PASSKEY`.
 
 ## Debug Logs

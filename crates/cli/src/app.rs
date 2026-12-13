@@ -5,7 +5,7 @@ use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, sen
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
-    DataDirContents, validate_before_lock, validate_data_dir,
+    DataDirCheckError, DataDirContents, validate_before_lock, validate_data_dir,
 };
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
@@ -154,12 +154,21 @@ pub async fn run() -> anyhow::Result<()> {
         Database::require_existing(&data_dir.join("data.db"))?;
     }
     let _writer_lock = if writes_data {
-        Some(lock_data_dir(&data_dir, origin, args.no_encrypt)?)
+        Some(lock_data_dir(
+            &data_dir,
+            origin,
+            args.no_encrypt,
+            args.command.as_ref(),
+        )?)
     } else {
         None
     };
     if origin == DataDirOrigin::Explicit
-        && validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
+        && allow_recovery(
+            validate_data_dir(&data_dir, args.no_encrypt),
+            DataDirContents::Existing,
+            args.command.as_ref(),
+        )? == DataDirContents::Existing
     {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
@@ -437,13 +446,33 @@ fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
 
 /// The default directory must stay reachable for writers and recovery even when it holds only
 /// partial state. Explicit directories are checked before the lock can create entries in them.
-fn lock_data_dir(data_dir: &Path, origin: DataDirOrigin, no_encrypt: bool) -> Result<WriterLock> {
+fn lock_data_dir(
+    data_dir: &Path,
+    origin: DataDirOrigin,
+    no_encrypt: bool,
+    command: Option<&cli::Command>,
+) -> Result<WriterLock> {
     if origin == DataDirOrigin::Explicit {
-        validate_before_lock(data_dir, no_encrypt)?;
+        allow_recovery(validate_before_lock(data_dir, no_encrypt), (), command)?;
     }
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("failed to create data directory: {}", data_dir.display()))?;
     Ok(WriterLock::acquire(data_dir)?)
+}
+
+/// What the check of a data directory found, or `recovering` when it refused the directory for
+/// having lost its database and `command` is the one that brings it back.
+fn allow_recovery<T>(
+    checked: Result<T, DataDirCheckError>,
+    recovering: T,
+    command: Option<&cli::Command>,
+) -> Result<T, DataDirCheckError> {
+    match (checked, command) {
+        (Err(DataDirCheckError::DatabaseLost(_)), Some(cli::Command::Recover { .. })) => {
+            Ok(recovering)
+        }
+        (checked, _) => checked,
+    }
 }
 
 fn validate_directory_encryption(
@@ -757,7 +786,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = "# retained after an interrupted first write\n";
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
-        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false, None).unwrap();
 
         assert!(matches!(
             WriterLock::acquire(dir.path()),
@@ -780,7 +809,7 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir(dir.path().join("backups")).unwrap();
-        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false).unwrap();
+        let _guard = lock_data_dir(dir.path(), DataDirOrigin::Default, false, None).unwrap();
         recover::run(
             dir.path(),
             Some(&keys),

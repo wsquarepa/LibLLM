@@ -2,8 +2,9 @@
 //!
 //! A data directory is one of three kinds, told apart by its marker files: no `data.db` and no
 //! `.salt` is a first run; `data.db` with a `.salt` is encrypted; `data.db` alone is
-//! plaintext. A `.salt` without a `data.db` is a half-finished set-up and is refused. Opening a
-//! directory takes the writer lock, which the returned [`OpenedDataDir`] keeps until dropped.
+//! plaintext. A `.salt` without a `data.db` is a half-finished set-up or, beside backups, a lost
+//! database ([`DatabaseLost`]), and is refused. Opening a directory takes the writer lock, which
+//! the returned [`OpenedDataDir`] keeps until dropped.
 //!
 //! The operations that touch the database take the directory path rather than the
 //! [`OpenedDataDir`], so a caller can move them onto a worker thread: passkey derivation is
@@ -83,10 +84,13 @@ pub enum DataDirError {
         source: io::Error,
     },
     #[error(
-        "data directory {} has a .salt but no data.db; restore data.db, or remove .salt to start fresh",
+        "data directory {} has a .salt but no data.db and no backups; put data.db back if you \
+         still have it, otherwise remove .salt to start fresh",
         .path.display()
     )]
     SaltWithoutDatabase { path: PathBuf },
+    #[error(transparent)]
+    DatabaseLost(#[from] DatabaseLost),
     #[error("data directory {} is {found:?}, but this operation needs {expected:?}", .path.display())]
     UnexpectedState {
         path: PathBuf,
@@ -114,6 +118,57 @@ pub enum DataDirError {
         #[source]
         source: Box<DbError>,
     },
+}
+
+/// An encrypted data directory whose database is gone while backups of it remain. They open only
+/// with keys derived from its `.salt`, so nothing may suggest removing that file.
+#[derive(Debug, Error)]
+#[error(
+    "the database in {} is missing or empty, but there are backups of it: {way_back}. Keep the \
+     .salt file, because no backup opens without it",
+    .path.display()
+)]
+pub struct DatabaseLost {
+    path: PathBuf,
+    way_back: String,
+}
+
+impl DatabaseLost {
+    /// Whether the directory `path` lost its database. An empty `data.db` counts as none: a
+    /// database in use holds at least its first page, and SQLite would start a new one in it.
+    /// Files of 3.x awaiting migration never had one.
+    pub fn find(path: &Path) -> io::Result<Option<Self>> {
+        let has_database = match std::fs::metadata(path.join(DATABASE_FILE)) {
+            Ok(file) => file.len() > 0,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if has_database || has_legacy_data(path) {
+            return Ok(None);
+        }
+        Ok(way_back(path)?.map(|way_back| Self {
+            path: path.to_path_buf(),
+            way_back,
+        }))
+    }
+}
+
+/// The `admc` commands that bring the chats of the encrypted directory `path` back from its
+/// backups, or `None` when it is not encrypted or has no backups.
+pub fn way_back(path: &Path) -> io::Result<Option<String>> {
+    let has_backups = match std::fs::read_dir(path.join("backups")) {
+        Ok(mut entries) => entries.next().transpose()?.is_some(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if !has_backups || !path.join(SALT_FILE).try_exists()? {
+        return Ok(None);
+    }
+    let command = cli_command(path);
+    Ok(Some(format!(
+        "`{command} recover list` shows the backups and `{command} recover restore <id>` brings \
+         one back"
+    )))
 }
 
 #[derive(Debug, Error)]
@@ -199,8 +254,9 @@ pub fn dev_build_refuses_default_data_dir(
 /// Creates `path` when missing, takes its writer lock and classifies it.
 ///
 /// Errors with `Lock(Held { pid, .. })` while another process writes to the directory, and with
-/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up. A directory refused after
-/// the lock is taken is left without the lock files that taking it created.
+/// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up, and with
+/// [`DataDirError::DatabaseLost`] when only backups of the database remain. A directory refused
+/// after the lock is taken is left without the lock files that taking it created.
 pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
     std::fs::create_dir_all(path).map_err(|source| DataDirError::CreateDir {
         path: path.to_path_buf(),
@@ -238,6 +294,13 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
             path: path.to_path_buf(),
             command: cli_command(path),
         });
+    }
+    let lost = DatabaseLost::find(path).map_err(|source| DataDirError::Inspect {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if let Some(lost) = lost {
+        return Err(lost.into());
     }
     match (has_database, has_salt) {
         (false, false) => Ok(DataDirState::FirstRun),

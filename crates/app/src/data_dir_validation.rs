@@ -4,14 +4,16 @@
 //! The marker rules depend on `no_encrypt`. Encrypted mode (`false`) needs both `.salt` and
 //! `data.db`, so a lone marker cannot bless a random directory. Plaintext mode (`true`) takes
 //! `data.db` alone. Populated legacy file-storage directories always qualify, so the migration
-//! path stays reachable. `.lock`, `.lock.pid` and `.gui.sock` never make a directory non-empty.
+//! path stays reachable. An encrypted directory that lost its database and still has backups is
+//! refused as [`DatabaseLost`] in either mode. `.lock`, `.lock.pid` and `.gui.sock` never make a
+//! directory non-empty.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::data_dir::{DATABASE_FILE, SALT_FILE};
+use crate::data_dir::{DATABASE_FILE, DatabaseLost, SALT_FILE};
 use crate::writer_lock::{self, WriterLockError};
 
 /// The desktop app's single-instance socket. It is a socket, not a regular file, and like the
@@ -43,11 +45,13 @@ pub enum DataDirCheckError {
     )]
     DatabaseWithoutSalt { path: PathBuf },
     #[error(
-        "--data directory has .salt but no data.db: {}\n\
-         restore the data.db file or remove the .salt to start fresh",
+        "--data directory has .salt but no data.db and no backups: {}\n\
+         put the data.db file back if you still have it, otherwise remove the .salt to start fresh",
         .path.display()
     )]
     SaltWithoutDatabase { path: PathBuf },
+    #[error(transparent)]
+    DatabaseLost(#[from] DatabaseLost),
     #[error(
         "--data directory is not empty and does not appear to be an Adamantine Chat data directory: {}",
         .path.display()
@@ -167,6 +171,12 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDi
                 })
             })
             .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?;
+        let lost = DatabaseLost::find(data_path)
+            .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?;
+        if let Some(lost) = lost {
+            tracing::warn!(phase = "summary", result = "error", reason = "database_lost", path = %data_path.display(), "validation.data_dir");
+            return Err(lost.into());
+        }
         let is_adamantine = is_adamantine_data_dir(data_path, no_encrypt);
         if !is_empty && !is_adamantine {
             let has_db = data_path.join(DATABASE_FILE).exists();

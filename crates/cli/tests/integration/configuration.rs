@@ -294,6 +294,11 @@ fn validate_data_dir_accepts_legacy_sessions_directory() {
     std::fs::create_dir(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session.json"), "{}").unwrap();
 
+    // An encrypted one awaiting migration has a salt and no database, with backups or without.
+    std::fs::write(dir.path().join(".salt"), [0u8; 16]).unwrap();
+    std::fs::create_dir(dir.path().join("backups")).unwrap();
+    std::fs::write(dir.path().join("backups/index.json"), "{}").unwrap();
+
     let contents = validate_data_dir(dir.path(), false).unwrap();
     assert_eq!(contents, DataDirContents::Existing);
 }

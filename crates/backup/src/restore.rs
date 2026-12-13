@@ -4,15 +4,15 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::{KeySet, sync_dir};
+use adamantine_core::crypto::{DerivedKey, KeySet, sync_dir};
 use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
+use zeroize::Zeroizing;
 
 use crate::crypto::{decrypt_payload, unwrap_dek};
 use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
-use crate::export::{copy_main_to, create_beside_database};
 use crate::format::decode_base_blob;
 use crate::hash::hash_bytes;
 use crate::index::{
@@ -184,7 +184,8 @@ fn write_live_database(
 }
 
 /// Writes `plaintext` as a database under `keys` into a new file in `data_dir`, beside the live
-/// database, as [`create_beside_database`] does.
+/// database, which is removed again unless it is moved into place. One that a killed restore
+/// left there is replaced.
 fn build_replacement(
     data_dir: &Path,
     plaintext: &[u8],
@@ -192,12 +193,20 @@ fn build_replacement(
 ) -> Result<tempfile::NamedTempFile> {
     let path = data_dir.join(REPLACEMENT_FILENAME);
     let write_error = BackupError::io("failed to write the restored database to", &path);
-    let mut replacement =
-        create_beside_database(data_dir, REPLACEMENT_FILENAME).map_err(&write_error)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => kill_point::reached("stale replacement removed"),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(write_error(source)),
+    }
+    let mut replacement = tempfile::Builder::new()
+        .prefix(REPLACEMENT_FILENAME)
+        .rand_bytes(0)
+        .tempfile_in(data_dir)
+        .map_err(&write_error)?;
     match keys {
         None => replacement.write_all(plaintext).map_err(&write_error)?,
         Some(keys) => open_in_memory(plaintext)
-            .and_then(|source| copy_main_to(&source, &path, Some(keys.db_key())))
+            .and_then(|source| encrypt_into(&path, &source, keys.db_key()))
             .map_err(|source| BackupError::Sqlite {
                 action: "failed to export plaintext database as encrypted",
                 source,
@@ -208,6 +217,24 @@ fn build_replacement(
 }
 
 const REPLACEMENT_FILENAME: &str = "data.db.restore.tmp";
+
+/// Copies the plaintext main database of `source` into the empty file `to`, encrypted with `key`.
+/// A failure part-way leaves a file that is not usable. Errors with
+/// [`rusqlite::Error::InvalidPath`] when `to` is not valid UTF-8.
+fn encrypt_into(
+    to: &Path,
+    source: &rusqlite::Connection,
+    key: &DerivedKey,
+) -> rusqlite::Result<()> {
+    let path = to
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(to.to_owned()))?;
+    let key = Zeroizing::new(format!("x'{}'", *key.hex()));
+    source.execute("ATTACH DATABASE ?1 AS copy KEY ?2", [path, &key])?;
+    source.execute_batch(
+        "PRAGMA copy.journal_mode = OFF; SELECT sqlcipher_export('copy'); DETACH DATABASE copy;",
+    )
+}
 
 /// Opens the plaintext `SQLite` file `plaintext` read-only from memory, so it is never written to
 /// disk.

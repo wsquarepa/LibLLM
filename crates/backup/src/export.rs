@@ -1,122 +1,89 @@
 //! Plaintext database export for backup snapshots, handling optional SQLCipher decryption.
 
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
 use adamantine_core::crypto::DerivedKey;
-use rusqlite::types::{ToSqlOutput, ValueRef};
-use zeroize::Zeroizing;
+use rusqlite::Connection;
 
 use crate::error::{BackupError, Result};
-use crate::kill_point;
 
-const PLAINTEXT_COPY_FILENAME: &str = "data.db.backup.tmp";
+/// The largest database a backup point can be taken of: `SQLite` allocates no larger block of
+/// memory, to hand out the copy here as to open a point for a restore.
+const MAX_DATABASE_BYTES: i64 = 2_147_483_391;
 
-/// Exports the database of `data_dir`, encrypted under `key` or plaintext without one, to
+/// Exports the database at `db_path`, encrypted under `key` or plaintext without one, to
 /// plaintext bytes.
 ///
-/// Checkpoints the WAL, then copies the database to a file beside it, reads that and removes it
-/// again, whether or not the copy worked. The copy is never in the system temporary directory,
-/// which other users share. Copying in memory instead would give other header bytes, and so
-/// another content hash than the points taken before.
+/// Checkpoints the WAL, then copies the database into memory, so that nothing of an encrypted
+/// one reaches a file in plaintext.
 ///
-/// Returns an error if the key is wrong, the database is corrupt, or any I/O fails.
-pub fn export_plaintext_db(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Vec<u8>> {
-    // Before the connection, so that the connection lets go of the copy before it is removed.
-    let copy_path = data_dir.join(PLAINTEXT_COPY_FILENAME);
-    let copy = create_beside_database(data_dir, PLAINTEXT_COPY_FILENAME).map_err(
-        BackupError::io("failed to create temp file for export", &copy_path),
-    )?;
-    let statement_error = sqlite_error("failed to execute database statement during export");
-    let src = rusqlite::Connection::open(data_dir.join("data.db"))
-        .map_err(sqlite_error("failed to open database for export"))?;
+/// Returns an error if the key is wrong, the database is corrupt or does not fit in memory, and
+/// [`BackupError::DatabaseTooLarge`] for one over 2 GiB.
+pub fn export_plaintext_db(db_path: &Path, key: Option<&DerivedKey>) -> Result<Vec<u8>> {
+    export_up_to(MAX_DATABASE_BYTES, db_path, key)
+}
 
+fn export_up_to(max_bytes: i64, db_path: &Path, key: Option<&DerivedKey>) -> Result<Vec<u8>> {
+    let statement_error = sqlite_error("failed to execute database statement during export");
+    let src =
+        Connection::open(db_path).map_err(sqlite_error("failed to open database for export"))?;
     if let Some(derived_key) = key {
         src.execute_batch(&derived_key.key_pragma())
             .map_err(statement_error)?;
         src.query_row("SELECT count(*) FROM sqlite_master;", [], |_| Ok(()))
             .map_err(statement_error)?;
     }
-
     src.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
         .map_err(statement_error)?;
 
-    if key.is_some() {
-        // SQLCipher does not support the backup API for encrypted-to-plaintext copies.
-        copy_main_to(&src, copy.path(), None).map_err(statement_error)?;
-    } else {
-        let mut dest = rusqlite::Connection::open(copy.path())
-            .map_err(sqlite_error("failed to open database for export"))?;
-        let backup = rusqlite::backup::Backup::new(&src, &mut dest)
-            .map_err(sqlite_error("failed to run backup API during export"))?;
-        backup
-            .run_to_completion(100, Duration::ZERO, None)
-            .map_err(sqlite_error("failed to run backup API during export"))?;
+    let bytes: i64 = src
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(statement_error)?;
+    if bytes > max_bytes {
+        return Err(BackupError::DatabaseTooLarge { bytes, max_bytes });
     }
 
-    let bytes = std::fs::read(&copy_path).map_err(BackupError::io(
-        "failed to read exported database bytes",
-        &copy_path,
+    let (copy, schema) = match key {
+        Some(_) => decrypted_copy(src),
+        None => plaintext_copy(&src),
+    }
+    .map_err(sqlite_error(
+        "failed to copy the database into memory during export",
     ))?;
-    copy.close().map_err(BackupError::io(
-        "failed to remove the temporary copy of the database",
-        &copy_path,
+    // SQLite writes zeroes for a page it cannot read here, which cannot happen to one in memory.
+    let bytes = copy.serialize(schema).map_err(sqlite_error(
+        "failed to read the copy of the database in memory",
     ))?;
-    Ok(bytes)
+    Ok(bytes.to_vec())
+}
+
+/// Returns `source`, which is encrypted, with a plaintext copy of it attached under the name
+/// returned. The backup API does not copy from an encrypted database to a plaintext one.
+fn decrypted_copy(source: Connection) -> rusqlite::Result<(Connection, &'static str)> {
+    source.execute_batch(
+        "ATTACH DATABASE ':memory:' AS copy KEY ''; SELECT sqlcipher_export('copy');",
+    )?;
+    Ok((source, "copy"))
+}
+
+/// Returns a database that holds the pages of `source`, which is plaintext, and its name there.
+fn plaintext_copy(source: &Connection) -> rusqlite::Result<(Connection, &'static str)> {
+    let mut copy = Connection::open_in_memory()?;
+    rusqlite::backup::Backup::new(source, &mut copy)?.run_to_completion(
+        100,
+        Duration::ZERO,
+        None,
+    )?;
+    Ok((copy, "main"))
 }
 
 fn sqlite_error(action: &'static str) -> impl Fn(rusqlite::Error) -> BackupError + Copy {
     move |source| BackupError::Sqlite { action, source }
-}
-
-/// Creates the empty file `name` in `data_dir` for a copy of the database, readable by its owner
-/// only, which is removed again when dropped unless it is moved into place. One that a killed run
-/// left there is replaced.
-pub(crate) fn create_beside_database(
-    data_dir: &Path,
-    name: &str,
-) -> io::Result<tempfile::NamedTempFile> {
-    match std::fs::remove_file(data_dir.join(name)) {
-        Ok(()) => kill_point::reached("stale copy removed"),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(source),
-    }
-    tempfile::Builder::new()
-        .prefix(name)
-        .rand_bytes(0)
-        .tempfile_in(data_dir)
-}
-
-/// Copies the main database of `source` into the empty or missing file `to`, encrypted with
-/// `to_key` or as plaintext `SQLite`. A failure part-way leaves a file that is not usable.
-pub(crate) fn copy_main_to(
-    source: &rusqlite::Connection,
-    to: &Path,
-    to_key: Option<&DerivedKey>,
-) -> rusqlite::Result<()> {
-    let path = ToSqlOutput::Borrowed(ValueRef::Text(sqlite_path(to)?));
-    let key = Zeroizing::new(to_key.map_or_else(String::new, |key| format!("x'{}'", *key.hex())));
-    source.execute("ATTACH DATABASE ?1 AS copy KEY ?2", (path, key.as_str()))?;
-    source.execute_batch(
-        "PRAGMA copy.journal_mode = OFF; SELECT sqlcipher_export('copy'); DETACH DATABASE copy;",
-    )
-}
-
-/// `path` as `SQLite` takes a file name: the bytes the system has for it, UTF-8 or not.
-#[cfg(unix)]
-fn sqlite_path(path: &Path) -> rusqlite::Result<&[u8]> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(path.as_os_str().as_bytes())
-}
-
-/// `path` as `SQLite` takes a file name, which is UTF-8 here. Errors with
-/// [`rusqlite::Error::InvalidPath`] for one that has no such form.
-#[cfg(not(unix))]
-fn sqlite_path(path: &Path) -> rusqlite::Result<&[u8]> {
-    path.to_str()
-        .map(str::as_bytes)
-        .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_owned()))
 }
 
 #[cfg(test)]
@@ -150,7 +117,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         create_simple_db(&dir);
 
-        let bytes = export_plaintext_db(dir.path(), None).unwrap();
+        let bytes = export_plaintext_db(&dir.path().join("data.db"), None).unwrap();
 
         assert_eq!(&bytes[..16], b"SQLite format 3\0");
     }
@@ -162,7 +129,7 @@ mod tests {
         let key = adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap();
         create_encrypted_db(&dir, &key);
 
-        let bytes = export_plaintext_db(dir.path(), Some(&key)).unwrap();
+        let bytes = export_plaintext_db(&dir.path().join("data.db"), Some(&key)).unwrap();
 
         assert_eq!(&bytes[..16], b"SQLite format 3\0");
     }
@@ -175,69 +142,70 @@ mod tests {
         let wrong_key = adamantine_core::crypto::derive_key("wrong-passkey", &salt).unwrap();
         create_encrypted_db(&dir, &key);
 
-        let result = export_plaintext_db(dir.path(), Some(&wrong_key));
+        let result = export_plaintext_db(&dir.path().join("data.db"), Some(&wrong_key));
 
         assert!(result.is_err());
     }
 
+    /// The system temporary directory is watched by a test of the CLI, which can set its own.
+    #[cfg(unix)]
     #[test]
-    fn no_plaintext_copy_outlives_an_export_that_works_or_fails_part_way() {
+    fn an_export_makes_no_file_in_the_data_directory() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
-        let key = adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap();
-        let db_path = create_encrypted_db(&dir, &key);
-        let files = || {
-            let mut names: Vec<_> = std::fs::read_dir(dir.path())
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            names.sort();
-            names
-        };
-        let before = files();
-        // What a backup that was killed leaves.
-        std::fs::write(dir.path().join(PLAINTEXT_COPY_FILENAME), b"killed").unwrap();
-
-        export_plaintext_db(dir.path(), Some(&key)).unwrap();
-        assert_eq!(files(), before);
-
-        let mut damaged = std::fs::read(&db_path).unwrap();
-        damaged.last_chunk_mut::<64>().unwrap().fill(0);
-        std::fs::write(&db_path, damaged).unwrap();
-        let error = export_plaintext_db(dir.path(), Some(&key)).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "failed to execute database statement during export"
-        );
-        assert_eq!(files(), before);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_encrypted_database_in_a_directory_whose_name_is_not_utf8_exports() {
-        use std::os::unix::ffi::OsStrExt;
-        let dir = TempDir::with_prefix_in(
-            std::ffi::OsStr::from_bytes(b"caf\xe9"),
-            std::env::temp_dir(),
-        )
-        .unwrap();
         let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
         let key = adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap();
         create_encrypted_db(&dir, &key);
+        let set_mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
 
-        let bytes = export_plaintext_db(dir.path(), Some(&key)).unwrap();
+        set_mode(0o500);
+        let exported = export_plaintext_db(&dir.path().join("data.db"), Some(&key));
+        set_mode(0o700);
 
-        assert_eq!(&bytes[..16], b"SQLite format 3\0");
+        assert_eq!(&exported.unwrap()[..16], b"SQLite format 3\0");
     }
 
     #[test]
-    fn export_produces_deterministic_output_across_calls() {
+    fn two_exports_are_the_same_bytes_and_a_database_over_the_limit_is_refused() {
         let dir = TempDir::new().unwrap();
-        create_simple_db(&dir);
+        let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        let key = adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap();
+        let encrypted = create_encrypted_db(&dir, &key);
+        let plaintext_dir = TempDir::new().unwrap();
+        create_simple_db(&plaintext_dir);
+        let plaintext = plaintext_dir.path().join("data.db");
 
-        let bytes1 = export_plaintext_db(dir.path(), None).unwrap();
-        let bytes2 = export_plaintext_db(dir.path(), None).unwrap();
+        for (path, key) in [(&encrypted, Some(&key)), (&plaintext, None)] {
+            let first = export_plaintext_db(path, key).unwrap();
+            assert_eq!(first, export_plaintext_db(path, key).unwrap());
 
-        assert_eq!(bytes1, bytes2);
+            let exact = i64::try_from(std::fs::metadata(path).unwrap().len()).unwrap();
+            assert_eq!(export_up_to(exact, path, key).unwrap(), first);
+            let error = export_up_to(exact - 1, path, key).unwrap_err();
+            assert!(
+                matches!(error, BackupError::DatabaseTooLarge { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_database_is_not_exported() {
+        let dir = TempDir::new().unwrap();
+        let salt = adamantine_core::crypto::load_or_create_salt(&dir.path().join(".salt")).unwrap();
+        let key = adamantine_core::crypto::derive_key("test-passkey", &salt).unwrap();
+        let path = create_encrypted_db(&dir, &key);
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged.last_chunk_mut::<64>().unwrap().fill(0);
+        std::fs::write(&path, damaged).unwrap();
+
+        let error = export_plaintext_db(&path, Some(&key)).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "failed to copy the database into memory during export"
+        );
     }
 }

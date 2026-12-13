@@ -83,7 +83,7 @@ fn snapshot(
         _ => None,
     };
 
-    let plaintext = crate::export::export_plaintext_db(data_dir, db_key)?;
+    let plaintext = crate::export::export_plaintext_db(&data_dir.join("data.db"), db_key)?;
     let plaintext_hash = hash_bytes(&plaintext);
     let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
     if only_when_changed

@@ -143,6 +143,13 @@ pub enum BackupError {
     FlushReplacedDatabase(#[source] std::io::Error),
 
     // ---- payload and crypto ----
+    /// The database is larger than a backup point can hold.
+    #[error(
+        "the database is too large to back up: it has {bytes} bytes, and a backup point holds at \
+         most {max_bytes}"
+    )]
+    DatabaseTooLarge { bytes: i64, max_bytes: i64 },
+
     /// The decompressed payload exceeded the size cap.
     #[error("decompressed backup payload exceeds {cap} byte cap")]
     DecompressTooLarge { cap: u64 },

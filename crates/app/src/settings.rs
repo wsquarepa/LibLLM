@@ -498,7 +498,7 @@ fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, Set
     } else {
         Err(SettingsWriteError::Invalid {
             field,
-            reason: format!("{url:?} must start with http:// or https://"),
+            reason: "must start with http:// or https://".to_owned(),
         })
     }
 }
@@ -1024,7 +1024,15 @@ mod tests {
             .to_string()
         };
 
-        assert!(write(SettingChange::ApiUrl("localhost:5001".to_owned())).contains("api_url"));
+        let url = || "ann:hunter2@localhost:5001".to_owned();
+        assert_eq!(
+            write(SettingChange::ApiUrl(url())),
+            "api_url: must start with http:// or https://"
+        );
+        assert_eq!(
+            write(SettingChange::SummaryApiUrl(url())),
+            "summarization.api_url: must start with http:// or https://"
+        );
         assert!(!adamantine_config::config_path().exists());
     }
 

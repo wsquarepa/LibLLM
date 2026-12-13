@@ -8,7 +8,9 @@ use crate::redact::shown_url;
 use futures_util::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Stream, TryStreamExt, stream,
 };
-use reqwest::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
+use reqwest::header::{
+    AUTHORIZATION, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
+};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
@@ -34,8 +36,9 @@ pub enum AuthError {
 
 /// Applies the configured authentication to an outbound request builder.
 ///
-/// Returns an error if a `Header` variant holds a name or value HTTP does not allow. Settings
-/// refuse only a non-empty invalid name, so an empty name or an invalid value is refused here.
+/// Returns an error for a `Header` name or value, or a `Bearer` token, that HTTP does not allow.
+/// Settings refuse only a non-empty invalid name, so an empty name or an invalid value is refused
+/// here.
 pub fn apply_auth(
     auth: &Auth,
     req: reqwest::RequestBuilder,
@@ -43,7 +46,12 @@ pub fn apply_auth(
     match auth {
         Auth::None => Ok(req),
         Auth::Basic { username, password } => Ok(req.basic_auth(username, Some(password))),
-        Auth::Bearer { token } => Ok(req.bearer_auth(token)),
+        Auth::Bearer { token } => {
+            let mut v = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(AuthError::InvalidHeaderValue)?;
+            v.set_sensitive(true);
+            Ok(req.header(AUTHORIZATION, v))
+        }
         Auth::Header { name, value } => {
             let n =
                 HeaderName::from_bytes(name.as_bytes()).map_err(AuthError::InvalidHeaderName)?;
@@ -1036,6 +1044,24 @@ mod tests {
             .unwrap();
         let header = req.headers().get(reqwest::header::AUTHORIZATION).unwrap();
         assert_eq!(header.to_str().unwrap(), "Bearer sk-abc");
+    }
+
+    #[test]
+    fn a_bearer_token_http_does_not_allow_is_refused_as_a_login_and_not_shown_in_debug() {
+        let client = test_client();
+        let apply = |token: &str| {
+            let auth = Auth::Bearer {
+                token: token.into(),
+            };
+            apply_auth(&auth, client.post("http://example.com/"))
+        };
+
+        assert!(matches!(
+            apply("hunter2\n"),
+            Err(AuthError::InvalidHeaderValue(_))
+        ));
+        let sent = apply("hunter2").unwrap().build().unwrap();
+        assert!(!format!("{:?}", sent.headers()).contains("hunter2"));
     }
 
     #[test]

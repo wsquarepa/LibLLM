@@ -401,7 +401,7 @@ impl AppView {
 
 /// Runs `then` in an update of `window`. A window that is gone takes the app with it, so nothing
 /// is left to tell.
-fn in_window(
+pub(super) fn in_window(
     this: &WeakEntity<AppView>,
     window: AnyWindowHandle,
     cx: &mut impl AppContext,

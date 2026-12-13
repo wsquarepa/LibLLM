@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::characters::CardWrite;
 use super::global_presets::PendingEditor;
-use super::work::Read;
+use super::work::{Read, in_window};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
@@ -703,7 +703,7 @@ impl AppView {
 
     /// Asks for a picture file and gives `show` the PNG it is stored as, converted off the
     /// foreground and out of the queue: a large picture takes most of a second. `show` hears
-    /// `None` when the user chose no file.
+    /// `None` when the user chose no file, which leaves a read of `key` under way as it is.
     pub(super) fn choose_picture(
         &mut self,
         key: Read,
@@ -712,17 +712,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let choosing = prompt_for_picture(cx);
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let chosen = choosing.await;
-            this.update(cx, |view, cx| {
-                view.read_files(
-                    key,
-                    move || chosen?.map(|file| read_picture_file(&file)).transpose(),
-                    show,
-                    cx,
-                );
-            })
-            .ok();
+            in_window(&this, window, cx, |view, window, cx| match chosen {
+                Ok(Some(file)) => {
+                    view.read_files(key, move || read_picture_file(&file).map(Some), show, cx);
+                }
+                Ok(None) => show(view, Ok(None), window, cx),
+                Err(error) => show(view, Err(error), window, cx),
+            });
         })
         .detach();
     }

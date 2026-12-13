@@ -1,5 +1,7 @@
 //! What the answer of background work finds once the user has closed or reopened what asked for it.
 
+#[cfg(unix)]
+use std::path::Path;
 use std::time::Duration;
 
 use adamantine_app::macros;
@@ -491,18 +493,36 @@ async fn closing_the_library_drops_the_editor_or_question_that_waits_to_open(
 }
 
 #[cfg(unix)]
-#[gpui::test]
-async fn a_picture_being_converted_holds_up_a_close_and_no_write(cx: &mut TestAppContext) {
-    let data_dir = isolated_data_dir();
+fn picture_of_ada() -> Option<Vec<u8>> {
+    stored_database()
+        .load_character_picture(&character_id(ADA_NAME))
+        .expect("the picture is read")
+}
+
+/// Opens the Library on Ada and chooses a picture for her whose file is read only once the hold
+/// is released.
+#[cfg(unix)]
+fn convert_a_held_picture(
+    cx: &mut TestAppContext,
+    directory: &Path,
+) -> (Entity<AppView>, VisualTestContext, HeldFile) {
     let (startup, _) = library_startup();
-    let picture = data_dir.path().join("ada.png");
+    let picture = directory.join("ada.png");
     std::fs::write(&picture, ADA_PICTURE).expect("the picture file is written");
-    let mut held = HeldFile::new(picture.clone());
-    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let held = HeldFile::new(picture.clone());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
     click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
     visual.simulate_path_prompt_response(|_| Some(vec![picture]));
     wait_until(&mut visual, |_| held.has_reader());
+    (view, visual, held)
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_picture_being_converted_holds_up_a_close_and_no_write(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (_view, mut visual, mut held) = convert_a_held_picture(cx, data_dir.path());
 
     click_unsettled(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
     press_unsettled(&mut visual, "delete");
@@ -521,6 +541,25 @@ async fn a_picture_being_converted_holds_up_a_close_and_no_write(cx: &mut TestAp
     assert!(!visual.simulate_close(), "the picture is not stored yet");
     held.release();
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-    let stored = stored_database().load_character_picture(&character_id(ADA_NAME));
-    assert!(stored.unwrap().is_some());
+    assert!(picture_of_ada().is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_cancelled_choice_leaves_the_picture_being_converted(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (_view, mut visual, mut held) = convert_a_held_picture(cx, data_dir.path());
+    let ada = leak(library_card(Kind::Character, ADA_NAME));
+    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    click_unsettled(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    wait_until(&mut visual, |visual| rendered(visual, ada).is_some());
+    click_unsettled(&mut visual, ada);
+    click_unsettled(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+
+    visual.simulate_path_prompt_response(|_| None);
+    visual.run_until_parked();
+    held.release();
+    settle_stored_work(&mut visual);
+
+    assert!(picture_of_ada().is_some());
 }

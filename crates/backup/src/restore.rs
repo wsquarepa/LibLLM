@@ -241,7 +241,7 @@ fn write_live_database(
         .persist(&db_path)
         .map_err(|failure| BackupError::ReplaceDatabase(failure.error))?;
     kill_point::reached("database");
-    sync(data_dir)
+    sync_dir(data_dir).map_err(BackupError::FlushReplacedDatabase)
 }
 
 /// Writes `plaintext` as a database under `keys` into a new file in `data_dir`, beside the live

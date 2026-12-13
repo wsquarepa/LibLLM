@@ -86,8 +86,11 @@ pub enum PasskeyChangeError {
 /// Something that could not be tidied up after the passkey had already changed.
 #[derive(Debug, Error)]
 pub enum CleanupFailure {
-    #[error("The backup journal could not be removed; the next backup will remove it")]
-    BackupJournal(#[source] BackupError),
+    #[error(
+        "The backups could not be fully moved to the new passkey yet; the next backup will \
+         finish it"
+    )]
+    BackupsUnsettled(#[source] BackupError),
     #[error("The remembered device could not be forgotten")]
     RememberedDevice(#[source] RememberedDeviceError),
 }
@@ -170,7 +173,7 @@ pub fn change_passkey(
 
     let mut cleanup_failures = Vec::new();
     if let Err(error) = settle_rekey(path, Some(&new_keys)) {
-        cleanup_failures.push(CleanupFailure::BackupJournal(error));
+        cleanup_failures.push(CleanupFailure::BackupsUnsettled(error));
     }
     if let Some(store) = store
         && let Err(error) = remembered_device::forget(store, path)

@@ -223,7 +223,12 @@ fn build_payload(
                 Some((_, payload)) => payload,
                 None => &base_file_bytes,
             };
-            crate::crypto::decrypt_payload(payload, &dek)?
+            crate::crypto::decrypt_payload(payload, &dek).map_err(|source| {
+                BackupError::NewestBaseUnreadable {
+                    id: latest_base.id.clone(),
+                    source: Box::new(source),
+                }
+            })?
         }
         None => base_file_bytes,
     };

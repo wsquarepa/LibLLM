@@ -229,6 +229,13 @@ pub enum BackupError {
     #[error("failed to put the restored database in place")]
     ReplaceDatabase(#[source] std::io::Error),
 
+    /// The restored database is in place, but not known to survive a power cut yet.
+    #[error(
+        "the backup was restored and is now the live database, but the change could not be \
+         flushed to disk, so a power cut may still undo it"
+    )]
+    FlushReplacedDatabase(#[source] std::io::Error),
+
     /// The live database's WAL could not be written into its file before the replacement.
     #[error("failed to write the live database's latest changes into its file before restore")]
     FoldLiveWal(#[source] rusqlite::Error),
@@ -374,6 +381,14 @@ pub enum BackupError {
     /// An active base chain is missing its wrapped DEK during rekey.
     #[error("active chain {id} missing wrapped DEK")]
     RekeyMissingWrappedDek { id: String },
+
+    /// The key the index holds for the newest chain does not decrypt its base.
+    #[error("the newest base backup {id} cannot be read; rebuild the backup index, then try again")]
+    NewestBaseUnreadable {
+        id: String,
+        #[source]
+        source: Box<BackupError>,
+    },
 
     /// The header of an active base holds another key than the index.
     #[error(

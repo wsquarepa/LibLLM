@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use adamantine_backup::BackupConfig;
+use adamantine_backup::crypto::wrap_dek;
 use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{BackupIndex, load_index, open_index, save_index};
 use adamantine_backup::kill_point::recording::{State, states_during};
@@ -373,4 +374,23 @@ fn a_damaged_database_settles_a_pending_change_only_while_it_shows_its_passkey()
         assert_points_restore(dir.path(), &given, None, passkey);
         assert_not_locked_out(dir.path(), &given, passkey);
     }
+}
+
+#[test]
+fn a_wrong_key_in_the_index_for_the_newest_chain_says_to_rebuild_and_that_ends_it() {
+    let dir = older_directory(&OLDER_STOPS[0]);
+    let old = keys(dir.path(), FIXTURE_OLD);
+    let mut index = open_index_as(dir.path(), &old).unwrap();
+    let newest = index.entries.last_mut().unwrap();
+    newest.wrapped_dek = Some(wrap_dek(&[1; 32], old.backup_key()).unwrap());
+    save_index(&dir.path().join("backups/index.json"), &index).unwrap();
+
+    let refusal = create_snapshot(dir.path(), Some(&old), &BackupConfig::default())
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("rebuild the backup index"), "{refusal}");
+
+    rebuild_and_save(dir.path(), &old).unwrap();
+    assert_points_restore(dir.path(), &old, None, "rebuilt");
+    assert_not_locked_out(dir.path(), &old, "rebuilt");
 }

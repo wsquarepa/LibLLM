@@ -25,10 +25,6 @@ pub struct ContextVars {
 }
 
 impl ContextPreset {
-    pub fn render_story_string(&self, vars: &ContextVars) -> String {
-        self.render_story_segments(vars).to_string()
-    }
-
     /// The story string rendered with `vars`, its literals marked as the preset's and the values
     /// of its variables as content.
     pub fn render_story_segments(&self, vars: &ContextVars) -> SegmentedText {
@@ -296,7 +292,8 @@ mod tests {
                 name: "Story".to_owned(),
                 story_string: story.to_owned(),
             }
-            .render_story_string(&vars(persona))
+            .render_story_segments(&vars(persona))
+            .to_string()
         };
         let nested = "{{#if persona}}A{{#if system}}B{{/if}}C{{/if}}";
 
@@ -352,7 +349,7 @@ mod tests {
             active_speaker: String::new(),
             other_speakers: String::new(),
         };
-        let output = preset.render_story_string(&vars);
+        let output = preset.render_story_segments(&vars).to_string();
 
         let expected_vars = [
             ("system", "SystemText"),
@@ -383,7 +380,7 @@ mod tests {
             active_speaker: String::new(),
             other_speakers: String::new(),
         };
-        let output = preset.render_story_string(&vars);
+        let output = preset.render_story_segments(&vars).to_string();
 
         assert!(
             !output.contains("{{"),
@@ -409,7 +406,7 @@ mod tests {
             active_speaker: "Alice".to_owned(),
             other_speakers: "Bob, Charlie".to_owned(),
         };
-        let out = preset.render_story_string(&vars);
+        let out = preset.render_story_segments(&vars).to_string();
         assert_eq!(out, "||Alice|Bob, Charlie");
     }
 }

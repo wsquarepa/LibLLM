@@ -59,11 +59,8 @@ fn collapse_whitespace(s: &str) -> String {
     out
 }
 
-/// The fixed conversation we feed both sides during matching. Constants are public
-/// so tests can construct identical inputs.
-pub const CANONICAL_SYSTEM: &str = "S";
+/// The one user turn we feed both sides during matching.
 pub const CANONICAL_USER: &str = "U";
-pub const CANONICAL_ASSISTANT: &str = "A";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CanonicalMessage {
@@ -80,22 +77,16 @@ pub struct CanonicalContext {
 }
 
 impl CanonicalContext {
-    pub fn fixed() -> Self {
+    /// A single user turn and no system message. Omitting system avoids false mismatches on
+    /// templates that silently drop system messages (e.g., Mistral V3). Both the Jinja side (via
+    /// add_generation_prompt) and the preset side (last message is a user turn) append the
+    /// assistant prompt, keeping both sides structurally aligned.
+    fn single_user_turn() -> Self {
         Self {
-            messages: vec![
-                CanonicalMessage {
-                    role: "system",
-                    content: CANONICAL_SYSTEM,
-                },
-                CanonicalMessage {
-                    role: "user",
-                    content: CANONICAL_USER,
-                },
-                CanonicalMessage {
-                    role: "assistant",
-                    content: CANONICAL_ASSISTANT,
-                },
-            ],
+            messages: vec![CanonicalMessage {
+                role: "user",
+                content: CANONICAL_USER,
+            }],
             bos_token: "",
             eos_token: "",
             add_generation_prompt: true,
@@ -208,19 +199,7 @@ pub fn pick_best_match(
     presets: &[Stored<InstructPreset>],
     current: Uuid,
 ) -> MatchOutcome {
-    // Single user turn, no system message. Omitting system avoids false mismatches on templates
-    // that silently drop system messages (e.g., Mistral V3). Both the Jinja side (via
-    // add_generation_prompt) and the preset side (last message is a user turn) append the
-    // assistant prompt, keeping both sides structurally aligned.
-    let ctx = CanonicalContext {
-        messages: vec![CanonicalMessage {
-            role: "user",
-            content: CANONICAL_USER,
-        }],
-        bos_token: "",
-        eos_token: "",
-        add_generation_prompt: true,
-    };
+    let ctx = CanonicalContext::single_user_turn();
     let server_rendered = match render_jinja(server_template, &ctx) {
         Ok(s) => s,
         Err(err) => {
@@ -370,25 +349,25 @@ mod tests {
     #[test]
     fn render_jinja_basic_chatml_template() {
         let template = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
-        let out = render_jinja(template, &CanonicalContext::fixed()).unwrap();
-        assert!(out.contains("<|im_start|>system\nS<|im_end|>"));
-        assert!(out.contains("<|im_start|>user\nU<|im_end|>"));
-        assert!(out.contains("<|im_start|>assistant\nA<|im_end|>"));
-        assert!(out.ends_with("<|im_start|>assistant\n"));
+        let out = render_jinja(template, &CanonicalContext::single_user_turn()).unwrap();
+        assert_eq!(
+            out,
+            "<|im_start|>user\nU<|im_end|>\n<|im_start|>assistant\n"
+        );
     }
 
     #[test]
     fn render_jinja_lenient_on_unknown_variable() {
         // References `tools` which we don't supply.
         let template = "{% if tools %}HAS_TOOLS{% else %}NO_TOOLS{% endif %}";
-        let out = render_jinja(template, &CanonicalContext::fixed()).unwrap();
+        let out = render_jinja(template, &CanonicalContext::single_user_turn()).unwrap();
         assert_eq!(out, "NO_TOOLS");
     }
 
     #[test]
     fn render_jinja_parse_error_returns_err() {
         let bad = "{% for m in messages %}{{ m.role }}";
-        assert!(render_jinja(bad, &CanonicalContext::fixed()).is_err());
+        assert!(render_jinja(bad, &CanonicalContext::single_user_turn()).is_err());
     }
 
     const LLAMA3_JINJA: &str = include_str!("matching_fixtures/llama3.jinja");
@@ -544,7 +523,7 @@ mod tests {
     fn render_jinja_rejects_output_exceeding_size_cap() {
         // `'A' * N` is a single Mul instruction, so the fuel cap does not bound it;
         // the MAX_RENDER_BYTES output-size cap is what rejects this template.
-        let result = render_jinja("{{ 'A' * 50000000 }}", &CanonicalContext::fixed());
+        let result = render_jinja("{{ 'A' * 50000000 }}", &CanonicalContext::single_user_turn());
         assert!(
             result.is_err(),
             "render must be rejected when output exceeds MAX_RENDER_BYTES"
@@ -554,7 +533,7 @@ mod tests {
     #[test]
     fn rejects_template_source_over_max_bytes() {
         let huge = "x".repeat(MAX_TEMPLATE_SOURCE_BYTES + 1);
-        let result = render_jinja(&huge, &CanonicalContext::fixed());
+        let result = render_jinja(&huge, &CanonicalContext::single_user_turn());
         match result {
             Err(RenderTemplateError::SourceTooLarge { max_bytes, got }) => {
                 assert_eq!(max_bytes, MAX_TEMPLATE_SOURCE_BYTES);
@@ -569,7 +548,7 @@ mod tests {
         // A non-template string of exactly MAX bytes is still valid source: minijinja
         // treats plain text as a constant template. Confirms the check is exclusive (`>`).
         let at_limit = "x".repeat(MAX_TEMPLATE_SOURCE_BYTES);
-        let out = render_jinja(&at_limit, &CanonicalContext::fixed()).unwrap();
+        let out = render_jinja(&at_limit, &CanonicalContext::single_user_turn()).unwrap();
         assert_eq!(out, at_limit);
     }
 }

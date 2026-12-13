@@ -2082,7 +2082,9 @@ pub(crate) const BOB_CARD: &str = r#"{
 /// Imports a card the way `admc import` does: parsed from card JSON and stored under a new
 /// UUID. Returns the id.
 pub(crate) fn import_card(db: &Database, json: &str) -> CharacterId {
-    let card = adamantine_core::character::parse_card_json(json).expect("the card parses");
+    let card = adamantine_core::character::parse_card(json)
+        .expect("the card parses")
+        .card;
     db.insert_character(&card).expect("the card is stored")
 }
 

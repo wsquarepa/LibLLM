@@ -253,11 +253,6 @@ fn dropped_fields(raw: &RawCard) -> Vec<String> {
     dropped
 }
 
-/// Parses a character card from JSON like [`parse_card`], without its dropped fields.
-pub fn parse_card_json(json_str: &str) -> Result<CharacterCard, CharacterError> {
-    parse_card(json_str).map(|parsed| parsed.card)
-}
-
 /// Parses a character card from JSON, accepting V1 (top-level fields), V2 and V3 (`data` object) formats.
 ///
 /// Fields in `data` take precedence over top-level fields. Returns an error if the
@@ -408,10 +403,11 @@ mod tests {
 
     #[test]
     fn v2_creator_notes_supply_about_separately_from_definition() {
-        let card = parse_card_json(
+        let card = parse_card(
             r#"{"data":{"name":"Ada","description":"Definition","creator_notes":"About Ada"}}"#,
         )
-        .unwrap();
+        .unwrap()
+        .card;
         assert_eq!(card.about(), Some("About Ada"));
         assert_eq!(card.description, "Definition");
 
@@ -420,7 +416,7 @@ mod tests {
             r#"{"data":{"name":"Ada","creator_notes":" \n "}}"#,
             r#"{"name":"Ada"}"#,
         ] {
-            assert_eq!(parse_card_json(json).unwrap().about(), None);
+            assert_eq!(parse_card(json).unwrap().card.about(), None);
         }
     }
 
@@ -435,7 +431,7 @@ mod tests {
             "mes_example": "<START>\n{{user}}: Hello\n{{char}}: Hi there!"
         }"#;
 
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         assert_eq!(card.name, "Alice");
         assert_eq!(card.description, "A curious adventurer");
         assert_eq!(card.personality, "Bold and inquisitive");
@@ -455,7 +451,7 @@ mod tests {
             }
         }"#;
 
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         assert_eq!(card.name, "Alice");
         assert_eq!(card.description, "A curious adventurer");
         assert_eq!(card.personality, "Bold and inquisitive");
@@ -473,7 +469,7 @@ mod tests {
     #[test]
     fn missing_fields_default() {
         let json = r#"{ "name": "Minimal", "description": "Just a desc" }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
 
         assert_eq!(card.name, "Minimal");
         assert_eq!(card.description, "Just a desc");
@@ -489,7 +485,7 @@ mod tests {
     #[test]
     fn parse_empty_name_errors() {
         let json = r#"{"name": "", "description": "x"}"#;
-        let result = parse_card_json(json);
+        let result = parse_card(json);
         assert!(result.is_err(), "empty name should return an error");
     }
 
@@ -504,7 +500,7 @@ mod tests {
             }
         }"#;
 
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         assert_eq!(card.name, "DataLevel");
         assert_eq!(card.description, "data desc");
     }
@@ -524,7 +520,7 @@ mod tests {
                 }
             }
         }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         let note = card.author_note.expect("author_note should be Some");
         assert_eq!(note.text, "Stay in scene.");
         assert_eq!(note.depth, 6);
@@ -542,7 +538,7 @@ mod tests {
                 }
             }
         }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         assert!(card.author_note.is_none());
     }
 
@@ -557,7 +553,7 @@ mod tests {
                 }
             }
         }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         let note = card.author_note.expect("author_note should be Some");
         assert_eq!(note.depth, 4);
     }
@@ -567,7 +563,7 @@ mod tests {
         let json = r#"{
             "data": { "name": "Aria", "description": "x" }
         }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         assert!(card.author_note.is_none());
     }
 
@@ -586,7 +582,7 @@ mod tests {
                 }
             }
         }"#;
-        let card = parse_card_json(json).unwrap();
+        let card = parse_card(json).unwrap().card;
         let note = card.author_note.expect("author_note should be Some");
         assert_eq!(note.text, "p");
         assert_eq!(note.depth, 2);
@@ -619,7 +615,7 @@ mod tests {
         ] {
             let chunks = chunks.map(|(keyword, text)| (keyword, text.as_str()));
             let json = extract_png_card(&png_with_text_chunks(&chunks)).unwrap();
-            assert_eq!(parse_card_json(&json).unwrap().name, "Ada V3");
+            assert_eq!(parse_card(&json).unwrap().card.name, "Ada V3");
         }
     }
 
@@ -660,12 +656,13 @@ mod tests {
 
     #[test]
     fn a_v3_card_reads_through_its_data_object_like_v2() {
-        let card = parse_card_json(
+        let card = parse_card(
             r#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"Ada",
                 "description":"d","first_mes":"Hi","alternate_greetings":["Hey"],
                 "creator_notes":"About Ada"}}"#,
         )
-        .unwrap();
+        .unwrap()
+        .card;
         assert_eq!(card.name, "Ada");
         assert_eq!(card.alternate_greetings, ["Hey"]);
         assert_eq!(card.about(), Some("About Ada"));

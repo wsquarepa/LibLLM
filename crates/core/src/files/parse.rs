@@ -26,12 +26,6 @@ impl FileReference {
             after_at
         }
     }
-
-    /// True if the token uses the quoted form `@"..."`.
-    pub fn is_quoted(&self) -> bool {
-        let after_at = self.raw.get(1..).unwrap_or("");
-        after_at.len() >= 2 && after_at.starts_with('"') && after_at.ends_with('"')
-    }
 }
 
 /// Find every `@<path>` token in `raw` anchored at a word boundary: start
@@ -226,7 +220,6 @@ mod tests {
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].raw, r#"@"Lecture 29 notes.pdf""#);
         assert_eq!(refs[0].path(), "Lecture 29 notes.pdf");
-        assert!(refs[0].is_quoted());
     }
 
     #[test]
@@ -263,9 +256,7 @@ mod tests {
         let refs = file_reference_ranges(r#"cmp @a.md with @"b c.md""#);
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0].path(), "a.md");
-        assert!(!refs[0].is_quoted());
         assert_eq!(refs[1].path(), "b c.md");
-        assert!(refs[1].is_quoted());
     }
 
     #[test]

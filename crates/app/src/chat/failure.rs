@@ -72,9 +72,6 @@ fn kind(error: &ApiError) -> FailureKind {
         ApiError::Request(error) if error.is_builder() => FailureKind::NotAnAddress,
         ApiError::Request(error) if error.is_connect() => connect_cause(error),
         ApiError::Request(error) if error.is_redirect() => FailureKind::Unreadable,
-        ApiError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
-            FailureKind::Unreadable
-        }
         ApiError::Request(_) | ApiError::Io(_) | ApiError::ReplyCutOff => {
             FailureKind::ConnectionLost
         }

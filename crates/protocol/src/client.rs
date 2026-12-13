@@ -517,48 +517,56 @@ enum Seen {
 }
 
 /// Whether `line` is a comment or a field of an event stream that carries no data.
-fn is_stream_control(line: &str) -> bool {
+fn is_stream_control(line: &[u8]) -> bool {
     [":", "event:", "id:", "retry:"]
         .iter()
-        .any(|start| line.starts_with(start))
+        .any(|start| line.starts_with(start.as_bytes()))
 }
 
-// llama.cpp sends one JSON value per data line. The line reader reassembles UTF-8 across
+const DATA_FIELD: &[u8] = b"data:";
+
+// llama.cpp sends one JSON value per data line. Reading whole lines reassembles UTF-8 across
 // HTTP chunks. A server using multi-line SSE data would need event framing here.
 // `[DONE]` or a finish reason ends the reply: without either, the end of the body is a lost
 // connection, because HTTP/1.0 responses end by closing it, unless the body was never a stream.
+// A last line with no line break may be the beginning of an event, which is then left out.
 fn completion_tokens(
     reader: impl AsyncBufRead + Unpin,
     start: Instant,
 ) -> impl Stream<Item = Result<String>> {
     stream::try_unfold(
-        (reader.lines(), Seen::Nothing, 0usize, 0usize),
-        move |(mut lines, mut seen, response_bytes, token_chunks)| async move {
+        (reader, Seen::Nothing, 0usize, 0usize),
+        move |(mut reader, mut seen, response_bytes, token_chunks)| async move {
+            let mut line = Vec::new();
             loop {
-                let line = match lines.try_next().await {
-                    Ok(Some(line)) => line,
-                    Ok(None) | Err(_) if seen == Seen::Finish => break,
-                    Ok(None) if seen == Seen::OtherText => {
-                        return Err(ApiError::InvalidCompletion);
-                    }
-                    Ok(None) => return Err(ApiError::ReplyCutOff),
+                line.clear();
+                match reader.read_until(b'\n', &mut line).await {
+                    Ok(0) | Err(_) if seen == Seen::Finish => break,
+                    Ok(0) if seen == Seen::OtherText => return Err(ApiError::InvalidCompletion),
+                    Ok(0) => return Err(ApiError::ReplyCutOff),
+                    Ok(_) => {}
                     Err(error) => return Err(error.into()),
-                };
-                let line = line.trim();
-                let data = match line.strip_prefix("data:") {
-                    Some(data) => data.trim(),
-                    None if line.starts_with('{') => line,
+                }
+                let whole = line.ends_with(b"\n");
+                let line = line.trim_ascii();
+                let data = match line.strip_prefix(DATA_FIELD) {
+                    Some(data) => data.trim_ascii(),
+                    None if line.starts_with(b"{") => line,
                     None => {
-                        if !line.is_empty() && !is_stream_control(line) {
+                        let cut_field = !whole && DATA_FIELD.starts_with(line);
+                        if !line.is_empty() && !cut_field && !is_stream_control(line) {
                             seen = seen.max(Seen::OtherText);
                         }
                         continue;
                     }
                 };
-                if data == "[DONE]" {
+                if data == b"[DONE]" {
                     break;
                 }
-                let part = CompletionEvent::parse(data.as_bytes())?;
+                let part = match CompletionEvent::parse(data) {
+                    Err(ApiError::InvalidCompletion) if !whole => continue,
+                    part => part?,
+                };
                 seen = seen.max(if part.finished {
                     Seen::Finish
                 } else {
@@ -566,7 +574,7 @@ fn completion_tokens(
                 });
                 if !part.text.is_empty() {
                     let next = (
-                        lines,
+                        reader,
                         seen,
                         response_bytes + part.text.len(),
                         token_chunks + 1,
@@ -648,6 +656,9 @@ mod tests {
             (vec![Ok(TEXT), Ok(FINISH), reset()], true),
             (vec![Ok(TEXT)], false),
             (vec![Ok(TEXT), reset()], false),
+            (vec![Ok(TEXT), Ok(TEXT.trim_end())], false),
+            (vec![Ok(TEXT), Ok(FINISH.trim_end())], true),
+            (vec![Ok(TEXT), Ok(FINISH), Ok("data: [DO")], true),
             (vec![], false),
         ] {
             let case = format!("{wire:?}");
@@ -662,10 +673,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stream_that_closes_anywhere_inside_an_event_is_cut_off() {
+        let event = "data: {\"choices\":[{\"text\":\"café\"}]}".as_bytes();
+        for end in 0..event.len() {
+            let wire = [event, b"\n\n", &event[..end]].concat();
+
+            let error = completion_tokens(&*wire, Instant::now())
+                .try_collect::<String>()
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(error, ApiError::ReplyCutOff),
+                "cut at {end}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_body_without_events_is_cut_off_unless_it_holds_something_else() {
         for (body, cut_off) in [
             ("", true),
             (": ping\n\nevent: open\nid: 1\nretry: 10\n\n", true),
+            ("dat", true),
+            ("data: {\"choi", true),
+            ("data: {\"choi\n", false),
             ("<html>\n<body>Sign in</body>\n</html>", false),
             (": ping\n\nnot found", false),
         ] {

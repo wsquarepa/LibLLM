@@ -1362,6 +1362,11 @@ async fn an_import_that_ends_after_the_library_closed_still_lists_its_characters
     keys(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
     assert!(wizard_cards(&view, &visual).is_empty());
+    click(&mut visual, WIZARD_IMPORT_SELECTOR);
+    assert!(
+        !visual.did_prompt_for_paths(),
+        "no other import can start while this one runs"
+    );
     holder
         .execute_batch("ROLLBACK")
         .expect("the lock is released");

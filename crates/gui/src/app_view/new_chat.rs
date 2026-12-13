@@ -144,8 +144,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let wizard =
-            cx.new(|cx| NewChatWizard::new(offer, persona_pictures, default_persona, window, cx));
+        let operations = self.data_operations.clone();
+        let wizard = cx.new(|cx| {
+            NewChatWizard::new(
+                offer,
+                persona_pictures,
+                default_persona,
+                operations,
+                window,
+                cx,
+            )
+        });
         self._new_chat_subscription = Some(cx.subscribe_in(
             &wizard,
             window,

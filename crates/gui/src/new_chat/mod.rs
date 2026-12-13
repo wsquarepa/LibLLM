@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::{LibraryEntry, PersonaEntry};
+use adamantine_app::data_operation::DataOperations;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
@@ -203,6 +204,8 @@ pub struct NewChatWizard {
     character: CharacterStep,
     persona: PersonaStep,
     finalize: FinalizeStep,
+    /// Whether an import can start, which waits for any running data operation.
+    data_operations: DataOperations,
     /// Why the last attempt to pick a card did nothing.
     note: Option<SharedString>,
     /// Why the last attempt to store the chat failed.
@@ -226,6 +229,7 @@ impl NewChatWizard {
         offer: NewChatOffer,
         persona_pictures: HashMap<PersonaId, Arc<Image>>,
         default_persona: Option<PersonaId>,
+        data_operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -239,6 +243,7 @@ impl NewChatWizard {
             character: CharacterStep::new(window, cx),
             persona,
             finalize,
+            data_operations,
             note: None,
             failure: None,
             code_copied: None,

@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 
 use super::{
     CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING, Step,
@@ -273,6 +273,7 @@ impl NewChatWizard {
 
     /// The step while no character is stored: the ways on, in place of the grid.
     pub(super) fn no_characters_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let busy = self.data_operations.running().is_some();
         let way_on = |selector: &'static str, label, event: fn() -> WizardEvent| {
             labelled_button(selector, None, label, None)
                 .debug_selector(move || selector.to_owned())
@@ -298,11 +299,12 @@ impl NewChatWizard {
                     .track_focus(&self.character.without_character)
                     .primary(),
                 )
-                .child(way_on(
-                    WIZARD_IMPORT_SELECTOR,
-                    "Import a character…",
-                    || WizardEvent::ImportCharacter,
-                ))
+                .child(
+                    way_on(WIZARD_IMPORT_SELECTOR, "Import a character…", || {
+                        WizardEvent::ImportCharacter
+                    })
+                    .disabled(busy),
+                )
                 .child(way_on(
                     WIZARD_CREATE_SELECTOR,
                     "Create a character…",
@@ -471,7 +473,14 @@ mod tests {
                 persona_entries: Vec::new(),
                 presets: Vec::new(),
             };
-            NewChatWizard::new(offer, Default::default(), None, window, cx)
+            NewChatWizard::new(
+                offer,
+                Default::default(),
+                None,
+                Default::default(),
+                window,
+                cx,
+            )
         });
         let [ada, bob] = [CharacterId::generate(), CharacterId::generate()];
 

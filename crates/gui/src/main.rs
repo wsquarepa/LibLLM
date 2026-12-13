@@ -83,7 +83,15 @@ fn main() -> ExitCode {
 
 /// Sets up what needs the open main `window`: the app menu, the quit-signal listener and
 /// activation. A listener that cannot be registered marks the launch `failed` and quits.
-fn finish_launch(cx: &mut App, window: WindowHandle<Root>, failed: &Cell<bool>) {
+fn finish_launch(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "only the quit-signal listener can fail")
+    )]
+    failed: &Cell<bool>,
+) {
     startup::set_app_menu(cx, window);
     #[cfg(unix)]
     if let Err(error) = startup::watch_quit_signals(cx, window) {

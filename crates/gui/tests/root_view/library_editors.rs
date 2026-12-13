@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::confirm::{
-    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
-};
+use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 #[cfg(unix)]
 use adamantine_gui::library::{

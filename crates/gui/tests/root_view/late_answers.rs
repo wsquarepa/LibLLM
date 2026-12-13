@@ -22,7 +22,9 @@ use adamantine_gui::edit_group::{
     EDIT_GROUP_SETTINGS_TAB_SELECTOR,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
-use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
+#[cfg(unix)]
+use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 #[cfg(unix)]
 use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,

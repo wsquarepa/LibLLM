@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::{KeySet, write_atomic};
+use adamantine_core::crypto::{KeySet, sync_dir, write_atomic};
 use adamantine_core::text::{error_chain, strip_terminal_controls};
 use chrono::{DateTime, Utc};
 
@@ -572,11 +572,13 @@ impl Rebuild<'_> {
             })
     }
 
+    /// Replaces `file`, flushed to disk, so that in a power cut no diff outlives the base that holds
+    /// its key, and no saved index the files it describes.
     fn rewrite(&self, file: &BackupFile, contents: &[u8]) -> std::result::Result<(), Skipped> {
         write_atomic(&self.backups_dir.join(&file.name), contents)
             .map_err(because("failed to persist re-encrypted file"))?;
         crate::kill_point::reached("backup file rewritten");
-        Ok(())
+        sync_dir(self.backups_dir).map_err(because("failed to flush the re-encrypted file"))
     }
 
     /// The entry of `file`, which holds `stored`, without what only a base or a diff has.

@@ -106,7 +106,8 @@ enum Preview {
 }
 
 pub struct RegexEditor {
-    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether
+    /// it changed.
     original: RegexDraft,
     head: DraftHead,
     pattern: Entity<InputState>,

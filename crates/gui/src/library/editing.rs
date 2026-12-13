@@ -568,8 +568,8 @@ impl Library {
         }
     }
 
-    /// Ends the save of `editor`, which can then be left or saved again. Returns where the save was headed
-    /// and the way out asked for while it ran, or `None` once that editor is gone.
+    /// Ends the save of `editor`, which can then be left or saved again. Returns where the save was
+    /// headed and the way out asked for while it ran, or `None` once that editor is gone.
     fn end_save(&mut self, editor: EditorId) -> Option<(Leave, Option<Leave>)> {
         let open = self
             .editor

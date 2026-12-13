@@ -67,11 +67,12 @@ impl AppView {
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
-    /// again. A request while a save runs waits for its answer, and a further one closes at once, so
-    /// a save that never ends does not hold the app open. A guard already open for another way out keeps its own destination, so the close
-    /// has to be asked for again afterwards. A close that waited asks the same before it ends, so
-    /// a draft changed while it waited is never discarded, and one that waited for the writes
-    /// is held instead when the database went on loan meanwhile.
+    /// again. A request while a save runs waits for its answer, and a further one closes at once,
+    /// so a save that never ends does not hold the app open. A guard already open for another way
+    /// out keeps its own destination, so the close has to be asked for again afterwards. A close
+    /// that waited asks the same before it ends, so a draft changed while it waited is never
+    /// discarded, and one that waited for the writes is held instead when the database went on loan
+    /// meanwhile.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }

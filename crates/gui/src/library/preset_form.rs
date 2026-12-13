@@ -16,7 +16,8 @@ const NEW_PRESET_TITLE: &str = "New preset";
 const FIELD_LINES: (usize, usize) = (1, 4);
 
 pub struct PresetForm<T> {
-    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether
+    /// it changed.
     original: GlobalDraft<T>,
     pub(super) head: DraftHead,
     preview: Entity<TurnPromptPreviewPane>,

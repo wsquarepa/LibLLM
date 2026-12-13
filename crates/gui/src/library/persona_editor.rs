@@ -47,7 +47,8 @@ pub(crate) type PersonaSave = RoleSave<PersonaId>;
 
 pub struct PersonaEditor {
     id: Option<PersonaId>,
-    /// The persona as it started or was last stored, which the form is compared with to tell whether it changed.
+    /// The persona as it started or was last stored, which the form is compared with to tell
+    /// whether it changed.
     original: PersonaFile,
     picture: DraftPicture,
     head: DraftHead,

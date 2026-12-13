@@ -42,8 +42,8 @@ impl StartingPicture {
     }
 }
 
-/// The picture of a draft: the one it started with or was last stored with, the one chosen in the editor, which a save
-/// stores, and what the choosing is doing.
+/// The picture of a draft: the one it started with or was last stored with, the one chosen in the
+/// editor, which a save stores, and what the choosing is doing.
 pub(super) struct DraftPicture {
     starting: Option<StartingPicture>,
     chosen: Option<Arc<Image>>,

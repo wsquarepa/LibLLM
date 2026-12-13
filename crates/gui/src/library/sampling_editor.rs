@@ -71,7 +71,8 @@ struct ParameterRow {
 }
 
 pub struct SamplingEditor {
-    /// The draft as it started or was last stored, which the form is compared with to tell whether it changed.
+    /// The draft as it started or was last stored, which the form is compared with to tell whether
+    /// it changed.
     original: PresetDraft,
     head: DraftHead,
     rows: [ParameterRow; Parameter::COUNT],

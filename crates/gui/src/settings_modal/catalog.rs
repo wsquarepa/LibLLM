@@ -1,6 +1,6 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
-use adamantine_app::settings::{LimitNumber, PromptKind, RetentionNumber};
+use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
 
@@ -99,7 +99,7 @@ pub enum Row {
     ServerTemplateMatch,
     DismissedTemplates,
     FilesEnabled,
-    Limit(LimitNumber),
+    Number(NumberSetting),
     Prompt(PromptKind),
     CondensingEnabled,
     SummaryApiUrl,
@@ -113,7 +113,6 @@ pub enum Row {
     ExportDatabase,
     BackupPoints,
     BackupsEnabled,
-    Retention(RetentionNumber),
     Version,
     UpdateChannel,
 }
@@ -137,14 +136,14 @@ impl Row {
             Row::ServerTemplateMatch => "Server template match",
             Row::DismissedTemplates => "Dismissed template suggestions",
             Row::FilesEnabled => "Allow attachments",
-            Row::Limit(LimitNumber::PerFileBytes) => "Per-file limit",
-            Row::Limit(LimitNumber::PerMessageBytes) => "Per-message limit",
+            Row::Number(NumberSetting::PerFileBytes) => "Per-file limit",
+            Row::Number(NumberSetting::PerMessageBytes) => "Per-message limit",
             Row::Prompt(PromptKind::File) => "File summary prompt",
-            Row::Limit(LimitNumber::ContextSize) => "Context size",
+            Row::Number(NumberSetting::ContextSize) => "Context size",
             Row::CondensingEnabled => "Condense long conversations",
-            Row::Limit(LimitNumber::TriggerPercent) => "Trigger at % of context",
-            Row::Limit(LimitNumber::KeptMessages) => "Messages kept verbatim",
-            Row::Limit(LimitNumber::MaxConsecutiveReplies) => "Max consecutive replies",
+            Row::Number(NumberSetting::TriggerPercent) => "Trigger at % of context",
+            Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
+            Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
             Row::SummaryApiUrl => "Summary API URL",
             Row::Prompt(PromptKind::Conversation) => "Conversation summary prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
@@ -158,11 +157,11 @@ impl Row {
             Row::ExportDatabase => "Export database…",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Enabled",
-            Row::Retention(RetentionNumber::KeepAllDays) => "Keep all (days)",
-            Row::Retention(RetentionNumber::KeepDailyDays) => "Keep daily (days)",
-            Row::Retention(RetentionNumber::KeepWeeklyDays) => "Keep weekly (days)",
-            Row::Retention(RetentionNumber::RebaseThresholdPercent) => "Rebase threshold (%)",
-            Row::Retention(RetentionNumber::RebaseHardCeiling) => "Rebase ceiling",
+            Row::Number(NumberSetting::KeepAllDays) => "Keep all (days)",
+            Row::Number(NumberSetting::KeepDailyDays) => "Keep daily (days)",
+            Row::Number(NumberSetting::KeepWeeklyDays) => "Keep weekly (days)",
+            Row::Number(NumberSetting::RebaseThresholdPercent) => "Rebase threshold (%)",
+            Row::Number(NumberSetting::RebaseHardCeiling) => "Rebase ceiling",
             Row::Version => "Version",
             Row::UpdateChannel => "Update channel",
         }
@@ -181,15 +180,17 @@ impl Row {
             Row::DefaultPreset(_) => "Default presets",
             Row::ServerTemplateMatch | Row::DismissedTemplates => "Server template",
             Row::FilesEnabled
-            | Row::Limit(LimitNumber::PerFileBytes | LimitNumber::PerMessageBytes)
+            | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes)
             | Row::Prompt(PromptKind::File) => "Attachments",
-            Row::Limit(
-                LimitNumber::ContextSize | LimitNumber::TriggerPercent | LimitNumber::KeptMessages,
+            Row::Number(
+                NumberSetting::ContextSize
+                | NumberSetting::TriggerPercent
+                | NumberSetting::KeptMessages,
             )
             | Row::CondensingEnabled
             | Row::SummaryApiUrl
             | Row::Prompt(PromptKind::Conversation) => "Context",
-            Row::Limit(LimitNumber::MaxConsecutiveReplies)
+            Row::Number(NumberSetting::MaxConsecutiveReplies)
             | Row::Prompt(PromptKind::SpeakerNudge) => "Group chats",
             Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
             Row::BackUpNow
@@ -198,7 +199,14 @@ impl Row {
             | Row::ReplaceDatabase
             | Row::ExportDatabase
             | Row::BackupPoints => "Backups",
-            Row::BackupsEnabled | Row::Retention(_) => "Retention",
+            Row::BackupsEnabled
+            | Row::Number(
+                NumberSetting::KeepAllDays
+                | NumberSetting::KeepDailyDays
+                | NumberSetting::KeepWeeklyDays
+                | NumberSetting::RebaseThresholdPercent
+                | NumberSetting::RebaseHardCeiling,
+            ) => "Retention",
             Row::Version | Row::UpdateChannel => "This build",
         }
     }
@@ -226,24 +234,24 @@ impl Row {
             Row::ServerTemplateMatch => "Suggest or switch instruct presets",
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
             Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
-            Row::Limit(LimitNumber::PerFileBytes) => "The largest single file, in bytes",
-            Row::Limit(LimitNumber::PerMessageBytes) => {
+            Row::Number(NumberSetting::PerFileBytes) => "The largest single file, in bytes",
+            Row::Number(NumberSetting::PerMessageBytes) => {
                 "The most one message's files may total, in bytes"
             }
             Row::Prompt(PromptKind::File) => {
                 "How a file is summarized when a conversation is condensed"
             }
-            Row::Limit(LimitNumber::ContextSize) => {
+            Row::Number(NumberSetting::ContextSize) => {
                 "In tokens; a smaller size the server reports wins"
             }
             Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
-            Row::Limit(LimitNumber::TriggerPercent) => {
+            Row::Number(NumberSetting::TriggerPercent) => {
                 "Condense at this share of the context size, 1 to 100"
             }
-            Row::Limit(LimitNumber::KeptMessages) => {
+            Row::Number(NumberSetting::KeptMessages) => {
                 "Newest messages left word for word, at least 1"
             }
-            Row::Limit(LimitNumber::MaxConsecutiveReplies) => {
+            Row::Number(NumberSetting::MaxConsecutiveReplies) => {
                 "Replies in a row before a group waits for you, 1 to 50"
             }
             Row::SummaryApiUrl => "Empty uses the main API URL",
@@ -267,19 +275,19 @@ impl Row {
             Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
             Row::BackupPoints => "Newest first",
             Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
-            Row::Retention(RetentionNumber::KeepAllDays) => {
+            Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
             }
-            Row::Retention(RetentionNumber::KeepDailyDays) => {
+            Row::Number(NumberSetting::KeepDailyDays) => {
                 "Until this age, the newest point of each day is kept"
             }
-            Row::Retention(RetentionNumber::KeepWeeklyDays) => {
+            Row::Number(NumberSetting::KeepWeeklyDays) => {
                 "Until this age the newest of each week, then of each month"
             }
-            Row::Retention(RetentionNumber::RebaseThresholdPercent) => {
+            Row::Number(NumberSetting::RebaseThresholdPercent) => {
                 "A diff this large, against its base, starts a new base"
             }
-            Row::Retention(RetentionNumber::RebaseHardCeiling) => {
+            Row::Number(NumberSetting::RebaseHardCeiling) => {
                 "A new base is taken after this many diffs"
             }
             Row::Version => "The release of this app you are running",
@@ -317,14 +325,14 @@ impl Row {
             Row::ServerTemplateMatch => "server-template-match",
             Row::DismissedTemplates => "dismissed-templates",
             Row::FilesEnabled => "files-enabled",
-            Row::Limit(LimitNumber::PerFileBytes) => "per-file-limit",
-            Row::Limit(LimitNumber::PerMessageBytes) => "per-message-limit",
+            Row::Number(NumberSetting::PerFileBytes) => "per-file-limit",
+            Row::Number(NumberSetting::PerMessageBytes) => "per-message-limit",
             Row::Prompt(PromptKind::File) => "file-summary-prompt",
-            Row::Limit(LimitNumber::ContextSize) => "context-size",
+            Row::Number(NumberSetting::ContextSize) => "context-size",
             Row::CondensingEnabled => "condensing-enabled",
-            Row::Limit(LimitNumber::TriggerPercent) => "trigger-percent",
-            Row::Limit(LimitNumber::KeptMessages) => "kept-messages",
-            Row::Limit(LimitNumber::MaxConsecutiveReplies) => "max-consecutive-replies",
+            Row::Number(NumberSetting::TriggerPercent) => "trigger-percent",
+            Row::Number(NumberSetting::KeptMessages) => "kept-messages",
+            Row::Number(NumberSetting::MaxConsecutiveReplies) => "max-consecutive-replies",
             Row::SummaryApiUrl => "summary-api-url",
             Row::Prompt(PromptKind::Conversation) => "conversation-summary-prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "speaker-nudge",
@@ -338,11 +346,11 @@ impl Row {
             Row::ExportDatabase => "export-database",
             Row::BackupPoints => "backup-points",
             Row::BackupsEnabled => "backups-enabled",
-            Row::Retention(RetentionNumber::KeepAllDays) => "keep-all-days",
-            Row::Retention(RetentionNumber::KeepDailyDays) => "keep-daily-days",
-            Row::Retention(RetentionNumber::KeepWeeklyDays) => "keep-weekly-days",
-            Row::Retention(RetentionNumber::RebaseThresholdPercent) => "rebase-threshold-percent",
-            Row::Retention(RetentionNumber::RebaseHardCeiling) => "rebase-hard-ceiling",
+            Row::Number(NumberSetting::KeepAllDays) => "keep-all-days",
+            Row::Number(NumberSetting::KeepDailyDays) => "keep-daily-days",
+            Row::Number(NumberSetting::KeepWeeklyDays) => "keep-weekly-days",
+            Row::Number(NumberSetting::RebaseThresholdPercent) => "rebase-threshold-percent",
+            Row::Number(NumberSetting::RebaseHardCeiling) => "rebase-hard-ceiling",
             Row::Version => "version",
             Row::UpdateChannel => "update-channel",
         }
@@ -389,16 +397,16 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             Row::ServerTemplateMatch,
             Row::DismissedTemplates,
             Row::FilesEnabled,
-            Row::Limit(LimitNumber::PerFileBytes),
-            Row::Limit(LimitNumber::PerMessageBytes),
+            Row::Number(NumberSetting::PerFileBytes),
+            Row::Number(NumberSetting::PerMessageBytes),
             Row::Prompt(PromptKind::File),
-            Row::Limit(LimitNumber::ContextSize),
+            Row::Number(NumberSetting::ContextSize),
             Row::CondensingEnabled,
-            Row::Limit(LimitNumber::TriggerPercent),
-            Row::Limit(LimitNumber::KeptMessages),
+            Row::Number(NumberSetting::TriggerPercent),
+            Row::Number(NumberSetting::KeptMessages),
             Row::SummaryApiUrl,
             Row::Prompt(PromptKind::Conversation),
-            Row::Limit(LimitNumber::MaxConsecutiveReplies),
+            Row::Number(NumberSetting::MaxConsecutiveReplies),
             Row::Prompt(PromptKind::SpeakerNudge),
         ])
         .collect(),
@@ -418,8 +426,12 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 Row::ExportDatabase,
                 Row::BackupPoints,
                 Row::BackupsEnabled,
+                Row::Number(NumberSetting::KeepAllDays),
+                Row::Number(NumberSetting::KeepDailyDays),
+                Row::Number(NumberSetting::KeepWeeklyDays),
+                Row::Number(NumberSetting::RebaseThresholdPercent),
+                Row::Number(NumberSetting::RebaseHardCeiling),
             ])
-            .chain(RetentionNumber::ALL.map(Row::Retention))
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],
     }

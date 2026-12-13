@@ -3,7 +3,7 @@
 
 use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::ConnectionReport;
-use adamantine_app::settings::{Environment, LimitNumber, PromptKind, RetentionNumber};
+use adamantine_app::settings::{Environment, NumberSetting, PromptKind};
 use adamantine_core::config::{
     Auth, AuthKind, ChatWidth, Config, FilesConfig, SummarizationConfig, ThemeChoice,
 };
@@ -29,7 +29,7 @@ use adamantine_gui::settings_modal::{
     Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
     SWITCH_AUTH_DIALOG_SELECTOR, Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR,
     THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
-    limit_selector, option_title_selector, preset_edit_selector, preset_option_selector,
+    number_selector, option_title_selector, preset_edit_selector, preset_option_selector,
     preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
     prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
     settings_status_details_selector, theme_option_selector,
@@ -181,16 +181,16 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::ServerTemplateMatch,
             Row::DismissedTemplates,
             Row::FilesEnabled,
-            Row::Limit(LimitNumber::PerFileBytes),
-            Row::Limit(LimitNumber::PerMessageBytes),
+            Row::Number(NumberSetting::PerFileBytes),
+            Row::Number(NumberSetting::PerMessageBytes),
             Row::Prompt(PromptKind::File),
-            Row::Limit(LimitNumber::ContextSize),
+            Row::Number(NumberSetting::ContextSize),
             Row::CondensingEnabled,
-            Row::Limit(LimitNumber::TriggerPercent),
-            Row::Limit(LimitNumber::KeptMessages),
+            Row::Number(NumberSetting::TriggerPercent),
+            Row::Number(NumberSetting::KeptMessages),
             Row::SummaryApiUrl,
             Row::Prompt(PromptKind::Conversation),
-            Row::Limit(LimitNumber::MaxConsecutiveReplies),
+            Row::Number(NumberSetting::MaxConsecutiveReplies),
             Row::Prompt(PromptKind::SpeakerNudge),
         ],
     ),
@@ -202,11 +202,11 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::BackUpNow,
             Row::BackupPoints,
             Row::BackupsEnabled,
-            Row::Retention(RetentionNumber::KeepAllDays),
-            Row::Retention(RetentionNumber::KeepDailyDays),
-            Row::Retention(RetentionNumber::KeepWeeklyDays),
-            Row::Retention(RetentionNumber::RebaseThresholdPercent),
-            Row::Retention(RetentionNumber::RebaseHardCeiling),
+            Row::Number(NumberSetting::KeepAllDays),
+            Row::Number(NumberSetting::KeepDailyDays),
+            Row::Number(NumberSetting::KeepWeeklyDays),
+            Row::Number(NumberSetting::RebaseThresholdPercent),
+            Row::Number(NumberSetting::RebaseHardCeiling),
         ],
     ),
     (
@@ -1491,7 +1491,7 @@ async fn the_attachments_switch_and_limits_are_saved_to_config(cx: &mut TestAppC
     find_setting(&mut visual, "per-file");
     type_into(
         &mut visual,
-        limit_selector(LimitNumber::PerFileBytes),
+        number_selector(NumberSetting::PerFileBytes),
         " 1048576 ",
     );
     assert_eq!(saved_config().files.per_file_bytes, 1_048_576);
@@ -1499,7 +1499,7 @@ async fn the_attachments_switch_and_limits_are_saved_to_config(cx: &mut TestAppC
     find_setting(&mut visual, "per-message");
     type_into(
         &mut visual,
-        limit_selector(LimitNumber::PerMessageBytes),
+        number_selector(NumberSetting::PerMessageBytes),
         "2000000",
     );
     assert_eq!(saved_config().files.per_message_bytes, 2_000_000);
@@ -1514,7 +1514,7 @@ async fn the_context_values_are_saved_to_config(cx: &mut TestAppContext) {
     find_setting(&mut visual, "context size");
     type_into(
         &mut visual,
-        limit_selector(LimitNumber::ContextSize),
+        number_selector(NumberSetting::ContextSize),
         "8192",
     );
     find_setting(&mut visual, "condense");
@@ -1522,11 +1522,15 @@ async fn the_context_values_are_saved_to_config(cx: &mut TestAppContext) {
     find_setting(&mut visual, "trigger");
     type_into(
         &mut visual,
-        limit_selector(LimitNumber::TriggerPercent),
+        number_selector(NumberSetting::TriggerPercent),
         "100",
     );
     find_setting(&mut visual, "kept verbatim");
-    type_into(&mut visual, limit_selector(LimitNumber::KeptMessages), "6");
+    type_into(
+        &mut visual,
+        number_selector(NumberSetting::KeptMessages),
+        "6",
+    );
     find_setting(&mut visual, "summary api");
     type_into(
         &mut visual,
@@ -1555,62 +1559,62 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
     let refused = [
         (
             "trigger",
-            LimitNumber::TriggerPercent,
+            NumberSetting::TriggerPercent,
             "0",
             "summarization.trigger_percent",
         ),
         (
             "trigger",
-            LimitNumber::TriggerPercent,
+            NumberSetting::TriggerPercent,
             "101",
             "summarization.trigger_percent",
         ),
         (
             "trigger",
-            LimitNumber::TriggerPercent,
+            NumberSetting::TriggerPercent,
             "-5",
             "summarization.trigger_percent",
         ),
         (
             "kept verbatim",
-            LimitNumber::KeptMessages,
+            NumberSetting::KeptMessages,
             "0",
             "summarization.keep_last",
         ),
         (
             "context size",
-            LimitNumber::ContextSize,
+            NumberSetting::ContextSize,
             "0",
             "summarization.context_size",
         ),
         (
             "per-file",
-            LimitNumber::PerFileBytes,
+            NumberSetting::PerFileBytes,
             "0",
             "files.per_file_bytes",
         ),
         (
             "per-file",
-            LimitNumber::PerFileBytes,
+            NumberSetting::PerFileBytes,
             "-1",
             "files.per_file_bytes",
         ),
         (
             "per-message",
-            LimitNumber::PerMessageBytes,
+            NumberSetting::PerMessageBytes,
             "0",
             "files.per_message_bytes",
         ),
         (
             "per-message",
-            LimitNumber::PerMessageBytes,
+            NumberSetting::PerMessageBytes,
             "many",
             "files.per_message_bytes",
         ),
     ];
     for (query, number, text, field) in refused {
         find_setting(&mut visual, query);
-        type_into(&mut visual, limit_selector(number), text);
+        type_into(&mut visual, number_selector(number), text);
 
         let error = settings_error(&view, &visual).expect("the refusal is shown");
         assert!(error.contains(field), "{text:?}: {error}");
@@ -1639,7 +1643,7 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    let cap = limit_selector(LimitNumber::MaxConsecutiveReplies);
+    let cap = number_selector(NumberSetting::MaxConsecutiveReplies);
     open_settings(&mut visual);
     find_setting(&mut visual, "max consecutive replies");
     assert_eq!(input_text(&mut visual, cap), "6");
@@ -1673,7 +1677,7 @@ async fn a_hand_edited_cap_above_50_shows_as_the_50_the_chain_uses(cx: &mut Test
     let startup = plaintext_startup();
     adamantine_config::save(&config).expect("config is saved");
     let (_, mut visual) = open_visual_app_with_config(cx, config, startup);
-    let cap = limit_selector(LimitNumber::MaxConsecutiveReplies);
+    let cap = number_selector(NumberSetting::MaxConsecutiveReplies);
     open_settings(&mut visual);
     find_setting(&mut visual, "max consecutive replies");
 
@@ -1807,10 +1811,10 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
 }
 
 /// Sets the limit in the open Settings, which is closed afterwards as a user leaves it.
-fn set_limit(visual: &mut VisualTestContext, query: &str, number: LimitNumber, text: &str) {
+fn set_limit(visual: &mut VisualTestContext, query: &str, number: NumberSetting, text: &str) {
     open_settings(visual);
     find_setting(visual, query);
-    type_into(visual, limit_selector(number), text);
+    type_into(visual, number_selector(number), text);
     keys(visual, "escape");
 }
 
@@ -1864,13 +1868,13 @@ async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &m
         ],
     );
 
-    set_limit(&mut visual, "trigger", LimitNumber::TriggerPercent, "100");
+    set_limit(&mut visual, "trigger", NumberSetting::TriggerPercent, "100");
     send(&mut visual, "Go on");
     wait_for_idle_chat(&view, &mut visual);
     assert!(stored_summaries(&id).is_empty(), "100% is not reached");
     assert!(prompts(&runtime, &server, false).is_empty());
 
-    set_limit(&mut visual, "trigger", LimitNumber::TriggerPercent, "30");
+    set_limit(&mut visual, "trigger", NumberSetting::TriggerPercent, "30");
     send(&mut visual, "And then");
     wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
     wait_for_idle_chat(&view, &mut visual);
@@ -1891,7 +1895,12 @@ async fn the_kept_messages_set_in_settings_change_how_much_is_condensed(cx: &mut
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
 
-    set_limit(&mut visual, "kept verbatim", LimitNumber::KeptMessages, "1");
+    set_limit(
+        &mut visual,
+        "kept verbatim",
+        NumberSetting::KeptMessages,
+        "1",
+    );
     send(&mut visual, "Tell me a story");
     wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
 

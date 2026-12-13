@@ -28,7 +28,7 @@ use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentia
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
-use adamantine_app::settings::{Environment, RetentionNumber};
+use adamantine_app::settings::{Environment, NumberSetting};
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
 use adamantine_core::character::CharacterId;
@@ -74,7 +74,7 @@ use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent,
-    SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, retention_selector,
+    SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, number_selector,
     section_selector, settings_row_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_selector};
@@ -1553,7 +1553,7 @@ pub(crate) fn type_a_rebase_ceiling_of_zero_without_leaving(visual: &mut VisualT
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
     type_without_leaving(
         visual,
-        retention_selector(RetentionNumber::RebaseHardCeiling),
+        number_selector(NumberSetting::RebaseHardCeiling),
         "0",
     );
     assert_eq!(

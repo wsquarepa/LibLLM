@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::settings::RetentionNumber;
+use adamantine_app::settings::NumberSetting;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
@@ -17,7 +17,7 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, INDEX_UNAVAILABLE_NOTE, REBUILD_INDEX_SELECTOR,
     REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR, backup_point_selector,
-    retention_selector,
+    number_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_component::WindowExt as _;
@@ -695,19 +695,19 @@ async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut T
     type_text(&mut visual, "keep all");
     assert!(row_shown(
         &mut visual,
-        Row::Retention(RetentionNumber::KeepAllDays)
+        Row::Number(NumberSetting::KeepAllDays)
     ));
 
     type_into(
         &mut visual,
-        retention_selector(RetentionNumber::KeepAllDays),
+        number_selector(NumberSetting::KeepAllDays),
         "3",
     );
     assert_eq!(saved_config().backup.keep_all_days, 3);
 
     type_into(
         &mut visual,
-        retention_selector(RetentionNumber::KeepAllDays),
+        number_selector(NumberSetting::KeepAllDays),
         "three",
     );
     let error = settings_modal(&view, &visual)
@@ -850,7 +850,7 @@ async fn back_up_now_takes_no_point_when_the_number_being_typed_is_refused(
     let (view, mut visual) = data_and_security_with_one_point(cx);
     type_without_leaving(
         &mut visual,
-        retention_selector(RetentionNumber::RebaseHardCeiling),
+        number_selector(NumberSetting::RebaseHardCeiling),
         "none",
     );
 

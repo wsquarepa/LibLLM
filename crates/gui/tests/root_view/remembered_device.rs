@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
-use adamantine_app::settings::RetentionNumber;
+use adamantine_app::settings::NumberSetting;
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
@@ -18,7 +18,7 @@ use adamantine_gui::screens::{
     UNLOCK_SELECTOR,
 };
 use adamantine_gui::settings_modal::{
-    FORGET_DEVICE_SELECTOR, SETTINGS_SELECTOR, Section, retention_selector,
+    FORGET_DEVICE_SELECTOR, SETTINGS_SELECTOR, Section, number_selector,
 };
 use gpui::{TestAppContext, VisualTestContext, px};
 use gpui_component::Theme;
@@ -680,7 +680,7 @@ async fn forget_this_device_keeps_a_retention_number_still_being_typed(cx: &mut 
     open_settings_at(&mut visual, Section::DataSecurity);
     type_without_leaving(
         &mut visual,
-        retention_selector(RetentionNumber::KeepAllDays),
+        number_selector(NumberSetting::KeepAllDays),
         "3",
     );
 

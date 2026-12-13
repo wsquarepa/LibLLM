@@ -5,7 +5,7 @@ use std::time::Duration;
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
-use adamantine_app::settings::RetentionNumber;
+use adamantine_app::settings::NumberSetting;
 use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
@@ -18,7 +18,7 @@ use adamantine_gui::launch::{self, Target};
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
     FULL_CHECK_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
-    backup_point_selector, check_with_passkey_selector, retention_selector,
+    backup_point_selector, check_with_passkey_selector, number_selector,
     settings_status_details_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
@@ -510,7 +510,7 @@ async fn check_with_its_passkey_saves_a_retention_number_still_being_typed(
     });
     type_without_leaving(
         &mut visual,
-        retention_selector(RetentionNumber::KeepAllDays),
+        number_selector(NumberSetting::KeepAllDays),
         "3",
     );
 

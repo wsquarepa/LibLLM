@@ -11,7 +11,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::sessions_store::{self};
-use adamantine_app::settings::RetentionNumber;
+use adamantine_app::settings::NumberSetting;
 use adamantine_core::config::BackupConfig;
 #[cfg(unix)]
 use adamantine_core::config::Config;
@@ -30,7 +30,7 @@ use adamantine_gui::restore_dialog::{
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, backup_point_selector,
-    check_with_passkey_selector, restore_selector, retention_selector,
+    check_with_passkey_selector, number_selector, restore_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::sidebar::row_selector;
@@ -1142,7 +1142,7 @@ async fn asking_to_restore_saves_a_retention_number_still_being_typed(cx: &mut T
     });
     type_without_leaving(
         &mut visual,
-        retention_selector(RetentionNumber::KeepAllDays),
+        number_selector(NumberSetting::KeepAllDays),
         "3",
     );
 

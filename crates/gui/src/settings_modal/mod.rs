@@ -30,9 +30,7 @@ use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{
-    Connection, Environment, LimitNumber, PromptKind, RetentionNumber, SettingChange,
-};
+use adamantine_app::settings::{Connection, Environment, NumberSetting, PromptKind, SettingChange};
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
@@ -209,26 +207,20 @@ pub fn default_persona_option_selector(persona: Option<&PersonaId>) -> String {
     }
 }
 
-/// Names the input of a retention number.
-pub fn retention_selector(number: RetentionNumber) -> &'static str {
+/// Names the input of a number.
+pub fn number_selector(number: NumberSetting) -> &'static str {
     match number {
-        RetentionNumber::KeepAllDays => "settings-keep-all-days",
-        RetentionNumber::KeepDailyDays => "settings-keep-daily-days",
-        RetentionNumber::KeepWeeklyDays => "settings-keep-weekly-days",
-        RetentionNumber::RebaseThresholdPercent => "settings-rebase-threshold-percent",
-        RetentionNumber::RebaseHardCeiling => "settings-rebase-hard-ceiling",
-    }
-}
-
-/// Names the input of a limit.
-pub fn limit_selector(number: LimitNumber) -> &'static str {
-    match number {
-        LimitNumber::PerFileBytes => "settings-per-file-limit",
-        LimitNumber::PerMessageBytes => "settings-per-message-limit",
-        LimitNumber::ContextSize => "settings-context-size",
-        LimitNumber::TriggerPercent => "settings-trigger-percent",
-        LimitNumber::KeptMessages => "settings-kept-messages",
-        LimitNumber::MaxConsecutiveReplies => "settings-max-consecutive-replies",
+        NumberSetting::KeepAllDays => "settings-keep-all-days",
+        NumberSetting::KeepDailyDays => "settings-keep-daily-days",
+        NumberSetting::KeepWeeklyDays => "settings-keep-weekly-days",
+        NumberSetting::RebaseThresholdPercent => "settings-rebase-threshold-percent",
+        NumberSetting::RebaseHardCeiling => "settings-rebase-hard-ceiling",
+        NumberSetting::PerFileBytes => "settings-per-file-limit",
+        NumberSetting::PerMessageBytes => "settings-per-message-limit",
+        NumberSetting::ContextSize => "settings-context-size",
+        NumberSetting::TriggerPercent => "settings-trigger-percent",
+        NumberSetting::KeptMessages => "settings-kept-messages",
+        NumberSetting::MaxConsecutiveReplies => "settings-max-consecutive-replies",
     }
 }
 
@@ -489,38 +481,6 @@ struct ShownPasskeyForm {
     _redraw: Subscription,
 }
 
-/// The input of each retention number.
-struct RetentionInputs {
-    keep_all_days: CommitInput,
-    keep_daily_days: CommitInput,
-    keep_weekly_days: CommitInput,
-    rebase_threshold_percent: CommitInput,
-    rebase_hard_ceiling: CommitInput,
-}
-
-impl RetentionInputs {
-    /// The input `input` makes for each number.
-    fn new(mut input: impl FnMut(RetentionNumber) -> CommitInput) -> Self {
-        Self {
-            keep_all_days: input(RetentionNumber::KeepAllDays),
-            keep_daily_days: input(RetentionNumber::KeepDailyDays),
-            keep_weekly_days: input(RetentionNumber::KeepWeeklyDays),
-            rebase_threshold_percent: input(RetentionNumber::RebaseThresholdPercent),
-            rebase_hard_ceiling: input(RetentionNumber::RebaseHardCeiling),
-        }
-    }
-
-    fn get(&self, number: RetentionNumber) -> &CommitInput {
-        match number {
-            RetentionNumber::KeepAllDays => &self.keep_all_days,
-            RetentionNumber::KeepDailyDays => &self.keep_daily_days,
-            RetentionNumber::KeepWeeklyDays => &self.keep_weekly_days,
-            RetentionNumber::RebaseThresholdPercent => &self.rebase_threshold_percent,
-            RetentionNumber::RebaseHardCeiling => &self.rebase_hard_ceiling,
-        }
-    }
-}
-
 /// What the "Require OS sign-in to unlock" row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsSignIn {
@@ -602,41 +562,6 @@ pub enum PolkitInstall {
     ManualSteps,
 }
 
-/// The input of each limit.
-struct LimitInputs {
-    per_file_bytes: CommitInput,
-    per_message_bytes: CommitInput,
-    context_size: CommitInput,
-    trigger_percent: CommitInput,
-    kept_messages: CommitInput,
-    max_consecutive_replies: CommitInput,
-}
-
-impl LimitInputs {
-    /// The input `input` makes for each limit.
-    fn new(mut input: impl FnMut(LimitNumber) -> CommitInput) -> Self {
-        Self {
-            per_file_bytes: input(LimitNumber::PerFileBytes),
-            per_message_bytes: input(LimitNumber::PerMessageBytes),
-            context_size: input(LimitNumber::ContextSize),
-            trigger_percent: input(LimitNumber::TriggerPercent),
-            kept_messages: input(LimitNumber::KeptMessages),
-            max_consecutive_replies: input(LimitNumber::MaxConsecutiveReplies),
-        }
-    }
-
-    fn get(&self, number: LimitNumber) -> &CommitInput {
-        match number {
-            LimitNumber::PerFileBytes => &self.per_file_bytes,
-            LimitNumber::PerMessageBytes => &self.per_message_bytes,
-            LimitNumber::ContextSize => &self.context_size,
-            LimitNumber::TriggerPercent => &self.trigger_percent,
-            LimitNumber::KeptMessages => &self.kept_messages,
-            LimitNumber::MaxConsecutiveReplies => &self.max_consecutive_replies,
-        }
-    }
-}
-
 /// The text area of each prompt.
 struct PromptFields {
     file: PromptField,
@@ -702,11 +627,11 @@ pub struct SettingsModal {
     database_export: DatabaseExportRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
-    retention: RetentionInputs,
-    /// The settings as saved: the switches show them, and the retention, limit, summary URL and
-    /// prompt text is compared with them.
+    /// The settings as saved: the switches show them, and the number, summary URL and prompt text
+    /// is compared with them.
     saved: Config,
-    limits: LimitInputs,
+    /// The input of each number, in the order of [`NumberSetting::ALL`].
+    numbers: [CommitInput; NumberSetting::ALL.len()],
     summary_url: CommitInput,
     prompts: PromptFields,
     focus: FocusHandle,
@@ -742,14 +667,9 @@ impl SettingsModal {
             }
         });
         let inputs = Inputs::new(window, cx, Self::commit);
-        let retention = RetentionInputs::new(|number| {
+        let numbers = NumberSetting::ALL.map(|number| {
             CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
-                view.commit_retention(number, text, cx);
-            })
-        });
-        let limits = LimitInputs::new(|number| {
-            CommitInput::new(false, window, cx, move |view: &mut Self, text, _, cx| {
-                view.commit_limit(number, text, cx);
+                view.commit_number(number, text, cx);
             })
         });
         let summary_url = CommitInput::new(false, window, cx, |view: &mut Self, text, _, cx| {
@@ -865,9 +785,8 @@ impl SettingsModal {
             rebuild: RebuildRow::default(),
             database_export: DatabaseExportRow::default(),
             operation: None,
-            retention,
+            numbers,
             saved: Config::default(),
-            limits,
             summary_url,
             prompts,
             focus: cx.focus_handle(),
@@ -1046,12 +965,9 @@ impl SettingsModal {
         self.auth_select.read(cx).selected_value().copied()
     }
 
-    fn retention_input(&self, number: RetentionNumber) -> &CommitInput {
-        self.retention.get(number)
-    }
-
-    fn limit_input(&self, number: LimitNumber) -> &CommitInput {
-        self.limits.get(number)
+    fn number_input(&self, number: NumberSetting) -> &CommitInput {
+        // `NumberSetting::ALL` lists the variants in declaration order.
+        &self.numbers[number as usize]
     }
 
     fn prompt_field(&self, kind: PromptKind) -> &PromptField {
@@ -1111,13 +1027,9 @@ impl SettingsModal {
             let value = field.value(&connection);
             self.inputs.get(field).set_text(value, window, cx);
         }
-        for number in RetentionNumber::ALL {
-            let value = number.value(&config.backup).to_string();
-            self.retention_input(number).set_text(&value, window, cx);
-        }
-        for number in LimitNumber::ALL {
+        for number in NumberSetting::ALL {
             let value = number.value(config).to_string();
-            self.limit_input(number).set_text(&value, window, cx);
+            self.number_input(number).set_text(&value, window, cx);
         }
         let summary_url = config.summarization.api_url.as_deref().unwrap_or_default();
         self.summary_url.set_text(summary_url, window, cx);
@@ -1373,34 +1285,27 @@ impl SettingsModal {
     /// The changes typed into the inputs on offer but not yet committed.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
         let kind = self.auth_kind();
-        let retention = RetentionNumber::ALL.into_iter().filter_map(|number| {
-            self.retention_edit(number, self.retention_input(number).text(cx))
-        });
-        Field::ALL
+        let numbers = NumberSetting::ALL
             .into_iter()
-            .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
-            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx)))
-            .chain(retention)
-            .chain(self.generation_edits(cx))
-            .collect()
-    }
-
-    /// The changes typed into the limits, the summary URL and the prompts but not yet committed.
-    fn generation_edits(&self, cx: &App) -> Vec<SettingChange> {
-        let limits = LimitNumber::ALL
-            .into_iter()
-            .filter_map(|number| self.limit_edit(number, self.limit_input(number).text(cx)));
+            .filter_map(|number| self.number_edit(number, self.number_input(number).text(cx)));
         let url = self.summary_url_edit(self.summary_url.text(cx));
         let prompts = PromptKind::ALL
             .into_iter()
             .filter_map(|kind| self.prompt_edit(kind, self.prompt_field(kind).text(cx)));
-        limits.chain(url).chain(prompts).collect()
+        Field::ALL
+            .into_iter()
+            .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
+            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx)))
+            .chain(numbers)
+            .chain(url)
+            .chain(prompts)
+            .collect()
     }
 
     /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
-    fn limit_edit(&self, number: LimitNumber, text: String) -> Option<SettingChange> {
+    fn number_edit(&self, number: NumberSetting, text: String) -> Option<SettingChange> {
         let saved = number.value(&self.saved).to_string();
-        (text.trim() != saved).then_some(SettingChange::Limit(number, text))
+        (text.trim() != saved).then_some(SettingChange::Number(number, text))
     }
 
     fn summary_url_edit(&self, text: String) -> Option<SettingChange> {
@@ -1417,8 +1322,8 @@ impl SettingsModal {
         (text != kind.value(&self.saved)).then_some(SettingChange::Prompt(kind, text))
     }
 
-    fn commit_limit(&mut self, number: LimitNumber, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.limit_edit(number, text) {
+    fn commit_number(&mut self, number: NumberSetting, text: String, cx: &mut Context<Self>) {
+        if let Some(change) = self.number_edit(number, text) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
@@ -1447,18 +1352,6 @@ impl SettingsModal {
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
         self.prompts.get_mut(kind).toggle_expanded();
         cx.notify();
-    }
-
-    /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
-    fn retention_edit(&self, number: RetentionNumber, text: String) -> Option<SettingChange> {
-        let saved = number.value(&self.saved.backup).to_string();
-        (text.trim() != saved).then_some(SettingChange::Retention(number, text))
-    }
-
-    fn commit_retention(&mut self, number: RetentionNumber, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.retention_edit(number, text) {
-            cx.emit(SettingsEvent::Change(change));
-        }
     }
 
     /// The change that saves `text` as `field`, or `None` if it is what is saved already or the

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use adamantine_app::settings::{LimitNumber, PromptKind};
+use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::Role;
@@ -16,7 +16,7 @@ use adamantine_gui::chat_view::{
     RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
     thumbnail_selector,
 };
-use adamantine_gui::settings_modal::{SHOW_THINKING_SELECTOR, limit_selector, prompt_selector};
+use adamantine_gui::settings_modal::{SHOW_THINKING_SELECTOR, number_selector, prompt_selector};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Focusable as _, Keystroke, Modifiers,
     Point, TestAppContext, VisualTestContext, point, px,
@@ -1878,10 +1878,10 @@ async fn a_file_dialog_that_fails_says_so_in_the_attachment_area(cx: &mut TestAp
 }
 
 /// Sets the limit `number`, found in Settings by `query`, to `value`, and closes Settings.
-fn set_limit(visual: &mut VisualTestContext, query: &str, number: LimitNumber, value: &str) {
+fn set_limit(visual: &mut VisualTestContext, query: &str, number: NumberSetting, value: &str) {
     open_settings(visual);
     find_setting(visual, query);
-    type_into(visual, limit_selector(number), value);
+    type_into(visual, number_selector(number), value);
     keys(visual, "escape");
     assert!(!dialog_open(visual), "Settings closes");
 }
@@ -1895,7 +1895,7 @@ async fn a_per_file_limit_changed_in_settings_holds_the_next_file_attached(
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
 
-    set_limit(&mut visual, "per-file", LimitNumber::PerFileBytes, "10");
+    set_limit(&mut visual, "per-file", NumberSetting::PerFileBytes, "10");
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
@@ -1917,7 +1917,7 @@ async fn a_per_message_limit_changed_in_settings_holds_the_next_files_attached(
     set_limit(
         &mut visual,
         "per-message",
-        LimitNumber::PerMessageBytes,
+        NumberSetting::PerMessageBytes,
         "10",
     );
     attach(&mut visual, &paths);
@@ -1940,7 +1940,7 @@ async fn a_context_size_changed_in_settings_holds_the_next_file_attached(cx: &mu
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
 
-    set_limit(&mut visual, "context size", LimitNumber::ContextSize, "8");
+    set_limit(&mut visual, "context size", NumberSetting::ContextSize, "8");
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 

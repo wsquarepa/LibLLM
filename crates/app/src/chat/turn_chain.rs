@@ -790,7 +790,7 @@ mod tests {
         TurnOverrides, store_unsaved_reply, system_clock,
     };
     use crate::presets::PresetLibrary;
-    use crate::settings::{Environment, LimitNumber, PromptKind, SettingChange, write_settings};
+    use crate::settings::{Environment, NumberSetting, PromptKind, SettingChange, write_settings};
 
     const SESSION: &str = "group";
     const WAIT: Duration = Duration::from_secs(10);
@@ -1135,7 +1135,7 @@ mod tests {
         let ctx = ctx_after_saving(
             &group,
             &api_url(&server),
-            SettingChange::Limit(LimitNumber::MaxConsecutiveReplies, "1".to_owned()),
+            SettingChange::Number(NumberSetting::MaxConsecutiveReplies, "1".to_owned()),
         );
 
         let events = run(&ctx, after("Hello")).await;

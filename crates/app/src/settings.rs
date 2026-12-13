@@ -7,10 +7,7 @@
 use std::path::Path;
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{
-    Auth, AuthKind, BackupConfig, Config, FilesConfig, GroupChatConfig, ServerTemplateMatch,
-    SummarizationConfig,
-};
+use adamantine_core::config::{Auth, AuthKind, Config, GroupChatConfig, ServerTemplateMatch};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
@@ -168,61 +165,14 @@ pub fn resolve_connection(
     }
 }
 
-/// A number of `[backup]`: how long backup points are kept, and when a new base is taken.
+/// A whole number of the config, typed as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetentionNumber {
+pub enum NumberSetting {
     KeepAllDays,
     KeepDailyDays,
     KeepWeeklyDays,
     RebaseThresholdPercent,
     RebaseHardCeiling,
-}
-
-impl RetentionNumber {
-    /// Every number, in the order Settings lists them.
-    pub const ALL: [RetentionNumber; 5] = [
-        RetentionNumber::KeepAllDays,
-        RetentionNumber::KeepDailyDays,
-        RetentionNumber::KeepWeeklyDays,
-        RetentionNumber::RebaseThresholdPercent,
-        RetentionNumber::RebaseHardCeiling,
-    ];
-
-    /// The setting's name in `config.toml` and in error messages.
-    pub fn field(self) -> &'static str {
-        match self {
-            Self::KeepAllDays => "backup.keep_all_days",
-            Self::KeepDailyDays => "backup.keep_daily_days",
-            Self::KeepWeeklyDays => "backup.keep_weekly_days",
-            Self::RebaseThresholdPercent => "backup.rebase_threshold_percent",
-            Self::RebaseHardCeiling => "backup.rebase_hard_ceiling",
-        }
-    }
-
-    pub fn value(self, backup: &BackupConfig) -> u32 {
-        match self {
-            Self::KeepAllDays => backup.keep_all_days,
-            Self::KeepDailyDays => backup.keep_daily_days,
-            Self::KeepWeeklyDays => backup.keep_weekly_days,
-            Self::RebaseThresholdPercent => backup.rebase_threshold_percent,
-            Self::RebaseHardCeiling => backup.rebase_hard_ceiling,
-        }
-    }
-
-    fn slot(self, backup: &mut BackupConfig) -> &mut u32 {
-        match self {
-            Self::KeepAllDays => &mut backup.keep_all_days,
-            Self::KeepDailyDays => &mut backup.keep_daily_days,
-            Self::KeepWeeklyDays => &mut backup.keep_weekly_days,
-            Self::RebaseThresholdPercent => &mut backup.rebase_threshold_percent,
-            Self::RebaseHardCeiling => &mut backup.rebase_hard_ceiling,
-        }
-    }
-}
-
-/// A whole-number limit of `[files]`, `[summarization]` or `[group_chat]`, typed as text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LimitNumber {
     PerFileBytes,
     PerMessageBytes,
     ContextSize,
@@ -231,77 +181,159 @@ pub enum LimitNumber {
     MaxConsecutiveReplies,
 }
 
-impl LimitNumber {
-    /// Every limit, in the order of the variants.
-    pub const ALL: [LimitNumber; 6] = [
-        LimitNumber::PerFileBytes,
-        LimitNumber::PerMessageBytes,
-        LimitNumber::ContextSize,
-        LimitNumber::TriggerPercent,
-        LimitNumber::KeptMessages,
-        LimitNumber::MaxConsecutiveReplies,
+/// One row of the table of numbers.
+struct NumberRow {
+    field: &'static str,
+    min: usize,
+    /// The largest value accepted, if it is smaller than what the config can hold.
+    max: Option<usize>,
+    get: fn(&Config) -> usize,
+    /// `None` when the config cannot hold the value.
+    set: fn(&mut Config, usize) -> Option<()>,
+}
+
+fn store<T: TryFrom<usize>>(slot: &mut T, value: usize) -> Option<()> {
+    *slot = value.try_into().ok()?;
+    Some(())
+}
+
+impl NumberSetting {
+    /// Every number, in the order of the variants.
+    pub const ALL: [Self; 11] = [
+        Self::KeepAllDays,
+        Self::KeepDailyDays,
+        Self::KeepWeeklyDays,
+        Self::RebaseThresholdPercent,
+        Self::RebaseHardCeiling,
+        Self::PerFileBytes,
+        Self::PerMessageBytes,
+        Self::ContextSize,
+        Self::TriggerPercent,
+        Self::KeptMessages,
+        Self::MaxConsecutiveReplies,
     ];
+
+    fn row(self) -> NumberRow {
+        match self {
+            Self::KeepAllDays => NumberRow {
+                field: "backup.keep_all_days",
+                min: 0,
+                max: None,
+                get: |config| config.backup.keep_all_days as usize,
+                set: |config, value| store(&mut config.backup.keep_all_days, value),
+            },
+            Self::KeepDailyDays => NumberRow {
+                field: "backup.keep_daily_days",
+                min: 0,
+                max: None,
+                get: |config| config.backup.keep_daily_days as usize,
+                set: |config, value| store(&mut config.backup.keep_daily_days, value),
+            },
+            Self::KeepWeeklyDays => NumberRow {
+                field: "backup.keep_weekly_days",
+                min: 0,
+                max: None,
+                get: |config| config.backup.keep_weekly_days as usize,
+                set: |config, value| store(&mut config.backup.keep_weekly_days, value),
+            },
+            Self::RebaseThresholdPercent => NumberRow {
+                field: "backup.rebase_threshold_percent",
+                min: 0,
+                max: None,
+                get: |config| config.backup.rebase_threshold_percent as usize,
+                set: |config, value| store(&mut config.backup.rebase_threshold_percent, value),
+            },
+            Self::RebaseHardCeiling => NumberRow {
+                field: "backup.rebase_hard_ceiling",
+                min: 0,
+                max: None,
+                get: |config| config.backup.rebase_hard_ceiling as usize,
+                set: |config, value| store(&mut config.backup.rebase_hard_ceiling, value),
+            },
+            Self::PerFileBytes => NumberRow {
+                field: "files.per_file_bytes",
+                min: 1,
+                max: None,
+                get: |config| config.files.per_file_bytes,
+                set: |config, value| store(&mut config.files.per_file_bytes, value),
+            },
+            Self::PerMessageBytes => NumberRow {
+                field: "files.per_message_bytes",
+                min: 1,
+                max: None,
+                get: |config| config.files.per_message_bytes,
+                set: |config, value| store(&mut config.files.per_message_bytes, value),
+            },
+            Self::ContextSize => NumberRow {
+                field: "summarization.context_size",
+                min: 1,
+                max: None,
+                get: |config| config.summarization.context_size,
+                set: |config, value| store(&mut config.summarization.context_size, value),
+            },
+            Self::TriggerPercent => NumberRow {
+                field: "summarization.trigger_percent",
+                min: 1,
+                max: Some(100),
+                get: |config| config.summarization.trigger_percent.into(),
+                set: |config, value| store(&mut config.summarization.trigger_percent, value),
+            },
+            Self::KeptMessages => NumberRow {
+                field: "summarization.keep_last",
+                min: 1,
+                max: None,
+                get: |config| config.summarization.keep_last,
+                set: |config, value| store(&mut config.summarization.keep_last, value),
+            },
+            Self::MaxConsecutiveReplies => NumberRow {
+                field: "group_chat.max_consecutive_turns",
+                min: 1,
+                max: Some(GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT as usize),
+                get: |config| {
+                    config
+                        .group_chat
+                        .max_consecutive_turns
+                        .clamp(1, GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT)
+                        as usize
+                },
+                set: |config, value| store(&mut config.group_chat.max_consecutive_turns, value),
+            },
+        }
+    }
 
     /// The setting's name in `config.toml` and in error messages.
     pub fn field(self) -> &'static str {
-        match self {
-            Self::PerFileBytes => "files.per_file_bytes",
-            Self::PerMessageBytes => "files.per_message_bytes",
-            Self::ContextSize => "summarization.context_size",
-            Self::TriggerPercent => "summarization.trigger_percent",
-            Self::KeptMessages => "summarization.keep_last",
-            Self::MaxConsecutiveReplies => "group_chat.max_consecutive_turns",
-        }
+        self.row().field
     }
 
     /// The value in effect: the consecutive replies cap as the turn chain clamps it, every other
-    /// limit as stored.
+    /// number as stored.
     pub fn value(self, config: &Config) -> usize {
-        match self {
-            Self::PerFileBytes => config.files.per_file_bytes,
-            Self::PerMessageBytes => config.files.per_message_bytes,
-            Self::ContextSize => config.summarization.context_size,
-            Self::TriggerPercent => usize::from(config.summarization.trigger_percent),
-            Self::KeptMessages => config.summarization.keep_last,
-            Self::MaxConsecutiveReplies => config
-                .group_chat
-                .max_consecutive_turns
-                .clamp(1, GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT)
-                as usize,
-        }
+        (self.row().get)(config)
     }
 
-    /// The largest value the setting accepts. Every limit's smallest is 1.
-    fn max(self) -> usize {
-        match self {
-            Self::TriggerPercent => 100,
-            Self::MaxConsecutiveReplies => GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT as usize,
-            _ => usize::MAX,
-        }
-    }
-
-    fn set(self, config: &mut Config, value: usize) -> Result<(), SettingsWriteError> {
-        match self {
-            Self::PerFileBytes => config.files.per_file_bytes = value,
-            Self::PerMessageBytes => config.files.per_message_bytes = value,
-            Self::ContextSize => config.summarization.context_size = value,
-            Self::TriggerPercent => {
-                config.summarization.trigger_percent =
-                    u8::try_from(value).map_err(|_| SettingsWriteError::Invalid {
-                        field: self.field(),
-                        reason: format!("{value} does not fit a percentage"),
-                    })?;
-            }
-            Self::KeptMessages => config.summarization.keep_last = value,
-            Self::MaxConsecutiveReplies => {
-                config.group_chat.max_consecutive_turns =
-                    u32::try_from(value).map_err(|_| SettingsWriteError::Invalid {
-                        field: self.field(),
-                        reason: format!("{value} does not fit a reply count"),
-                    })?;
-            }
-        }
-        Ok(())
+    /// Sets the number `text` reads as, ignoring surrounding spaces. Errors with
+    /// [`SettingsWriteError::Invalid`] when it is not a whole number the setting accepts.
+    fn set(self, config: &mut Config, text: &str) -> Result<(), SettingsWriteError> {
+        let NumberRow {
+            field,
+            min,
+            max,
+            set,
+            ..
+        } = self.row();
+        let text = text.trim();
+        text.parse()
+            .ok()
+            .filter(|value| (min..=max.unwrap_or(usize::MAX)).contains(value))
+            .and_then(|value| set(config, value))
+            .ok_or_else(|| SettingsWriteError::Invalid {
+                field,
+                reason: match max {
+                    None => format!("{text:?} is not a whole number of {min} or more"),
+                    Some(max) => format!("{text:?} is not a whole number from {min} to {max}"),
+                },
+            })
     }
 }
 
@@ -343,11 +375,7 @@ impl PromptKind {
 
     /// What "Reset to default" restores.
     pub fn default_text(self) -> String {
-        match self {
-            Self::File => FilesConfig::default().summary_prompt,
-            Self::Conversation => SummarizationConfig::default().prompt,
-            Self::SpeakerNudge => GroupChatConfig::default().nudge_prompt,
-        }
+        self.value(&Config::default()).to_owned()
     }
 
     fn slot(self, config: &mut Config) -> &mut String {
@@ -386,17 +414,14 @@ pub enum SettingChange {
     ServerTemplateMatch(ServerTemplateMatch),
     /// Whether backups are taken automatically.
     BackupsEnabled(bool),
-    /// A retention number as typed: a whole number of 0 or more, surrounding spaces ignored.
-    Retention(RetentionNumber, String),
+    /// A number as typed, surrounding spaces ignored.
+    Number(NumberSetting, String),
     /// Whether files can be attached.
     FilesEnabled(bool),
     /// Whether long conversations are condensed.
     CondensingEnabled(bool),
     /// Where summaries are requested; empty means the main URL.
     SummaryApiUrl(String),
-    /// A limit as typed: a whole number of 1 or more, at most 100 for the trigger and at most 50
-    /// for the consecutive replies, surrounding spaces ignored.
-    Limit(LimitNumber, String),
     /// A prompt template. A summary prompt must not be blank; a blank speaker nudge sends none.
     Prompt(PromptKind, String),
 }
@@ -421,11 +446,10 @@ impl SettingChange {
             Self::DefaultPersona(_) => "default_persona",
             Self::ServerTemplateMatch(_) => "server_template_match",
             Self::BackupsEnabled(_) => "backup.enabled",
-            Self::Retention(number, _) => number.field(),
+            Self::Number(number, _) => number.field(),
             Self::FilesEnabled(_) => "files.enabled",
             Self::CondensingEnabled(_) => "summarization.enabled",
             Self::SummaryApiUrl(_) => SUMMARY_API_URL_FIELD,
-            Self::Limit(number, _) => number.field(),
             Self::Prompt(kind, _) => kind.field(),
         }
     }
@@ -477,29 +501,6 @@ fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, Set
             reason: format!("{url:?} must start with http:// or https://"),
         })
     }
-}
-
-fn checked_retention(number: RetentionNumber, text: &str) -> Result<u32, SettingsWriteError> {
-    let text = text.trim();
-    text.parse().map_err(|_| SettingsWriteError::Invalid {
-        field: number.field(),
-        reason: format!("{text:?} is not a whole number of 0 or more"),
-    })
-}
-
-fn checked_limit(number: LimitNumber, text: &str) -> Result<usize, SettingsWriteError> {
-    let text = text.trim();
-    let max = number.max();
-    text.parse()
-        .ok()
-        .filter(|value| (1..=max).contains(value))
-        .ok_or_else(|| SettingsWriteError::Invalid {
-            field: number.field(),
-            reason: match max {
-                usize::MAX => format!("{text:?} is not a whole number of 1 or more"),
-                max => format!("{text:?} is not a whole number from 1 to {max}"),
-            },
-        })
 }
 
 fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingsWriteError> {
@@ -559,16 +560,11 @@ fn apply_change(cfg: &mut Config, change: SettingChange) -> Result<(), SettingsW
         SettingChange::DefaultPersona(persona) => cfg.default_persona = persona,
         SettingChange::ServerTemplateMatch(mode) => cfg.server_template_match = mode,
         SettingChange::BackupsEnabled(enabled) => cfg.backup.enabled = enabled,
-        SettingChange::Retention(number, text) => {
-            *number.slot(&mut cfg.backup) = checked_retention(number, &text)?;
-        }
+        SettingChange::Number(number, text) => number.set(cfg, &text)?,
         SettingChange::FilesEnabled(enabled) => cfg.files.enabled = enabled,
         SettingChange::CondensingEnabled(enabled) => cfg.summarization.enabled = enabled,
         SettingChange::SummaryApiUrl(url) => {
             cfg.summarization.api_url = checked_api_url(SUMMARY_API_URL_FIELD, &url)?;
-        }
-        SettingChange::Limit(number, text) => {
-            number.set(cfg, checked_limit(number, &text)?)?;
         }
         SettingChange::Prompt(kind, text) => *kind.slot(cfg) = checked_prompt(kind, text)?,
         auth_field => set_auth_field(&mut cfg.auth, auth_field)?,
@@ -958,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn the_general_switches_and_the_default_presets_are_saved_beside_any_override() {
+    fn the_switches_and_the_default_presets_are_saved_beside_any_override() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
@@ -972,6 +968,9 @@ mod tests {
             &[
                 SettingChange::SendWithEnter(false),
                 SettingChange::ShowThinking(true),
+                SettingChange::BackupsEnabled(false),
+                SettingChange::FilesEnabled(false),
+                SettingChange::CondensingEnabled(false),
                 SettingChange::DefaultPreset(PresetKind::Instruct, instruct),
                 SettingChange::DefaultPreset(PresetKind::Context, context),
                 SettingChange::DefaultPreset(PresetKind::Reasoning, reasoning),
@@ -984,6 +983,9 @@ mod tests {
         assert_eq!(saved.server_template_match, ServerTemplateMatch::Never);
         assert!(!saved.composer.send_with_enter);
         assert!(saved.messages.show_thinking);
+        assert!(!saved.backup.enabled);
+        assert!(!saved.files.enabled);
+        assert!(!saved.summarization.enabled);
         assert_eq!(saved.instruct_preset, Some(instruct.to_string()));
         assert_eq!(saved.template_preset, Some(context.to_string()));
         assert_eq!(saved.reasoning_preset, Some(reasoning.to_string()));
@@ -1027,70 +1029,89 @@ mod tests {
     }
 
     #[test]
-    fn the_backup_switch_and_retention_numbers_are_saved_and_leave_the_rest_alone() {
-        let _dir = isolated_data_dir();
-        adamantine_config::save(&bearer_config()).unwrap();
-
-        write_settings(
-            &adamantine_config::config_path(),
-            &Environment::default(),
-            &[
-                SettingChange::BackupsEnabled(false),
-                SettingChange::Retention(RetentionNumber::KeepAllDays, " 3 ".to_owned()),
-                SettingChange::Retention(RetentionNumber::KeepDailyDays, "14".to_owned()),
-                SettingChange::Retention(RetentionNumber::KeepWeeklyDays, "60".to_owned()),
-                SettingChange::Retention(RetentionNumber::RebaseThresholdPercent, "25".to_owned()),
-                SettingChange::Retention(RetentionNumber::RebaseHardCeiling, "0".to_owned()),
-            ],
-        )
-        .unwrap();
-
-        let saved = adamantine_config::load().unwrap();
-        assert_eq!(
-            saved.backup,
-            adamantine_core::config::BackupConfig {
-                enabled: false,
-                keep_all_days: 3,
-                keep_daily_days: 14,
-                keep_weekly_days: 60,
-                rebase_threshold_percent: 25,
-                rebase_hard_ceiling: 0,
-            }
-        );
-        assert_eq!(saved.api_url.as_deref(), Some("http://file.test/v1"));
-    }
-
-    #[test]
-    fn limits_accept_their_bounds_and_refuse_zero_negatives_and_the_trigger_over_100() {
-        let apply = |number, text: &str| {
-            apply_changes(
-                Config::default(),
-                &Environment::default(),
-                &[SettingChange::Limit(number, text.to_owned())],
-            )
-        };
-
-        let saved = apply(LimitNumber::TriggerPercent, " 100 ").unwrap();
-        assert_eq!(saved.summarization.trigger_percent, 100);
-        assert_eq!(
-            apply(LimitNumber::TriggerPercent, "1")
+    fn each_number_is_kept_under_its_own_key_within_its_bounds() {
+        const FROM_0: &str = "is not a whole number of 0 or more";
+        const FROM_1: &str = "is not a whole number of 1 or more";
+        let key = |config: &Config, number: NumberSetting| {
+            serde_json::to_value(config)
                 .unwrap()
-                .summarization
-                .trigger_percent,
-            1
-        );
-        for (number, text) in [
-            (LimitNumber::TriggerPercent, "0"),
-            (LimitNumber::TriggerPercent, "101"),
-            (LimitNumber::TriggerPercent, "256"),
-            (LimitNumber::KeptMessages, "0"),
-            (LimitNumber::ContextSize, "-4"),
-            (LimitNumber::PerFileBytes, "0"),
-            (LimitNumber::PerMessageBytes, "1.5"),
-            (LimitNumber::PerMessageBytes, ""),
+                .pointer(&format!("/{}", number.field().replace('.', "/")))
+                .unwrap()
+                .to_string()
+        };
+        for (number, smallest, largest, over, reason) in [
+            (
+                NumberSetting::KeepAllDays,
+                "0",
+                "4294967295",
+                "4294967296",
+                FROM_0,
+            ),
+            (
+                NumberSetting::KeepDailyDays,
+                "0",
+                "4294967295",
+                "4294967296",
+                FROM_0,
+            ),
+            (
+                NumberSetting::KeepWeeklyDays,
+                "0",
+                "4294967295",
+                "4294967296",
+                FROM_0,
+            ),
+            (
+                NumberSetting::RebaseThresholdPercent,
+                "0",
+                "4294967295",
+                "4294967296",
+                FROM_0,
+            ),
+            (
+                NumberSetting::RebaseHardCeiling,
+                "0",
+                "4294967295",
+                "4294967296",
+                FROM_0,
+            ),
+            (NumberSetting::PerFileBytes, "1", "8388608", "0", FROM_1),
+            (NumberSetting::PerMessageBytes, "1", "8388608", "0", FROM_1),
+            (NumberSetting::ContextSize, "1", "8388608", "0", FROM_1),
+            (
+                NumberSetting::TriggerPercent,
+                "1",
+                "100",
+                "101",
+                "is not a whole number from 1 to 100",
+            ),
+            (NumberSetting::KeptMessages, "1", "8388608", "0", FROM_1),
+            (
+                NumberSetting::MaxConsecutiveReplies,
+                "1",
+                "50",
+                "51",
+                "is not a whole number from 1 to 50",
+            ),
         ] {
-            let refused = apply(number, text).unwrap_err().to_string();
-            assert!(refused.contains(number.field()), "{text:?}: {refused}");
+            let apply = |text: &str| {
+                apply_changes(
+                    Config::default(),
+                    &Environment::default(),
+                    &[SettingChange::Number(number, text.to_owned())],
+                )
+            };
+            for text in [smallest, largest] {
+                let saved = apply(&format!(" {text} ")).unwrap();
+                assert_eq!(number.value(&saved).to_string(), text, "{number:?}");
+                assert_eq!(key(&saved, number), text, "{number:?}");
+            }
+            for text in [over, "-1", "2.5", "many", ""] {
+                assert_eq!(
+                    apply(text).unwrap_err().to_string(),
+                    format!("{}: {text:?} {reason}", number.field())
+                );
+            }
         }
     }
 
@@ -1100,36 +1121,11 @@ mod tests {
         for (stored, shown) in [(0, 1), (12, 12), (99, 50)] {
             config.group_chat.max_consecutive_turns = stored;
             assert_eq!(
-                LimitNumber::MaxConsecutiveReplies.value(&config),
+                NumberSetting::MaxConsecutiveReplies.value(&config),
                 shown,
                 "{stored}"
             );
         }
-    }
-
-    #[test]
-    fn a_retention_number_that_is_not_a_whole_number_is_refused_with_its_key() {
-        let _dir = isolated_data_dir();
-        adamantine_config::save(&bearer_config()).unwrap();
-
-        for text in ["seven", "-1", "2.5", ""] {
-            let refused = write_settings(
-                &adamantine_config::config_path(),
-                &Environment::default(),
-                &[SettingChange::Retention(
-                    RetentionNumber::KeepWeeklyDays,
-                    text.to_owned(),
-                )],
-            )
-            .unwrap_err()
-            .to_string();
-
-            assert!(refused.contains("backup.keep_weekly_days"), "{refused}");
-        }
-        assert_eq!(
-            adamantine_config::load().unwrap().backup.keep_weekly_days,
-            90
-        );
     }
 
     #[test]

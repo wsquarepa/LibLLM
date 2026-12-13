@@ -2,7 +2,7 @@
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{PromptKind, RetentionNumber, SettingChange};
+use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px,
@@ -25,12 +25,11 @@ use super::{
     SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR, SHOW_THINKING_SELECTOR,
     SUMMARY_API_URL_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
     THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    dismissed_templates_title, limit_selector, preset_edit_selector, preset_select_selector,
+    dismissed_templates_title, number_selector, preset_edit_selector, preset_select_selector,
     preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    retention_selector, settings_row_selector, settings_status_selector, unresolved_warning,
+    settings_row_selector, settings_status_selector, unresolved_warning,
 };
 use crate::feedback_line::{Tone, feedback_line};
-use crate::form::CommitInput;
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
@@ -442,15 +441,10 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::Limit(number) => (
+            Row::Number(number) => (
                 locked_note,
-                self.number_control(
-                    limit_selector(number),
-                    self.limit_input(number),
-                    title,
-                    disabled,
-                )
-                .into_any_element(),
+                self.number_control(number, title, disabled)
+                    .into_any_element(),
             ),
             Row::SummaryApiUrl => (
                 locked_note,
@@ -569,11 +563,6 @@ impl SettingsModal {
                 )
                 .into_any_element(),
             ),
-            Row::Retention(number) => (
-                locked_note,
-                self.retention_control(number, title, disabled)
-                    .into_any_element(),
-            ),
             Row::Version => (None, value(&self.about.version).into_any_element()),
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
         };
@@ -618,35 +607,21 @@ impl SettingsModal {
             .child(Styled::h(input, CONTROL_HEIGHT))
     }
 
-    fn retention_control(
-        &self,
-        number: RetentionNumber,
-        title: &'static str,
-        read_only: bool,
-    ) -> gpui::Div {
-        self.number_control(
-            retention_selector(number),
-            self.retention_input(number),
-            title,
-            read_only,
-        )
-    }
-
     /// A short single-line input for a whole number.
     fn number_control(
         &self,
-        selector: &'static str,
-        input: &CommitInput,
+        number: NumberSetting,
         title: &'static str,
         read_only: bool,
     ) -> gpui::Div {
-        let input = input
+        let input = self
+            .number_input(number)
             .element(read_only)
             .py_0()
             .text_base()
             .aria_label(title);
         div()
-            .debug_selector(move || selector.to_owned())
+            .debug_selector(move || number_selector(number).to_owned())
             .w(NUMBER_WIDTH)
             .child(Styled::h(input, CONTROL_HEIGHT))
     }

@@ -176,9 +176,12 @@ impl AppView {
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
                 WizardEvent::CreateCharacter => view.open_new_character_editor(window, cx),
                 WizardEvent::NewSamplingPreset => {
-                    view.preset_for_wizard = Some(wizard.downgrade());
                     let blank = EditorStart::Unsaved(PresetDraft::default());
                     view.open_preset_editor(blank, window, cx);
+                    view.preset_for_wizard = view
+                        .library()
+                        .and_then(|library| library.read(cx).editor_id())
+                        .map(|editor| (editor, wizard.downgrade()));
                 }
             },
         );

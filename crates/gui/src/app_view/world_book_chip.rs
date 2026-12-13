@@ -112,7 +112,10 @@ impl AppView {
             library.open_world_book_editor(draft, Arrival::Outside, None, window, cx)
         });
         if opened {
-            self.world_book_for_chat = Some(session_id.to_owned());
+            self.world_book_for_chat = library
+                .read(cx)
+                .editor_id()
+                .map(|editor| (editor, session_id.to_owned()));
         }
     }
 

@@ -49,7 +49,7 @@ const MACRO_ROW: &str = "library-macro-row-greet";
 
 /// Opens the app on an encrypted directory that `prepare` has filled, with the remembered-device
 /// toast shown, whose button opens Settings in place of every dialog. Returns the database's key.
-fn open_app_with_settings_toast(
+pub(crate) fn open_app_with_settings_toast(
     cx: &mut TestAppContext,
     prepare: impl FnOnce(&mut Database),
 ) -> (Entity<AppView>, VisualTestContext, DerivedKey) {

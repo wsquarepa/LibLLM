@@ -154,30 +154,6 @@ impl AppView {
         self.publish_sampling_chip(cx);
     }
 
-    /// Lists the presets again in the wizard whose "+ New preset" opened the editor, and
-    /// chooses the one it saved under `id`. A listing that failed leaves the wizard's choice as
-    /// it was; the Library and the chip say why.
-    fn choose_for_wizard(
-        &mut self,
-        listed: &Listed,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(wizard) = self
-            .preset_for_wizard
-            .take()
-            .and_then(|wizard| wizard.upgrade())
-        else {
-            return;
-        };
-        if let Ok(presets) = listed {
-            wizard.update(cx, |wizard, cx| {
-                wizard.preset_saved(presets, id, window, cx)
-            });
-        }
-    }
-
     pub(super) fn library_preset_request(
         &mut self,
         library: &Entity<Library>,
@@ -205,6 +181,11 @@ impl AppView {
     ) {
         let PresetDraft { id, name, params } = draft.clone();
         let library = library.clone();
+        // Only the preset that the wizard's "+ New preset" started is chosen in it.
+        let chosen_in = self
+            .preset_for_wizard
+            .clone()
+            .filter(|(opened, _)| *opened == editor && id.is_none());
         self.write(
             PresetRequest::Save(editor, draft.clone()),
             move |db| {
@@ -216,8 +197,14 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed)) => {
-                    if library.read(cx).holds_editor(editor) {
-                        view.choose_for_wizard(&listed, id, window, cx);
+                    // A listing that failed leaves the wizard's choice as it was; the Library and
+                    // the chip say why.
+                    if let (Some((_, wizard)), Ok(presets)) = (chosen_in, &listed) {
+                        wizard
+                            .update(cx, |wizard, cx| {
+                                wizard.preset_saved(presets, id, window, cx)
+                            })
+                            .ok();
                     }
                     view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {

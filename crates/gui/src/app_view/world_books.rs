@@ -220,22 +220,18 @@ impl AppView {
         let attach_to = self
             .world_book_for_chat
             .clone()
-            .filter(|_| draft.id.is_none());
-        let attach_asked = attach_to.is_some();
+            .filter(|(opened, _)| *opened == editor && draft.id.is_none());
         self.write_world_books(
             WorldBookRequest::Save(editor, draft.clone()),
             move |db, config_path| {
                 let id = worldbooks::save(db, stored.id, &stored.book())?;
                 let attached = attach_to
-                    .map(|session| worldbooks::set_attached(db, &session, id, true))
+                    .map(|(_, session)| worldbooks::set_attached(db, &session, id, true))
                     .transpose();
                 Ok((id, list_books(db, config_path), attached))
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed, attached)) => {
-                    if attach_asked && library.read(cx).holds_editor(editor) {
-                        view.world_book_for_chat = None;
-                    }
                     if let Err(error) = &attached {
                         Self::report_unattached_world_book(error, window, cx);
                     }

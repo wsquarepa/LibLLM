@@ -327,8 +327,6 @@ impl AppView {
     /// covered starts its step anew, as what had the focus there may be gone.
     fn library_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.put_library_away(cx);
-        self.preset_for_wizard = None;
-        self.world_book_for_chat = None;
         self.publish_prompt_chip(cx);
         self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
         self.end_theme_preview(window, cx);
@@ -618,8 +616,6 @@ impl AppView {
             self.library_dialog = None;
             self.library = None;
             self._library_subscription = None;
-            self.preset_for_wizard = None;
-            self.world_book_for_chat = None;
         }
     }
 

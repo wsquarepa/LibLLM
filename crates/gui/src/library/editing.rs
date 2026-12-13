@@ -590,11 +590,14 @@ impl Library {
             .map(|editor| editor.arrival)
     }
 
+    /// The open editor, if there is one.
+    pub(crate) fn editor_id(&self) -> Option<EditorId> {
+        self.editor.as_ref().map(|open| open.form.id())
+    }
+
     /// Whether `editor` is still open.
     pub(crate) fn holds_editor(&self, editor: EditorId) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|open| open.form.id() == editor)
+        self.editor_id() == Some(editor)
     }
 
     /// Lets go of the open editor and of the row being renamed as the Library closes. An editor is

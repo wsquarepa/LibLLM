@@ -30,6 +30,7 @@ mod library_editors;
 mod message_edits;
 mod message_search;
 mod messages;
+mod modals;
 mod new_chat;
 mod new_group;
 mod os_sign_in;

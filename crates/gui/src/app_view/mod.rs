@@ -103,7 +103,7 @@ use crate::composer_chips::ChipEvent;
 use crate::edit_group::EditGroupDialog;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorStart, Library, TurnPromptPreviewPane};
+use crate::library::{EditorId, EditorStart, Library, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
@@ -263,9 +263,9 @@ pub struct AppView {
     library_dialog: Option<library::LibraryDialog>,
     _library_subscription: Option<Subscription>,
     new_chat: Option<Modal<NewChatWizard>>,
-    /// The wizard whose "+ New preset" opened the preset editor, which chooses the preset that
-    /// editor saves. Forgotten when the Library closes.
-    preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
+    /// The preset editor that a wizard's "+ New preset" opened, and that wizard, which chooses
+    /// the preset the editor creates.
+    preset_for_wizard: Option<(EditorId, WeakEntity<NewChatWizard>)>,
     /// The open group's Edit group… dialog, while it is open.
     edit_group: Option<Modal<EditGroupDialog>>,
     /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
@@ -303,9 +303,9 @@ pub struct AppView {
     pending_preset_editor: Option<EditorStart>,
     /// The session whose attached books the World books chip was last asked to show.
     world_book_chip_session: Option<String>,
-    /// The session that "+ New World book…" opened the editor for, which attaches the book that
-    /// editor saves. Forgotten when the Library closes.
-    world_book_for_chat: Option<String>,
+    /// The editor that a session's "+ New World book…" opened, and that session, which attaches
+    /// the book the editor creates.
+    world_book_for_chat: Option<(EditorId, String)>,
     /// The folder of the last export saved in this run, where every export's dialog opens.
     last_export_folder: Option<PathBuf>,
     display: Arc<DisplaySettings>,

@@ -241,7 +241,7 @@ pub fn rebuild_index(
     let ControlFlow::Continue(rebuilt) = rebuild_index_stepwise(backups_dir, keys, |_, _| {
         ControlFlow::<std::convert::Infallible>::Continue(())
     })?;
-    Ok(rebuilt)
+    Ok((rebuilt.index, rebuilt.warnings))
 }
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, without saving it.
@@ -292,7 +292,7 @@ pub fn rebuild_index_stepwise<B>(
     backups_dir: &Path,
     keys: Option<&KeySet>,
     mut step: impl FnMut(usize, usize) -> ControlFlow<B>,
-) -> Result<ControlFlow<B, (BackupIndex, Vec<String>)>> {
+) -> Result<ControlFlow<B, RebuiltFiles>> {
     let data_dir = backups_dir.parent().ok_or_else(|| BackupError::NoParent {
         path: backups_dir.to_owned(),
     })?;
@@ -318,6 +318,7 @@ pub fn rebuild_index_stepwise<B>(
         index: BackupIndex::new(),
     };
     let mut warnings = Vec::new();
+    let mut salt_missing = false;
     let files = backup_files(backups_dir, &mut warnings)?;
 
     for (done, BackupFile { name, .. }) in files.iter().enumerate() {
@@ -326,23 +327,47 @@ pub fn rebuild_index_stepwise<B>(
         }
         match rebuild.entry_of(&files, done) {
             Ok(entry) => rebuild.index.entries.push(entry),
-            Err(skipped) => warnings.push(skipped.warning(name)),
+            Err(skipped) => {
+                salt_missing |= matches!(skipped, Skipped::SaltMissing(_));
+                warnings.push(skipped.warning(name));
+            }
         }
     }
     if let ControlFlow::Break(stopped) = step(files.len(), files.len()) {
         return Ok(ControlFlow::Break(stopped));
     }
-    Ok(ControlFlow::Continue((rebuild.index, warnings)))
+    Ok(ControlFlow::Continue(RebuiltFiles {
+        index: rebuild.index,
+        warnings,
+        salt_missing,
+    }))
+}
+
+/// What [`rebuild_index_stepwise`] made of the backup files.
+#[derive(Debug)]
+pub struct RebuiltFiles {
+    pub index: BackupIndex,
+    /// One line for every file it left out of the index.
+    pub warnings: Vec<String>,
+    /// Whether a file was left out because it is encrypted and the `.salt` is missing.
+    pub salt_missing: bool,
 }
 
 /// Why a rebuild leaves a file out of the index.
-struct Skipped(String);
+enum Skipped {
+    Unusable(String),
+    /// It is encrypted, and the `.salt` every key is derived with is missing.
+    SaltMissing(BackupError),
+}
 
 impl Skipped {
     /// Logs the skipped file `name` and returns the line that tells the user. Names and system
     /// errors are not trusted, so it holds no terminal control sequence.
     fn warning(self, name: &str) -> String {
-        let Self(reason) = self;
+        let reason = match self {
+            Self::Unusable(reason) => reason,
+            Self::SaltMissing(error) => format!("it is encrypted: {}", error_chain(&error)),
+        };
         tracing::warn!(result = "error", filename = %name, reason = %reason, "backup.rebuild_index.file_skipped");
         strip_terminal_controls(&format!("skipping {name}: {reason}"))
     }
@@ -350,7 +375,7 @@ impl Skipped {
 
 /// Maps the error of a step to the reason to skip the file: what failed, then the error.
 fn because<E: std::error::Error + 'static>(failed: &'static str) -> impl FnOnce(E) -> Skipped {
-    move |error| Skipped(format!("{failed}: {}", error_chain(&error)))
+    move |error| Skipped::Unusable(format!("{failed}: {}", error_chain(&error)))
 }
 
 /// A backup file as its name describes it.
@@ -395,8 +420,10 @@ fn backup_files(backups_dir: &Path, warnings: &mut Vec<String>) -> Result<Vec<Ba
                 name,
                 kind,
             }),
-            None => warnings
-                .push(Skipped("its name does not say when it was taken".to_owned()).warning(&name)),
+            None => warnings.push(
+                Skipped::Unusable("its name does not say when it was taken".to_owned())
+                    .warning(&name),
+            ),
         }
     }
     // A base before a diff of the same id: second-resolution ids could give a base and its
@@ -438,7 +465,7 @@ impl Rebuild<'_> {
         match (self.directory_is_encrypted, self.backup_key) {
             (false, _) => Ok(None),
             (true, Some(kek)) => Ok(Some(kek)),
-            (true, None) => Err(Skipped(
+            (true, None) => Err(Skipped::Unusable(
                 "encrypted backup requires a passkey to rebuild DEK".to_owned(),
             )),
         }
@@ -448,15 +475,17 @@ impl Rebuild<'_> {
         let unpack = |compressed: &[u8]| {
             crate::diff::decompress(compressed).map_err(because("decompression failed"))
         };
+        let old_entry = self.old_index.find_entry(&file.id);
         let Some(kek) = self.kek()? else {
-            if decode_base_blob(stored).is_some() {
-                require_salt(self.backups_dir).map_err(because("it is encrypted"))?;
+            // A file without a header only looks damaged, but the old index may know it.
+            if decode_base_blob(stored).is_some() || old_entry.is_some_and(|entry| entry.encrypted)
+            {
+                require_salt(self.backups_dir).map_err(Skipped::SaltMissing)?;
             }
             return Ok(self.entry(file, stored, Some(&unpack(stored)?)));
         };
         let current = Some(FingerprintField::Known(compute_kek_fingerprint(kek)));
 
-        let old_entry = self.old_index.find_entry(&file.id);
         let in_old_index = old_entry.and_then(|entry| entry.wrapped_dek.clone());
 
         let Some((header, payload)) = decode_base_blob(stored) else {
@@ -464,7 +493,9 @@ impl Rebuild<'_> {
             // its key only in the index.
             let Ok(compressed) = decrypt_payload(stored, kek) else {
                 let wrapped = in_old_index.ok_or_else(|| {
-                    Skipped("DEK unavailable (no header; index lost); cannot rebuild".to_owned())
+                    Skipped::Unusable(
+                        "DEK unavailable (no header; index lost); cannot rebuild".to_owned(),
+                    )
                 })?;
                 // A key for another passkey cannot be tried here. One for this passkey must open
                 // before it goes into the file.
@@ -581,14 +612,16 @@ impl Rebuild<'_> {
     ) -> std::result::Result<&BackupEntry, Skipped> {
         let newest_base = files[..position].iter().rev().find(|file| file.is_base());
         let Some(id) = named_base.or(newest_base.map(|file| file.id.as_str())) else {
-            return Err(Skipped("no base entry in rebuilt index yet".to_owned()));
+            return Err(Skipped::Unusable(
+                "no base entry in rebuilt index yet".to_owned(),
+            ));
         };
         self.index
             .entries
             .iter()
             .find(|entry| entry.id == id && entry.entry_type == BackupType::Base)
             .ok_or_else(|| {
-                Skipped(
+                Skipped::Unusable(
                     if files.iter().any(|file| file.is_base() && file.id == id) {
                         format!("its base {id} could not be used")
                     } else {
@@ -1731,7 +1764,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            matches!(&finished, std::ops::ControlFlow::Continue((index, _)) if index.entries.len() == 2)
+            matches!(&finished, std::ops::ControlFlow::Continue(files) if files.index.entries.len() == 2)
         );
         assert_eq!(steps, [(0, 2), (1, 2), (2, 2)]);
 

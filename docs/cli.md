@@ -131,7 +131,7 @@ Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or rest
 
 `rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`. When it finds fewer points than the index lists, or can use none of the files, it asks before it replaces the index; without a terminal to ask on it leaves the index as it was, names that way on and exits non-zero. Either way the old index is copied aside and no backup file is removed.
 
-No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one: put it back from a copy of the data directory.
+No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one, and `rebuild-index` does not offer to replace the index: put the file back from a copy of the data directory.
 
 When the journal of an interrupted passkey change, `backups/.rekey.journal`, is damaged, `restore`, `rebuild-index` and `verify` change nothing and give the steps, and `list` shows the points with the same steps on stderr: keep a copy of `backups/`, move the journal out of it, then run `rebuild-index` with the passkey that opens the database, or with the old or the new one when the database is gone.
 

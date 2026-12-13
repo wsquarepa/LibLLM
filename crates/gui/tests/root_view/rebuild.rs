@@ -450,6 +450,31 @@ async fn a_rebuild_that_can_use_no_file_asks_with_the_reasons_and_then_starts_an
 }
 
 #[gpui::test]
+async fn a_rebuild_without_the_salt_is_refused_and_offers_no_empty_index(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let header = adamantine_backup::format::seal_base(b"lost", &[0; 32]).expect("it seals");
+    let backups = adamantine_config::data_dir().join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups folder is created");
+    std::fs::write(backups.join("20200101T000000.000Z-base.bak"), header.file)
+        .expect("an encrypted backup is there");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+
+    let result = wait_for_rebuild_result(&view, &mut visual);
+    assert!(
+        result.contains(".salt is missing, and no encrypted backup opens without it"),
+        "{result}"
+    );
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(backup_index_bytes(), b"not an index");
+    drop(data_dir);
+}
+
+#[gpui::test]
 async fn the_question_about_many_unusable_files_keeps_its_buttons_in_the_smallest_window(
     cx: &mut TestAppContext,
 ) {

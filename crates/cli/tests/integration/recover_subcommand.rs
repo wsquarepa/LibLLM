@@ -482,13 +482,11 @@ fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
             "{options:?} {arguments:?}: {stderr}"
         );
         assert!(!dir.path().join(".salt").exists(), "{arguments:?}");
-        let after = backup_files(&dir.path().join("backups"));
         assert!(
-            before
-                .iter()
-                .all(|(name, bytes)| after.get(name) == Some(bytes)),
+            backup_files(&dir.path().join("backups")) == before,
             "{options:?} {arguments:?}"
         );
+        assert!(!stderr.contains("to replace it anyway"), "{stderr}");
     }
 }
 

@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::index::{BackupIndex, generate_backup_id, load_index, save_index};
-use adamantine_backup::snapshot::rebuild_index_stepwise;
+use adamantine_backup::snapshot::{RebuiltFiles, rebuild_index_stepwise};
 use adamantine_core::crypto::{CryptoError, KeySet, write_atomic};
 use adamantine_core::text::error_chain;
 use thiserror::Error;
 
+use crate::data_dir::SALT_FILE;
 use crate::operation_progress::OperationProgress;
 
 /// Why a rebuild could not run.
@@ -27,6 +28,15 @@ pub enum RebuildError {
     ReadOldIndex { path: PathBuf, source: io::Error },
     #[error("The backup index could not be copied aside to {path}")]
     CopyAside { path: PathBuf, source: CryptoError },
+    /// The rebuild would lose points, but only because encrypted backups cannot be opened without
+    /// the `.salt` that is missing.
+    #[error(
+        "{salt} is missing, and no encrypted backup opens without it, so the backup index was not \
+         replaced. If that file is lost for good, so are the encrypted backups: move them out of \
+         {backups}, then rebuild the index again. Otherwise put {salt} back from a copy of the \
+         data directory, then try again"
+    )]
+    SaltMissing { salt: PathBuf, backups: PathBuf },
     #[error(transparent)]
     Backup(#[from] BackupError),
 }
@@ -236,7 +246,8 @@ pub enum Rebuild {
 ///
 /// An old index that cannot be parsed, the case a rebuild is for, is still copied aside when
 /// the rebuild saves; its points are then not counted. Errors with [`RebuildError`] when the old
-/// index cannot be read or the backup files cannot be listed.
+/// index cannot be read, the backup files cannot be listed, or the rebuild would need confirming
+/// while encrypted backups are out of reach for want of the `.salt`.
 pub fn rebuild_backup_index(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -258,21 +269,35 @@ pub fn rebuild_backup_index(
         .inspect_err(|error| {
             tracing::warn!(error = %error_chain(&error), "app.rebuild_index.old_index_unreadable");
         });
-    Ok(match rebuilt {
-        ControlFlow::Continue((index, warnings)) => Rebuild::Ready(RebuiltIndex {
-            index,
-            index_path,
-            warnings,
-            old,
-            previous,
-        }),
-        ControlFlow::Break(()) => Rebuild::Cancelled(RebuildReport {
-            end: RebuildEnd::Cancelled,
-            warnings: Vec::new(),
-            copy: None,
-            unreadable: previous.err(),
-        }),
-    })
+    let RebuiltFiles {
+        index,
+        warnings,
+        salt_missing,
+    } = match rebuilt {
+        ControlFlow::Continue(files) => files,
+        ControlFlow::Break(()) => {
+            return Ok(Rebuild::Cancelled(RebuildReport {
+                end: RebuildEnd::Cancelled,
+                warnings: Vec::new(),
+                copy: None,
+                unreadable: previous.err(),
+            }));
+        }
+    };
+    let rebuilt = RebuiltIndex {
+        index,
+        index_path,
+        warnings,
+        old,
+        previous,
+    };
+    if salt_missing && rebuilt.needs_confirming() {
+        return Err(RebuildError::SaltMissing {
+            salt: data_dir.join(SALT_FILE),
+            backups: backups_dir,
+        });
+    }
+    Ok(Rebuild::Ready(rebuilt))
 }
 
 /// The bytes of `index_path`, or `None` when there is no index.
@@ -292,6 +317,7 @@ mod tests {
     use std::path::Path;
 
     use adamantine_backup::crypto::compute_kek_fingerprint;
+    use adamantine_backup::format::decode_base_blob;
     use adamantine_backup::index::{FingerprintField, load_index};
     use adamantine_backup::rekey::prepare_rekey;
     use adamantine_core::config::BackupConfig;
@@ -445,6 +471,55 @@ mod tests {
             assert_eq!(copied, old, "{case}");
             let kept = std::fs::read(&file).expect("the damaged file is still there");
             assert_eq!(kept, b"damaged", "{case}");
+        }
+    }
+
+    #[test]
+    fn without_the_salt_a_rebuild_offers_no_empty_index_and_names_both_ways_on() {
+        for (readable, with_header) in [(true, true), (false, true), (true, false)] {
+            let case = format!("old index readable {readable}, header {with_header}");
+            let dir = tempfile::tempdir().expect("temp dir");
+            let (opened, keys) = set_up_passkey(dir.path(), Zeroizing::new("passkey".to_owned()))
+                .expect("encrypted database is created");
+            back_up_now(dir.path(), Some(&keys), &AUTOMATIC_BACKUPS_OFF).expect("a point is taken");
+            drop(opened);
+            let backups = dir.path().join("backups");
+            let index = backups.join("index.json");
+            let name = load_index(&index).expect("the index loads").entries[0]
+                .filename
+                .clone();
+            let file = backups.join(&name);
+            if !with_header {
+                let stored = std::fs::read(&file).expect("the base reads");
+                let (_, payload) = decode_base_blob(&stored).expect("it has a header");
+                std::fs::write(&file, payload).expect("the header is taken off");
+            }
+            if !readable {
+                std::fs::write(&index, b"damaged").expect("the index is damaged");
+            }
+            let old = index_bytes(dir.path());
+            for lost in ["data.db", ".salt"] {
+                std::fs::remove_file(dir.path().join(lost)).expect("it is lost");
+            }
+            set_up_plaintext(dir.path()).expect("the desktop app starts over as plaintext");
+
+            let refusal = rebuild_backup_index(dir.path(), None, &OperationProgress::default())
+                .expect_err(&case)
+                .to_string();
+
+            let salt = dir.path().join(".salt");
+            assert!(
+                refusal.contains(&format!("move them out of {}", backups.display()))
+                    && refusal.contains(&format!("put {} back", salt.display())),
+                "{case}: {refusal}"
+            );
+            assert_eq!(index_bytes(dir.path()), old, "{case}");
+
+            std::fs::rename(&file, dir.path().join(&name)).expect("the file is moved out");
+            rebuilt(dir.path(), &OperationProgress::default())
+                .save()
+                .expect("saved");
+            back_up_now(dir.path(), None, &AUTOMATIC_BACKUPS_OFF).expect(&case);
         }
     }
 

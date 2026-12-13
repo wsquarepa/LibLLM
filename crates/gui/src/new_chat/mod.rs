@@ -12,7 +12,7 @@ mod persona_step;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adamantine_app::characters::{CharacterEntry, LibraryEntry, PersonaEntry};
+use adamantine_app::characters::{LibraryEntry, PersonaEntry};
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
@@ -113,8 +113,8 @@ pub fn new_chat_preset_selector(id: Uuid) -> String {
 pub(crate) struct NewChatOffer {
     /// The characters as the grid lists them.
     pub(crate) characters: Vec<LibraryEntry<CharacterId>>,
-    /// The same characters with the reason any of them cannot be read.
-    pub(crate) cards: Vec<CharacterEntry>,
+    /// Why a character's card cannot be read, for each one that cannot.
+    pub(crate) unreadable: HashMap<CharacterId, String>,
     pub(crate) personas: Vec<PersonaEntry>,
     /// The same personas with their descriptions.
     pub(crate) persona_entries: Vec<LibraryEntry<PersonaId>>,
@@ -378,8 +378,10 @@ impl NewChatWizard {
         self.step = step;
         self.failure = None;
         self.note = None;
-        if step == Step::Finalize {
-            self.prepare_finalize(cx);
+        match step {
+            Step::Character => self.drop_deleted_choices(cx),
+            Step::Persona => {}
+            Step::Finalize => self.prepare_finalize(cx),
         }
         window.focus(&self.step_focus(cx), cx);
         cx.notify();

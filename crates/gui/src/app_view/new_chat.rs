@@ -28,11 +28,19 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     let library = characters::list_library(db)?;
     Ok(NewChatOffer {
         characters: library.characters,
-        cards: characters::list_characters(db)?,
+        unreadable: unreadable_cards(db)?,
         personas: characters::list_personas(db)?,
         persona_entries: library.personas,
         presets: sampling_presets::list(db)?,
     })
+}
+
+/// Why a card cannot be read, for each one that cannot.
+fn unreadable_cards(db: &Database) -> Result<HashMap<CharacterId, String>, SessionStoreError> {
+    Ok(characters::list_characters(db)?
+        .into_iter()
+        .filter_map(|card| Some((card.id, card.problem?)))
+        .collect())
 }
 
 fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionStoreError> {
@@ -290,6 +298,27 @@ impl AppView {
             window.close_dialog(cx);
             self.focus_shown_chat(window, cx);
         }
+    }
+
+    /// Reads again which cards an open wizard refuses, since an import can replace one that
+    /// cannot be read. Neither a save nor a deletion can make such a card readable.
+    pub(super) fn recheck_new_chat_cards(&self, cx: &mut Context<Self>) {
+        let (Some(wizard), Some(location)) = (&self.new_chat, self.database_location()) else {
+            return;
+        };
+        let reading = read_database(cx, location, unreadable_cards);
+        let wizard = wizard.downgrade();
+        cx.spawn(async move |_, cx| match reading.await {
+            Ok(unreadable) => {
+                wizard
+                    .update(cx, |wizard, cx| wizard.refuse_cards(unreadable, cx))
+                    .ok();
+            }
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cards");
+            }
+        })
+        .detach();
     }
 
     /// Lists the characters among `entries` in an open wizard, which the Library covers while it

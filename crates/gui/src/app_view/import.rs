@@ -424,6 +424,7 @@ impl AppView {
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         self.reload_library_entries(window, cx);
+        self.recheck_new_chat_cards(cx);
         let library = self.library.clone();
         if let Some(library) = &library {
             self.show_library_presets(library, None, window, cx);

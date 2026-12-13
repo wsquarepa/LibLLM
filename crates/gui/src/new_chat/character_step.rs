@@ -1,6 +1,7 @@
 //! Step 1: the character grid with its filter, and beside it the About text and first message of
 //! the card at the cursor, or without one the first listed card.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
@@ -175,37 +176,50 @@ impl NewChatWizard {
 
     /// Why the character `id` cannot be read, if it cannot.
     fn card_problem(&self, id: &CharacterId) -> Option<&str> {
-        self.offer
-            .cards
-            .iter()
-            .find(|card| card.id == *id)?
-            .problem
-            .as_deref()
+        self.offer.unreadable.get(id).map(String::as_str)
     }
 
-    /// Lists `characters`, which the store holds by now, while the step that chooses among them
-    /// shows. A chosen one that is gone is dropped. The focus stays in the step when its choices
-    /// give way to the grid or the other way round.
+    /// Refuses the cards in `unreadable`, for the reason it gives for each, and no others.
+    pub(crate) fn refuse_cards(
+        &mut self,
+        unreadable: HashMap<CharacterId, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.offer.unreadable = unreadable;
+        cx.notify();
+    }
+
+    /// Lists `characters`, which the store holds by now. While the step that chooses among them
+    /// shows, a chosen one that is gone is dropped, and the focus stays in the step when its
+    /// ways on give way to the grid or the other way round. A later step keeps its choices, so
+    /// that creating the chat says what is missing, until Back leads to the first one.
     pub(crate) fn list_characters(
         &mut self,
         characters: Vec<LibraryEntry<CharacterId>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_empty = self.offer.characters.is_empty();
+        self.offer.characters = characters;
+        self.refilter(cx);
         if self.step != Step::Character {
             return;
         }
-        let was_empty = self.offer.characters.is_empty();
-        self.offer.characters = characters;
-        let stored = &self.offer.characters;
-        self.character
-            .chosen
-            .retain(|chosen| stored.iter().any(|entry| entry.id == *chosen));
-        self.check_cast(cx);
-        self.refilter(cx);
+        self.drop_deleted_choices(cx);
         if was_empty != self.offer.characters.is_empty() && self.focus.contains_focused(window, cx)
         {
             window.focus(&self.step_focus(cx), cx);
+        }
+    }
+
+    /// Drops the chosen characters that are no longer stored.
+    pub(super) fn drop_deleted_choices(&mut self, cx: &mut Context<Self>) {
+        let stored = &self.offer.characters;
+        let chosen = &mut self.character.chosen;
+        let before = chosen.len();
+        chosen.retain(|chosen| stored.iter().any(|entry| entry.id == *chosen));
+        if chosen.len() != before {
+            self.check_cast(cx);
         }
     }
 
@@ -438,6 +452,8 @@ impl CardGridHost for NewChatWizard {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use adamantine_core::character::CharacterId;
     use gpui::TestAppContext;
 
@@ -450,7 +466,7 @@ mod tests {
         let (wizard, visual) = cx.add_window_view(|window, cx| {
             let offer = NewChatOffer {
                 characters: Vec::new(),
-                cards: Vec::new(),
+                unreadable: HashMap::new(),
                 personas: Vec::new(),
                 persona_entries: Vec::new(),
                 presets: Vec::new(),

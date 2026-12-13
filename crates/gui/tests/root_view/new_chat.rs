@@ -13,11 +13,12 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::chat_view::next_selector;
 use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::Kind;
+use adamantine_gui::library::{EDITOR_BACK_SELECTOR, Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
     WIZARD_CLOSE_SELECTOR, WIZARD_CREATE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
@@ -1171,12 +1172,15 @@ async fn an_offer_that_cannot_be_read_says_so_in_a_toast_and_opens_no_wizard(
     assert!(!wizard_is_open(&view, &visual));
 }
 
-/// The cards the wizard lists once it has any, with the keyboard in their search field.
+/// The cards the wizard lists once it has any, whose search field has the keyboard: text no
+/// card matches empties the list.
 fn listed_cards(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
     wait_until(visual, |visual| !wizard_cards(view, visual).is_empty());
     assert!(library_closed(view, visual));
-    type_text(visual, "grace");
-    wizard_cards(view, visual)
+    let listed = wizard_cards(view, visual);
+    type_text(visual, "no such name");
+    assert!(wizard_cards(view, visual).is_empty());
+    listed
 }
 
 #[gpui::test]
@@ -1220,6 +1224,98 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
     assert_eq!(
         listed_cards(&view, &mut visual),
         ["Grace Hopper, In 0 sessions"]
+    );
+}
+
+#[gpui::test]
+async fn cancelling_create_returns_to_starting_without_a_character(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_wizard(&view, &mut visual);
+    allow_library_reads(&visual);
+
+    click(&mut visual, WIZARD_CREATE_SELECTOR);
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    activate_focused(&mut visual);
+
+    wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
+    assert!(!wizard_is_open(&view, &visual));
+}
+
+/// The wizard fixture with Bob's card unreadable, taken to its last step with Ada chosen and on
+/// to the Library's characters, which its "New preset" leads to.
+fn open_characters_over_the_last_step(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (startup, _, _) = wizard_startup();
+    corrupt_stored_card(BOB_NAME);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, leak(new_chat_persona(None)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    pick(
+        &mut visual,
+        WIZARD_PRESET_SELECTOR,
+        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
+    );
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, leak(rail_selector(Kind::Character)));
+    (view, visual)
+}
+
+/// Closes the Library over the wizard's last step and goes back to its first.
+fn close_library_and_go_back(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    keys(visual, "escape");
+    assert!(library_closed(view, visual));
+    click(visual, WIZARD_BACK_SELECTOR);
+    click(visual, WIZARD_BACK_SELECTOR);
+}
+
+#[gpui::test]
+async fn characters_changed_over_a_later_step_are_the_ones_back_leads_to(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_characters_over_the_last_step(cx);
+    click(&mut visual, NEW_SELECTOR);
+    type_into_focus(&mut visual, "Grace");
+    save(&mut visual);
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+    press(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    close_library_and_go_back(&view, &mut visual);
+
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Bob Builder, In 0 sessions", "Grace, In 0 sessions"]
+    );
+    assert_eq!(chosen_character(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn an_unreadable_card_that_an_import_replaced_can_be_chosen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_characters_over_the_last_step(cx);
+    let (_files, paths) =
+        files_to_import(&[("bob.json", r#"{"name": "Bob Builder", "description": "d"}"#)]);
+    import_through_the_dialog(&mut visual, &paths);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    commit_import(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    close_library_and_go_back(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, leak(new_chat_card(BOB_NAME)));
+
+    assert_eq!(wizard_note(&view, &visual), None);
+    assert_eq!(
+        chosen_character(&view, &visual).as_deref(),
+        Some(BOB_NAME),
+        "Ada was dropped"
     );
 }
 

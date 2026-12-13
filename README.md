@@ -1,65 +1,32 @@
 # Adamantine Chat
 
-A desktop app and CLI chat client for local LLMs. Adamantine Chat focuses on text-completions APIs, branching conversations, encrypted local storage, character cards, worldbooks, and script-friendly CLI usage.
+Chat with a local model from a desktop window or a terminal. Retry a reply or edit an earlier message to start a new branch. The original conversation stays available.
 
-## Install
+Adamantine can encrypt your chats, character cards and worldbooks on disk. It sends prompts to the model server you choose. You need a running llama.cpp-compatible server with `/v1/completions` support. The default base URL is `http://localhost:5001/v1`.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/wsquarepa/Adamantine/master/install.sh | sh
-```
+## Desktop
 
-The install script supports Linux and macOS, asks which release channel to install, and writes the `admc` binary to an existing install location or `~/.local/bin`. See [Installation](docs/install.md) for release downloads, source builds, and custom install locations.
+[Install the desktop app](docs/install.md#desktop-app) or [build both clients from source](docs/install.md#build-from-source). Open **Adamantine Chat** from your launcher or run `adamantine`. Choose a passkey on first launch, then set your server URL in Settings.
 
-## Quickstart
+Press **Ctrl+K** (**Cmd+K** on macOS) in a chat to see commands. Try `/retry` for a different answer or `/continue` to extend the last one.
 
-Adamantine Chat requires a running llama.cpp-compatible server exposing an OpenAI-compatible `/v1/completions` endpoint. The default base URL is `http://localhost:5001/v1`.
+## Terminal
 
-> [!NOTE]
-> Adamantine Chat uses the text completions endpoint. It does not support `/v1/chat/completions`.
-
-Start the desktop app with `adamantine` (or "Adamantine Chat" in your launcher) and set the server URL in its settings. The headless `admc` CLI shares the same data directory, so a chat started in one can be continued from the other.
-
-With the CLI, use another server URL with either form:
+The [CLI installer](docs/install.md#install-script) installs only `admc`. With an installed release, send a message or pipe in a document without saving a chat.
 
 ```sh
 admc --api-url http://localhost:8080/v1 -m "hello"
-ADAMANTINE_API_URL=http://localhost:8080/v1 admc -m "hello"
-```
-
-## Common Commands
-
-```sh
-# One-off prompt, not saved
 admc -m "Summarize this file" < document.txt
-
-# Persistent scripted conversation
-admc -d ./project-data --no-encrypt -m "Explain quantum computing"
-admc -d ./project-data --no-encrypt --continue <session-id> -m "Explain it more simply"
-
-# Roleplay session
-admc -c character_name -p persona_name -m "hello"
-
-# Direct database inspection
-admc db sql "SELECT id, name FROM personas;"
 ```
 
-## Documentation
+To [save or resume a conversation](docs/usage.md#persistent-scripted-conversations), pass the data directory with `-d`. Both clients can use the same directory. Close the desktop app before writing to it from the terminal.
 
-- [Installation](docs/install.md): install script, release assets, source builds, and update channels.
-- [Usage Guide](docs/usage.md): one-off prompts, saved sessions, characters, files, and search.
-- [CLI Reference](docs/cli.md): verified command-line flags, subcommands, authentication options, and database commands.
-- [Configuration](docs/configuration.md): data directories, encryption, API/auth settings, sampling, backups, file attachments, summaries, and themes.
-- [Troubleshooting](docs/troubleshooting.md): connection problems, passkeys, TLS issues, stuck data, updates, and recovery.
+## Guides
 
-## Highlights
-
-- **Branching conversations:** retry or edit messages without losing older responses.
-- **Local-first storage:** sessions, characters, personas, worldbooks, and prompts stay in your local data directory.
-- **Encrypted storage:** sessions use a passkey-protected local database, unlocked in the desktop app or with `--passkey`, or plaintext with `--no-encrypt`.
-- **Character and group chats:** attach one or more character cards, use personas, and steer multi-character sessions.
-- **Backup and recovery:** automatic versioned backups, taken after every saved `admc` session, when the desktop app's window closes and hourly while it runs, with configurable retention; restore any snapshot with `admc recover`.
-- **Direct database access:** inspect, repair, or export your data with `admc db sql`, `admc db shell`, and `admc db dump`.
-- **Script-friendly workflow:** use `admc -m` for one-off prompts and saved conversations.
+- [Keyboard shortcuts, character cards and group chats](docs/usage.md)
+- [CLI flags and database commands](docs/cli.md)
+- [Configuration, encryption and backups](docs/configuration.md)
+- [Troubleshooting and recovery](docs/troubleshooting.md)
 
 ## Contributing
 

@@ -89,10 +89,12 @@ cargo build --release --workspace
 
 On Linux the desktop app additionally needs development packages. `packaging/linux/install-build-deps.sh` installs them on Debian and Ubuntu (`pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`), and CI calls the same script.
 
-The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). You can run the CLI directly:
+The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). Local builds require an explicit data directory for chats. Use a separate directory while testing so your usual chats stay untouched.
 
 ```sh
-./target/release/admc --help
+./target/release/adamantine --data ./test-data
+# After closing the desktop app
+./target/release/admc --data ./test-data -m "hello"
 ```
 
 To run it as `admc` from anywhere, copy it somewhere on your `PATH`.

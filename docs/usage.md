@@ -87,9 +87,10 @@ Escape closes the command drawer, a suggestion list or an inline editor before s
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
 When a reply breaks off, because the server reports an error or the connection is lost, what
-arrived of it is kept as a reply, as it is after Stop, and the line over the composer says what
-happened. `/continue` goes on from where it stops. Retry asks for another version of that reply,
-or continues again when it was a `/continue` that failed. Details shows the error as it came.
+arrived of it is kept as a reply, as it is after Stop or when the window closes while the reply
+streams, and the line over the composer says what happened. `/continue` goes on from where it
+stops. Retry asks for another version of that reply, or continues again when it was a
+`/continue` that failed. Details shows the error as it came.
 
 The paperclip at the start of the composer's footer and Ctrl/Cmd+O open the file
 dialog, where several text files or PDFs can be chosen. Each file is read straight away into a

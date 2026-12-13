@@ -6,7 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -779,8 +779,9 @@ impl RowBody {
 }
 
 /// What the row at one place in the list keeps for as long as a row is there, whichever message it
-/// shows. A reply keeps the row it streamed in once it is stored: its focus, and its text as
-/// drawn, which a new row would leave blank until it was parsed.
+/// shows. It moves with its message when a Summary is put in above. A reply keeps the row it
+/// streamed in once it is stored: its focus, and its text as drawn, which a new row would leave
+/// blank until it was parsed.
 struct Row {
     focus: FocusHandle,
     /// The portrait tile, which a pictured author's tile is a tab stop by.
@@ -1362,7 +1363,7 @@ impl ChatView {
         let mut next = None;
         if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
             next = self.reloaded();
-            self.show_again(shown);
+            self.show_again(shown, cx);
         } else {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
@@ -1393,7 +1394,7 @@ impl ChatView {
     }
 
     /// Shows the open session as it is stored now.
-    fn show_again(&mut self, stored: Option<ShownSession>) {
+    fn show_again(&mut self, stored: Option<ShownSession>, cx: &mut App) {
         let former = std::mem::replace(&mut self.open.session, stored);
         let Some(session) = self.open.session.as_mut() else {
             return;
@@ -1401,12 +1402,23 @@ impl ChatView {
         if session.role_problem != self.open.dismissed_role_problem {
             self.open.dismissed_role_problem = None;
         }
-        if let (Some(running), Some(former)) = (self.open.turn.running(), former) {
+        let Some(former) = former else {
+            return;
+        };
+        if let Some(running) = self.open.turn.running() {
             session.messages = former.messages;
             if let Some(speaker) = running.draft.as_ref().and_then(|it| it.speaker.as_ref()) {
                 session
                     .authors
                     .add_speaker(speaker.id.clone(), speaker.name.clone());
+            }
+            return;
+        }
+        let shown: HashSet<_> = former.messages.iter().map(|it| it.node_id).collect();
+        for (index, message) in session.messages.iter().enumerate() {
+            let is_new = !shown.contains(&message.node_id);
+            if is_new && message.role == Role::Summary && index < self.open.rows.len() {
+                self.open.rows.insert(index, Row::new(cx));
             }
         }
     }

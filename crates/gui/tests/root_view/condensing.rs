@@ -100,6 +100,79 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
     assert!(divider.origin.y < first.origin.y);
 }
 
+/// Runs one task at a time until a Summary is shown, and checks after each that the last row reads
+/// `reply`, which stands in for every frame a user could see.
+fn assert_drawn_until_condensed(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    reply: &str,
+) {
+    for _ in 0..WAIT_STEPS {
+        let (drawn, condensed) = chat_value(view, visual, |chat, cx| {
+            let last = chat.messages().len() - 1;
+            let drawn = chat
+                .rendered_draft_text(cx)
+                .or_else(|| chat.rendered_text(last, cx));
+            (drawn, chat.unsent_count() > 0)
+        });
+        let drawn = drawn.expect("the row is drawn");
+        assert_eq!(drawn.trim_end(), reply, "condensed: {condensed}");
+        if !visual.executor().tick() {
+            if condensed {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+    panic!("no summary was shown within {WAIT_STEPS} steps");
+}
+
+#[gpui::test]
+async fn the_rows_under_a_new_summary_keep_their_focus_and_text(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    cx.executor().allow_parking();
+    // Longer than the markdown view parses before the next frame.
+    let reply = "word ".repeat(1000).trim_end().to_owned();
+    let long = long("story");
+    let over_the_trigger = [
+        (Role::User, long.as_str()),
+        (Role::Assistant, &long),
+        (Role::User, &long),
+        (Role::Assistant, &long),
+    ];
+    for (condensed_first, stored) in [
+        (false, &over_the_trigger[..2]),
+        (true, &over_the_trigger[..]),
+    ] {
+        let held = HeldSummaries::start(&runtime);
+        let stream = ScriptedStream::start(&runtime, vec![phase(&[&reply])]);
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _) =
+            open_chat_configured(cx, condensing_at(&held), &stream.api_url, stored);
+        type_message(&mut visual, "Hello");
+        press_enter(&mut visual);
+        if condensed_first {
+            held.release();
+        }
+        wait_for_draft(&view, &mut visual, &reply);
+        focus_message(&mut visual, stored.len() + 1);
+        stream.release();
+        if !condensed_first {
+            wait_until(&mut visual, |_| !held.prompts().is_empty());
+            held.release();
+        }
+
+        assert_drawn_until_condensed(&view, &mut visual, &reply);
+
+        let chat = view.read_with(&visual, |view, _| view.chat().clone());
+        let focused = visual.update(|window, cx| {
+            let chat = chat.read(cx);
+            chat.message_focused(chat.messages().len() - 1, window)
+        });
+        assert!(focused, "condensed first: {condensed_first}");
+    }
+}
+
 #[gpui::test]
 async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

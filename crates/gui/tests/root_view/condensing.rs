@@ -480,8 +480,9 @@ async fn an_unsaved_reply_waits_for_a_retried_condensing_before_it_is_saved(
         "Save does nothing while condensing runs"
     );
     assert_eq!(stored_messages(&id).len(), 6, "only the summary was stored");
+    // Save is disabled until the view has heard that condensing ended, and then shows the summary.
     wait_until(&mut visual, |visual| {
-        status(&view, visual).as_deref() != Some(CONDENSING_STATUS)
+        shown_messages(&view, visual).len() == 6
     });
     click(&mut visual, SAVE_UNSAVED_SELECTOR);
     wait_until(&mut visual, |visual| {

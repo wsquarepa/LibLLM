@@ -423,9 +423,7 @@ async fn nothing_writes_the_config_before_the_directory_is_open(cx: &mut TestApp
 
         cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
         cx.executor().advance_clock(Duration::from_secs(1));
-        view.update(cx, |view, cx| {
-            view.change_setting(SettingChange::TlsSkipVerify(true), cx);
-        });
+        change_setting(cx, window.into(), &view, SettingChange::TlsSkipVerify(true));
         settle_config_writes(cx);
 
         assert!(!adamantine_config::config_path().exists(), "{directory}");

@@ -1017,22 +1017,15 @@ impl SettingsModal {
             self.prompt_field(kind)
                 .set_text(kind.value(&saved), window, cx);
         }
-        self.show_saved_choices(window, cx);
-        cx.notify();
-    }
-
-    /// Puts the saved settings back into the selects, leaving typed text, for a choice that could
-    /// not be saved.
-    pub(crate) fn show_saved_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_chosen_persona(window, cx);
         self.show_chosen_theme(window, cx);
         self.show_presets_in_use(window, cx);
-        let saved = self.saved(cx);
         let match_mode = saved.server_template_match;
         let width = saved.appearance.chat_width;
         show_choice(&self.auth_select, &self.auth_kind(cx), window, cx);
         show_choice(&self.template_match_select, &match_mode, window, cx);
         show_choice(&self.chat_width_select, &width, window, cx);
+        cx.notify();
     }
 
     /// Offers "None" and the stored `personas` as the default persona, showing the one the saved

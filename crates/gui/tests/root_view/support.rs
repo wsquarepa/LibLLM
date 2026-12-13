@@ -431,10 +431,23 @@ pub(crate) fn advance_feedback_clock(visual: &VisualTestContext, duration: Durat
     visual.run_until_parked();
 }
 
+pub(crate) fn change_setting(
+    cx: &mut TestAppContext,
+    window: gpui::AnyWindowHandle,
+    view: &Entity<AppView>,
+    change: SettingChange,
+) {
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| view.change_setting(change, window, cx));
+    })
+    .expect("the window is open");
+}
+
 pub(crate) fn set_theme(cx: &mut TestAppContext, view: &Entity<AppView>, choice: ThemeChoice) {
-    view.update(cx, |view, cx| {
-        view.change_setting(SettingChange::Theme(choice), cx);
-    });
+    let [window] = cx.windows()[..] else {
+        panic!("more than one window is open");
+    };
+    change_setting(cx, window, view, SettingChange::Theme(choice));
     settle_config_writes(cx);
 }
 

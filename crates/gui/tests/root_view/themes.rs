@@ -1019,8 +1019,8 @@ async fn choosing_a_missing_theme_raises_the_fallback_toast_and_leaving_it_withd
     } = open_with_theme_files(cx, Config::default(), &[]);
     assert_eq!(toasts(&shown), Vec::<String>::new());
     let switch_to = |visual: &mut VisualTestContext, choice| {
-        view.update(visual, |view, cx| {
-            view.change_setting(SettingChange::Theme(choice), cx);
+        view.update_in(visual, |view, window, cx| {
+            view.change_setting(SettingChange::Theme(choice), window, cx);
         });
         settle_stored_work(visual);
     };

@@ -1,29 +1,39 @@
 //! The settings every part of the window reads, and the way to `config.toml` for the changes.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use adamantine_app::data_dir::OpenedDataDir;
-use adamantine_app::settings::{Connection, ConnectionFlags, Environment, resolve_connection};
+use adamantine_app::settings::{
+    Connection, ConnectionFlags, Environment, SettingChange, apply_changes, resolve_connection,
+};
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, WindowConfig};
 use adamantine_protocol::client::ApiClient;
 use gpui::Context;
 
-/// `config.toml` as last read, with what follows from it. Nobody keeps a copy of a setting: the
-/// app, Settings and the Library read this store when they need one and observe it to redraw.
+/// The settings, with what follows from them. Nobody keeps a copy of one: the app, Settings and the
+/// Library read this store when they need one and observe it to redraw.
 ///
-/// Most settings belong to the file, which hand edits and `admc` change too. A change of one is
-/// written first, on a worker, and the store takes up the file that results with
-/// [`Self::adopt`]. The `[window]` section belongs to this window instead: an edit only changes
-/// memory, and a [`WindowSave`] writes the state as it is by then, so a burst of edits (a window
-/// drag) is one write.
+/// Most settings belong to `config.toml`, which hand edits and `admc` change too. The store holds
+/// the file as last read with the changes on their way to it, so a change counts from the moment
+/// it is asked for ([`Self::ask`]). Once its write is over ([`Self::written`]) it counts only if
+/// the file that resulted holds it, so one that was refused or could not be written is undone, and
+/// one asked for since stays. The `[window]` section belongs to this window instead:
+/// an edit only changes memory, and a [`WindowSave`] writes the state as it is by then, so a burst
+/// of edits (a window drag) is one write.
 ///
 /// Nothing is written without a [`ConfigFile`], which exists only while this process holds the
 /// writer lock of an opened data directory. An abandoned first run would otherwise leave a
 /// `config.toml` that the next launch takes for a foreign directory.
 pub struct SettingsStore {
-    /// Its `[window]` section is the one the file had. [`Self::window`] is the one in effect.
+    /// `config.toml` as last read.
+    on_file: Config,
+    /// The changes each write of settings under way makes, oldest first.
+    asked: VecDeque<Vec<SettingChange>>,
+    /// `on_file` with `asked` made in it. Its `[window]` section is the one the file had.
+    /// [`Self::window`] is the one in effect.
     saved: Config,
     environment: Environment,
     /// The connection `saved` and `environment` resolve to.
@@ -99,6 +109,8 @@ impl SettingsStore {
                 window: config.window.clone(),
                 unsaved: false,
             })),
+            on_file: config.clone(),
+            asked: VecDeque::new(),
             saved: config,
             environment,
             config_path,
@@ -106,7 +118,8 @@ impl SettingsStore {
         }
     }
 
-    /// `config.toml` as last read, apart from its `[window]` section: see [`Self::window`].
+    /// The settings, a change counting as saved from the moment it is asked for. For the
+    /// `[window]` section see [`Self::window`].
     pub fn saved(&self) -> &Config {
         &self.saved
     }
@@ -128,19 +141,46 @@ impl SettingsStore {
 
     /// Takes up `file`, `config.toml` as just read, and returns the settings it replaces.
     pub fn adopt(&mut self, file: Config, cx: &mut Context<Self>) -> Config {
-        let connection = connection_of(&file, &self.environment);
+        self.on_file = file;
+        self.take_effect(cx)
+    }
+
+    /// Takes up `changes`, whose write is asked for along with this, and returns the settings they
+    /// replace. Those that the write will refuse change nothing. [`Self::written`] must follow
+    /// once that write is over.
+    pub fn ask(&mut self, changes: Vec<SettingChange>, cx: &mut Context<Self>) -> Config {
+        self.asked.push_back(changes);
+        self.take_effect(cx)
+    }
+
+    /// The oldest write asked for is over and left `file`, or `None` when that cannot be read.
+    /// Returns the settings this replaces.
+    pub fn written(&mut self, file: Option<Config>, cx: &mut Context<Self>) -> Config {
+        self.asked.pop_front();
+        if let Some(file) = file {
+            self.on_file = file;
+        }
+        self.take_effect(cx)
+    }
+
+    /// Takes up whether this device is remembered, which `config.toml` says now.
+    pub fn device_remembered(&mut self, remembered: bool, cx: &mut Context<Self>) {
+        self.on_file.unlock.remember_device = remembered;
+        self.take_effect(cx);
+    }
+
+    fn take_effect(&mut self, cx: &mut Context<Self>) -> Config {
+        let mut saved = self.on_file.clone();
+        for changes in &self.asked {
+            apply_changes(&mut saved, &self.environment, changes);
+        }
+        let connection = connection_of(&saved, &self.environment);
         if connection != self.connection {
             self.client = connection.build_client();
             self.connection = connection;
         }
         cx.notify();
-        std::mem::replace(&mut self.saved, file)
-    }
-
-    /// Takes up whether this device is remembered, which `config.toml` says now.
-    pub fn device_remembered(&mut self, remembered: bool, cx: &mut Context<Self>) {
-        self.saved.unlock.remember_device = remembered;
-        cx.notify();
+        std::mem::replace(&mut self.saved, saved)
     }
 
     /// `config.toml` can be written from now on, for as long as `directory` is held.
@@ -190,6 +230,8 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use adamantine_app::data_dir::{DataDirError, open_data_dir};
+    use adamantine_core::config::ThemeChoice;
+    use gpui::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
 
@@ -215,6 +257,30 @@ mod tests {
             .expect("the config loads")
             .window
             .width
+    }
+
+    #[gpui::test]
+    fn a_failed_write_undoes_its_own_change_only(cx: &mut TestAppContext) {
+        let config = Config::default();
+        let store =
+            cx.new(|_| SettingsStore::new(config.clone(), Environment::default(), PathBuf::new()));
+        let shown = |store: &Entity<SettingsStore>, cx: &TestAppContext| {
+            store.read_with(cx, |store, _| {
+                let saved = store.saved();
+                (saved.tls_skip_verify, saved.appearance.theme.clone())
+            })
+        };
+        store.update(cx, |store, cx| {
+            store.ask(vec![SettingChange::TlsSkipVerify(true)], cx);
+            store.ask(vec![SettingChange::Theme(ThemeChoice::Dark)], cx);
+        });
+        assert_eq!(shown(&store, cx), (true, ThemeChoice::Dark));
+
+        store.update(cx, |store, cx| store.written(None, cx));
+        assert_eq!(shown(&store, cx), (false, ThemeChoice::Dark));
+
+        store.update(cx, |store, cx| store.written(Some(config), cx));
+        assert_eq!(shown(&store, cx), (false, ThemeChoice::Default));
     }
 
     #[test]

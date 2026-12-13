@@ -188,10 +188,10 @@ impl AppView {
         self.read(
             Read::TemplateDecision,
             move |db| server_template::decide(db, &config, &template),
-            move |view, decision, _, cx| {
+            move |view, decision, window, cx| {
                 view.server_template.deciding = None;
                 if same_choices(&decided, view.saved(cx)) {
-                    view.apply_template_decision(decision, outcomes, cx);
+                    view.apply_template_decision(decision, outcomes, window, cx);
                 } else {
                     view.decide_server_template(outcomes, cx);
                 }
@@ -211,6 +211,7 @@ impl AppView {
         &mut self,
         decision: anyhow::Result<TemplateDecision>,
         outcomes: Outcomes,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match decision {
@@ -228,7 +229,7 @@ impl AppView {
                             feedback::success(switched_message(&name), window, cx);
                         }
                     };
-                self.apply_settings(vec![change], switched, cx);
+                self.apply_settings(vec![change], switched, window, cx);
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_decide");
@@ -269,7 +270,7 @@ impl AppView {
                             view.show_template_suggestion(Some(suggestion), cx);
                         }
                     };
-                self.apply_settings(vec![change], refused, cx);
+                self.apply_settings(vec![change], refused, window, cx);
             }
             TemplateBannerAction::Compare => {
                 let Some(preset) = suggested_preset(&suggestion) else {

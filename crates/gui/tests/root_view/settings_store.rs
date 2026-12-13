@@ -1,13 +1,13 @@
 //! The settings the whole window shares: a change shows everywhere, `config.toml` is read and
 //! written off the foreground, and only while the directory is open.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use adamantine_app::sessions_store;
-#[cfg(unix)]
-use adamantine_core::config::Config;
-use adamantine_core::config::ThemeChoice;
+use adamantine_core::config::{AuthKind, Config, ThemeChoice};
 use adamantine_core::preset::{
     DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID, PresetKind, builtin_instruct_presets,
 };
@@ -29,11 +29,12 @@ use adamantine_gui::library::{
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
+use adamantine_gui::settings_modal::{
+    AUTH_SELECTOR, Field, Section, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, auth_mode_selector,
+    preset_option_selector, preset_select_selector, section_selector, theme_option_selector,
+};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, restore_selector};
-use adamantine_gui::settings_modal::{
-    Section, preset_option_selector, preset_select_selector, section_selector,
-};
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, row_selector};
 use adamantine_storage::db::Database;
 #[cfg(unix)]
@@ -68,6 +69,11 @@ fn choose_default_and_close(visual: &mut VisualTestContext, kind: PresetKind, pr
     click_unsettled(visual, preset_select_selector(kind));
     click_unsettled(visual, leak(preset_option_selector(preset)));
     press_unsettled(visual, "escape");
+}
+
+fn choose_theme_unsettled(visual: &mut VisualTestContext, choice: &ThemeChoice) {
+    click_unsettled(visual, THEME_SELECTOR);
+    click_unsettled(visual, leak(theme_option_selector(choice)));
 }
 
 #[gpui::test]
@@ -125,6 +131,85 @@ async fn the_library_marks_the_default_chosen_just_before_it_opened(cx: &mut Tes
         panic!("the delete is not asked about: {shown:?}");
     };
     assert!(body.contains("It is the default in Settings"), "{body}");
+}
+
+#[gpui::test]
+async fn two_quick_choices_never_show_the_first_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Appearance);
+    let held = HeldConfigWrite::new();
+    choose_theme_unsettled(&mut visual, &ThemeChoice::Light);
+    choose_theme_unsettled(&mut visual, &ThemeChoice::Dark);
+    let settings = settings_modal(&view, &visual);
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let seen = shown.clone();
+    let _watch = visual.update(|_, cx| {
+        cx.observe(&settings, move |settings, cx| {
+            seen.borrow_mut().push(settings.read(cx).chosen_theme(cx));
+        })
+    });
+
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    let shown = shown.borrow();
+    assert!(!shown.is_empty(), "the outcomes are taken up");
+    assert!(
+        shown.iter().all(|theme| theme == &Some(ThemeChoice::Dark)),
+        "{shown:?}"
+    );
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
+}
+
+#[gpui::test]
+async fn edit_opens_the_theme_just_chosen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let paper = json!({ "name": "Paper", "mode": "light" });
+    let (view, mut visual) = open_with_themes(cx, Config::default(), [paper]);
+    allow_library_reads(&visual);
+    open_settings_at(&mut visual, Section::Appearance);
+    let held = HeldConfigWrite::new();
+
+    choose_theme_unsettled(&mut visual, &custom("Paper"));
+    click_unsettled(&mut visual, THEME_SELECT_EDIT_SELECTOR);
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+}
+
+#[gpui::test]
+async fn a_setting_put_back_before_its_change_is_written_is_saved_as_put_back(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let url = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, cx| settings.field(Field::ApiUrl, cx))
+        .value;
+    let held = HeldConfigWrite::new();
+
+    for text in ["http://elsewhere.test/v1", &url] {
+        click_unsettled(&mut visual, Field::ApiUrl.selector());
+        press_unsettled(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, text);
+        press_unsettled(&mut visual, "enter");
+    }
+    for mode in [AuthKind::Bearer, AuthKind::None] {
+        click_unsettled(&mut visual, AUTH_SELECTOR);
+        click_unsettled(&mut visual, auth_mode_selector(mode));
+    }
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    let saved = saved_config();
+    assert_eq!(saved.api_url(), url);
+    assert_eq!(saved.auth.kind(), AuthKind::None);
 }
 
 #[gpui::test]

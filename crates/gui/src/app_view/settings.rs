@@ -1,15 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_app::probes::{self, ConnectionReport};
-use adamantine_app::settings::{self, SettingChange};
+use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, ThemeChoice, WindowConfig};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
-use anyhow::Context as _;
 use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
@@ -47,7 +46,7 @@ impl AppView {
         self.settings_modal.as_ref().map(|modal| &modal.view)
     }
 
-    /// `config.toml` as last read.
+    /// The settings, every change asked for included.
     pub(super) fn saved<'a>(&self, cx: &'a App) -> &'a Config {
         self.settings.read(cx).saved()
     }
@@ -67,9 +66,14 @@ impl AppView {
         &self.saved(cx).appearance.theme
     }
 
-    /// Saves `change` and shows it.
-    pub fn change_setting(&mut self, change: SettingChange, cx: &mut Context<Self>) {
-        self.apply_settings(vec![change], |_, _, _, _| {}, cx);
+    /// Shows `change` and saves it.
+    pub fn change_setting(
+        &mut self,
+        change: SettingChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_settings(vec![change], |_, _, _, _| {}, window, cx);
     }
 
     /// The operating system's light/dark preference changed. Only the Default theme follows it.
@@ -119,17 +123,21 @@ impl AppView {
         }
     }
 
-    /// Takes up `config.toml` as just `read` and shows every setting that changed wherever it
-    /// shows, and all of them in Settings. A file that does not parse keeps the previous
-    /// settings and says why.
+    /// Takes up `config.toml` as just `read`. A file that does not parse keeps the settings in
+    /// effect and says why.
     pub(super) fn settings_read(
         &mut self,
         read: Result<Config, ConfigError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = match read {
-            Ok(file) => file,
+        match read {
+            Ok(file) => {
+                let previous = self
+                    .settings
+                    .update(cx, |settings, cx| settings.adopt(file, cx));
+                self.show_changed_settings(&previous, window, cx);
+            }
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.settings_load");
                 if self.probed_connection.is_none() {
@@ -137,13 +145,19 @@ impl AppView {
                         .update(cx, |chat, cx| chat.disconnect(error_chain(&error), cx));
                 }
                 self.show_settings_error(error_chain(&error), cx);
-                return;
             }
-        };
-        let saved = file.clone();
-        let previous = self
-            .settings
-            .update(cx, |settings, cx| settings.adopt(file, cx));
+        }
+    }
+
+    /// Shows every setting that is no longer as in `previous` wherever it shows, and all of them
+    /// in Settings.
+    fn show_changed_settings(
+        &mut self,
+        previous: &Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.saved(cx).clone();
         self.probe_new_connection(window, cx);
         self.chat
             .update(cx, |chat, cx| show_chat_settings(chat, &saved, cx));
@@ -291,64 +305,66 @@ impl AppView {
         }
     }
 
-    /// Changes the `config.toml` at the path `change` is given, off the foreground in the order
-    /// of the other writes. Then takes up the file as that left it and gives `done` the outcome.
-    /// Nothing is written unless the directory is open.
-    fn write_config<T: Send + 'static, E: Into<anyhow::Error>>(
-        &mut self,
-        change: impl FnOnce(&Path) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let file = self.settings.read(cx).file();
-        self.write_files(
-            EveryTime,
-            move || {
-                let file = file.context(DATABASE_CLOSED)?;
-                let outcome = change(file.path()).map_err(Into::into);
-                anyhow::Ok((outcome, adamantine_config::load_at(file.path())))
-            },
-            move |view, written, window, cx| {
-                let outcome = written.and_then(|(outcome, file)| {
-                    view.settings_read(file, window, cx);
-                    outcome
-                });
-                done(view, outcome, window, cx);
-            },
-            cx,
-        );
-    }
-
-    /// Writes `changes` in order, in one write, each standing alone: one refused does not keep the
-    /// others from being saved, since showing the refusal puts the saved values back into the
-    /// inputs, and text typed with it would be lost. Then takes up the settings that result, shows
-    /// the refusals in Settings, and hands `then` what came of it.
+    /// Shows `changes` and writes them in order, in one write off the foreground, in the order of
+    /// the other writes. Each stands alone: one refused does not keep the others from being saved,
+    /// since showing the refusal puts the saved values back into the inputs, and text typed with
+    /// it would be lost. Then takes up the file that resulted, which undoes what was not written,
+    /// shows why in Settings, and hands `then` what came of it. Nothing is shown or written unless
+    /// the directory is open.
     pub(super) fn apply_settings(
         &mut self,
         changes: Vec<SettingChange>,
         then: impl FnOnce(&mut Self, SettingsWrite, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let environment = self.settings.read(cx).environment().clone();
-        self.write_config(
-            move |config_path| settings::write_settings(config_path, &environment, &changes),
-            |view, outcome, window, cx| {
-                let written = match outcome {
-                    Ok(()) => SettingsWrite::Saved,
-                    Err(error) => {
-                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-                        // A file that cannot be read was not taken up, so nothing showed it.
-                        if let Some(modal) = view.settings_modal() {
-                            modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
-                        }
-                        view.show_settings_error(format!("{error:#}"), cx);
-                        SettingsWrite::Refused
-                    }
-                };
+        let settings = self.settings.read(cx);
+        let Some(file) = settings.file() else {
+            self.show_settings_error(DATABASE_CLOSED.to_owned(), cx);
+            then(self, SettingsWrite::Refused, window, cx);
+            return;
+        };
+        let environment = settings.environment().clone();
+        let previous = self
+            .settings
+            .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
+        self.write_files(
+            EveryTime,
+            move || -> Result<_, ConfigError> {
+                let outcome = settings::write_settings(file.path(), &environment, &changes);
+                Ok((outcome, adamantine_config::load_at(file.path())?))
+            },
+            move |view, written, window, cx| {
+                let written = view.settings_written(written, window, cx);
                 then(view, written, window, cx);
             },
             cx,
         );
+        self.show_changed_settings(&previous, window, cx);
+    }
+
+    /// Takes up what a write of settings left: its outcome and the file, or
+    /// why that cannot be read.
+    fn settings_written(
+        &mut self,
+        written: anyhow::Result<(Result<(), SettingsWriteError>, Config)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SettingsWrite {
+        let (outcome, file) = match written {
+            Ok((outcome, file)) => (outcome.map_err(Into::into), Some(file)),
+            Err(error) => (Err(error), None),
+        };
+        let previous = self
+            .settings
+            .update(cx, |settings, cx| settings.written(file, cx));
+        self.show_changed_settings(&previous, window, cx);
+        let Err(error) = outcome else {
+            return SettingsWrite::Saved;
+        };
+        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
+        self.show_settings_error(format!("{error:#}"), cx);
+        SettingsWrite::Refused
     }
 
     /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
@@ -428,8 +444,10 @@ impl AppView {
             modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
                 .bg(cx.theme().popover)
                 .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, cx| view.settings_closed(cx)).ok();
+                .on_close(move |_, window, cx| {
+                    closed
+                        .update(cx, |view, cx| view.settings_closed(window, cx))
+                        .ok();
                 })
         });
         window.focus(&modal.read(cx).search_focus(cx), cx);
@@ -455,20 +473,20 @@ impl AppView {
     /// handlers, so what they do is done here.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.settings_modal.as_ref().map(|modal| modal.dialog) {
-            self.settings_closed(cx);
+            self.settings_closed(window, cx);
             window.close_dialog_by_id(dialog, cx);
         }
     }
 
     /// Closing the dialog must not lose what was typed into a field and not yet committed.
-    fn settings_closed(&mut self, cx: &mut Context<Self>) {
+    fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal { view: modal, .. }) = self.settings_modal.take() else {
             return;
         };
         self.forget_passkey_form();
         let changes = modal.read(cx).uncommitted_changes(cx);
         if !changes.is_empty() {
-            self.apply_settings(changes, |_, _, _, _| {}, cx);
+            self.apply_settings(changes, |_, _, _, _| {}, window, cx);
         }
         cx.notify();
     }
@@ -480,18 +498,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SettingsEvent::Change(change) => self.change_setting(change, cx),
+            SettingsEvent::Change(change) => self.change_setting(change, window, cx),
             SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),
             SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
-            SettingsEvent::TestConnection => self.test_connection(cx),
+            SettingsEvent::TestConnection => {
+                self.commit_typed_inputs(Self::probe_connection, window, cx);
+            }
             SettingsEvent::ForgetDismissedTemplates => self.forget_dismissed_templates(cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
             SettingsEvent::ForgetThisDevice => self.forget_this_device(window, cx),
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
-                self.commit_typed_inputs(|view, _, cx| view.back_up_now(cx), cx);
+                self.commit_typed_inputs(|view, _, cx| view.back_up_now(cx), window, cx);
             }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
@@ -511,6 +531,7 @@ impl AppView {
     fn commit_typed_inputs(
         &mut self,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let changes = match self.settings_modal() {
@@ -528,17 +549,13 @@ impl AppView {
                     then(view, window, cx);
                 }
             },
+            window,
             cx,
         );
     }
 
-    /// Saves what the inputs hold, probes the backend with the saved settings on the tokio
-    /// runtime and shows the report in Settings. An input that cannot be saved is reported
-    /// instead, and nothing is probed.
-    fn test_connection(&mut self, cx: &mut Context<Self>) {
-        self.commit_typed_inputs(Self::probe_connection, cx);
-    }
-
+    /// Probes the backend with the saved settings on the tokio runtime and shows the report in
+    /// Settings.
     fn probe_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.settings_modal().cloned() else {
             return;

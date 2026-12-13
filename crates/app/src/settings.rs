@@ -1,8 +1,9 @@
 //! The connection in effect, and edits of `config.toml`.
 //!
 //! [`resolve_connection`] takes each connection setting from its command-line flag, else from its
-//! environment variable, else from the config. [`write_settings`] edits only the file, and refuses
-//! a setting the environment sets, which [`Environment::variable_for`] names.
+//! environment variable, else from the config. [`apply_changes`] edits a config and
+//! [`write_settings`] the file. Both refuse a setting the environment sets, which
+//! [`Environment::variable_for`] names.
 
 use std::path::Path;
 
@@ -613,20 +614,30 @@ fn apply_change(
     Ok(())
 }
 
-/// Loads the config at `config_path`, makes each of `changes` in order and saves it atomically.
-/// Each change stands alone: one that targets a value `env` sets, or whose value is invalid, is
-/// left out and the others are saved. Nothing is written when none is made, or when the file does
-/// not parse (saving would replace the user's file with defaults).
+/// Makes each of `changes` in `config`, in order, and returns why the others were left out. Each
+/// stands alone: one that targets a value `env` sets, or whose value is invalid, does not keep the
+/// others from being made.
+pub fn apply_changes(
+    config: &mut Config,
+    env: &Environment,
+    changes: &[SettingChange],
+) -> Vec<SettingRefusal> {
+    changes
+        .iter()
+        .filter_map(|change| apply_change(config, env, change.clone()).err())
+        .collect()
+}
+
+/// Loads the config at `config_path`, makes `changes` as [`apply_changes`] does and saves it
+/// atomically. Nothing is written when none is made, or when the file does not parse (saving would
+/// replace the user's file with defaults).
 pub fn write_settings(
     config_path: &Path,
     env: &Environment,
     changes: &[SettingChange],
 ) -> Result<(), SettingsWriteError> {
     let mut config = adamantine_config::edit_at(config_path)?;
-    let refusals: Vec<_> = changes
-        .iter()
-        .filter_map(|change| apply_change(&mut config, env, change.clone()).err())
-        .collect();
+    let refusals = apply_changes(&mut config, env, changes);
     if refusals.len() < changes.len() {
         config.save()?;
     }

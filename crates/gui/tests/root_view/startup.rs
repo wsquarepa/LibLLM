@@ -11,7 +11,7 @@ use adamantine_app::data_dir::{DataDirState, set_up_passkey};
 use adamantine_app::os_reauth::AppWindowSlot;
 #[cfg(unix)]
 use adamantine_app::remembered_device::CredentialStore;
-use adamantine_app::settings::Environment;
+use adamantine_app::settings::{Environment, SettingChange};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
@@ -406,16 +406,30 @@ fn first_run_screen_is_showing(view: &Entity<AppView>, visual: &VisualTestContex
 }
 
 #[gpui::test]
-async fn a_view_without_the_lock_does_not_write_the_config(cx: &mut TestAppContext) {
-    let data_dir = isolated_data_dir();
-    let (startup, _holder) = held_dir_startup(data_dir.path());
-    let (window, _view) = open_app_with(cx, Config::default(), startup);
+async fn nothing_writes_the_config_before_the_directory_is_open(cx: &mut TestAppContext) {
+    type Launch = fn(&std::path::Path) -> (Startup, Option<WriterLock>);
+    let launches: [(&str, Launch); 3] = [
+        ("held by another process", |dir| {
+            let (startup, holder) = held_dir_startup(dir);
+            (startup, Some(holder))
+        }),
+        ("locked", |_| (encrypted_dir_startup(), None)),
+        ("not set up", |_| (first_run_startup(), None)),
+    ];
+    for (directory, launch) in launches {
+        let data_dir = isolated_data_dir();
+        let (startup, _holder) = launch(data_dir.path());
+        let (window, view) = open_app_with(cx, Config::default(), startup);
 
-    cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+        cx.simulate_window_resize(window.into(), size(px(1000.), px(700.)));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        view.update(cx, |view, cx| {
+            view.change_setting(SettingChange::TlsSkipVerify(true), cx);
+        });
+        settle_config_writes(cx);
 
-    assert!(!adamantine_config::config_path().exists());
+        assert!(!adamantine_config::config_path().exists(), "{directory}");
+    }
 }
 
 #[gpui::test]

@@ -35,6 +35,8 @@ use crate::support::*;
 
 /// Long enough for work that does not wait for the write lock to have shown that it did not.
 const HELD_FOR: Duration = Duration::from_millis(1500);
+/// Far longer than the writes queued take once nothing holds them.
+const WRITTEN_WITHIN: Duration = Duration::from_secs(10);
 const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
 
 /// One kind of write, asked for in the window as the user does.
@@ -513,6 +515,57 @@ async fn a_change_to_the_configuration_waits_for_the_database_write_before_it(
     assert!(!overtook, "the configuration was written first");
     assert!(saved_config().tls_skip_verify);
     assert!(Write::Fork.is_stored_in(&stored_database()));
+}
+
+/// Changes a setting while a held write of the database is under way. Returns what lets the writes
+/// go on.
+fn change_a_setting_behind_a_held_write(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) -> impl FnOnce() + use<> {
+    Write::Fork.prepare(view, visual);
+    let (release, holder) = hold_write_lock();
+    Write::Fork.ask(visual);
+    press_unsettled(visual, OPEN_SETTINGS_KEYS);
+    click_unsettled(visual, section_selector(Section::Connection));
+    click_unsettled(visual, TLS_SELECTOR);
+    move || {
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+    }
+}
+
+#[gpui::test]
+async fn a_setting_changed_right_before_the_window_closes_is_saved_by_then(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    let release = change_a_setting_behind_a_held_write(&view, &mut visual);
+
+    assert!(!visual.simulate_close());
+    release();
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert!(saved_config().tls_skip_verify);
+}
+
+#[gpui::test]
+async fn a_setting_changed_right_before_the_platform_quits_is_saved_without_the_foreground(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    let release = change_a_setting_behind_a_held_write(&view, &mut visual);
+
+    cx.quit();
+    release();
+
+    let quit = Instant::now();
+    while !saved_config().tls_skip_verify {
+        assert!(quit.elapsed() < WRITTEN_WITHIN, "the change is lost");
+        std::thread::sleep(WAIT_STEP);
+    }
 }
 
 fn encrypted_database() -> Database {

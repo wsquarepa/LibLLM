@@ -51,8 +51,7 @@ pub(super) enum LibraryStart {
     Preset(EditorStart),
     /// The editor of an instruct, context or reasoning preset.
     GlobalPreset(PendingEditor),
-    /// The editor of a system prompt. Every save passes the stored UUID to the callback, with the
-    /// editor still open when the form changed meanwhile. Cancelling drops it.
+    /// The editor of a system prompt: see [`AppView::open_system_prompt_editor`].
     Prompt(SystemPromptEditorStart, SystemPromptSaved),
     /// The theme editor, from Settings.
     Theme(ThemeEditorStart),
@@ -177,7 +176,9 @@ impl AppView {
         Some(library)
     }
 
-    /// Opens the Library at a system prompt editor: see [`LibraryStart::Prompt`].
+    /// Opens the Library at a system prompt editor. Every save passes the stored UUID to
+    /// `on_saved`, with the editor still open when the form changed meanwhile. Cancelling drops the
+    /// callback.
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,

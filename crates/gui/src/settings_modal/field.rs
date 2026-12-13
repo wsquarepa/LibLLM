@@ -1,7 +1,8 @@
-//! The settings typed as text, each with its input.
+//! The connection settings typed as text.
 
 use adamantine_app::settings::{Connection, Environment, EnvironmentSetting, SettingChange};
 use adamantine_core::config::{Auth, AuthKind};
+
 /// A text setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {

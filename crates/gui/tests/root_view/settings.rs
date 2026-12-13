@@ -2603,6 +2603,7 @@ async fn a_refused_text_stays_in_its_field_with_the_reason_beside_it_and_moves_n
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     open_settings_at(&mut visual, Section::Connection);
     let rows: Vec<_> = [Row::ApiUrl, Row::Authentication, Row::TlsSkipVerify]
         .map(|row| leak(settings_row_selector(row)))

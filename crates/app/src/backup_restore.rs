@@ -8,13 +8,12 @@ use std::io;
 use std::path::Path;
 
 use adamantine_backup::BackupError;
-use adamantine_backup::restore::replay_point;
+use adamantine_backup::restore::{ReplayedPoint, replay_point};
 use adamantine_core::crypto::{DerivedKey, KeySet};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, Database, QueryRows, migrations,
 };
-use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 /// Whether a restore may discard the rows of content tables the backup predates.
@@ -75,8 +74,6 @@ pub enum RestoreError {
         #[source]
         source: DbError,
     },
-    #[error("failed to stage the backup to read its schema version")]
-    StageBackup(#[source] io::Error),
     #[error("failed to read the schema version of the backup")]
     BackupVersion(#[source] DbError),
     #[error("failed to look for the live database")]
@@ -111,7 +108,7 @@ pub fn restore_backup(
     newer_data_loss: NewerDataLoss,
 ) -> Result<(), RestoreError> {
     let point = replay_point(data_dir, target_id, keys, archived_keys)?;
-    let backup_version = backup_schema_version(point.plaintext())?;
+    let backup_version = backup_schema_version(&point)?;
     if backup_version > CURRENT_VERSION {
         return Err(RestoreError::NewerBackup {
             found: backup_version,
@@ -171,12 +168,11 @@ fn refuse_newer_data_loss(
     Ok(())
 }
 
-fn backup_schema_version(plaintext: &[u8]) -> Result<i64, RestoreError> {
-    let staged = tempfile::NamedTempFile::new().map_err(RestoreError::StageBackup)?;
-    std::fs::write(staged.path(), plaintext).map_err(RestoreError::StageBackup)?;
-    let connection = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
+fn backup_schema_version(point: &ReplayedPoint) -> Result<i64, RestoreError> {
+    let backup = point
+        .open()
         .map_err(|source| RestoreError::BackupVersion(source.into()))?;
-    migrations::schema_version(&connection).map_err(RestoreError::BackupVersion)
+    migrations::schema_version(&backup).map_err(RestoreError::BackupVersion)
 }
 
 fn all_rows(database: &Database, table: &ContentTable) -> Result<QueryRows, DbError> {
@@ -220,6 +216,7 @@ mod tests {
         DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams, SamplingPreset,
     };
     use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
+    use rusqlite::Connection;
     use tempfile::TempDir;
     use uuid::Uuid;
     use zeroize::Zeroizing;

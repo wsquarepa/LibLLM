@@ -1,15 +1,18 @@
 //! Chain replay and database restoration from backup points.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::KeySet;
+use adamantine_core::crypto::{KeySet, sync_dir};
+use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
-use zeroize::Zeroizing;
+use rusqlite::{ErrorCode, OpenFlags};
 
 use crate::error::{BackupError, Result};
+use crate::export::copy_main_to;
 use crate::index::{BackupEntry, FingerprintField, open_index};
+use crate::kill_point;
 
 /// Replays a backup chain (base + diffs) and returns the resulting plaintext bytes.
 ///
@@ -186,13 +189,14 @@ pub fn replay_point(
 }
 
 impl ReplayedPoint {
-    /// The database as a plaintext `SQLite` file.
-    pub fn plaintext(&self) -> &[u8] {
-        &self.plaintext
+    /// Opens the database read-only from memory. Errors when it is not a `SQLite` database.
+    pub fn open(&self) -> rusqlite::Result<rusqlite::Connection> {
+        open_in_memory(&self.plaintext)
     }
 
-    /// Replaces the data directory's one safety copy with a copy of the live database, then writes
-    /// the replayed one to `data_dir/data.db`.
+    /// Writes the replayed database to a file beside the live one, replaces the data directory's
+    /// one safety copy with a copy of the live database, then renames the file over
+    /// `data_dir/data.db`. A failure before that rename leaves the live database in place.
     ///
     /// The live database is copied byte for byte without opening `SQLite`, so corrupt or
     /// differently encrypted databases can be restored over. Any WAL is copied beside the safety
@@ -215,6 +219,8 @@ impl ReplayedPoint {
     }
 }
 
+/// Every change here is flushed before the next one that relies on it, so a kill or a power cut
+/// leaves the old live database, whole and with its latest changes, or the restored one.
 fn write_live_database(
     data_dir: &Path,
     plaintext: &[u8],
@@ -222,51 +228,118 @@ fn write_live_database(
     time: DateTime<Utc>,
 ) -> Result<()> {
     let db_path = data_dir.join("data.db");
+    let replacement = build_replacement(data_dir, plaintext, keys)?;
+    kill_point::reached("replacement");
     if db_path.exists() {
         replace_safety_copy(&data_dir.join("pre_restore"), &db_path, time)?;
+        fold_live_wal(&db_path, keys)?;
     }
+    remove_database_sidecars(&db_path)?;
+    // A WAL that outlived the rename would be replayed into the restored database.
+    sync(data_dir)?;
+    replacement
+        .persist(&db_path)
+        .map_err(|failure| BackupError::ReplaceDatabase(failure.error))?;
+    kill_point::reached("database");
+    sync(data_dir)
+}
 
+/// Writes `plaintext` as a database under `keys` into a new file in `data_dir`, beside the live
+/// database, which is removed again unless it is moved into place. One that a killed restore
+/// left there is replaced.
+fn build_replacement(
+    data_dir: &Path,
+    plaintext: &[u8],
+    keys: Option<&KeySet>,
+) -> Result<tempfile::NamedTempFile> {
+    let path = data_dir.join(REPLACEMENT_FILENAME);
+    let write_error = |source| BackupError::WriteReplacement {
+        path: path.clone(),
+        source,
+    };
+    match std::fs::remove_file(&path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => return Err(write_error(source)),
+        _ => {}
+    }
+    let mut replacement = tempfile::Builder::new()
+        .prefix(REPLACEMENT_FILENAME)
+        .rand_bytes(0)
+        .tempfile_in(data_dir)
+        .map_err(write_error)?;
     match keys {
-        None => {
-            remove_database_sidecars(&db_path)?;
-            adamantine_core::crypto::write_atomic(&db_path, plaintext)
-                .map_err(BackupError::WriteRestoredDatabase)?;
-        }
-        Some(keys) => {
-            let temp_plain =
-                tempfile::NamedTempFile::new().map_err(BackupError::RestoreTempFile)?;
-            let temp_plain_path = temp_plain.path().to_path_buf();
-            std::fs::write(&temp_plain_path, plaintext)
-                .map_err(BackupError::RestoreTempFileWrite)?;
-
-            let db_key = keys.db_key();
-            remove_database_sidecars(&db_path)?;
-
-            // Remove the existing DB file so the destination connection creates a fresh
-            // unencrypted database. We then use sqlcipher_export to write an encrypted copy.
-            if db_path.exists() {
-                std::fs::remove_file(&db_path).map_err(BackupError::RemoveExistingDatabase)?;
-            }
-
-            // Open the plaintext source and export it directly into an encrypted destination.
-            // SQLCipher's backup API does not support plaintext->encrypted transfers, so we use
-            // ATTACH + sqlcipher_export which is the canonical SQLCipher migration path.
-            let src = rusqlite::Connection::open(&temp_plain_path)
-                .map_err(BackupError::OpenPlaintextTempDb)?;
-            let key_hex = db_key.hex();
-            let attach_sql = Zeroizing::new(format!(
-                "ATTACH DATABASE '{}' AS encrypted KEY \"x'{}'\";\
-                 SELECT sqlcipher_export('encrypted');\
-                 DETACH DATABASE encrypted;",
-                db_path.display().to_string().replace('\'', "''"),
-                *key_hex,
-            ));
-            src.execute_batch(&attach_sql)
-                .map_err(BackupError::ExportAsEncrypted)?;
-        }
+        None => replacement.write_all(plaintext).map_err(write_error)?,
+        Some(keys) => open_in_memory(plaintext)
+            .and_then(|source| copy_main_to(&source, &path, Some(keys.db_key())))
+            .map_err(BackupError::ExportAsEncrypted)?,
     }
+    replacement.as_file().sync_all().map_err(write_error)?;
+    Ok(replacement)
+}
 
+const REPLACEMENT_FILENAME: &str = "data.db.restore.tmp";
+
+/// Opens the plaintext `SQLite` file `plaintext` read-only from memory, so it is never written to
+/// disk.
+fn open_in_memory(plaintext: &[u8]) -> rusqlite::Result<rusqlite::Connection> {
+    // Header bytes 18 and 19 say whether the file uses a WAL. SQLite opens no such file from
+    // memory, and asks for both to be set to 1 (no WAL) first.
+    let (Some(before), Some(after)) = (plaintext.get(..18), plaintext.get(20..)) else {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        ));
+    };
+    let without_wal = before.chain([1, 1].as_slice()).chain(after);
+    let mut connection = rusqlite::Connection::open_in_memory()?;
+    connection.deserialize_read_exact("main", without_wal, plaintext.len(), true)?;
+    Ok(connection)
+}
+
+/// Writes what the live WAL holds into the database file, so that removing the WAL loses no
+/// committed change. A database that does not open with `keys` keeps its WAL's changes only in
+/// the safety copy: nothing could read them in place.
+fn fold_live_wal(db_path: &Path, keys: Option<&KeySet>) -> Result<()> {
+    if !path_with_suffix(db_path, "-wal").exists() {
+        return Ok(());
+    }
+    match checkpoint(db_path, keys) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+            ) =>
+        {
+            tracing::warn!(error = %error_chain(&error), "backup.restore.live_wal_unreadable");
+        }
+        Err(source) => return Err(BackupError::FoldLiveWal(source)),
+    }
+    kill_point::reached("live wal folded");
     Ok(())
+}
+
+fn checkpoint(db_path: &Path, keys: Option<&KeySet>) -> rusqlite::Result<()> {
+    let connection =
+        rusqlite::Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    if let Some(keys) = keys {
+        connection.execute_batch(&keys.db_key().key_pragma())?;
+    }
+    let blocked: bool =
+        connection.query_row("PRAGMA wal_checkpoint(FULL)", [], |row| row.get(0))?;
+    if blocked {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("another connection is using the database".to_owned()),
+        ));
+    }
+    Ok(())
+}
+
+fn sync(dir: &Path) -> Result<()> {
+    sync_dir(dir).map_err(|source| BackupError::SyncDirectory {
+        path: dir.to_owned(),
+        source,
+    })
 }
 
 /// [`replay_point`] followed at once by [`ReplayedPoint::restore`], so a test restores a point in
@@ -286,7 +359,7 @@ fn remove_database_sidecars(db_path: &Path) -> Result<()> {
     for suffix in ["-wal", "-shm"] {
         let path = path_with_suffix(db_path, suffix);
         match std::fs::remove_file(&path) {
-            Ok(()) => {}
+            Ok(()) => kill_point::reached("live sidecar removed"),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => return Err(BackupError::RemoveDatabaseSidecar { path, source }),
         }
@@ -326,8 +399,10 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
         .as_file()
         .set_permissions(permissions)
         .map_err(stage_error)?;
+    staged_db.as_file().sync_all().map_err(stage_error)?;
 
     let staged_wal = stage_pre_restore_wal(db_path, &safety_path)?;
+    kill_point::reached("safety copy staged");
     let safety_wal = path_with_suffix(&safety_path, "-wal");
     match std::fs::remove_file(&safety_wal) {
         Ok(()) => {}
@@ -346,10 +421,13 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
                 source,
             }
         })?;
+        kill_point::reached("safety wal");
     }
     staged_db
         .persist_noclobber(&safety_path)
         .map_err(|failure| BackupError::CommitPreRestoreBackup(failure.error))?;
+    kill_point::reached("safety copy");
+    sync(pre_restore_dir)?;
 
     for SafetyEntry { path, is_file } in earlier {
         if path == safety_wal {
@@ -361,6 +439,7 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
         }
         std::fs::remove_file(&path)
             .map_err(|source| BackupError::RemoveEarlierSafetyCopy { path, source })?;
+        kill_point::reached("earlier safety file removed");
     }
     Ok(())
 }
@@ -441,14 +520,16 @@ fn reserve_safety_name(
     }
 }
 
-/// Copies the WAL of `db_path`, when it has one, to a staging path beside `safety_path`, and
-/// returns the staging path with the `-wal` path it is to be renamed to.
+/// Copies the WAL of `db_path`, when it has one, flushed to disk, to a staging path beside
+/// `safety_path`, and returns the staging path with the `-wal` path it is to be renamed to.
 fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let wal_path = path_with_suffix(db_path, "-wal");
     let safety_wal_path = path_with_suffix(safety_path, "-wal");
     let tmp_path = path_with_suffix(&safety_wal_path, ".tmp");
-    match std::fs::copy(&wal_path, &tmp_path) {
-        Ok(_) => Ok(Some((tmp_path, safety_wal_path))),
+    let copied = std::fs::copy(&wal_path, &tmp_path)
+        .and_then(|_| File::options().write(true).open(&tmp_path)?.sync_all());
+    match copied {
+        Ok(()) => Ok(Some((tmp_path, safety_wal_path))),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(BackupError::StagePreRestoreWal {
             path: wal_path,
@@ -473,6 +554,7 @@ fn archived_chain_error(target_id: &str, fingerprint: &FingerprintField) -> Back
 mod tests {
     use super::*;
     use crate::index::load_index;
+    use crate::kill_point::recording::states_during;
     use crate::test_support::key_set;
 
     fn setup_test_db(
@@ -634,20 +716,173 @@ mod tests {
         let mut corrupt_bytes: [u8; 4096] = rand::random();
         corrupt_bytes[0] = 0;
         std::fs::write(&db_path, corrupt_bytes).unwrap();
+        std::fs::write(dir.path().join("data.db-wal"), b"no WAL either").unwrap();
 
         restore_to_point(dir.path(), &index.entries[0].id, keys.as_ref(), None).unwrap();
 
-        let safety_files = std::fs::read_dir(dir.path().join("pre_restore"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(safety_files.len(), 1);
-        assert_eq!(std::fs::read(&safety_files[0]).unwrap(), corrupt_bytes);
+        let safety = safety_copies(dir.path());
+        assert_eq!(safety.len(), 1);
+        assert_eq!(std::fs::read(&safety[0]).unwrap(), corrupt_bytes);
+        assert_eq!(
+            std::fs::read(path_with_suffix(&safety[0], "-wal")).unwrap(),
+            b"no WAL either"
+        );
         let restored = rusqlite::Connection::open(&db_path).unwrap();
         if let Some(key) = &key {
             restored.execute_batch(&key.key_pragma()).unwrap();
         }
         assert_eq!(row_values(&restored), ["initial"]);
+    }
+
+    /// The rows of the database in `dir`, or why it does not open with `keys`.
+    fn live_rows(dir: &Path, keys: Option<&KeySet>) -> rusqlite::Result<Vec<String>> {
+        rows_of(&dir.join("data.db"), keys)
+    }
+
+    fn rows_of(database: &Path, keys: Option<&KeySet>) -> rusqlite::Result<Vec<String>> {
+        let conn =
+            rusqlite::Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        if let Some(keys) = keys {
+            conn.execute_batch(&keys.db_key().key_pragma())?;
+        }
+        conn.prepare("SELECT value FROM test ORDER BY id")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
+    /// The changes of a restore over a live database with a WAL another connection holds open, and
+    /// an earlier safety copy, with the live rows a kill after each one leaves.
+    const STOPS: [(&str, &[&str]); 9] = [
+        ("replacement", LIVE),
+        ("safety copy staged", LIVE),
+        ("safety wal", LIVE),
+        ("safety copy", LIVE),
+        ("earlier safety file removed", LIVE),
+        ("live wal folded", LIVE),
+        ("live sidecar removed", LIVE),
+        ("live sidecar removed", LIVE),
+        ("database", RESTORED),
+    ];
+    const LIVE: &[&str] = &["initial", "only in the wal"];
+    const RESTORED: &[&str] = &["initial"];
+
+    #[test]
+    fn a_kill_after_any_step_of_a_restore_leaves_the_live_database_or_the_restored_one() {
+        for passkey in [None, Some("test-passkey")] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let keys = passkey.map(|passkey| key_set(dir.path(), passkey));
+            let keys = keys.as_ref();
+            let db_path = setup_test_db(dir.path(), keys.map(KeySet::db_key));
+            crate::snapshot::create_snapshot(dir.path(), keys, &crate::BackupConfig::default())
+                .unwrap();
+            let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+            let point = &index.entries[0].id;
+            restore_to_point(dir.path(), point, keys, None).unwrap();
+            let live = rusqlite::Connection::open(&db_path).unwrap();
+            if let Some(keys) = keys {
+                live.execute_batch(&keys.db_key().key_pragma()).unwrap();
+            }
+            live.execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 INSERT INTO test (value) VALUES ('only in the wal');",
+            )
+            .unwrap();
+
+            let (restored, states) = states_during(dir.path(), || {
+                restore_to_point(dir.path(), point, keys, None)
+            });
+
+            restored.unwrap();
+            let changes: Vec<_> = states.iter().map(|state| state.change).collect();
+            assert_eq!(changes, STOPS.map(|(change, _)| change));
+            for (state, (change, rows)) in states.iter().zip(STOPS) {
+                let dir = state.dir.path();
+                assert!(
+                    safety_copies(dir)
+                        .iter()
+                        .any(|copy| rows_of(copy, keys).is_ok()),
+                    "{change}: no safety copy opens"
+                );
+                if keys.is_some() {
+                    assert_no_plaintext_database(dir, change);
+                }
+                // The restore run again after the kill, which may itself be killed.
+                let (restored, again) =
+                    states_during(dir, || restore_to_point(dir, point, keys, None));
+                restored.unwrap_or_else(|error| panic!("{change}: {error:?}"));
+                assert_eq!(live_rows(dir, keys).unwrap(), RESTORED, "{change}");
+                assert!(!dir.join(REPLACEMENT_FILENAME).exists(), "{change}");
+                assert_eq!(safety_copies(dir).len(), 1, "{change}");
+                for killed in again {
+                    let found = live_rows(killed.dir.path(), keys);
+                    let whole = if killed.change == "database" {
+                        RESTORED
+                    } else {
+                        rows
+                    };
+                    assert_eq!(found.unwrap(), whole, "{change}, then {}", killed.change);
+                }
+            }
+        }
+    }
+
+    fn safety_copies(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir.join("pre_restore"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "db"))
+            .collect()
+    }
+
+    fn assert_no_plaintext_database(dir: &Path, state: &str) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    !bytes.starts_with(b"SQLite format 3\0"),
+                    "{state}: {} is plaintext",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_plaintext_backup_of_a_database_with_a_wal_restores_into_an_encrypted_directory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = setup_test_db(dir.path(), None);
+        let live = rusqlite::Connection::open(&db_path).unwrap();
+        live.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
+            .unwrap();
+        drop(live);
+        let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+        std::fs::remove_file(&db_path).unwrap();
+        let keys = key_set(dir.path(), "test-passkey");
+
+        restore_to_point(dir.path(), &index.entries[0].id, Some(&keys), None).unwrap();
+
+        assert_eq!(live_rows(dir.path(), Some(&keys)).unwrap(), ["initial"]);
+    }
+
+    #[test]
+    fn an_encrypted_restore_that_fails_while_writing_leaves_the_live_database_in_place() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let keys = key_set(dir.path(), "test-passkey");
+        setup_test_db(dir.path(), Some(keys.db_key()));
+        let point = ReplayedPoint {
+            data_dir: dir.path().to_path_buf(),
+            plaintext: b"not a database, so it cannot be written as an encrypted one".to_vec(),
+        };
+
+        let error = point.restore(Some(&keys)).unwrap_err();
+
+        assert!(
+            matches!(error, BackupError::ExportAsEncrypted(_)),
+            "{error:?}"
+        );
+        assert_eq!(live_rows(dir.path(), Some(&keys)).unwrap(), ["initial"]);
     }
 
     #[test]

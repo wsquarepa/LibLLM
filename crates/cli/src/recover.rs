@@ -654,7 +654,6 @@ mod tests {
         let io_error = || io::Error::other("disk full");
         for failure in [
             RestoreError::NewerBackup { found: 99 },
-            RestoreError::StageBackup(io_error()),
             RestoreError::BackupVersion(unreadable()),
             RestoreError::FindLiveDatabase(io_error()),
             RestoreError::StageFreshDatabase(io_error()),

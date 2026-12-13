@@ -753,6 +753,37 @@ fn recover_restore_with_passkey_holds_writer_lock_and_removes_sidecars() {
     );
 }
 
+#[test]
+fn an_encrypted_restore_writes_nothing_to_the_system_temporary_directory() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path();
+    let salt =
+        adamantine_core::crypto::load_or_create_salt(&data_dir.join(".salt")).expect("create salt");
+    let keys = adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("pw".into()), &salt)
+        .expect("derive key set");
+    drop(Database::open(&data_dir.join("data.db"), Some(keys.db_key())).expect("create the db"));
+    create_snapshot(data_dir, Some(&keys), &BackupConfig::default()).expect("snapshot");
+    let index = load_index(&data_dir.join("backups/index.json")).expect("load index");
+    let no_such_directory = data_dir.join("missing");
+
+    let restored = Command::new(client_bin())
+        .arg("-d")
+        .arg(data_dir)
+        .args(["recover", "restore", &index.entries[0].id, "--yes"])
+        .env("ADAMANTINE_PASSKEY", "pw")
+        .env("TMPDIR", &no_such_directory)
+        .env("TMP", &no_such_directory)
+        .env("TEMP", &no_such_directory)
+        .output()
+        .expect("spawn restore");
+
+    assert!(
+        restored.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+}
+
 #[expect(
     clippy::expect_used,
     clippy::unwrap_used,

@@ -217,17 +217,21 @@ pub enum BackupError {
     #[error("hash mismatch after chain replay: expected {expected}, got {actual}")]
     RestoreHashMismatch { expected: String, actual: String },
 
-    /// Restoring without passkey: the plaintext db write failed.
-    #[error("failed to write restored database")]
-    WriteRestoredDatabase(#[source] CryptoError),
+    /// The restored database could not be written beside the live one.
+    #[error("failed to write the restored database to {path}")]
+    WriteReplacement {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
-    /// A temp file could not be created during encrypted restore.
-    #[error("failed to create temp file for restore")]
-    RestoreTempFile(#[source] std::io::Error),
+    /// The restored database could not be renamed over the live one.
+    #[error("failed to put the restored database in place")]
+    ReplaceDatabase(#[source] std::io::Error),
 
-    /// Writing plaintext to the temp file during encrypted restore failed.
-    #[error("failed to write plaintext to temp file")]
-    RestoreTempFileWrite(#[source] std::io::Error),
+    /// The live database's WAL could not be written into its file before the replacement.
+    #[error("failed to write the live database's latest changes into its file before restore")]
+    FoldLiveWal(#[source] rusqlite::Error),
 
     /// Removing a WAL or shared-memory file before replacing the database failed.
     #[error("failed to remove database sidecar {path} before restore")]
@@ -236,14 +240,6 @@ pub enum BackupError {
         #[source]
         source: std::io::Error,
     },
-
-    /// Removing the existing database before encrypted restore failed.
-    #[error("failed to remove existing database before encrypted restore")]
-    RemoveExistingDatabase(#[source] std::io::Error),
-
-    /// Opening the plaintext temp db for encrypted restore failed.
-    #[error("failed to open plaintext temp db")]
-    OpenPlaintextTempDb(#[source] rusqlite::Error),
 
     /// Exporting the plaintext database as encrypted failed.
     #[error("failed to export plaintext database as encrypted")]
@@ -261,10 +257,6 @@ pub enum BackupError {
     /// The backup API operation during export failed.
     #[error("failed to run backup API during export")]
     ExportBackupApi(#[source] rusqlite::Error),
-
-    /// The temp file path is not valid UTF-8 (required for SQLCipher ATTACH).
-    #[error("temp file path is not valid UTF-8")]
-    ExportTempPathNotUtf8,
 
     /// Reading the exported database bytes failed.
     #[error("failed to read exported database bytes")]

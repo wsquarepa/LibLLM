@@ -973,19 +973,6 @@ const REPLACE_QUESTION: &str = "Replace database";
 const REPLACED_TOAST: &str =
     "The database is replaced. A backup point of the data it replaced was taken first.";
 
-/// The names of the sessions in the plaintext database `bytes` holds.
-fn session_names_in(bytes: &[u8]) -> Vec<String> {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("point.db");
-    std::fs::write(&path, bytes).expect("the point is written");
-    let db = Database::open(&path, None).expect("the point opens");
-    sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
-        .expect("sessions list")
-        .into_iter()
-        .map(|session| session.name)
-        .collect()
-}
-
 fn backup_index_exists() -> bool {
     backup_index_path().exists()
 }
@@ -1050,7 +1037,13 @@ async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the
     assert_eq!(points.len(), 1, "one backup point is taken first");
     let point = adamantine_backup::restore::replay_point(&dir, &points[0], Some(&keys), None)
         .expect("the point replays");
-    assert_eq!(session_names_in(point.plaintext()), ["Before"]);
+    let name: String = point
+        .open()
+        .and_then(|backup| {
+            backup.query_row("SELECT custom_name FROM sessions", [], |row| row.get(0))
+        })
+        .expect("the point holds one named session");
+    assert_eq!(name, "Before");
     assert_toast_text(&shown, REPLACED_TOAST);
 }
 

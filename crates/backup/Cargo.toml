@@ -17,7 +17,7 @@ zstd.workspace = true
 rand.workspace = true
 sha2.workspace = true
 chrono.workspace = true
-rusqlite = { workspace = true, features = ["backup"] }
+rusqlite = { workspace = true, features = ["backup", "serialize"] }
 tempfile.workspace = true
 tracing.workspace = true
 zeroize.workspace = true

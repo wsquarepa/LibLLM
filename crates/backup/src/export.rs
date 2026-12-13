@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use adamantine_core::crypto::DerivedKey;
+use zeroize::Zeroizing;
 
 use crate::error::{BackupError, Result};
 
@@ -31,17 +32,7 @@ pub fn export_plaintext_db(db_path: &Path, key: Option<&DerivedKey>) -> Result<V
 
     if key.is_some() {
         // SQLCipher does not support the backup API for encrypted-to-plaintext copies.
-        // The canonical approach is to attach a plaintext destination and use sqlcipher_export.
-        let dest_path_str = dest_path
-            .to_str()
-            .ok_or(BackupError::ExportTempPathNotUtf8)?;
-        src.execute_batch(&format!(
-            "ATTACH DATABASE '{}' AS plaintext KEY '';\
-             SELECT sqlcipher_export('plaintext');\
-             DETACH DATABASE plaintext;",
-            dest_path_str.replace('\'', "''"),
-        ))
-        .map_err(BackupError::ExportDatabaseStatement)?;
+        copy_main_to(&src, &dest_path, None).map_err(BackupError::ExportDatabaseStatement)?;
     } else {
         let mut dest =
             rusqlite::Connection::open(&dest_path).map_err(BackupError::ExportOpenDatabase)?;
@@ -54,6 +45,24 @@ pub fn export_plaintext_db(db_path: &Path, key: Option<&DerivedKey>) -> Result<V
 
     let bytes = std::fs::read(&dest_path).map_err(BackupError::ExportReadBytes)?;
     Ok(bytes)
+}
+
+/// Copies the main database of `source` into the empty or missing file `to`, encrypted with
+/// `to_key` or as plaintext `SQLite`. A failure part-way leaves a file that is not usable.
+/// Errors with [`rusqlite::Error::InvalidPath`] when `to` is not valid UTF-8.
+pub(crate) fn copy_main_to(
+    source: &rusqlite::Connection,
+    to: &Path,
+    to_key: Option<&DerivedKey>,
+) -> rusqlite::Result<()> {
+    let path = to
+        .to_str()
+        .ok_or_else(|| rusqlite::Error::InvalidPath(to.to_owned()))?;
+    let key = Zeroizing::new(to_key.map_or_else(String::new, |key| format!("x'{}'", *key.hex())));
+    source.execute("ATTACH DATABASE ?1 AS copy KEY ?2", [path, &key])?;
+    source.execute_batch(
+        "PRAGMA copy.journal_mode = OFF; SELECT sqlcipher_export('copy'); DETACH DATABASE copy;",
+    )
 }
 
 #[cfg(test)]

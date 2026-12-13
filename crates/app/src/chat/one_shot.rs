@@ -108,7 +108,7 @@ pub enum OneShotError {
     #[error("The prompt receive rules removed the whole reply")]
     ReplyRemovedByRules,
     /// The reply is already written out, but storing it with its question failed, such as when
-    /// the chat gained a message or was deleted while the reply arrived.
+    /// the chat was deleted while the reply arrived.
     #[error("the reply above and its question were not saved in session {id}")]
     ReplyNotSaved {
         id: String,

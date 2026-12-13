@@ -1097,145 +1097,6 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_index_encrypted_base_without_valid_ciphertext_produces_warning() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let data_dir = tmp.path();
-        let backups_dir = data_dir.join("backups");
-        std::fs::create_dir_all(&backups_dir).unwrap();
-
-        // Preserve the encrypted-directory marker before scanning foreign backup bytes.
-        let _ = key_set(data_dir, "pw");
-
-        // Drop an encrypted-looking base file with no corresponding index.
-        // The 128 bytes of zeros are not valid XChaCha20-Poly1305 ciphertext.
-        let id = "20260421T040000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
-        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &[0u8; 128]).unwrap();
-
-        let (idx, warnings) = rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
-
-        assert_eq!(idx.version, crate::index::SCHEMA_VERSION);
-        assert!(
-            idx.entries.is_empty(),
-            "undecodable encrypted file must be skipped, not added as Unknown"
-        );
-        assert!(
-            !warnings.is_empty(),
-            "a warning must be emitted for the undecodable file"
-        );
-    }
-
-    #[test]
-    fn rebuild_index_encrypted_chain_gets_wrapped_dek() {
-        use crate::index::backup_filename;
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let data_dir = dir.path();
-        let backups_dir = data_dir.join("backups");
-        std::fs::create_dir_all(&backups_dir).unwrap();
-
-        // Files created with create_snapshot are DEK-encrypted and cannot be decrypted with the
-        // KEK alone. rebuild_index is designed for the pre-v2 (v1) format where files were
-        // encrypted directly with the KEK; the same scenario v2 migration handles. We
-        // simulate that here by encrypting files directly with the KEK.
-        let kek = *key_set(data_dir, "pw").backup_key();
-
-        let base_id = "20260530T000000.000Z".to_string();
-        let diff_id = "20260530T000001.000Z".to_string();
-        let base_filename = backup_filename(&base_id, &crate::index::BackupFileKind::Base);
-        let diff_filename =
-            backup_filename(&diff_id, &crate::index::BackupFileKind::UnnamedBaseDiff);
-
-        // Real backups store zstd-compressed payloads under encryption; diffs are
-        // bsdiff patches against the base, not independent compressed blobs.
-        let base_plain = b"db-snapshot-base-content";
-        let after_diff_plain = b"db-snapshot-base-content-with-diff";
-        let base_compressed = crate::diff::compress(base_plain).unwrap();
-        let patch = crate::diff::compute_diff(base_plain, after_diff_plain).unwrap();
-        let patch_compressed = crate::diff::compress(&patch).unwrap();
-        let base_blob = crate::crypto::encrypt_payload(&base_compressed, &kek).unwrap();
-        let diff_blob = crate::crypto::encrypt_payload(&patch_compressed, &kek).unwrap();
-        let base_path = backups_dir.join(&base_filename);
-        let diff_path = backups_dir.join(&diff_filename);
-        adamantine_core::crypto::write_atomic(&base_path, &base_blob).unwrap();
-        adamantine_core::crypto::write_atomic(&diff_path, &diff_blob).unwrap();
-
-        let (rebuilt, warnings) =
-            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
-
-        assert!(
-            warnings.is_empty(),
-            "expected no warnings, got: {warnings:?}"
-        );
-        assert_eq!(
-            rebuilt.entries.len(),
-            2,
-            "both entries must be in the rebuilt index"
-        );
-
-        let base = rebuilt
-            .entries
-            .iter()
-            .find(|e| e.entry_type == BackupType::Base)
-            .expect("base entry must be present");
-        assert!(
-            base.wrapped_dek.is_some(),
-            "rebuilt encrypted base must have a wrapped_dek"
-        );
-        assert!(
-            matches!(
-                base.kek_fingerprint,
-                Some(crate::index::FingerprintField::Known(_))
-            ),
-            "rebuilt encrypted base must have a Known kek_fingerprint, got {:?}",
-            base.kek_fingerprint
-        );
-
-        // Diff must be rekeyed under the same chain DEK as the upgraded base.
-        let chain_dek =
-            crate::crypto::unwrap_dek(base.wrapped_dek.as_ref().unwrap(), &kek).unwrap();
-        let base_on_disk = std::fs::read(&base_path).unwrap();
-        let (_, base_payload) =
-            crate::format::decode_base_blob(&base_on_disk).expect("base upgraded to type-3");
-        assert_eq!(
-            crate::diff::decompress(
-                &crate::crypto::decrypt_payload(base_payload, &chain_dek).unwrap()
-            )
-            .unwrap(),
-            base_plain,
-            "base ciphertext must decrypt under the chain DEK"
-        );
-        let diff_on_disk = std::fs::read(&diff_path).unwrap();
-        assert_eq!(
-            crate::diff::decompress(
-                &crate::crypto::decrypt_payload(&diff_on_disk, &chain_dek).unwrap()
-            )
-            .unwrap(),
-            patch,
-            "diff must decrypt under the same chain DEK as the base"
-        );
-        assert!(
-            crate::crypto::decrypt_payload(&diff_on_disk, &kek).is_err(),
-            "diff must no longer be KEK-direct after rebuild"
-        );
-        assert_eq!(
-            base.plaintext_hash,
-            crate::hash::hash_bytes(base_plain),
-            "rebuilt base must record the real plaintext hash"
-        );
-        let diff = rebuilt
-            .entries
-            .iter()
-            .find(|e| e.entry_type == BackupType::Diff)
-            .expect("diff entry must be present");
-        assert_eq!(
-            diff.plaintext_hash,
-            crate::hash::hash_bytes(after_diff_plain),
-            "rebuilt diff must record the real plaintext hash"
-        );
-    }
-
-    #[test]
     fn rebuild_index_encrypted_base_and_diff_restore() {
         use crate::index::backup_filename;
 
@@ -1338,30 +1199,6 @@ mod tests {
             values,
             vec!["base".to_string(), "diff".to_string()],
             "restore_to_point after encrypted rebuild must yield the post-diff rows"
-        );
-    }
-
-    #[test]
-    fn rebuild_index_encrypted_without_passkey_adds_warning() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let data_dir = dir.path();
-        setup_encrypted_test_db(data_dir, "pw");
-        let config = BackupConfig::default();
-
-        create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config).unwrap();
-
-        let backups_dir = data_dir.join("backups");
-        std::fs::remove_file(backups_dir.join("index.json")).unwrap();
-
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
-
-        assert!(
-            !warnings.is_empty(),
-            "expected a warning for encrypted entry without passkey"
-        );
-        assert!(
-            rebuilt.entries.is_empty(),
-            "encrypted entries without KEK must not appear in rebuilt index"
         );
     }
 
@@ -1504,136 +1341,6 @@ mod tests {
         assert!(
             crate::format::decode_base_blob(&bytes).is_none(),
             "unencrypted base file must not carry a header"
-        );
-    }
-
-    #[test]
-    fn rebuild_index_recovers_self_describing_base() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let data_dir = dir.path();
-        setup_encrypted_test_db(data_dir, "pw");
-        let config = BackupConfig::default();
-        create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config).unwrap();
-
-        let backups_dir = data_dir.join("backups");
-        std::fs::remove_file(backups_dir.join("index.json")).unwrap();
-
-        let (rebuilt, warnings) =
-            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
-
-        let base = rebuilt
-            .entries
-            .iter()
-            .find(|e| e.entry_type == BackupType::Base)
-            .expect("type-3 base must be recovered from its header");
-        assert!(
-            base.wrapped_dek.is_some(),
-            "recovered base keeps its wrapped DEK"
-        );
-        assert_ne!(
-            base.plaintext_hash, "unknown",
-            "type-3 recovery computes the real plaintext hash"
-        );
-        assert!(
-            !warnings.iter().any(|w| w.contains("DEK unavailable")),
-            "a self-describing base must not be reported unrecoverable: {warnings:?}"
-        );
-    }
-
-    #[test]
-    fn rebuild_index_type2_without_index_reports_dek_unavailable() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let data_dir = dir.path();
-        let _ = key_set(data_dir, "pw");
-        let backups_dir = data_dir.join("backups");
-        std::fs::create_dir_all(&backups_dir).unwrap();
-
-        // type-2: payload encrypted under a random DEK, no header, no index entry.
-        let dek = [42u8; 32];
-        let payload = crate::crypto::encrypt_payload(b"orphaned-db-bytes", &dek).unwrap();
-        let id = "20260601T000000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
-        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &payload).unwrap();
-
-        let (rebuilt, warnings) =
-            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
-
-        assert!(
-            rebuilt.entries.is_empty(),
-            "an orphaned type-2 base cannot be rebuilt"
-        );
-        assert!(
-            warnings.iter().any(|w| w.contains("DEK unavailable")),
-            "orphaned type-2 base must produce an honest 'DEK unavailable' warning, got: {warnings:?}"
-        );
-    }
-
-    #[test]
-    fn rebuild_then_restore_upgrades_legacy_base() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let data_dir = dir.path();
-        let kek = *key_set(data_dir, "pw").backup_key();
-        let backups_dir = data_dir.join("backups");
-        std::fs::create_dir_all(&backups_dir).unwrap();
-
-        let plaintext = b"legacy KEK-direct database bytes";
-        let compressed = crate::diff::compress(plaintext).unwrap();
-        let blob = crate::crypto::encrypt_payload(&compressed, &kek).unwrap();
-        let id = "20260601T080000.000Z".to_string();
-        let filename = crate::index::backup_filename(&id, &crate::index::BackupFileKind::Base);
-        adamantine_core::crypto::write_atomic(&backups_dir.join(&filename), &blob).unwrap();
-
-        let (rebuilt, warnings) =
-            rebuild_index(&backups_dir, Some(&key_set(data_dir, "pw"))).unwrap();
-        assert!(
-            !warnings.iter().any(|w| w.contains("DEK unavailable")),
-            "legacy base must be upgraded, not reported unrecoverable: {warnings:?}"
-        );
-        let base = rebuilt
-            .entries
-            .iter()
-            .find(|e| e.entry_type == BackupType::Base)
-            .expect("legacy base recovered");
-        let chain = rebuilt.chain_to(&base.id).unwrap();
-        let restored = crate::restore::replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
-        assert_eq!(
-            restored, plaintext,
-            "upgraded legacy base must restore to the original bytes"
-        );
-    }
-
-    #[test]
-    fn rebuild_index_reports_warnings_for_corrupt_base() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let backups_dir = dir.path().join("backups");
-        std::fs::create_dir_all(&backups_dir).unwrap();
-
-        // Write a valid base snapshot.
-        let data_dir = dir.path();
-        setup_test_db(data_dir);
-        let config = BackupConfig::default();
-        create_snapshot(data_dir, None, &config).unwrap();
-
-        // Write a truncated (undecompressable) base file that will fail decompression.
-        let corrupt_id = "19700101T000000.001Z".to_string();
-        let corrupt_filename =
-            crate::index::backup_filename(&corrupt_id, &crate::index::BackupFileKind::Base);
-        std::fs::write(backups_dir.join(&corrupt_filename), b"not-valid-zstd").unwrap();
-
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
-
-        assert!(
-            !warnings.is_empty(),
-            "expected at least one warning for the corrupt file, got none"
-        );
-        assert!(
-            warnings.iter().any(|w| w.contains(&corrupt_filename)),
-            "warning must mention the corrupt filename; warnings: {warnings:?}"
-        );
-        assert_eq!(
-            rebuilt.entries.len(),
-            1,
-            "only the valid entry should be in the rebuilt index"
         );
     }
 
@@ -2020,24 +1727,256 @@ mod tests {
         assert_eq!(kinds, [BackupType::Base, BackupType::Diff]);
     }
 
+    /// A file of [`MIXED_FILES`]: its name, and what it holds under the current key, an earlier one
+    /// and the key of the chain it belongs to.
+    type MixedFile = (&'static str, fn(&MixedKeys) -> Vec<u8>, MixedResult);
+
+    struct MixedKeys {
+        current: [u8; 32],
+        earlier: [u8; 32],
+        chain: [u8; 32],
+    }
+
+    enum MixedResult {
+        /// The point is in the index and restores to this content.
+        Point(&'static [u8]),
+        /// The point is in the index, under a key that is not known.
+        Archived,
+        /// The file is skipped for this reason.
+        Skipped(&'static str),
+    }
+
+    const ONE: &[u8] = b"the first content";
+    const TWO: &[u8] = b"the first content, changed";
+
+    fn base_under(kek: &[u8; 32], dek: &[u8; 32], compressed: &[u8]) -> Vec<u8> {
+        let payload = crate::crypto::encrypt_payload(compressed, dek).unwrap();
+        let wrapped = crate::crypto::wrap_dek(dek, kek).unwrap();
+        crate::format::encode_base_blob(&wrapped, &payload).unwrap()
+    }
+
+    fn under(key: &[u8; 32], compressed: &[u8]) -> Vec<u8> {
+        crate::crypto::encrypt_payload(compressed, key).unwrap()
+    }
+
+    fn packed(content: &[u8]) -> Vec<u8> {
+        crate::diff::compress(content).unwrap()
+    }
+
+    fn patch() -> Vec<u8> {
+        packed(&crate::diff::compute_diff(ONE, TWO).unwrap())
+    }
+
+    /// Every kind of file an encrypted directory can hold, oldest first.
+    const MIXED_FILES: [MixedFile; 19] = {
+        use MixedResult::{Archived, Point, Skipped};
+        [
+            (
+                "20260101T000000Z-diff.bak",
+                |keys| under(&keys.chain, &patch()),
+                Skipped("no base entry in rebuilt index yet"),
+            ),
+            (
+                "20260102T000000Z-base.bak",
+                |keys| base_under(&keys.earlier, &keys.chain, &packed(ONE)),
+                Archived,
+            ),
+            (
+                "20260102T000001Z-diff-20260102T000000Z.bak",
+                |keys| under(&keys.chain, &patch()),
+                Archived,
+            ),
+            (
+                "20260103T000000Z-base.bak",
+                |keys| under(&keys.current, &packed(ONE)),
+                Point(ONE),
+            ),
+            (
+                "20260103T000001Z-diff.bak",
+                |keys| under(&keys.current, &patch()),
+                Point(TWO),
+            ),
+            (
+                "20260104T000000Z-base.bak",
+                |keys| under(&keys.current, b"not compressed"),
+                Skipped(
+                    "decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                ),
+            ),
+            (
+                "20260105T000000Z-base.bak",
+                |keys| under(&keys.chain, &packed(ONE)),
+                Skipped("DEK unavailable (no header; index lost); cannot rebuild"),
+            ),
+            (
+                "20260105T000001Z-diff.bak",
+                |keys| under(&keys.chain, &patch()),
+                Skipped("its base 20260105T000000Z could not be used"),
+            ),
+            (
+                "20260106T000000Z-base.bak",
+                |keys| {
+                    let mut file = base_under(&keys.current, &keys.chain, &packed(ONE));
+                    *file.last_mut().unwrap() ^= 1;
+                    file
+                },
+                Skipped("decryption failed: decryption failed: aead::Error"),
+            ),
+            (
+                "20260106T000001Z-diff-20260106T000000Z.bak",
+                |keys| under(&keys.chain, &patch()),
+                Skipped("its base 20260106T000000Z could not be used"),
+            ),
+            (
+                "20260107T000000Z-base.bak",
+                |keys| base_under(&keys.current, &keys.chain, b"not compressed"),
+                Skipped(
+                    "decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                ),
+            ),
+            (
+                "20260108T000000Z-base.bak",
+                |keys| base_under(&keys.current, &keys.chain, &packed(ONE)),
+                Point(ONE),
+            ),
+            (
+                "20260108T000001Z-diff-20260108T000000Z.bak",
+                |keys| under(&keys.chain, &patch()),
+                Point(TWO),
+            ),
+            (
+                "20260108T000002Z-diff-20260108T000000Z.bak",
+                |_| vec![0; 128],
+                Skipped("decryption failed: decryption failed: aead::Error"),
+            ),
+            (
+                "20260108T000003Z-diff-20260108T000000Z.bak",
+                |_| vec![0; 3],
+                Skipped(
+                    "decryption failed: ciphertext too short: expected at least 40 bytes, got 3",
+                ),
+            ),
+            (
+                "20260108T000004Z-diff-20260108T000000Z.bak",
+                |keys| under(&keys.chain, b"not compressed"),
+                Skipped(
+                    "diff decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                ),
+            ),
+            (
+                "20260108T000005Z-diff-20260108T000000Z.bak",
+                |keys| under(&keys.chain, &packed(b"not a patch")),
+                Skipped("patch apply failed: failed to apply binary patch: unexpected end of file"),
+            ),
+            (
+                "20260108T000006Z-diff-gone\u{9b}31m.bak",
+                |keys| under(&keys.chain, &patch()),
+                Skipped("its base gone31m is missing"),
+            ),
+            (
+                "20260108T000007Z-diff-20260103T000000Z.bak",
+                // A diff can name a base that is not the newest one.
+                |keys| under(&keys.current, &patch()),
+                Point(TWO),
+            ),
+        ]
+    };
+
     #[test]
-    fn rebuild_index_warns_about_a_file_whose_name_carries_no_time() {
+    fn a_rebuild_keeps_every_usable_file_and_gives_one_line_for_every_other() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backups_dir = dir.path().join("backups");
+        std::fs::create_dir_all(&backups_dir).unwrap();
+        let current = key_set(dir.path(), "current");
+        let earlier = key_set(dir.path(), "earlier");
+        let keys = MixedKeys {
+            current: *current.backup_key(),
+            earlier: *earlier.backup_key(),
+            chain: [7; 32],
+        };
+        for (name, content, _) in &MIXED_FILES {
+            std::fs::write(backups_dir.join(name), content(&keys)).unwrap();
+        }
+        // A name that gives no time is found before any file is read.
+        std::fs::write(backups_dir.join("stray-base.bak"), b"").unwrap();
+        let folder = "20260109T000000Z-base.bak";
+        std::fs::create_dir(backups_dir.join(folder)).unwrap();
+        let unreadable = std::fs::read(backups_dir.join(folder)).unwrap_err();
+        std::fs::write(backups_dir.join("not a backup.txt"), b"").unwrap();
+
+        let (index, warnings) = rebuild_index(&backups_dir, Some(&current)).unwrap();
+
+        let mut skipped =
+            vec!["skipping stray-base.bak: its name does not say when it was taken".to_owned()];
+        let mut points = Vec::new();
+        for (name, _, result) in &MIXED_FILES {
+            match result {
+                MixedResult::Skipped(reason) => {
+                    skipped.push(format!("skipping {}: {reason}", name.replace('\u{9b}', "")));
+                }
+                MixedResult::Archived => points.push((*name, String::new(), 0)),
+                MixedResult::Point(content) => {
+                    let hash = crate::hash::hash_bytes(content);
+                    points.push((*name, hash, content.len() as u64));
+                }
+            }
+        }
+        skipped.push(format!(
+            "skipping {folder}: failed to read file: {unreadable}"
+        ));
+        assert_eq!(warnings, skipped);
+        let found: Vec<_> = index
+            .entries
+            .iter()
+            .map(|entry| {
+                let name = entry.filename.as_str();
+                (name, entry.plaintext_hash.clone(), entry.plaintext_size)
+            })
+            .collect();
+        assert_eq!(found, points);
+
+        // The files 2.0 encrypted with the backup key itself are under a chain key now, and every
+        // point opens: the archived ones with the earlier passkey.
+        crate::index::save_index(&backups_dir.join("index.json"), &index).unwrap();
+        for entry in &index.entries {
+            crate::verify::check_point_file(&backups_dir, entry).unwrap();
+            let file = std::fs::read(backups_dir.join(&entry.filename)).unwrap();
+            assert!(
+                crate::crypto::decrypt_payload(&file, current.backup_key()).is_err(),
+                "{} is still under the backup key",
+                entry.filename
+            );
+            crate::restore::replay_point(dir.path(), &entry.id, Some(&current), Some(&earlier))
+                .unwrap_or_else(|error| panic!("{}: {error:?}", entry.filename));
+        }
+
+        let (index, warnings) = rebuild_index(&backups_dir, None).unwrap();
+        assert!(index.entries.is_empty());
+        assert_eq!(
+            warnings[2],
+            "skipping 20260102T000000Z-base.bak: encrypted backup requires a passkey to rebuild DEK"
+        );
+        assert_eq!(warnings.len(), skipped.len() + points.len());
+    }
+
+    #[test]
+    fn a_rebuild_of_a_plaintext_directory_skips_a_base_that_does_not_decompress() {
         let dir = tempfile::TempDir::new().unwrap();
         setup_test_db(dir.path());
         create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
         let backups_dir = dir.path().join("backups");
-        let index = load_test_index(dir.path());
-        std::fs::copy(
-            backups_dir.join(&index.entries[0].filename),
-            backups_dir.join("stray-base.bak"),
-        )
-        .unwrap();
+        std::fs::write(backups_dir.join("19700101T000000.001Z-base.bak"), b"short").unwrap();
 
-        let (rebuilt, warnings) = rebuild_index(&backups_dir, None).unwrap();
+        let (index, warnings) = rebuild_index(&backups_dir, None).unwrap();
 
-        assert_eq!(rebuilt.entries.len(), 1);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("stray-base.bak"), "{warnings:?}");
+        assert_eq!(index.entries.len(), 1);
+        let [warning] = warnings.as_slice() else {
+            panic!("one line: {warnings:?}");
+        };
+        assert!(
+            warning.starts_with("skipping 19700101T000000.001Z-base.bak: decompression failed: "),
+            "{warning}"
+        );
     }
 
     #[test]

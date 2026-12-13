@@ -540,15 +540,20 @@ fn database_open_error(path: &Path, key: Option<&DerivedKey>, source: DbError) -
     }
 }
 
-/// Finishes what the committed migrations left outside the database: `config.toml` is rewritten,
-/// and its `[macros]` table removed, then, whether or not either succeeded, the imported preset
-/// files are deleted along with the preset folders that leaves empty.
+/// Removes the file summaries earlier builds never finished, then finishes what the committed
+/// migrations left outside the database: `config.toml` is rewritten, and its `[macros]` table
+/// removed, then, whether or not either succeeded, the imported preset files are deleted along
+/// with the preset folders that leaves empty.
 fn finish_migrations(path: &Path, opening: Opening) -> MainDatabase {
     let Opening {
         database,
         import,
         renamed_macros,
     } = opening;
+    if let Err(error) = database.delete_unfinished_file_summaries() {
+        // They read as absent and the next summary of the file replaces them, so they can stay.
+        tracing::warn!(error = %error_chain(&error), "data_dir.unfinished_file_summaries");
+    }
     let unimported_regex_rules = rewrite_config_after_migrations(path, &database);
     let unheld_macros = macro_migration::remove_config_macros(&path.join("config.toml"), &database);
     let rejected_presets = import.map_or_else(Vec::new, |scan| {
@@ -1502,5 +1507,31 @@ target = ["assistant", "system"]
         ));
         assert!(!dev_build_refuses_default_data_dir("unknown", true, None));
         assert!(!dev_build_refuses_default_data_dir("stable", false, None));
+    }
+
+    #[test]
+    fn opening_for_writing_removes_the_unfinished_file_summaries_of_earlier_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        let file = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        file.execute_batch(
+            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s', 'now', 'now');
+             INSERT INTO file_summaries VALUES
+                 ('s', 'unfinished', 'a.md', '', 'pending', 'now', 'now'),
+                 ('s', 'finished', 'b.md', 'A summary', 'done', 'now', 'now'),
+                 ('s', 'refused', 'c.md', 'Too large', 'failed', 'now', 'now');",
+        )
+        .unwrap();
+
+        drop(open_plaintext(dir.path()).unwrap());
+
+        let kept: String = file
+            .query_row(
+                "SELECT group_concat(content_hash, ' ' ORDER BY content_hash) FROM file_summaries",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "finished refused");
     }
 }

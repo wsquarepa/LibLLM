@@ -69,9 +69,10 @@ mod tests {
     use crate::hash::hash_bytes;
     use crate::index::{
         BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, SCHEMA_VERSION,
-        backup_filename, load_index, open_index, save_index,
+        backup_filename, chain_key, load_index, open_index, save_index,
     };
     use crate::kill_point::recording::states_during;
+    use crate::restore::replay;
     use crate::test_support::key_set;
     use crate::verify::verify_chain;
     use adamantine_core::crypto::KeySet;
@@ -93,12 +94,17 @@ mod tests {
 
     /// An encrypted directory with an index of format `version` and two chains. In format 1 every
     /// file is encrypted with the backup key itself, in format 2 with the chain's key, which only
-    /// the index holds.
+    /// the index holds. The first chain of format 2 is archived: it was made under the passkey
+    /// "earlier".
     fn old_directory(version: u32) -> (TempDir, KeySet) {
         let dir = TempDir::new().unwrap();
         let keys = key_set(dir.path(), "pw");
-        let kek = keys.backup_key();
-        let file_key = if version == 1 { kek } else { &DEK };
+        let earlier = key_set(dir.path(), "earlier");
+        let file_key = if version == 1 {
+            keys.backup_key()
+        } else {
+            &DEK
+        };
         let backups_dir = dir.path().join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
         let mut base = POINTS[0];
@@ -115,6 +121,11 @@ mod tests {
             let stored = encrypt_payload(&compress(&payload).unwrap(), file_key).unwrap();
             let filename = backup_filename(id, &kind);
             std::fs::write(backups_dir.join(&filename), &stored).unwrap();
+            let kek = if n == 0 {
+                *earlier.backup_key()
+            } else {
+                *keys.backup_key()
+            };
             let has_chain_key = is_base && version == 2;
             entries.push(BackupEntry {
                 id: id.to_owned(),
@@ -127,9 +138,9 @@ mod tests {
                 stored_size: stored.len() as u64,
                 encrypted: true,
                 created_at: Utc::now(),
-                wrapped_dek: has_chain_key.then(|| wrap_dek(&DEK, kek).unwrap()),
+                wrapped_dek: has_chain_key.then(|| wrap_dek(&DEK, &kek).unwrap()),
                 kek_fingerprint: has_chain_key
-                    .then(|| FingerprintField::Known(compute_kek_fingerprint(kek))),
+                    .then(|| FingerprintField::Known(compute_kek_fingerprint(&kek))),
             });
         }
         let index = BackupIndex { version, entries };
@@ -152,20 +163,24 @@ mod tests {
         Ok(index)
     }
 
-    /// Checks that every point of [`old_directory`] is in `index` and verifies in full, and that
-    /// every chain's key is in its base file.
+    /// Checks that `index` has every point of [`old_directory`], that each restores to its content
+    /// and verifies in full, and that every chain's key is in its base file.
     fn assert_every_point_opens(dir: &Path, keys: &KeySet, index: &BackupIndex, state: &str) {
-        let points: Vec<_> = index
+        let earlier = key_set(dir, "earlier");
+        let ids: Vec<_> = index
             .entries
             .iter()
-            .map(|entry| (entry.id.as_str(), entry.plaintext_hash.clone()))
+            .map(|entry| entry.id.as_str())
             .collect();
-        assert_eq!(
-            points,
-            POINTS.map(|(id, plaintext)| (id, hash_bytes(plaintext))),
-            "{state}"
-        );
-        let verified = verify_chain(dir, Some(keys), None, true).unwrap();
+        assert_eq!(ids, POINTS.map(|(id, _)| id), "{state}");
+        for (id, content) in POINTS {
+            let point = index.point(id).unwrap();
+            let key = chain_key(point.base, Some(keys), Some(&earlier)).unwrap();
+            let restored = replay(&dir.join("backups"), point, key)
+                .unwrap_or_else(|error| panic!("{state}: {id}: {error:?}"));
+            assert_eq!(restored, content, "{state}: {id}");
+        }
+        let verified = verify_chain(dir, Some(keys), Some(&earlier), true).unwrap();
         assert_eq!(verified.errors, Vec::<String>::new(), "{state}");
         for entry in &index.entries {
             let file = std::fs::read(dir.join("backups").join(&entry.filename)).unwrap();
@@ -268,20 +283,20 @@ mod tests {
         let kek = keys.backup_key();
         let backups_dir = dir.path().join("backups");
         let mut index = load_index(&backups_dir.join("index.json")).unwrap();
-        let base = backups_dir.join(&index.entries[0].filename);
+        let base = backups_dir.join(&index.entries[3].filename);
         let payload = std::fs::read(&base).unwrap();
         let another = wrap_dek(&[8; 32], kek).unwrap();
         std::fs::write(&base, encode_base_blob(&another, &payload).unwrap()).unwrap();
-        let recorded = index.entries[0].file_hash.clone();
+        let recorded = index.entries[3].file_hash.clone();
 
         let error = run_migrations(&mut index, &backups_dir, Some(kek)).unwrap_err();
         assert!(
             error_chain(&error).contains("does not match index wrapped DEK"),
             "{error:?}"
         );
-        assert_eq!(index.entries[0].file_hash, recorded);
+        assert_eq!(index.entries[3].file_hash, recorded);
 
-        index.entries[0].wrapped_dek = None;
+        index.entries[3].wrapped_dek = None;
         let error = run_migrations(&mut index, &backups_dir, Some(kek)).unwrap_err();
         assert!(
             error_chain(&error).contains("has no wrapped DEK"),

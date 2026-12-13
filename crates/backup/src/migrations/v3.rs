@@ -22,6 +22,8 @@ pub(super) fn migrate(index: &mut BackupIndex, backups_dir: &Path, kek: &[u8; 32
                 id: base.id.clone(),
             })?;
         match decode_base_blob(&file) {
+            // The only check there is for an archived chain, whose key `kek` does not open.
+            Some((in_header, _)) if in_header == *wrapped => {}
             // The file's new hash is recorded only once the header proves to be the chain's.
             Some((in_header, _)) => {
                 if unwrap_dek(&in_header, kek)? != unwrap_dek(wrapped, kek)? {

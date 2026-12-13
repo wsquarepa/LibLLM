@@ -769,6 +769,13 @@ pub struct CharacterBinding {
     pub name: String,
 }
 
+/// What a turn changes on its session besides adding messages. `None` keeps what is stored.
+#[derive(Debug, Default)]
+pub struct SessionChanges {
+    pub persona: Option<PersonaId>,
+    pub scenario: Option<String>,
+}
+
 fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
     let updated = conn
         .execute(
@@ -1413,6 +1420,42 @@ impl Database {
             .map_err(query_error("failed to commit append_nodes"))
     }
 
+    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, `changes`. All
+    /// or nothing, and nothing else of the session is written, so what another connection stored
+    /// since the caller read the session is kept. Errors as [`Self::append_nodes`] does, and with
+    /// [`DbError::SessionNotFound`] when no such session exists.
+    pub fn append_turn(
+        &mut self,
+        session_id: &str,
+        changes: &SessionChanges,
+        nodes: &[Node],
+    ) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.append_turn", session_id = session_id, node_count = nodes.len() ; {
+            let tx = begin_write(&mut self.conn)?;
+            let affected = tx
+                .execute(
+                    "UPDATE sessions SET persona_id = COALESCE(?2, persona_id),
+                            scenario = COALESCE(?3, scenario)
+                     WHERE id = ?1",
+                    params![
+                        session_id,
+                        changes.persona.as_ref().map(PersonaId::to_string),
+                        changes.scenario,
+                    ],
+                )
+                .map_err(query_error(format_args!(
+                    "failed to store the changes to session {session_id}"
+                )))?;
+            if affected == 0 {
+                return Err(DbError::SessionNotFound {
+                    id: session_id.to_owned(),
+                });
+            }
+            write_appended(&tx, session_id, nodes)?;
+            tx.commit().map_err(query_error("failed to commit append_turn"))
+        })
+    }
+
     /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change`
     /// to the group's action values as they are stored at that moment, so a cast edit made since
     /// the change was decided is kept. All or nothing. Errors as [`Self::append_nodes`] does.
@@ -2050,6 +2093,64 @@ mod tests {
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
+    }
+
+    #[test]
+    fn append_turn_adds_rows_and_rewrites_none() {
+        let mut db = setup_db();
+        stored_group(&mut db);
+        db.append_nodes("group", &[reply_node(0)]).unwrap();
+        db.rename_session("group", "Planning").unwrap();
+        db.insert_pending_file_summary("group", "hash", "a.md")
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER keep_messages BEFORE DELETE ON messages
+                 BEGIN SELECT RAISE(ABORT, 'a message row was deleted'); END;
+                 CREATE TRIGGER keep_books BEFORE DELETE ON session_worldbooks
+                 BEGIN SELECT RAISE(ABORT, 'a World book row was deleted'); END;
+                 CREATE TRIGGER keep_cast BEFORE DELETE ON session_characters
+                 BEGIN SELECT RAISE(ABORT, 'a cast row was deleted'); END;",
+            )
+            .unwrap();
+        let stored = |db: &Database| {
+            [
+                (
+                    "sessions",
+                    "id",
+                    &["head_id", "updated_at", "persona_id", "scenario"][..],
+                ),
+                ("messages", "session_id", &[][..]),
+                ("session_worldbooks", "session_id", &[][..]),
+                ("session_characters", "session_id", &[][..]),
+                ("file_summaries", "session_id", &[][..]),
+            ]
+            .map(|(table, key, changed)| {
+                inherited_columns(db, table, key, "group", "rowid", changed)
+            })
+        };
+        let before = stored(&db);
+        let changes = SessionChanges {
+            persona: None,
+            scenario: Some("A cave.".to_owned()),
+        };
+        let question = Node {
+            id: 3,
+            parent: None,
+            children: Vec::new(),
+            message: Message::new(Role::User, "Anew".to_owned()),
+        };
+
+        db.append_turn("group", &changes, &[question]).unwrap();
+
+        let mut after = stored(&db);
+        assert_eq!(after[1].len(), 4);
+        after[1].pop();
+        assert_eq!(after, before);
+        let session = db.load_session("group").unwrap();
+        assert_eq!(session.tree.head(), Some(3));
+        assert_eq!(session.persona, Some(persona("TestUser")));
+        assert_eq!(session.scenario.as_deref(), Some("A cave."));
     }
 
     /// A stored group of Alice (talkativeness 0.5, action value 1.5) and Bob (0.25, 2.5) whose

@@ -38,7 +38,7 @@ pub use migrations::{
     MigrationInputs, PRESET_IMPORT_VERSION, legacy_macros,
 };
 pub use presets::PresetRow;
-pub use sessions::{CharacterBinding, LastMessage, SessionListEntry};
+pub use sessions::{CharacterBinding, LastMessage, SessionChanges, SessionListEntry};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};
 
 static CIPHER_LOG_SUPPRESSED: OnceLock<()> = OnceLock::new();

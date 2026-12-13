@@ -21,7 +21,7 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, save_session_for_mode};
+use adamantine_storage::db::{Database, SessionChanges};
 use adamantine_storage::error::optional;
 use thiserror::Error;
 
@@ -291,7 +291,13 @@ pub async fn send_one_shot(
     };
     let instruct = &instruct.preset;
     let reasoning = &presets.reasoning(config).preset;
-    apply_session_overrides(&mut session, db.as_deref(), config, &overrides)?;
+    let changes = session_changes(&session, db.as_deref(), config, &overrides)?;
+    if let Some(persona) = &changes.persona {
+        session.persona = Some(persona.clone());
+    }
+    if let Some(scenario) = &changes.scenario {
+        session.scenario = Some(scenario.clone());
+    }
     let mut file_card = None;
     if !overrides.characters.is_empty() {
         file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
@@ -401,6 +407,7 @@ pub async fn send_one_shot(
             .unwrap_or_default()
             .with_overrides(&overrides.sampling),
     };
+    let stored_messages = session.tree.node_count();
     for message in sent {
         session.tree.push(session.tree.head(), message);
     }
@@ -472,7 +479,15 @@ pub async fn send_one_shot(
     }
     let reply = Message::new(Role::Assistant, received.into_owned());
     session.tree.push(session.tree.head(), reply);
-    save_session_for_mode(&save_mode, &session, db)?;
+    if let SaveMode::Database { id } = &save_mode {
+        let db = db.ok_or(DbError::DatabaseNotAvailable {
+            operation: "saving a session",
+        })?;
+        match stored_id {
+            Some(id) => db.append_turn(id, &changes, &session.tree.nodes()[stored_messages..])?,
+            None => db.insert_session(id, &session)?,
+        }
+    }
     writeln!(writer).map_err(OneShotError::Output)?;
     Ok(save_mode)
 }
@@ -706,6 +721,7 @@ fn keep_continued_roles(
                 requested: quoted_or_none(std::slice::from_ref(name)),
             });
         }
+        overrides.persona = None;
     }
     Ok(())
 }
@@ -757,23 +773,23 @@ fn quoted_or_none(names: &[String]) -> String {
     quoted.join(", ")
 }
 
-/// Gives `session` the persona `overrides` names, matched by name in any case, or else the
-/// config's default persona when the session has no persona and no messages yet. Without a
-/// database no default persona applies, since none could be read. Errors when the named persona
-/// is not stored or there is no database to look it up in, and when the default persona is not
-/// stored.
-fn apply_session_overrides(
-    session: &mut Session,
+/// What the run changes on `session`: the scenario `overrides` gives, and the persona they name,
+/// matched by name in any case, or else the config's default persona when the session has no
+/// persona and no messages yet. Without a database no default persona applies, since none could
+/// be read. Errors when the named persona is not stored or there is no database to look it up in,
+/// and when the default persona is not stored.
+fn session_changes(
+    session: &Session,
     db: Option<&Database>,
     config: &Config,
     overrides: &CliOverrides,
-) -> Result<(), OneShotError> {
-    if let Some(name) = &overrides.persona {
+) -> Result<SessionChanges, OneShotError> {
+    let persona = if let Some(name) = &overrides.persona {
         let db = db.ok_or_else(|| OneShotError::PersonaWithoutDatabase { name: name.clone() })?;
         let (id, _) = db
             .find_persona(name)?
             .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
-        session.persona = Some(id);
+        Some(id)
     } else if let (Some(db), Some(default)) = (db, &config.default_persona)
         && session.persona.is_none()
         && session.tree.head().is_none()
@@ -783,12 +799,14 @@ fn apply_session_overrides(
                 id: default.clone(),
             });
         }
-        session.persona = Some(default.clone());
-    }
-    if let Some(scenario) = &overrides.scenario {
-        session.scenario = Some(scenario.clone());
-    }
-    Ok(())
+        Some(default.clone())
+    } else {
+        None
+    };
+    Ok(SessionChanges {
+        persona,
+        scenario: overrides.scenario.clone(),
+    })
 }
 
 /// Attaches the characters `overrides` names to `session` and returns the card of a single
@@ -923,6 +941,17 @@ mod tests {
         sessionless_rules: Vec<RegexRule>,
         overrides: CliOverrides,
     ) -> Result<SaveMode, OneShotError> {
+        send(config, save_mode, db, sessionless_rules, overrides, None).await
+    }
+
+    async fn send(
+        config: &Config,
+        save_mode: SaveMode,
+        db: Option<&mut Database>,
+        sessionless_rules: Vec<RegexRule>,
+        overrides: CliOverrides,
+        continue_session: Option<&str>,
+    ) -> Result<SaveMode, OneShotError> {
         let working_dir = tempfile::tempdir().unwrap();
         let request = OneShotRequest {
             text: "the secret colour".to_owned(),
@@ -938,7 +967,7 @@ mod tests {
             presets: &PresetLibrary::builtin(),
             sessionless_sampling: None,
             sessionless_rules,
-            continue_session: None,
+            continue_session,
             speaker: None,
             save_mode,
             database_key: None,
@@ -1098,5 +1127,214 @@ mod tests {
                 .all(|id| session.tree.node(*id).unwrap().message.speaker.is_some()),
             "every later message is a member's reply"
         );
+    }
+
+    const CONTINUED: &str = "continued";
+
+    /// Continues the stored session [`CONTINUED`] of `db`, with `meanwhile` run on a second
+    /// connection, as the desktop app's, between reading the session and storing the reply.
+    async fn continue_while(
+        db: &mut Database,
+        overrides: CliOverrides,
+        default_persona: Option<PersonaId>,
+        meanwhile: impl Fn(&mut Database) + Send + Sync + 'static,
+    ) -> Result<SaveMode, OneShotError> {
+        let server = MockServer::start().await;
+        let database_path = db.path().to_owned();
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(move |_: &wiremock::Request| {
+                meanwhile(&mut Database::open(&database_path, None).unwrap());
+                ResponseTemplate::new(200).set_body_string(sse_body(&["red"]))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = Config {
+            api_url: Some(api_url(&server)),
+            default_persona,
+            ..Config::default()
+        };
+        let save_mode = SaveMode::Database {
+            id: CONTINUED.to_owned(),
+        };
+        let (db, continued) = (Some(db), Some(CONTINUED));
+        send(&config, save_mode, db, Vec::new(), overrides, continued).await
+    }
+
+    /// Stores [`CONTINUED`]: a chat with Ada whose question has two answers, the first shown.
+    fn store_continued(db: &mut Database) {
+        store_card(db, "Ada", "", &[]);
+        let (ada, _) = db.find_character("Ada").unwrap().unwrap();
+        let mut session = Session {
+            character: Some(ada.clone()),
+            characters: vec![CharacterAttachment::new(ada)],
+            ..Session::default()
+        };
+        let question = session
+            .tree
+            .push(None, Message::new(Role::User, "Which way?".to_owned()));
+        let shown = session.tree.push(
+            Some(question),
+            Message::new(Role::Assistant, "East.".to_owned()),
+        );
+        session.tree.push(
+            Some(question),
+            Message::new(Role::Assistant, "West.".to_owned()),
+        );
+        session.tree.set_head(Some(shown));
+        db.insert_session(CONTINUED, &session).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_keeps_what_the_app_changed_while_the_reply_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_continued(&mut db);
+        store_card(&db, "Bob", "", &[]);
+        let (bob, _) = db.find_character("Bob").unwrap().unwrap();
+        let book = db
+            .insert_worldbook(&adamantine_core::worldinfo::WorldBook {
+                name: "Roads".to_owned(),
+                entries: Vec::new(),
+            })
+            .unwrap();
+        let note = AuthorNote {
+            text: "Be terse.".to_owned(),
+            depth: 2,
+            at_top: true,
+        };
+        let (new_note, new_character) = (note.clone(), bob.clone());
+
+        continue_while(&mut db, CliOverrides::default(), None, move |app| {
+            let mut other_answer = app
+                .load_session(CONTINUED)
+                .unwrap()
+                .tree
+                .node(2)
+                .unwrap()
+                .clone();
+            other_answer.message.content = "West, edited.".to_owned();
+            app.upsert_message(CONTINUED, &other_answer).unwrap();
+            app.set_session_author_note(CONTINUED, &new_note).unwrap();
+            app.set_session_worldbook(CONTINUED, book, true).unwrap();
+            app.set_session_character(
+                CONTINUED,
+                Some(&adamantine_storage::db::CharacterBinding {
+                    id: new_character.clone(),
+                    name: "Bob".to_owned(),
+                }),
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+
+        let stored = db.load_session(CONTINUED).unwrap();
+        assert_eq!(
+            contents(&stored, &[0, 1, 2, 3, 4]),
+            [
+                "Which way?",
+                "East.",
+                "West, edited.",
+                "the secret colour",
+                "red"
+            ]
+        );
+        assert_eq!(stored.tree.current_branch_ids(), [0, 1, 3, 4]);
+        assert_eq!(stored.author_note, Some(note));
+        assert_eq!(stored.worldbooks, [book]);
+        let cast: Vec<&CharacterId> = stored.characters.iter().map(|c| &c.id).collect();
+        assert_eq!(cast, [&bob]);
+        assert_eq!(db.session_name(CONTINUED).unwrap(), "Bob");
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_stores_nothing_when_the_app_added_a_message_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_continued(&mut db);
+        let overrides = CliOverrides {
+            scenario: Some("A cave.".to_owned()),
+            ..CliOverrides::default()
+        };
+
+        let error = continue_while(&mut db, overrides, None, |app| {
+            let mut session = app.load_session(CONTINUED).unwrap();
+            let id = session
+                .tree
+                .push(Some(1), Message::new(Role::User, "From the app".to_owned()));
+            let added = session.tree.node(id).unwrap().clone();
+            app.append_nodes(CONTINUED, &[added]).unwrap();
+        })
+        .await
+        .err();
+
+        let stored = db.load_session(CONTINUED).unwrap();
+        assert_eq!(stored.tree.node_count(), 4);
+        assert_eq!(contents(&stored, &[3]), ["From the app"]);
+        assert_eq!(stored.tree.head(), Some(3));
+        assert_eq!(stored.scenario, None);
+        assert!(
+            matches!(
+                error,
+                Some(OneShotError::Storage(DbError::MessageIdTaken {
+                    node_id: 3,
+                    ..
+                }))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_does_not_bring_back_a_chat_deleted_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        store_continued(&mut db);
+
+        let error = continue_while(&mut db, CliOverrides::default(), None, |app| {
+            app.delete_session(CONTINUED).unwrap();
+        })
+        .await
+        .err();
+
+        assert!(!db.session_exists(CONTINUED).unwrap());
+        assert!(
+            matches!(
+                &error,
+                Some(OneShotError::Storage(DbError::SessionNotFound { id })) if id == CONTINUED
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_stores_the_scenario_and_default_persona_it_ran_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(&dir.path().join("data.db"), None).unwrap();
+        let persona = db
+            .insert_persona(&adamantine_core::persona::PersonaFile {
+                name: "Trav".to_owned(),
+                persona: "A traveler.".to_owned(),
+            })
+            .unwrap();
+        db.insert_session(CONTINUED, &Session::default()).unwrap();
+        let overrides = CliOverrides {
+            scenario: Some("A cave.".to_owned()),
+            ..CliOverrides::default()
+        };
+
+        continue_while(&mut db, overrides, Some(persona.clone()), |_| ())
+            .await
+            .unwrap();
+        continue_while(&mut db, CliOverrides::default(), None, |_| ())
+            .await
+            .unwrap();
+
+        let stored = db.load_session(CONTINUED).unwrap();
+        assert_eq!(stored.persona, Some(persona));
+        assert_eq!(stored.scenario.as_deref(), Some("A cave."));
+        assert_eq!(stored.tree.node_count(), 4);
     }
 }

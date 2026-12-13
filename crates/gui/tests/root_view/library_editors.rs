@@ -17,8 +17,8 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::library::{
     CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
-    EDITOR_SAVE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR,
-    rail_selector,
+    EDITOR_SAVE_SELECTOR, EMPTY_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
+    NEW_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
 use gpui::Image;
@@ -283,6 +283,50 @@ async fn a_failed_save_leaves_the_text_caret_and_footer_of_every_form_in_place(
     assert_eq!(
         outcomes,
         STORED_KINDS.map(|(kind, _)| (kind, Some("Kep!?t".to_owned()), true, true))
+    );
+}
+
+/// Makes storing an object called "Kept" leave the one called "Old" of the same table unreadable,
+/// so that the save goes through and the list read after it does not.
+fn spoil_the_list_after_a_save() {
+    let spoil = STORED_KINDS.map(|(_, table)| {
+        format!(
+            "CREATE TRIGGER spoil_{table} AFTER INSERT ON {table} WHEN NEW.name = 'Kept'
+             BEGIN UPDATE {table} SET name = x'ff' WHERE name = 'Old'; END;"
+        )
+    });
+    stored_database()
+        .execute_batch(&spoil.concat())
+        .expect("the triggers are created");
+}
+
+#[gpui::test]
+async fn a_save_whose_list_cannot_be_read_again_is_reported_as_stored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    spoil_the_list_after_a_save();
+
+    let outcomes = STORED_KINDS.map(|(kind, table)| {
+        show_section(&mut visual, kind);
+        press(&mut visual, NEW_ITEM_KEYS);
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "Old");
+        press(&mut visual, SAVE_DRAFT_KEYS);
+        name_a_new_one(&mut visual, kind);
+        press(&mut visual, SAVE_DRAFT_KEYS);
+        let left_open = open_name(&view, &visual).is_some();
+        if left_open {
+            press(&mut visual, "escape");
+            click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+        }
+        let says_why = rendered(&mut visual, EMPTY_SELECTOR).is_some();
+        (kind, stored_drafts(table), left_open, says_why)
+    });
+
+    assert_eq!(
+        outcomes,
+        STORED_KINDS.map(|(kind, _)| (kind, Ok(vec!["Kept".to_owned()]), false, true))
     );
 }
 

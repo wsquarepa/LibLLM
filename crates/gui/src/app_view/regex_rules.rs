@@ -19,9 +19,10 @@ use crate::library::{Kind, Library, RegexDraft, RegexEditor, RegexRequest};
 /// The stored rules, or why they could not be listed.
 type Listed = Result<Vec<StoredRegexRule>, DbError>;
 
-/// A stored change: the rules as it left them, and the rule the cursor moves to.
+/// A stored change: the rules as it left them, or why they could not be listed again, and the rule
+/// the cursor moves to.
 struct Stored {
-    rules: Vec<StoredRegexRule>,
+    rules: Listed,
     select: Option<Uuid>,
 }
 
@@ -68,10 +69,8 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
             None
         }
     };
-    // A change whose rules cannot be listed again fails, so the Library and the chat never show
-    // rules older than the ones stored without saying so.
     Ok(Stored {
-        rules: list_rules(db)?,
+        rules: list_rules(db),
         select,
     })
 }
@@ -151,7 +150,7 @@ impl AppView {
             move |view, stored, window, cx| match (stored, &request) {
                 (Ok(_), request) if shown_at_once(request) && view.rules_shown_ahead() => {}
                 (Ok(Stored { rules, select }), _) => {
-                    view.regex_rules_changed(Ok(rules), window, cx);
+                    view.regex_rules_changed(rules.map_err(Into::into), window, cx);
                     if let Some(id) = select {
                         library.update(cx, |library, cx| match request {
                             RegexRequest::Save(editor, RegexDraft { rule, .. }) => {

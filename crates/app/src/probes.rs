@@ -44,8 +44,8 @@ pub enum ConnectionReport {
     Reachable {
         model: String,
     },
-    /// `url` is the request that failed, without its login and query; `reason` carries the HTTP status or the connection
-    /// error.
+    /// `url` is the request that failed, without its login and query; `reason` carries the HTTP
+    /// status or the connection error.
     Failed {
         url: String,
         reason: String,

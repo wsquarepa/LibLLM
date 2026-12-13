@@ -17,6 +17,7 @@ use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
 use adamantine_core::sampling::SamplingParams;
+use adamantine_core::text::format_size;
 use adamantine_storage::db::migrations::rewind::{OLDEST_REWINDABLE_VERSION, rewind_schema};
 use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
@@ -75,11 +76,18 @@ fn recover_list_after_backup() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(&index.entries[0].id),
-        "expected backup ID in stdout, got: {stdout}"
+    let point = &index.entries[0];
+    let expected = format!(
+        "ID                   Type   Plain Size   Stored Size  Encrypted  Created                    Status\n\
+         {}\n\
+         {} base {:<12} {:<12} no         {}    n/a\n",
+        "-".repeat(100),
+        point.id,
+        format_size(point.plaintext_size),
+        format_size(point.stored_size),
+        point.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
     );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert!(
         backup_files(&backups_dir) == before,
         "listing a clean index changed the backups directory"

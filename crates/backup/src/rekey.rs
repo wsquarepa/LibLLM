@@ -35,23 +35,12 @@ pub struct RekeyJournal {
     pub new_fp: String,
 }
 
-/// Whether a passkey change has left its journal on disk: one that is running now, or one that was
-/// interrupted and that [`settle_rekey`] finishes or undoes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasskeyChange {
-    Settled,
-    Pending,
-}
-
-/// Reads whether a passkey change is pending in `backups_dir`, without writing. Errors when the
-/// directory cannot be looked at.
-pub fn passkey_change(backups_dir: &Path) -> Result<PasskeyChange> {
+/// Whether a passkey change has left its journal in `backups_dir`: one that is running now, or one
+/// that was interrupted and that [`settle_rekey`] finishes or undoes. Writes nothing. Errors when
+/// the directory cannot be looked at.
+pub fn change_is_pending(backups_dir: &Path) -> Result<bool> {
     let path = journal_path(backups_dir);
-    match std::fs::symlink_metadata(&path) {
-        Ok(_) => Ok(PasskeyChange::Pending),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PasskeyChange::Settled),
-        Err(source) => Err(BackupError::io("read", &path)(source)),
-    }
+    path.try_exists().map_err(BackupError::io("read", &path))
 }
 
 pub fn journal_path(backups_dir: &Path) -> PathBuf {

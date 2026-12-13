@@ -1,6 +1,5 @@
 //! Snapshot creation pipeline with automatic base/diff decision logic.
 
-use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -230,13 +229,15 @@ fn build_payload(
 }
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, as
-/// [`rebuild_index_stepwise`] does, in one go.
+/// [`rebuild_index_stepwise`] does, in one go. Test support only: both front ends rebuild through
+/// `adamantine_app::backup_rebuild`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn rebuild_index(
     backups_dir: &Path,
     keys: Option<&KeySet>,
 ) -> Result<(BackupIndex, Vec<String>)> {
     let ControlFlow::Continue(rebuilt) = rebuild_index_stepwise(backups_dir, keys, |_, _| {
-        ControlFlow::<Infallible>::Continue(())
+        ControlFlow::<std::convert::Infallible>::Continue(())
     })?;
     Ok(rebuilt)
 }

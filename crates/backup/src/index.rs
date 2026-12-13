@@ -483,7 +483,7 @@ pub fn load_index(path: &Path) -> Result<BackupIndex> {
 
 /// Opens the index at `path` without writing. A missing index returns an empty index.
 ///
-/// While a passkey change is pending (see [`crate::rekey::passkey_change`]), the index lists every
+/// While a passkey change is pending (see [`crate::rekey::change_is_pending`]), the index lists every
 /// point, but the keys and file hashes it has for them can be those from before the change.
 ///
 /// Returns [`BackupError::IndexOutdated`] if the index requires migration. Index read, parse, and

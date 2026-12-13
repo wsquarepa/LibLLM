@@ -859,8 +859,8 @@ mod tests {
     use crate::keyboard::CursorDirection::{Next, Previous};
 
     #[test]
-    fn the_arrows_go_round_the_rows_that_can_be_picked() {
-        let pickable = [0, 2, 5];
+    fn the_arrows_go_round_the_selectable_rows() {
+        let selectable = [0, 2, 5];
         for (current, direction, expected) in [
             (None, Next, Some(0)),
             (None, Previous, Some(5)),
@@ -872,7 +872,7 @@ mod tests {
             (Some(1), Next, Some(0)),
         ] {
             assert_eq!(
-                next_row(&pickable, current, direction),
+                next_row(&selectable, current, direction),
                 expected,
                 "current={current:?}"
             );

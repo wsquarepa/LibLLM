@@ -18,7 +18,7 @@ use markdown::mdast::Node;
 use crate::markdown::literal_markdown;
 
 const HARD_BREAK: &str = "  ";
-/// A line indented this far is not a block quote marker's line start, but code.
+/// A `>` indented this far is not a block quote marker.
 const INDENTED_CODE_COLUMNS: usize = 4;
 
 /// A change to the text, at a byte offset or over a byte range of it.
@@ -41,10 +41,11 @@ impl Edit {
 /// `text` with each newline that CommonMark would render as a space inside a paragraph made a
 /// hard break. Line endings come out as `\n` whatever they were; fenced and indented code (also
 /// inside a quote or a list item), HTML blocks, blank lines, list item boundaries, headings and
-/// table rows keep their lines. A line that already ends in a hard break is not given another.
+/// table rows keep their lines. A line of a paragraph that already ends in a hard break is not
+/// given another.
 ///
 /// `root` is the syntax tree of `text` that `markdown::parse` reads, or `None` when it could
-/// not be parsed, which returns `text` as it is: the renderer then shows the source as plain
+/// not be parsed, which changes only its line endings: the renderer then shows the source as plain
 /// text with its line breaks. `literal` holds byte ranges of `text`, in order and apart, whose
 /// ASCII punctuation is escaped so that they render as written. The block quote markers that
 /// start a line inside a range are left as they are.
@@ -54,7 +55,7 @@ pub fn keep_line_breaks<'a>(
     literal: &[Range<usize>],
 ) -> Cow<'a, str> {
     let Some(root) = root else {
-        return Cow::Borrowed(text);
+        return with_unix_line_endings(Cow::Borrowed(text));
     };
     if !text.contains('\n') && literal.is_empty() {
         return Cow::Borrowed(text);
@@ -83,11 +84,15 @@ pub fn keep_line_breaks<'a>(
         }
     }
     output.push_str(&text[written..]);
-    Cow::Owned(if output.contains('\r') {
-        output.replace("\r\n", "\n")
+    with_unix_line_endings(Cow::Owned(output))
+}
+
+fn with_unix_line_endings(text: Cow<'_, str>) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n"))
     } else {
-        output
-    })
+        text
+    }
 }
 
 /// Adds a hard break for each newline in the source of the `Text` nodes under `node`. Their
@@ -146,8 +151,8 @@ fn collect_literal(text: &str, span: &Range<usize>, edits: &mut Vec<Edit>) {
 }
 
 /// The length of the block quote markers that `line` starts with, each with the space after it.
-/// Ceiling: a line is read by its first characters only, so a `>` that continues a tag inside a
-/// list item, with no quote around it, is taken for a marker and left unescaped.
+/// Such a `>` is always a marker: one that begins a line ends the paragraph it would continue, so
+/// no tag continues with it.
 fn quote_marker_len(line: &str) -> usize {
     let mut rest = line;
     loop {
@@ -234,6 +239,7 @@ mod tests {
         );
 
         assert_eq!(kept(text), text);
+        assert_eq!(kept(&text.replace('\n', "\r\n")), text);
     }
 
     #[test]

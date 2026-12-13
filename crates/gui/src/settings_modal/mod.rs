@@ -168,21 +168,13 @@ pub fn preset_select_selector(kind: PresetKind) -> &'static str {
 }
 
 /// Names Edit… beside the select of a default preset.
-pub fn preset_edit_selector(kind: PresetKind) -> &'static str {
-    match kind {
-        PresetKind::Instruct => "settings-instruct-preset-edit",
-        PresetKind::Context => "settings-context-preset-edit",
-        PresetKind::Reasoning => "settings-reasoning-preset-edit",
-    }
+pub fn preset_edit_selector(kind: PresetKind) -> String {
+    format!("{}-edit", preset_select_selector(kind))
 }
 
 /// Names the warning under a default preset whose configured preset is not stored.
-pub fn preset_unresolved_selector(kind: PresetKind) -> &'static str {
-    match kind {
-        PresetKind::Instruct => "settings-instruct-preset-unresolved",
-        PresetKind::Context => "settings-context-preset-unresolved",
-        PresetKind::Reasoning => "settings-reasoning-preset-unresolved",
-    }
+pub fn preset_unresolved_selector(kind: PresetKind) -> String {
+    format!("{}-unresolved", preset_select_selector(kind))
 }
 
 /// The warning under a default preset whose configured preset is not stored, naming `used`, the
@@ -239,21 +231,13 @@ pub fn prompt_selector(kind: PromptKind) -> &'static str {
 }
 
 /// Names the button that expands or collapses a prompt.
-pub fn prompt_expand_selector(kind: PromptKind) -> &'static str {
-    match kind {
-        PromptKind::File => "settings-file-summary-prompt-expand",
-        PromptKind::Conversation => "settings-conversation-summary-prompt-expand",
-        PromptKind::SpeakerNudge => "settings-speaker-nudge-expand",
-    }
+pub fn prompt_expand_selector(kind: PromptKind) -> String {
+    format!("{}-expand", prompt_selector(kind))
 }
 
 /// Names the button that restores the default of a prompt.
-pub fn prompt_reset_selector(kind: PromptKind) -> &'static str {
-    match kind {
-        PromptKind::File => "settings-file-summary-prompt-reset",
-        PromptKind::Conversation => "settings-conversation-summary-prompt-reset",
-        PromptKind::SpeakerNudge => "settings-speaker-nudge-reset",
-    }
+pub fn prompt_reset_selector(kind: PromptKind) -> String {
+    format!("{}-reset", prompt_selector(kind))
 }
 
 /// Names a match behaviour's option in the open "Server template match" select.

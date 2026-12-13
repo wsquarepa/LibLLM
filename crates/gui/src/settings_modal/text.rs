@@ -29,9 +29,10 @@ pub(super) enum TextSetting {
 
 impl TextSetting {
     pub(super) fn all() -> impl Iterator<Item = Self> {
-        Field::ALL
-            .map(Self::Field)
+        [Field::ApiUrl]
             .into_iter()
+            .chain(Field::AUTH)
+            .map(Self::Field)
             .chain(NumberSetting::ALL.map(Self::Number))
             .chain([Self::SummaryUrl])
             .chain(PromptKind::ALL.map(Self::Prompt))

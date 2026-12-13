@@ -28,17 +28,6 @@ impl Field {
         Field::QueryValue,
     ];
 
-    pub(super) const ALL: [Field; 8] = [
-        Field::ApiUrl,
-        Field::BasicUsername,
-        Field::BasicPassword,
-        Field::BearerToken,
-        Field::HeaderName,
-        Field::HeaderValue,
-        Field::QueryName,
-        Field::QueryValue,
-    ];
-
     pub fn selector(self) -> &'static str {
         match self {
             Field::ApiUrl => "settings-api-url",

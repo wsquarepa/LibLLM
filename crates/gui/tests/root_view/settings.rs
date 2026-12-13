@@ -1744,7 +1744,10 @@ async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut Tes
     assert_eq!(shown(&visual), "");
     assert_eq!(settings_error(&view, &visual), None);
 
-    click(&mut visual, prompt_reset_selector(PromptKind::SpeakerNudge));
+    click(
+        &mut visual,
+        leak(prompt_reset_selector(PromptKind::SpeakerNudge)),
+    );
     assert_eq!(
         saved_config().group_chat.nudge_prompt,
         "[Write the next reply only as {{char}}.]"
@@ -1789,14 +1792,14 @@ async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut
     assert_eq!(saved_config().files.summary_prompt, "Two lines\nof advice.");
 
     let collapsed = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
-    click(&mut visual, prompt_expand_selector(PromptKind::File));
+    click(&mut visual, leak(prompt_expand_selector(PromptKind::File)));
     let expanded = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
     assert!(expanded.size.height > collapsed.size.height);
-    click(&mut visual, prompt_expand_selector(PromptKind::File));
+    click(&mut visual, leak(prompt_expand_selector(PromptKind::File)));
     let collapsed_again = rendered(&mut visual, prompt_selector(PromptKind::File)).expect("shown");
     assert_eq!(collapsed_again.size.height, collapsed.size.height);
 
-    click(&mut visual, prompt_reset_selector(PromptKind::File));
+    click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
     assert_eq!(
         saved_config().files.summary_prompt,
         FilesConfig::default().summary_prompt
@@ -1829,7 +1832,10 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     assert!(error.contains("summarization.prompt"), "{error}");
     assert_eq!(saved_config().summarization.prompt, "Be terse.");
 
-    click(&mut visual, prompt_reset_selector(PromptKind::Conversation));
+    click(
+        &mut visual,
+        leak(prompt_reset_selector(PromptKind::Conversation)),
+    );
     assert_eq!(
         saved_config().summarization.prompt,
         SummarizationConfig::default().prompt
@@ -2025,7 +2031,7 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     let default = FilesConfig::default().summary_prompt;
     assert_eq!(saved_config().files.summary_prompt, default);
 
-    click(&mut visual, prompt_reset_selector(PromptKind::File));
+    click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
 
     assert_eq!(refusal(&view, &visual, Row::Prompt(PromptKind::File)), None);
     let shown = settings_modal(&view, &visual)
@@ -2301,7 +2307,10 @@ async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_return
         preset_option_selector(chatml),
     );
 
-    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+    click_in_settings(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
@@ -2424,7 +2433,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert!(
         rendered(
             &mut visual,
-            preset_unresolved_selector(PresetKind::Instruct)
+            leak(preset_unresolved_selector(PresetKind::Instruct))
         )
         .is_some()
     );
@@ -2445,7 +2454,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert_eq!(
         rendered(
             &mut visual,
-            preset_unresolved_selector(PresetKind::Instruct)
+            leak(preset_unresolved_selector(PresetKind::Instruct))
         ),
         None
     );
@@ -2460,7 +2469,7 @@ async fn edit_beside_the_context_default_opens_its_editor_and_closing_it_returns
     allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Generation);
 
-    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Context));
+    click_in_settings(&mut visual, leak(preset_edit_selector(PresetKind::Context)));
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
@@ -2492,7 +2501,10 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
         preset_option_selector(DEEPSEEK_REASONING_PRESET_ID),
     );
 
-    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Reasoning));
+    click_in_settings(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Reasoning)),
+    );
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
@@ -2529,7 +2541,10 @@ async fn edit_says_why_when_the_presets_could_not_be_read(cx: &mut TestAppContex
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::Generation);
 
-    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+    click_in_settings(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
 
     assert_toast_text(&shown, "Could not open the preset editor");
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
@@ -2544,7 +2559,10 @@ async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Generation);
-    click_in_settings(&mut visual, preset_edit_selector(PresetKind::Instruct));
+    click_in_settings(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()

@@ -3,7 +3,6 @@
 
 use std::process::Stdio;
 
-use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::files::{FileSummary, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::db::Database;
@@ -323,7 +322,7 @@ async fn beside_the_open_app_no_run_asks_for_a_summary() {
     history.extend(long_history());
     let fixture = Fixture::new(&history, CONDENSING_CONFIG);
     let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
-    let _app = WriterLock::acquire(fixture.data.path()).unwrap();
+    let _app = adamantine_app::writer_lock::WriterLock::acquire(fixture.data.path()).unwrap();
 
     let continued = fixture.send(&server, "and then?", &[]).await;
 

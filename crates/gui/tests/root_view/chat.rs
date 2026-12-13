@@ -17,22 +17,26 @@ use adamantine_gui::app_view::{AppView, ModelStatus, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
     DRAFT_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    UNAVAILABLE_SELECTOR, message_selector, previous_selector,
+    UNAVAILABLE_SELECTOR, message_selector, previous_selector, raw_toggle_selector,
 };
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{CLOSE_SELECTOR, Field, SEND_WITH_ENTER_SELECTOR, Section};
+use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::db::Database;
 use gpui::{
     Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::message_edits::two_chats;
+use crate::reply_failures::refuse_replies;
 use crate::support::*;
 
 #[gpui::test]
@@ -641,6 +645,124 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
     wait_until(&mut visual, |_| stream.client_left());
     click_row(&mut visual, &ids[1]);
     assert_eq!(shown_messages(&view, &visual).len(), 2);
+}
+
+/// What the chat was doing when the user opened another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    /// Its message waits to be stored.
+    Waiting,
+    /// A reply streams in.
+    Replying,
+    /// The reply is stored, and the session not yet shown with it.
+    Ended,
+    /// The reply broke off, which the chat says.
+    Failed,
+    /// The reply could not be stored.
+    Unsaved,
+}
+
+#[gpui::test]
+async fn opening_another_session_leaves_nothing_of_the_former_whatever_it_was_doing(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    cx.executor().allow_parking();
+    for moment in [
+        Moment::Waiting,
+        Moment::Replying,
+        Moment::Ended,
+        Moment::Failed,
+        Moment::Unsaved,
+    ] {
+        let phases = vec![phase(&["<think>plan</think>Half"])];
+        let stream = if moment == Moment::Failed {
+            ScriptedStream::failing(&runtime, phases)
+        } else {
+            ScriptedStream::start(&runtime, phases)
+        };
+        let _data_dir = isolated_data_dir();
+        // Both hold messages of the same ids, so what is kept by id would show.
+        let (startup, ids) = two_chats();
+        let (view, mut visual) =
+            open_chatting_configured(cx, reasoning_config(), &stream.api_url, startup);
+        visual.simulate_resize(size(px(1200.), px(1600.)));
+        click(&mut visual, leak(raw_toggle_selector(1)));
+        type_message(&mut visual, "And then?");
+        let held = (moment == Moment::Waiting).then(hold_write_lock);
+        press_enter(&mut visual);
+        if moment != Moment::Waiting {
+            wait_for_draft(&view, &mut visual, "Half");
+        }
+        match moment {
+            Moment::Waiting | Moment::Replying => {}
+            Moment::Ended => {
+                stream.release();
+                // One task at a time, so that the click lands before the session is read again.
+                let mut steps = 0;
+                while is_generating(&view, &visual) {
+                    if !visual.executor().tick() {
+                        steps += 1;
+                        assert!(steps < WAIT_STEPS, "the reply did not end");
+                        std::thread::sleep(WAIT_STEP);
+                    }
+                }
+                let stored = chat_value(&view, &visual, |chat, _| {
+                    chat.messages()
+                        .iter()
+                        .all(|message| message.node_id.is_some())
+                });
+                assert!(!stored, "the session was shown again already");
+            }
+            Moment::Failed | Moment::Unsaved => {
+                if moment == Moment::Unsaved {
+                    refuse_replies();
+                }
+                stream.release();
+                wait_for_idle_chat(&view, &mut visual);
+                assert!(chat_error(&view, &visual).is_some());
+            }
+        }
+
+        click_without_running_tasks(&mut visual, leak(row_selector(&ids[0])));
+        if moment == Moment::Unsaved {
+            click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        }
+        wait_until(&mut visual, |visual| {
+            open_id(&view, visual).as_ref() == Some(&ids[0])
+        });
+        if let Some((release, holder)) = held {
+            release.send(()).expect("the lock holder is waiting");
+            holder.join().expect("the lock holder ends");
+        }
+        settle_stored_work(&mut visual);
+
+        assert_eq!(
+            shown_texts(&view, &visual),
+            FOUR_MESSAGES.map(|(_, text)| text),
+            "{moment:?}"
+        );
+        chat_value(&view, &visual, |chat, cx| {
+            let texts = [
+                chat.draft(),
+                chat.error(),
+                chat.note(),
+                chat.raw_text(1, cx).as_deref(),
+                chat.reasoning_label(4).as_deref(),
+                chat.writing_status(cx).as_deref(),
+            ]
+            .map(|text| text.map(str::to_owned));
+            assert_eq!(texts, [const { None }; 6], "{moment:?}");
+            assert_eq!(chat.reasoning(), "", "{moment:?}");
+            assert!(!chat.is_generating() && !chat.can_retry(), "{moment:?}");
+            assert!(!chat.is_draft_unsaved(), "{moment:?}");
+        });
+        assert_eq!(
+            send_unavailable_reason(&view, &visual).as_deref(),
+            Some("Type a message to send it."),
+            "{moment:?}"
+        );
+    }
 }
 
 #[gpui::test]

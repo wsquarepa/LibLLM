@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::time::Instant;
 
 use crate::error::{ApiError, Result};
+use crate::redact::shown_url;
 use futures_util::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Stream, TryStreamExt, stream,
 };
@@ -162,12 +163,12 @@ impl ApiClient {
     /// without a model, and [`ApiError::Request`] or [`ApiError::Auth`] when the request cannot
     /// be made.
     pub async fn fetch_model_name(&self) -> Result<String> {
-        let url = format!("{}/models", self.base_url);
+        let url = self.models_url();
         let start = Instant::now();
         let name = async {
             let request = self
                 .client
-                .get(url)
+                .get(&url)
                 .timeout(std::time::Duration::from_secs(5));
             let body: serde_json::Value =
                 self.send(request, ErrorBody::Excerpt).await?.json().await?;
@@ -180,7 +181,7 @@ impl ApiClient {
                 })
         }
         .await
-        .inspect_err(|error| log_request_failure("client.models", start, error))?;
+        .inspect_err(|error| log_request_failure("client.models", &url, start, error))?;
         tracing::info!(
             phase = "request",
             result = "ok",
@@ -223,14 +224,15 @@ impl ApiClient {
         sampling: &SamplingParams,
     ) -> Result<impl Stream<Item = Result<String>> + use<>> {
         let start = Instant::now();
+        let url = self.completions_url();
         let request =
             self.completion_request(prompt, stop_tokens, sampling, CompletionMode::Stream);
         let response = self
             .send(request, ErrorBody::Excerpt)
             .await
-            .inspect_err(|err| log_request_failure("client.stream", start, err))?;
+            .inspect_err(|err| log_request_failure("client.stream", &url, start, err))?;
         Ok(completion_tokens(response_reader(response), start)
-            .inspect_err(move |err| log_request_failure("client.stream", start, err)))
+            .inspect_err(move |err| log_request_failure("client.stream", &url, start, err)))
     }
 
     /// Returns the text of a non-streaming completion or the request, decoding or server error.
@@ -248,7 +250,9 @@ impl ApiClient {
             CompletionEvent::parse(&response.bytes().await?)
         }
         .await
-        .inspect_err(|err| log_request_failure("client.complete", start, err))?
+        .inspect_err(|err| {
+            log_request_failure("client.complete", &self.completions_url(), start, err)
+        })?
         .unwrap_or_default();
         tracing::info!(
             phase = "done",
@@ -267,7 +271,7 @@ impl ApiClient {
         let start = Instant::now();
         let request = self
             .client
-            .get(url)
+            .get(&url)
             .timeout(std::time::Duration::from_secs(10));
         let result = async {
             let response = self.send(request, ErrorBody::Omit).await?;
@@ -275,7 +279,7 @@ impl ApiClient {
         }
         .await;
         result
-            .inspect_err(|err| log_request_failure(log_target, start, err))
+            .inspect_err(|err| log_request_failure(log_target, &url, start, err))
             .ok()
     }
 
@@ -328,14 +332,14 @@ impl ApiClient {
     ) -> Result<usize> {
         let url = format!("{}{}", self.base_url.trim_end_matches("/v1"), endpoint);
         let start = Instant::now();
-        let request = self.client.post(url).json(&body);
+        let request = self.client.post(&url).json(&body);
         let count = async {
             let response = self.send(request, ErrorBody::Omit).await?;
             let json = response.json().await?;
             extract(&json).ok_or(ApiError::MissingField { endpoint, field })
         }
         .await
-        .inspect_err(|err| log_request_failure(log_target, start, err))?;
+        .inspect_err(|err| log_request_failure(log_target, &url, start, err))?;
 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::debug!(
@@ -373,10 +377,6 @@ impl ApiClient {
         .await
     }
 
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-
     /// A client sending to `base_url` with this one's authentication and TLS settings.
     pub fn at_base_url(&self, base_url: &str) -> Self {
         Self {
@@ -386,9 +386,22 @@ impl ApiClient {
         }
     }
 
-    /// The URL completion requests are posted to.
-    pub fn completions_url(&self) -> String {
+    fn models_url(&self) -> String {
+        format!("{}/models", self.base_url)
+    }
+
+    fn completions_url(&self) -> String {
         format!("{}/completions", self.base_url)
+    }
+
+    /// The URL of the model list as [`shown_url`] renders it.
+    pub fn shown_models_url(&self) -> String {
+        shown_url(&self.models_url())
+    }
+
+    /// The URL of completion requests as [`shown_url`] renders it.
+    pub fn shown_completions_url(&self) -> String {
+        shown_url(&self.completions_url())
     }
 
     fn completion_request(
@@ -428,9 +441,10 @@ impl ApiClient {
     }
 }
 
-fn log_request_failure(operation: &str, start: Instant, error: &ApiError) {
+fn log_request_failure(operation: &str, url: &str, start: Instant, error: &ApiError) {
     tracing::error!(
         operation,
+        url = shown_url(url),
         phase = "request",
         result = "error",
         elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
@@ -1121,12 +1135,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_url_no_request_can_be_made_to_is_left_out_of_the_error() {
+        for url in [
+            "ann:hunter2@127.0.0.1:1/v1",
+            "ftp://ann:hunter2@127.0.0.1:1/v1",
+            "http://ann:hunter2@:1/v1",
+        ] {
+            let client = ApiClient::new(url, false, Auth::None);
+
+            let error = client.fetch_model_name().await.unwrap_err();
+
+            let shown = format!("{} {error:?}", error_chain(&error));
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_refused_connection_says_why_and_hides_the_urls_secrets() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        // reqwest moves userinfo into a header before it sends, so the query is what reaches the
-        // error. The `)` would end a URL found by scanning text.
         let client = ApiClient::new(
             &format!("http://someone:pass)word@{address}/v1"),
             false,
@@ -1144,7 +1172,6 @@ mod tests {
         let chain = error_chain(&error);
         assert_eq!(error.to_string(), "HTTP request failed");
         assert!(chain.to_lowercase().contains("refused"), "{chain}");
-        assert!(chain.contains("api_key=REDACTED"), "{chain}");
         for secret in ["pass)word", "pass%29word", "query)secret", "query%29secret"] {
             assert!(!chain.contains(secret), "{chain}");
             assert!(!format!("{error:?}").contains(secret), "{error:?}");

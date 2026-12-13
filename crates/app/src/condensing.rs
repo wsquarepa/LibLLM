@@ -458,7 +458,7 @@ impl CondensePlan {
         files: Option<(&mut FileSummarizer, Vec<FileToSummarize>)>,
     ) -> Result<Condensed, CondenseError> {
         let client = ctx.summarization_client();
-        let url = client.completions_url();
+        let url = client.shown_completions_url();
         let summarizer = Summarizer::new(client, ctx.summarization.prompt.clone());
         let request: Vec<&Message> = self.request.iter().collect();
         let budget = ctx
@@ -1073,6 +1073,37 @@ mod tests {
         ));
         assert!(prompts(&main).await.is_empty());
         assert_eq!(prompts(&summarizing).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_summary_request_names_its_url_without_the_login() {
+        let mut store = store();
+        store_branch(&mut store, six_turns());
+        let main = MockServer::start().await;
+        let silent = summarizing_server(" ").await;
+        let with_login = api_url(&silent).replace("http://", "http://ann:hunter2@");
+        for url in [
+            "http://ann:hunter2@127.0.0.1:1/v1",
+            "ann:hunter2@127.0.0.1:1/v1",
+            &with_login,
+        ] {
+            let mut ctx = condensing_context(&store, &main);
+            ctx.summarization.api_url = Some(url.to_owned());
+
+            let error = condense(
+                &ctx,
+                &store.session_id,
+                None,
+                Vec::new(),
+                &StopHandle::default(),
+            )
+            .await
+            .expect_err("no summary is made");
+
+            let shown = format!("{} {error:?}", error_chain(&error));
+            assert!(shown.contains("the summary request to "), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
     }
 
     #[tokio::test]

@@ -12,8 +12,7 @@ pub enum ApiError {
     /// A reqwest transport, connection, or response-parse error. Its causes say why, such as a
     /// refused connection, so show it with its source chain.
     ///
-    /// Built only by `From`, which redacts secrets in the request URL (query values, userinfo)
-    /// before either `Display` or `Debug` can show them.
+    /// Built only by `From`, which takes the request URL out, since it can hold a login or a key.
     #[error("HTTP request failed")]
     Request(#[source] reqwest::Error),
 
@@ -66,7 +65,7 @@ pub enum ApiError {
 
 impl From<reqwest::Error> for ApiError {
     fn from(error: reqwest::Error) -> Self {
-        ApiError::Request(crate::redact::redact_request_url(error))
+        ApiError::Request(error.without_url())
     }
 }
 

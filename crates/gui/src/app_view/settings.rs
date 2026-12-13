@@ -602,7 +602,7 @@ impl AppView {
             return;
         };
         modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
-        let url = format!("{}/models", client.base_url());
+        let url = client.shown_models_url();
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
             let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {

@@ -1207,6 +1207,9 @@ mod tests {
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1/")]);
         let connection = resolve_connection(&Config::default(), &env, &ConnectionFlags::default());
 
-        assert_eq!(connection.build_client().base_url(), "http://env.test/v1");
+        assert_eq!(
+            connection.build_client().shown_models_url(),
+            "http://env.test/v1/models"
+        );
     }
 }

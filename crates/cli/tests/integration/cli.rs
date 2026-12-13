@@ -779,18 +779,15 @@ fn debug_log_redacts_current_and_archived_passkeys() {
 }
 
 #[test]
-fn debug_log_hides_the_secrets_of_the_connection() {
-    for (case, config, api_url) in [
-        (
-            "a login written in the wrong form",
-            "auth = \"hunter2\"\n",
-            "http://127.0.0.1:1/v1",
-        ),
-        (
-            "a login in the URL and one in the environment",
-            "[auth]\ntype = \"bearer\"\ntoken = \"hunter2\"\n",
-            "http://ann:hunter2@127.0.0.1:1/v1",
-        ),
+fn debug_log_hides_secrets_and_private_text() {
+    let bearer = "[auth]\ntype = \"bearer\"\ntoken = \"hunter2\"\n";
+    for (config, api_url) in [
+        ("auth = \"hunter2\"\n", "http://127.0.0.1:1/v1"),
+        (bearer, "http://ann:hunter2@127.0.0.1:1/v1"),
+        (bearer, "http://ann:)hunter2@127.0.0.1:1/v1"),
+        (bearer, "HTTP://ann:hunter2@127.0.0.1:1/v1"),
+        (bearer, "ann:hunter2@127.0.0.1:1/v1"),
+        (bearer, "http://127.0.0.1:1/v1?key=hunter2"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("debug.log");
@@ -805,19 +802,29 @@ fn debug_log_hides_the_secrets_of_the_connection() {
             .arg(&data_dir)
             .arg("--debug")
             .arg(&log)
-            .args(["--log-filter", "trace", "--no-encrypt", "-m", "hello"])
+            .args(["--log-filter", "trace", "--no-encrypt"])
+            .args(["-m", "my diary", "--system-prompt=my diary"])
+            .args(["--scenario", "my diary", "--note", "my diary"])
             .args(["--api-url", api_url])
             .output()
             .unwrap();
 
-        assert!(!output.status.success(), "{case}");
+        assert!(!output.status.success(), "{api_url}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("hunter2"), "{api_url}: {stderr}");
         let contents = std::fs::read_to_string(log).unwrap();
-        assert!(contents.contains("config.load"), "{case}: {contents}");
         let leaks: Vec<_> = contents
             .lines()
-            .filter(|line| line.contains("hunter2"))
+            .filter(|line| line.contains("hunter2") || line.contains("diary"))
             .collect();
-        assert!(leaks.is_empty(), "{case}: {leaks:#?}");
+        assert!(leaks.is_empty(), "{api_url}: {leaks:#?}");
+        assert!(
+            contents.contains(
+                "--data --no-encrypt --message --system-prompt --note --api-url --scenario \
+                 --debug --log-filter"
+            ),
+            "{contents}"
+        );
     }
 }
 

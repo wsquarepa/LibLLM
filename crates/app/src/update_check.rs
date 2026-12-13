@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use adamantine_core::text::error_chain;
+use adamantine_protocol::redact::shown_url;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -160,7 +161,7 @@ async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) ->
             .send()
             .await
             .map_err(|source| UpdateCheckError::Request {
-                url: url.to_owned(),
+                url: shown_url(url),
                 source: source.without_url(),
             })?;
     let status = response.status();
@@ -178,7 +179,7 @@ async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) ->
             }
         };
         return Err(UpdateCheckError::HttpStatus {
-            url: url.to_owned(),
+            url: shown_url(url),
             status,
             body_excerpt: String::from_utf8_lossy(&excerpt).into_owned(),
             source,
@@ -188,7 +189,7 @@ async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) ->
         .json()
         .await
         .map_err(|source| UpdateCheckError::Decode {
-            url: url.to_owned(),
+            url: shown_url(url),
             status,
             source: source.without_url(),
         })
@@ -296,7 +297,7 @@ pub async fn check_for_update(check: &UpdateCheck) -> Result<Option<NewerRelease
     let outcome = lookup_update(check).await;
     if let Err(error) = &outcome {
         tracing::warn!(
-            api_base = %check.api_base,
+            api_base = shown_url(&check.api_base),
             channel = %check.channel,
             error = %error_chain(&error),
             "update.check_failed"
@@ -654,12 +655,23 @@ mod tests {
         else {
             panic!("expected an HTTP status error, got {result:?}");
         };
-        assert_eq!(
-            url,
-            format!("{}/repos/{REPO}/releases?per_page=100", server.uri())
-        );
+        assert_eq!(url, format!("{}/repos/{REPO}/releases", server.uri()));
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body_excerpt, "boom");
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_names_its_url_without_the_login() {
+        let client = build_client(None).unwrap();
+
+        let error = fetch_releases(&client, "http://ann:hunter2@127.0.0.1:1")
+            .await
+            .err()
+            .expect("nothing listens there");
+
+        let shown = format!("{} {error:?}", error_chain(&error));
+        assert!(shown.contains("http://127.0.0.1:1/repos/"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 
     #[tokio::test]

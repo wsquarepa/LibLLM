@@ -44,7 +44,7 @@ pub enum ConnectionReport {
     Reachable {
         model: String,
     },
-    /// `url` is the request that failed; `reason` carries the HTTP status or the connection
+    /// `url` is the request that failed, without its login and query; `reason` carries the HTTP status or the connection
     /// error.
     Failed {
         url: String,
@@ -58,7 +58,7 @@ pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
     match client.fetch_model_name().await {
         Ok(model) => ConnectionReport::Reachable { model },
         Err(error) => ConnectionReport::Failed {
-            url: format!("{}/models", client.base_url()),
+            url: client.shown_models_url(),
             reason: user_text(&error),
         },
     }

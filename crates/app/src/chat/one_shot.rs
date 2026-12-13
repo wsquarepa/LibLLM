@@ -19,7 +19,6 @@ use adamantine_core::system_prompt::built_in_for;
 use adamantine_core::text::folded_name;
 use adamantine_protocol::ApiError;
 use adamantine_protocol::error::user_text;
-use adamantine_protocol::redact::redact_error_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, save_session_for_mode};
@@ -461,7 +460,7 @@ pub async fn send_one_shot(
         .stream_completion(&fitted.text, &stops, &sampling, writer)
         .await
         .map_err(|source| OneShotError::Completion {
-            url: redact_error_text(&client.completions_url()),
+            url: client.shown_completions_url(),
             source,
         })?;
     let received = prompt.received_reply(&reply);
@@ -558,9 +557,9 @@ fn chain_ended(
         } => {
             return Err(OneShotError::GroupReply {
                 id: id.to_owned(),
-                url: redact_error_text(&url),
+                url,
                 status,
-                body_excerpt: redact_error_text(&body_excerpt),
+                body_excerpt,
             });
         }
         ChainEnd::EmptyReply => return Err(OneShotError::GroupReplyEmpty { id: id.to_owned() }),
@@ -620,7 +619,7 @@ async fn condense_before_send(
             writeln!(
                 diagnostics,
                 "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
-                redact_error_text(&user_text(&error))
+                user_text(&error)
             )
             .map_err(OneShotError::Diagnostics)?;
             Ok(false)

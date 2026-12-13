@@ -1132,7 +1132,7 @@ impl GenerationTask {
             other => (None, adamantine_protocol::error::user_text(other)),
         };
         ChatEvent::Failed {
-            url: self.client.completions_url(),
+            url: self.client.shown_completions_url(),
             status,
             body_excerpt: body.chars().take(BODY_EXCERPT_CHARS).collect(),
         }

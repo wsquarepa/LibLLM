@@ -709,8 +709,8 @@ async fn a_value_typed_but_not_entered_is_saved_when_settings_closes(cx: &mut Te
         Some("http://left-in-place.test/v1")
     );
     assert_eq!(
-        current_client(&view, &visual).base_url(),
-        "http://left-in-place.test/v1"
+        current_client(&view, &visual).shown_models_url(),
+        "http://left-in-place.test/v1/models"
     );
 }
 
@@ -1067,8 +1067,8 @@ async fn a_url_set_by_the_environment_is_read_only_and_names_the_variable(cx: &m
     assert_eq!(after.value, "http://from-env.test/v1");
     assert_eq!(saved_config().api_url, None);
     assert_eq!(
-        current_client(&view, &visual).base_url(),
-        "http://from-env.test/v1"
+        current_client(&view, &visual).shown_models_url(),
+        "http://from-env.test/v1/models"
     );
 }
 
@@ -1089,8 +1089,8 @@ async fn editing_the_url_saves_it_and_rebuilds_the_client(cx: &mut TestAppContex
         Some("http://typed.test/v1")
     );
     assert_eq!(
-        current_client(&view, &visual).base_url(),
-        "http://typed.test/v1"
+        current_client(&view, &visual).shown_models_url(),
+        "http://typed.test/v1/models"
     );
 }
 

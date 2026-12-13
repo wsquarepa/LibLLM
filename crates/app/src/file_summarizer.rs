@@ -17,7 +17,6 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::error::{ApiError, user_text};
-use adamantine_protocol::redact::redact_error_text;
 use adamantine_protocol::summarize::SAFETY_PAD;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
@@ -551,12 +550,12 @@ async fn run_summary_task(
         let error = match tokio::time::timeout(per_call_timeout, call).await {
             Ok(Ok(text)) => return Ok(text.trim().to_owned()),
             Ok(Err(source)) => FileSummaryError::Request {
-                url: redact_error_text(&client.completions_url()),
+                url: client.shown_completions_url(),
                 attempt,
                 source,
             },
             Err(source) => FileSummaryError::Timeout {
-                url: redact_error_text(&client.completions_url()),
+                url: client.shown_completions_url(),
                 attempt,
                 timeout: per_call_timeout,
                 source,

@@ -585,11 +585,15 @@ impl AppView {
                 return;
             }
         };
-        tracing::info!(
-            operation = request.operation(),
-            list = ?request.list(),
-            "app_view.library_change"
-        );
+        if let Outcome::Restored(Some(_)) = &outcome {
+            tracing::warn!(list = ?request.list(), "app_view.preset_restore_refused");
+        } else {
+            tracing::info!(
+                operation = request.operation(),
+                list = ?request.list(),
+                "app_view.library_change"
+            );
+        }
         if let Some(reported) = reported {
             reported.finish(window, cx);
         }

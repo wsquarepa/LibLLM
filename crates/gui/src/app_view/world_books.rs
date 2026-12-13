@@ -139,7 +139,7 @@ impl AppView {
                 name: name.clone(),
             },
             move |db, config_path| {
-                worldbooks::rename(db, id, &name)?;
+                db.rename_worldbook(id, &name)?;
                 Ok(list_books(db, config_path))
             },
             move |view, renamed, window, cx| match renamed {
@@ -173,7 +173,7 @@ impl AppView {
         let library = library.clone();
         self.read(
             Read::NextWorldBook,
-            move |db| worldbooks::load(db, id),
+            move |db| db.get_worldbook(id),
             move |view, loaded, window, cx| match loaded {
                 Ok(book) => {
                     library.update(cx, |library, cx| {

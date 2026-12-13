@@ -1,6 +1,5 @@
 //! Retry, edit, branch switching, copy and display rules.
 
-use adamantine_app::sessions_store::{self};
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
@@ -321,7 +320,7 @@ async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut Tes
     {
         let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
             .expect("the database opens");
-        sessions_store::delete_session(&db, &id).expect("session is deleted");
+        db.delete_session(&id).expect("session is deleted");
     }
 
     click(&mut visual, leak(previous_selector(1)));

@@ -613,7 +613,7 @@ impl AppView {
         self.write_sessions(
             "delete",
             SessionWrite::Delete(id.clone()),
-            move |db| sessions_store::delete_session(db, &deleted),
+            move |db| db.delete_session(&deleted),
             move |view, (), _, cx| {
                 let opening = match view.current_opening() {
                     Opening::Session(open) if open == id => Opening::MostRecent,

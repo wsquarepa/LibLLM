@@ -1267,7 +1267,7 @@ async fn a_remembered_session_that_is_gone_falls_back_to_the_most_recent(cx: &mu
     {
         let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
             .expect("the database opens");
-        sessions_store::delete_session(&db, &ids[0]).expect("session is deleted");
+        db.delete_session(&ids[0]).expect("session is deleted");
     }
 
     let (view, visual) = relaunch(cx);

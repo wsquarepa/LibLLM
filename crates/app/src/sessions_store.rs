@@ -623,11 +623,6 @@ pub fn rename_session(db: &Database, id: &str, name: &str) -> Result<(), Session
     Ok(())
 }
 
-pub fn delete_session(db: &Database, id: &str) -> Result<(), SessionStoreError> {
-    db.delete_session(id)?;
-    Ok(())
-}
-
 pub fn open_session(db: &Database, id: &str) -> Result<Session, SessionStoreError> {
     Ok(db.load_session(id)?)
 }

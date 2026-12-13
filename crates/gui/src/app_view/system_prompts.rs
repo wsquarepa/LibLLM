@@ -66,7 +66,7 @@ impl AppView {
                 session: session_id.clone(),
                 prompt: prompt_id,
             },
-            move |db| session_prompt::set_for_session(db, &session_id, prompt_id),
+            move |db| db.set_session_system_prompt(&session_id, prompt_id),
             |view, (), _, cx| view.refresh_open_session(cx),
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
@@ -89,7 +89,7 @@ impl AppView {
                 session: session_id.clone(),
                 note: note.clone(),
             },
-            move |db| session_prompt::set_note_for_session(db, &session_id, &note),
+            move |db| db.set_session_author_note(&session_id, &note),
             |view, (), _, cx| view.publish_prompt_chip(cx),
             move |view, message, _, cx| {
                 let (session_id, note) = unstored;
@@ -183,7 +183,7 @@ impl AppView {
             } => self.write_system_prompts(
                 asked,
                 move |db| match id {
-                    Some(id) => system_prompts::save(db, id, &name, &content).map(|()| id),
+                    Some(id) => db.update_system_prompt(id, &name, &content).map(|()| id),
                     None => system_prompts::create(db, &name, &content),
                 },
                 move |saved, window, cx| {
@@ -199,7 +199,7 @@ impl AppView {
             ),
             SystemPromptRequest::Delete(id) => self.write_system_prompts(
                 asked,
-                move |db| system_prompts::delete(db, id),
+                move |db| db.delete_system_prompt(id),
                 move |deleted, window, cx| {
                     library.update(cx, |library, cx| library.system_prompt_delete_finished(cx));
                     if let Err(error) = deleted {

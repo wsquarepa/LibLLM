@@ -1007,7 +1007,9 @@ async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[2].as_str()));
     search(&mut visual, "lighthouse");
-    sessions_store::delete_session(&other_connection(), &ids[0]).expect("session is deleted");
+    other_connection()
+        .delete_session(&ids[0])
+        .expect("session is deleted");
 
     let harbour = hit_of(&view, &visual, "Harbour");
     click(&mut visual, leak(hit_row_selector(harbour)));
@@ -1408,7 +1410,9 @@ async fn the_hits_left_after_a_gone_one_start_where_the_hits_started(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "lighthouse");
     let first_before = bounds_of(&mut visual, leak(hit_row_selector(0)));
-    sessions_store::delete_session(&other_connection(), &ids[0]).expect("session is deleted");
+    other_connection()
+        .delete_session(&ids[0])
+        .expect("session is deleted");
 
     let harbour = hit_of(&view, &visual, "Harbour");
     click(&mut visual, leak(hit_row_selector(harbour)));

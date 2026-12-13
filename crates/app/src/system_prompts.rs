@@ -37,18 +37,6 @@ pub fn create(db: &Database, name: &str, content: &str) -> Result<Uuid> {
     Ok(id)
 }
 
-/// Replaces the name, trimmed, and the content of the prompt `id`. Returns
-/// `NotFound`, `RenameBuiltinSystemPrompt`, `BlankName` or `NameInUse`.
-pub fn save(db: &Database, id: Uuid, name: &str, content: &str) -> Result<()> {
-    db.update_system_prompt(id, name, content)
-}
-
-/// Moves the sessions linking `id` to their type's built-in and deletes the prompt. Returns
-/// `NotFound` or `DeleteBuiltinSystemPrompt`.
-pub fn delete(db: &Database, id: Uuid) -> Result<()> {
-    db.delete_system_prompt(id)
-}
-
 /// The name a copy of the prompt named `source` starts with: the first of "`source` copy",
 /// "`source` copy 2" and so on that no prompt in `prompts` has, ignoring case as prompt names
 /// are unique.

@@ -146,29 +146,6 @@ pub fn choices_for_session(
     })
 }
 
-/// Stores the session's author's note: text that is empty or only whitespace is no note, and the
-/// depth and pin are kept. Errors with [`SessionStoreError::NotFound`] for an unknown session.
-pub fn set_note_for_session(
-    db: &Database,
-    session_id: &str,
-    note: &AuthorNote,
-) -> Result<(), SessionStoreError> {
-    db.set_session_author_note(session_id, note)?;
-    Ok(())
-}
-
-/// Links the stored session to the prompt `prompt_id`. Errors with
-/// [`SessionStoreError::NotFound`] for an unknown session, and with
-/// [`SessionStoreError::Storage`] for an unknown prompt.
-pub fn set_for_session(
-    db: &Database,
-    session_id: &str,
-    prompt_id: Uuid,
-) -> Result<(), SessionStoreError> {
-    db.set_session_system_prompt(session_id, prompt_id)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use adamantine_core::session::Session;
@@ -253,7 +230,7 @@ mod tests {
             depth: 9,
             at_top: true,
         };
-        set_note_for_session(&db, "solo", &note).unwrap();
+        db.set_session_author_note("solo", &note).unwrap();
 
         let plain = choices_for_session(&db, "plain").unwrap();
         let solo = choices_for_session(&db, "solo").unwrap();
@@ -273,8 +250,8 @@ mod tests {
             }
         );
         assert!(matches!(
-            set_note_for_session(&db, "nope", &note),
-            Err(SessionStoreError::NotFound { .. })
+            db.set_session_author_note("nope", &note),
+            Err(adamantine_storage::DbError::SessionNotFound { .. })
         ));
     }
 
@@ -312,7 +289,7 @@ mod tests {
         db.insert_session("solo", &Session::default(), None)
             .unwrap();
         bind_character(&mut db, "solo", &ada_id).unwrap();
-        set_for_session(&db, "plain", muse).unwrap();
+        db.set_session_system_prompt("plain", muse).unwrap();
 
         let plain = choices_for_session(&db, "plain").unwrap();
         let solo = choices_for_session(&db, "solo").unwrap();

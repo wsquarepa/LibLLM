@@ -167,19 +167,6 @@ pub fn summary(
         }))
 }
 
-/// Renames the World book `id`, keeping every attachment, which refers to its UUID. Errors with
-/// [`DbError::NameInUse`] when another book has the name in any capitalisation, and
-/// with [`DbError::BlankName`] for a blank name.
-pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<(), DbError> {
-    db.rename_worldbook(id, name)
-}
-
-/// The stored World book `id`, for the editor. Errors with [`DbError::NotFound`] when
-/// there is none.
-pub fn load(db: &Database, id: Uuid) -> Result<WorldBook, DbError> {
-    db.get_worldbook(id)
-}
-
 /// Stores `book` as the World book `id`, keeping its UUID and every attachment, or as a new book
 /// under a new UUID when `id` is `None`. Returns the book's UUID. Errors with
 /// [`DbError::NameInUse`] when another book has the name in any capitalisation, and

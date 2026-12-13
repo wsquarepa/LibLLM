@@ -8,10 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::sessions_store::{
-    SessionStoreError, create_session, delete_session, fork_session, list_sessions, open_session,
-    rename_session,
+    SessionStoreError, create_session, fork_session, list_sessions, open_session, rename_session,
 };
-use adamantine_app::{sampling_presets, session_prompt, system_prompts};
+use adamantine_app::{sampling_presets, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::character::CharacterId;
@@ -172,7 +171,7 @@ fn deleting_removes_the_session_and_its_messages() {
         .unwrap();
     let kept = create_session(&mut db).unwrap();
 
-    delete_session(&db, "gone").unwrap();
+    db.delete_session("gone").unwrap();
 
     let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed.len(), 1);
@@ -187,10 +186,10 @@ fn deleting_removes_the_session_and_its_messages() {
 fn deleting_a_missing_session_names_the_id() {
     let (_dir, db) = database();
 
-    let error = delete_session(&db, "missing").unwrap_err();
+    let error = db.delete_session("missing").unwrap_err();
 
     assert!(
-        matches!(&error, SessionStoreError::NotFound { id } if id == "missing"),
+        matches!(&error, DbError::SessionNotFound { id } if id == "missing"),
         "{error:?}"
     );
 }
@@ -341,7 +340,7 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     db.set_session_sampling_preset("configured", preset)
         .unwrap();
     let prompt = system_prompts::create(db, "Terse prompt", "Be terse.").unwrap();
-    session_prompt::set_for_session(db, "configured", prompt).unwrap();
+    db.set_session_system_prompt("configured", prompt).unwrap();
     preset
 }
 

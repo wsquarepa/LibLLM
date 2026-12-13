@@ -455,19 +455,6 @@ impl ActionValueChange {
     }
 }
 
-/// Converts a character card's scenario string into a session-owned `Option<String>`.
-///
-/// Returns `None` when `scenario` is empty or whitespace-only, matching the session's
-/// convention that `scenario = None` means "no scenario set". The caller owns the
-/// returned string; subsequent edits to the card do not affect the session.
-pub fn inherit_card_scenario(scenario: &str) -> Option<String> {
-    if scenario.trim().is_empty() {
-        None
-    } else {
-        Some(scenario.to_owned())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rand::SeedableRng;
@@ -910,18 +897,5 @@ mod tests {
             let error = ActionValueSnapshot::decode(stored).unwrap_err();
             assert!(error.to_string().contains(stored), "{error}");
         }
-    }
-
-    #[test]
-    fn inherit_card_scenario_returns_some_for_non_empty() {
-        assert_eq!(
-            inherit_card_scenario("Templated."),
-            Some("Templated.".to_owned())
-        );
-    }
-
-    #[test]
-    fn inherit_card_scenario_returns_none_for_whitespace_only() {
-        assert_eq!(inherit_card_scenario("   \n  "), None);
     }
 }

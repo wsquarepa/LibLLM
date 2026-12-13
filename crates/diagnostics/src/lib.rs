@@ -14,7 +14,7 @@ mod timings;
 
 pub use banner::BuildInfo;
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +39,7 @@ const TEMP_LOG_PREFIX: &str = "adamantine-debug-";
 /// boundary.
 pub const LOG_FILTER_ENV: &str = "ADAMANTINE_LOG";
 
-/// Errors from diagnostics initialization, log cleanup, log copying, and report writing.
+/// Errors from diagnostics initialization, log cleanup, and report writing.
 #[derive(Debug, thiserror::Error)]
 pub enum DiagnosticsError {
     #[error("{context}")]
@@ -51,12 +51,6 @@ pub enum DiagnosticsError {
 
     #[error("diagnostics already initialized")]
     AlreadyInitialized,
-
-    #[error("diagnostics are not initialized")]
-    NotInitialized,
-
-    #[error("no debug log file is active (run with --debug or --timings to enable)")]
-    NoDebugLog,
 
     #[error("invalid filter directive: {directive}")]
     InvalidFilter {
@@ -92,7 +86,6 @@ pub struct CleanupSummary {
 pub struct DiagnosticsGuard;
 
 struct DiagnosticsState {
-    debug_path: Option<PathBuf>,
     debug_file: Option<Mutex<File>>,
     timing_layer_finalizer: Option<Box<dyn Fn() -> Result<(), DiagnosticsError> + Send + Sync>>,
 }
@@ -235,7 +228,6 @@ pub fn init(params: InitParams<'_>) -> Result<DiagnosticsGuard, DiagnosticsError
     })?;
 
     let state = DiagnosticsState {
-        debug_path,
         debug_file: debug_file.map(Mutex::new),
         timing_layer_finalizer: timing_finalizer,
     };
@@ -283,49 +275,6 @@ pub fn cleanup_temp_logs() -> Result<CleanupSummary, DiagnosticsError> {
         }
     }
     Ok(CleanupSummary { removed, failed })
-}
-
-pub fn copy_current_log_to(path: &Path) -> Result<(), DiagnosticsError> {
-    let Some(state) = DIAGNOSTICS.get() else {
-        return Err(DiagnosticsError::NotInitialized);
-    };
-    let Some(ref debug_path) = state.debug_path else {
-        return Err(DiagnosticsError::NoDebugLog);
-    };
-    if let Some(ref file) = state.debug_file
-        && let Ok(mut file) = file.lock()
-    {
-        let _ = file.flush();
-    }
-    let mut source = File::open(debug_path).map_err(|e| DiagnosticsError::Io {
-        context: format!(
-            "failed to open active debug log at {}",
-            debug_path.display()
-        ),
-        source: e,
-    })?;
-    let mut destination = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| DiagnosticsError::Io {
-            context: format!("failed to create {}", path.display()),
-            source: e,
-        })?;
-    std::io::copy(&mut source, &mut destination).map_err(|e| DiagnosticsError::Io {
-        context: format!("failed to copy debug log to {}", path.display()),
-        source: e,
-    })?;
-    destination.flush().map_err(|e| DiagnosticsError::Io {
-        context: "failed to flush destination log file".to_owned(),
-        source: e,
-    })?;
-    adamantine_core::crypto::chmod_0600(path).map_err(|source| DiagnosticsError::Io {
-        context: format!("failed to set permissions on {}", path.display()),
-        source,
-    })?;
-    Ok(())
 }
 
 fn open_debug_file(debug_override: Option<&Path>) -> Result<(PathBuf, File), DiagnosticsError> {

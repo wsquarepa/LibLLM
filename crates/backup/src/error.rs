@@ -375,17 +375,20 @@ pub enum BackupError {
         source: std::io::Error,
     },
 
-    /// Copying the index sidecar during rekey preparation failed.
-    #[error("stage index.json.pre-rekey")]
-    RekeyStageIndexSidecar(#[source] std::io::Error),
-
-    /// Restoring the index from the sidecar during rollback failed.
+    /// Restoring the index from the sidecar an older build left failed.
     #[error("restore index.json from sidecar")]
     RekeyRestoreIndexSidecar(#[source] std::io::Error),
 
     /// An active base chain is missing its wrapped DEK during rekey.
     #[error("active chain {id} missing wrapped DEK")]
     RekeyMissingWrappedDek { id: String },
+
+    /// The header of an active base holds another key than the index.
+    #[error(
+        "base {id}: the key in its header is not the one in the backup index; \
+         rebuild the backup index, then try again"
+    )]
+    RekeyHeaderMismatch { id: String },
 
     /// Unwrapping a DEK during rekey failed.
     #[error("unwrap DEK of active chain {id}")]
@@ -424,10 +427,9 @@ pub enum BackupError {
     )]
     RekeyJournalNoKek,
 
-    // ---- orphan sidecar removal ----
-    /// Removing an orphaned rekey sidecar failed.
-    #[error("remove orphan sidecar {path}")]
-    RemoveOrphanSidecar {
+    /// The changes made in a directory could not be flushed to disk.
+    #[error("flush {path} to disk")]
+    SyncDirectory {
         path: PathBuf,
         #[source]
         source: std::io::Error,
@@ -568,16 +570,33 @@ pub enum BackupError {
 #[error(
     "rekey journal present but current passkey fingerprint ({current}) matches neither \
      old_fp ({old_fp}) nor new_fp ({new_fp}); cannot auto-recover. \
-     To abandon the rekey manually: (1) rename '{sidecar}' over '{index}' to restore the \
-     pre-rekey index, (2) delete '{journal}' to remove the journal."
+     To abandon the rekey manually: {}",
+    self.manual_steps()
 )]
 pub struct RekeyJournalUnresolvable {
     pub current: String,
     pub old_fp: String,
     pub new_fp: String,
-    pub sidecar: PathBuf,
+    /// The index from before the change, when an older build left one. Without it `index` is
+    /// still the one from before.
+    pub sidecar: Option<PathBuf>,
     pub index: PathBuf,
     pub journal: PathBuf,
+}
+
+impl RekeyJournalUnresolvable {
+    fn manual_steps(&self) -> String {
+        let journal = self.journal.display();
+        match &self.sidecar {
+            Some(sidecar) => format!(
+                "(1) rename '{}' over '{}' to restore the pre-rekey index, \
+                 (2) delete '{journal}' to remove the journal.",
+                sidecar.display(),
+                self.index.display()
+            ),
+            None => format!("delete '{journal}' to remove the journal."),
+        }
+    }
 }
 
 /// Convenience alias used throughout the backup crate.

@@ -1679,7 +1679,7 @@ mod tests {
         conn.execute_batch(&new_keys.db_key().rekey_pragma())
             .unwrap();
         drop(conn);
-        crate::rekey::finalize_rekey(data_dir).unwrap();
+        crate::rekey::settle_rekey(data_dir, Some(new_keys.backup_key())).unwrap();
     }
 
     #[test]

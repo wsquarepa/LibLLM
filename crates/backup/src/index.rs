@@ -479,7 +479,7 @@ pub fn open_index(path: &Path, kek: Option<&[u8; 32]>) -> Result<BackupIndex> {
         .ok_or_else(|| BackupError::BackupsDirNoParent {
             path: backups_dir.to_owned(),
         })?;
-    crate::rekey::recover_journal_if_present(data_dir, kek)?;
+    crate::rekey::settle_rekey(data_dir, kek)?;
     let mut index = load_index(path)?;
     let starting_version = index.version;
     crate::migrations::run_migrations(&mut index, backups_dir, kek)?;

@@ -254,15 +254,13 @@ async fn an_interrupted_passkey_change_is_resolved_right_after_unlock(cx: &mut T
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let startup = interrupted_passkey_change_startup();
-    let before_the_change =
-        std::fs::read(pre_rekey_sidecar_path()).expect("the index from before the change reads");
+    let before_the_change = backup_index_bytes();
     assert!(rekey_journal_path().exists());
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     wait_until(&mut visual, |_| !rekey_journal_path().exists());
 
-    assert!(!pre_rekey_sidecar_path().exists());
     assert_eq!(backup_index_bytes(), before_the_change);
     assert_eq!(*feedback.borrow(), []);
     assert_eq!(
@@ -288,18 +286,20 @@ async fn a_passkey_change_interrupted_after_the_rekey_is_finished_right_after_un
         .rekey(keys.db_key(), new_keys.db_key())
         .expect("the database is rekeyed");
     drop(database);
-    let after_the_change = backup_index_bytes();
+    let before_the_change = backup_index_bytes();
     let startup = launch::acquire(&Target::explicit(&dir));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
     wait_until(&mut visual, |_| !rekey_journal_path().exists());
 
-    assert!(!pre_rekey_sidecar_path().exists());
-    assert_eq!(
+    let verified = adamantine_backup::verify::verify_chain(&dir, Some(&new_keys), None, true)
+        .expect("the index opens");
+    assert_eq!(verified.errors, Vec::<String>::new());
+    assert_ne!(
         backup_index_bytes(),
-        after_the_change,
-        "the index keeps the new passkey"
+        before_the_change,
+        "the index takes the new passkey"
     );
     assert_eq!(*feedback.borrow(), []);
 }

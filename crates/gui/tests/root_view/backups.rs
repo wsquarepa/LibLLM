@@ -443,13 +443,7 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
     let steps = settings_modal(&view, &visual)
         .read_with(&visual, |settings, _| settings.backup_points_status())
         .expect("the steps are shown in place of the points");
-    let rename = format!(
-        "1. Rename '{}' over '{}'",
-        pre_rekey_sidecar_path().display(),
-        backup_index_path().display()
-    );
-    let delete = format!("2. Delete '{}'", rekey_journal_path().display());
-    assert!(steps.contains(&rename), "{steps}");
+    let delete = format!("1. Delete '{}'", rekey_journal_path().display());
     assert!(steps.contains(&delete), "{steps}");
 
     // The toast covers part of Settings, so it goes before the actions are clicked. None of
@@ -472,8 +466,7 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
     assert_eq!(backup_index_bytes(), index, "no action touched the index");
     assert!(rekey_journal_path().exists());
 
-    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
-    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("the step is done");
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
@@ -512,8 +505,7 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
     );
     assert_eq!(toast_count(&mut visual), 1);
 
-    std::fs::rename(pre_rekey_sidecar_path(), backup_index_path()).expect("step 1 is done");
-    std::fs::remove_file(rekey_journal_path()).expect("step 2 is done");
+    std::fs::remove_file(rekey_journal_path()).expect("the step is done");
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     open_settings_at(&mut visual, Section::DataSecurity);

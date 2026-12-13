@@ -103,8 +103,9 @@ impl BackupPoint {
      the one before it, so the backup index cannot open."
 )]
 pub struct IndexUnavailable {
-    /// The index as it was before the change.
-    sidecar: PathBuf,
+    /// The index as it was before the change, when an older build left a copy. Without one
+    /// `index` is still that index.
+    sidecar: Option<PathBuf>,
     index: PathBuf,
     journal: PathBuf,
 }
@@ -125,13 +126,16 @@ impl IndexUnavailable {
 
     /// The manual recovery the backup crate's error names, as numbered lines.
     pub fn recovery_steps(&self) -> String {
-        format!(
-            "1. Rename '{}' over '{}' to restore the backup index from before the change.\n\
-             2. Delete '{}' to remove the journal.",
-            self.sidecar.display(),
-            self.index.display(),
-            self.journal.display()
-        )
+        let journal = self.journal.display();
+        match &self.sidecar {
+            Some(sidecar) => format!(
+                "1. Rename '{}' over '{}' to restore the backup index from before the change.\n\
+                 2. Delete '{journal}' to remove the journal.",
+                sidecar.display(),
+                self.index.display()
+            ),
+            None => format!("1. Delete '{journal}' to remove the journal."),
+        }
     }
 }
 
@@ -208,6 +212,8 @@ pub(crate) fn backup_point(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use adamantine_backup::index::{
         BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
     };
@@ -215,7 +221,9 @@ mod tests {
     use chrono::{DateTime, FixedOffset, Utc};
     use zeroize::Zeroizing;
 
-    use super::{BackupPoint, KeyStatus, back_up_now, backup_points, list_backup_points};
+    use super::{
+        BackupPoint, IndexUnavailable, KeyStatus, back_up_now, backup_points, list_backup_points,
+    };
     use crate::data_dir::{set_up_passkey, set_up_plaintext};
 
     const AUTOMATIC_BACKUPS_OFF: BackupConfig = BackupConfig {
@@ -306,6 +314,25 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].encryption_label(), "Encrypted");
         assert_eq!(points[0].key_status, KeyStatus::Current);
+    }
+
+    #[test]
+    fn the_recovery_steps_rename_a_copy_of_the_index_only_when_an_older_build_left_one() {
+        let unavailable = |sidecar: Option<&str>| IndexUnavailable {
+            sidecar: sidecar.map(PathBuf::from),
+            index: "index.json".into(),
+            journal: ".rekey.journal".into(),
+        };
+
+        assert_eq!(
+            unavailable(Some("index.json.pre-rekey")).recovery_steps(),
+            "1. Rename 'index.json.pre-rekey' over 'index.json' to restore the backup index from \
+             before the change.\n2. Delete '.rekey.journal' to remove the journal."
+        );
+        assert_eq!(
+            unavailable(None).recovery_steps(),
+            "1. Delete '.rekey.journal' to remove the journal."
+        );
     }
 
     #[test]

@@ -445,6 +445,34 @@ fn temp_write_path(path: &Path) -> Result<PathBuf, CryptoError> {
     Ok(parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4())))
 }
 
+/// Makes every file created, renamed or removed in `dir` so far survive a power cut, so that no
+/// later change can reach the disk without them.
+///
+/// Only Unix can flush a directory. Elsewhere, and on a file system that refuses to, this does
+/// nothing and the order rests on the file system's own journal.
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::ErrorKind;
+        match std::fs::File::open(dir)?.sync_all() {
+            Err(error)
+                if !matches!(
+                    error.kind(),
+                    ErrorKind::InvalidInput | ErrorKind::Unsupported
+                ) =>
+            {
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
 /// Writes data to a temporary file then atomically renames it to `path`.
 ///
 /// The temporary file is created with mode 0600 on Unix. If the rename fails, the

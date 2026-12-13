@@ -41,9 +41,10 @@ pub(crate) fn replay_chain(
     // header (type 3) -> index wrapped_dek (type 2) -> legacy KEK-direct (type 1).
     //
     // When a type-3 header is present but does not unwrap under the supplied KEK
-    // (e.g. prepare_rekey rewrote headers under a new KEK, then rollback restored
-    // only the old index), still treat the on-disk body as header|payload: fall
-    // through to the index wrap for the DEK and decrypt the *payload slice only*.
+    // (an older build was killed after re-wrapping headers and before its journal, or
+    // `rekey::settle_rekey` left a damaged header behind), still treat the on-disk body as
+    // header|payload: fall through to the index wrap for the DEK and decrypt the
+    // *payload slice only*.
     // Feeding the whole file (including the LBKD header) into decrypt_payload fails.
     let decoded_header = if base_entry.encrypted {
         crate::format::decode_base_blob(&base_bytes)

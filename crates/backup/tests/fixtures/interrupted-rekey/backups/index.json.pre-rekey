@@ -1,0 +1,47 @@
+{
+  "version": 3,
+  "entries": [
+    {
+      "id": "20261213T054515.161Z",
+      "type": "base",
+      "filename": "20261213T054515.161Z-base.bak",
+      "plaintext_hash": "8dc95c1405e8d8f5fba7c9d516943daf9584460fa243f17e3aeef8bcae8b682b",
+      "file_hash": "cb4846d7b66e3e9870b55cf79c6ff36612f195a9c6195671fe384b6d4ad6d492",
+      "plaintext_size": 8192,
+      "stored_size": 267,
+      "encrypted": true,
+      "created_at": "2026-12-13T05:45:15.183454073Z",
+      "wrapped_dek": {
+        "blob": "HO9ugj4g9F02Vj+XdZVJdx1OlEERQNM5NTTNCFXHuT2IKhpi9DoDamSDEYS8L6mMiykA9c3vgH8fV3SWs+a79JaCKvJBaCN/"
+      },
+      "kek_fingerprint": "known:159b46477db04667997b839c25561fd8"
+    },
+    {
+      "id": "20261213T054515.734Z",
+      "type": "diff",
+      "filename": "20261213T054515.734Z-diff-20261213T054515.161Z.bak",
+      "base_id": "20261213T054515.161Z",
+      "plaintext_hash": "d4841f64236f34394aa123b4b96891b840e862dafb7d5fbdb7332202d50d5ca8",
+      "file_hash": "7b3a8babb3f85d7b226e2d3469f978b181af5d0557287beacbdcb8de4536d576",
+      "plaintext_size": 8192,
+      "stored_size": 92,
+      "encrypted": true,
+      "created_at": "2026-12-13T05:45:15.750872756Z"
+    },
+    {
+      "id": "20261213T054515.800Z",
+      "type": "base",
+      "filename": "20261213T054515.800Z-base.bak",
+      "plaintext_hash": "b2603832ad46b271f77264c552dad998682b27ec151ab138c025cbd5824242c5",
+      "file_hash": "8bcd1cdc51cb7607e3b026749777ce6db2d9f95cb11e295b77dcf05ce570a04b",
+      "plaintext_size": 8192,
+      "stored_size": 285,
+      "encrypted": true,
+      "created_at": "2026-12-13T05:45:15.807493215Z",
+      "wrapped_dek": {
+        "blob": "kDoNEOd1VoDi+SHHGBikj1QNkXPfMNEtH2JXT7ZEkk2b2+Fw57Zs2Pqmw5LqXpvN/rj3J5PI3DuujAeWRiUGzIxkgoBzsEf/"
+      },
+      "kek_fingerprint": "known:159b46477db04667997b839c25561fd8"
+    }
+  ]
+}

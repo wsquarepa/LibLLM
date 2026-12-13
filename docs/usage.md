@@ -339,11 +339,11 @@ second one waits or says what it waits for.
 
 After you unlock, the app opens the backup index once. A passkey change that was interrupted is
 finished then. If its journal matches neither the current passkey nor the one before it, a
-notification that stays leads to Data & security, where the backup point list shows the steps to
-fix it by hand: rename the index saved before the change over `backups/index.json`, then delete
-the journal, both named with their paths. Then close and reopen Settings. Until then backups,
-Change passkey and the actions above are unavailable, and the hourly and closing backups are
-skipped.
+notification that stays leads to Data & security, where the backup point list shows the steps to fix
+it by hand, with the paths: delete the journal, after renaming the index saved before the change
+over `backups/index.json` when an older build left one. Then close and reopen Settings. Until then
+backups, Change passkey and the actions above are unavailable, and the hourly and closing backups
+are skipped.
 
 ## One-Off Prompts
 

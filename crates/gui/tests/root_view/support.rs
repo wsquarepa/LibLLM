@@ -1464,10 +1464,6 @@ pub(crate) fn rekey_journal_path() -> PathBuf {
     adamantine_backup::rekey::journal_path(&adamantine_config::data_dir().join("backups"))
 }
 
-pub(crate) fn pre_rekey_sidecar_path() -> PathBuf {
-    adamantine_backup::rekey::sidecar_path(&adamantine_config::data_dir().join("backups"))
-}
-
 /// An encrypted directory holding one point under [`PASSKEY`] and a passkey change to
 /// [`NEW_PASSKEY`] interrupted after it wrote its journal, before the database was rekeyed:
 /// unlocking with [`PASSKEY`] rolls it back.

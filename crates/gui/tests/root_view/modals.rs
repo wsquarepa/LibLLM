@@ -565,6 +565,7 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
 /// The restore has covered the window and waits for a write before it takes the database.
 #[gpui::test]
 async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let startup = startup_after(store_a_skipped_rule);
     take_points(1);
@@ -582,6 +583,7 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
 
     click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
 
+    assert_toast_mentions(&feedback, &["Wait for the work on screen to finish"]);
     let covered = rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some();
     let open = view.read_with(&visual, |view, _| {
         (view.library().is_some(), view.settings_modal().is_some())
@@ -604,6 +606,7 @@ mod while_held {
 
     #[gpui::test]
     async fn no_modal_takes_the_place_of_a_passkey_change_that_waits(cx: &mut TestAppContext) {
+        let feedback = capture_feedback(cx);
         let _data_dir = isolated_data_dir();
         let startup = encrypted_dir_startup();
         store_a_skipped_rule(&mut unlocked_database(derived_keys(PASSKEY).db_key()));
@@ -620,6 +623,7 @@ mod while_held {
 
         click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
 
+        assert_toast_mentions(&feedback, &["Wait for the work on screen to finish"]);
         let waits = view.read_with(&visual, |view, cx| {
             view.library().is_none() && view.passkey_dialog(cx).is_some()
         });

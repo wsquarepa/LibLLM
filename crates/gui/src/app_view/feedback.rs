@@ -381,6 +381,7 @@ fn opens_themes(
 
 /// Gives `notification` an action button named `selector` and labelled `label`, which runs
 /// `act` on the view, once the unsaved-changes guard has asked about a change in Edit group….
+/// `act` opens a modal, so while none can open the button says what to wait for instead.
 fn with_view_action(
     notification: Notification,
     selector: &'static str,
@@ -398,11 +399,27 @@ fn with_view_action(
             .label(label)
             .on_click(move |_, window, cx| {
                 view.update(cx, |view, cx| {
-                    view.after_edit_group(act.clone(), window, cx)
+                    if view.holds_screen(cx) {
+                        wait_for_the_screen(window, cx);
+                    } else {
+                        view.after_edit_group(act.clone(), window, cx);
+                    }
                 })
                 .ok();
             })
     })
+}
+
+/// Names the toast of [`wait_for_the_screen`], so raising it again replaces it.
+struct WaitForTheScreenToast;
+
+fn wait_for_the_screen(window: &mut Window, cx: &mut App) {
+    const MESSAGE: &str = "Wait for the work on screen to finish, then try again.";
+    observe(cx, || FeedbackText::Toast(MESSAGE.into()));
+    window.push_notification(
+        Notification::info(MESSAGE).id::<WaitForTheScreenToast>(),
+        cx,
+    );
 }
 
 /// Withdraws the toast of [`theme_fallback`], if it is shown.

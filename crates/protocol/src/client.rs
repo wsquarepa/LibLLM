@@ -1209,6 +1209,56 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_invalid_header_name_fails_the_request_before_it_is_sent() {
+        let server = MockServer::start().await;
+        let client = ApiClient::new(
+            &format!("{}/v1", server.uri()),
+            false,
+            Auth::Header {
+                name: "X Key".into(),
+                value: "v".into(),
+            },
+        );
+
+        let error = client.fetch_model_name().await.unwrap_err();
+
+        assert!(
+            matches!(error, ApiError::Auth(AuthError::InvalidHeaderName(_))),
+            "{error:?}"
+        );
+        assert!(user_text(&error).contains("invalid header name"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_bearer_token_is_sent_and_the_servers_refusal_is_the_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(
+            &format!("{}/v1", server.uri()),
+            false,
+            Auth::Bearer {
+                token: String::new(),
+            },
+        );
+
+        let error = client.fetch_model_name().await.unwrap_err();
+
+        assert!(
+            matches!(error, ApiError::HttpStatus { status: 401, .. }),
+            "{error:?}"
+        );
+        assert_eq!(user_text(&error), "API returned 401");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].headers["authorization"], "Bearer");
+    }
+
     /// Closed port + Auth::Query must never leak the secret via error Display or Debug.
     #[tokio::test]
     async fn query_auth_secret_absent_from_connection_errors() {

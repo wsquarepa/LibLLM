@@ -377,6 +377,12 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
 
     click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
     run_while_held(&mut visual);
+    press_unsettled(&mut visual, "escape");
+    let form = view.read_with(&visual, |view, _| view.passkey_dialog().cloned());
+    assert!(
+        form.is_some_and(|form| form.read_with(&visual, |form, _| form.is_busy())),
+        "the form waits with the change it asked for"
+    );
     let began = data_dir.path().join("backups").exists();
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");

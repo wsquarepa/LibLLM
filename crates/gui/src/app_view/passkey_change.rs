@@ -54,8 +54,8 @@ impl AppView {
         self._passkey_subscription = Some(cx.subscribe_in(
             &form,
             window,
-            |view, _, event: &PasskeyDialogEvent, window, cx| match event {
-                PasskeyDialogEvent::Submit => view.submit_passkey_change(cx),
+            |view, form, event: &PasskeyDialogEvent, window, cx| match event {
+                PasskeyDialogEvent::Submit => view.submit_passkey_change(form.clone(), cx),
                 PasskeyDialogEvent::Cancel => view.close_passkey_dialog(window, cx),
             },
         ));
@@ -80,24 +80,31 @@ impl AppView {
         cx.notify();
     }
 
-    /// Checks the typed current passkey, takes a backup point and changes the passkey to the new
-    /// one on the worker thread, all as one passkey change data operation, so nothing starts
-    /// between the backup and the re-key. A failed backup aborts the change and the form reports
-    /// it. The re-key starts only once the counts' database reads have ended. The database and
-    /// the keys travel with the work and come back with its result, because
-    /// the database is re-keyed in place and nothing else may use it meanwhile. All of it waits
-    /// for every write asked for so far, which the re-key would otherwise fail under its key.
-    fn submit_passkey_change(&mut self, cx: &mut Context<Self>) {
-        self.after_writes(Self::change_passkey_with_saved_settings, cx);
+    /// Checks the current passkey typed in `form`, takes a backup point and changes the passkey to
+    /// the new one on the worker thread, all as one passkey change data operation, so nothing
+    /// starts between the backup and the re-key. A failed backup aborts the change and the form
+    /// reports it. The re-key starts only once the counts' database reads have ended. The database
+    /// and the keys travel with the work and come back with its result, because the database is
+    /// re-keyed in place and nothing else may use it meanwhile. All of it waits for every write
+    /// asked for so far, which the re-key would otherwise fail under its key, and is dropped when
+    /// `form` is gone by then.
+    fn submit_passkey_change(&mut self, form: Entity<PasskeyDialog>, cx: &mut Context<Self>) {
+        self.after_writes(
+            move |view, window, cx| {
+                if view.passkey_dialog.as_ref() == Some(&form) {
+                    view.change_passkey_with_saved_settings(&form, window, cx);
+                }
+            },
+            cx,
+        );
     }
 
-    fn change_passkey_with_saved_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.passkey_dialog.clone() else {
-            return;
-        };
-        if form.read(cx).is_busy() {
-            return;
-        }
+    fn change_passkey_with_saved_settings(
+        &mut self,
+        form: &Entity<PasskeyDialog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
         let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
             Ok(operation) => operation,
@@ -116,21 +123,16 @@ impl AppView {
                 return;
             }
         };
-        let Some(keys) = self.keys().cloned() else {
+        let keys = self.keys().cloned();
+        let Some((keys, mut open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
+        else {
             form.update(cx, |form, cx| {
                 form.fail("An encrypted data directory must be open.", window, cx);
             });
             return;
         };
-        let Some(mut open) = self.session.open.take() else {
-            return;
-        };
-        let Some((current_passkey, new_passkey)) =
-            form.update(cx, |form, cx| form.take_entries(window, cx))
-        else {
-            self.session.open = Some(open);
-            return;
-        };
+        let (current_passkey, new_passkey) =
+            form.update(cx, |form, cx| form.take_entries(window, cx));
         // Takes the chat's connection away while the database is gone, so that no count holds a
         // connection across the re-key. `finish_passkey_change` connects it again.
         self.chat.update(cx, |chat, cx| {

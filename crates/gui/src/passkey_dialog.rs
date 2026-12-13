@@ -25,6 +25,7 @@ const CURRENT_PROMPT: &str = "Enter your current passkey";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasskeyDialogEvent {
+    /// The entries are valid, and the form is busy until it hears how the change went.
     Submit,
     Cancel,
 }
@@ -45,11 +46,15 @@ impl PasskeyDialog {
         let new = passkey_input("New passkey", window, cx);
         let confirmation = passkey_input("Confirm new passkey", window, cx);
         for input in [&current, &new, &confirmation] {
-            cx.subscribe_in(input, window, |dialog, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    dialog.submit_requested(cx);
-                }
-            })
+            cx.subscribe_in(
+                input,
+                window,
+                |dialog, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        dialog.submit(window, cx);
+                    }
+                },
+            )
             .detach();
         }
         Self {
@@ -81,48 +86,47 @@ impl PasskeyDialog {
         self.confirmation.read(cx).focus_handle(cx)
     }
 
-    fn submit_requested(&mut self, cx: &mut Context<Self>) {
-        if !self.busy {
-            cx.emit(PasskeyDialogEvent::Submit);
+    /// Asks for the change and enters the busy state, which lasts until [`Self::fail`] or the end
+    /// of the form. A problem with what was typed is shown instead, and nothing is asked for.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
         }
-    }
-
-    /// Validates the entries. On success hands over the current and the new passkey, clears the
-    /// fields and enters the busy state. On a problem shows it, keeps what was typed and
-    /// returns `None`.
-    pub fn take_entries(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
-        let current = Zeroizing::new(self.current.read(cx).text().to_string());
-        let new = Zeroizing::new(self.new.read(cx).text().to_string());
-        let confirmation = Zeroizing::new(self.confirmation.read(cx).text().to_string());
-        let problem = if current.is_empty() {
+        let text = |input: &Entity<InputState>| Zeroizing::new(input.read(cx).text().to_string());
+        let problem = if text(&self.current).is_empty() {
             Some((CURRENT_PROMPT, &self.current))
         } else {
-            check_new_passkey(&new, &confirmation).err().map(|problem| {
-                (
-                    problem.message(),
-                    problem.field(&self.new, &self.confirmation),
-                )
-            })
+            check_new_passkey(&text(&self.new), &text(&self.confirmation))
+                .err()
+                .map(|problem| {
+                    (
+                        problem.message(),
+                        problem.field(&self.new, &self.confirmation),
+                    )
+                })
         };
         if let Some((message, field)) = problem {
             self.error = Some(message.into());
             field.update(cx, |state, cx| state.focus(window, cx));
-            cx.notify();
-            return None;
+        } else {
+            self.busy = true;
+            self.error = None;
+            cx.emit(PasskeyDialogEvent::Submit);
         }
-        drop(confirmation);
-        take_text(&self.confirmation, window, cx);
-        self.busy = true;
-        self.error = None;
         cx.notify();
-        Some((
+    }
+
+    /// Hands over the current and the new passkey submitted, and clears the fields.
+    pub fn take_entries(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Zeroizing<String>, Zeroizing<String>) {
+        take_text(&self.confirmation, window, cx);
+        (
             take_text(&self.current, window, cx),
             take_text(&self.new, window, cx),
-        ))
+        )
     }
 
     /// Leaves the busy state and shows why the change did not happen.
@@ -180,8 +184,8 @@ impl Render for PasskeyDialog {
                                 .label("Change passkey")
                                 .loading(self.busy)
                                 .disabled(self.busy)
-                                .on_click(cx.listener(|dialog, _, _, cx| {
-                                    dialog.submit_requested(cx);
+                                .on_click(cx.listener(|dialog, _, window, cx| {
+                                    dialog.submit(window, cx);
                                 })),
                         ),
                     ),

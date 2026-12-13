@@ -86,6 +86,11 @@ into the composer.
 Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
+When a reply breaks off, because the server reports an error or the connection is lost, what
+arrived of it is kept as a reply, as it is after Stop, and the line over the composer says what
+happened. Retry asks for another version of that reply, `/continue` goes on from where it stops,
+and Details shows the error as it came.
+
 The paperclip at the start of the composer's footer and Ctrl/Cmd+O open the file
 dialog, where several text files or PDFs can be chosen. Each file is read straight away into a
 thumbnail under the draft, which shows its name, the size of its text and its token count; the
@@ -366,7 +371,7 @@ admc -d ./project-data --no-encrypt -m "Explain quantum computing"
 admc -d ./project-data --no-encrypt --continue <session-id> -m "Now explain it to a 5-year-old"
 ```
 
-The first command prints the session ID to stderr.
+The first command prints the session ID to stderr. If the reply breaks off, `admc` prints why and exits with status 1, and neither the message nor what arrived of the reply is saved. In a [group chat](#group-chat) both are.
 
 When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a Summary first, by the same rule as the desktop app. It prints "Condensing conversation…" and the outcome to stderr, and the reply alone goes to stdout. If condensing fails, `admc` prints a warning and sends with the oldest messages left out, and the exit status is still 0. Pass `--no-summarize` to skip condensing for one run. A session keeps the persona and characters it was created with, so `--continue` with `-p` or `-c` is accepted only when it names the session's own, and otherwise exits with status 2 and an error naming both. A session whose characters were all deleted instead takes `-c` and saves its turn as a new session with them, which is never condensed.
 

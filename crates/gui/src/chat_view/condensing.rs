@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use adamantine_app::chat::{SessionLane, StopHandle};
+use adamantine_app::chat::StopHandle;
 use adamantine_app::condensing::{self, CondenseError, Condensed, Wanted};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
@@ -38,11 +38,12 @@ impl Drop for ActiveCondensing {
 impl ChatView {
     /// Why the last condensing failed, while its banner shows.
     pub fn condense_failure(&self) -> Option<&str> {
-        self.condense_failure.as_deref()
+        self.open.condense_failure.as_deref()
     }
 
     pub(super) fn is_regenerating_summary(&self, node_id: NodeId) -> bool {
-        self.condensing
+        self.open
+            .condensing
             .as_ref()
             .is_some_and(|active| active.wanted == Wanted::Again(node_id))
     }
@@ -57,15 +58,15 @@ impl ChatView {
         if !self.can_condense() {
             return;
         }
-        let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
+        let (Some(shown), Some(connection)) = (&self.open.session, self.connection.clone()) else {
             return;
         };
-        let Ok(lane) = Arc::clone(&self.lane).try_lock_owned() else {
+        let Ok(lane) = Arc::clone(&self.open.lane).try_lock_owned() else {
             return;
         };
         let session_id = shown.id.clone();
         if let Wanted::Again(node_id) = wanted {
-            self.summary_failures.remove(&node_id);
+            self.look_mut(node_id).summary_failure = None;
         }
         let last_write = self.last_write.clone();
         let read_context = move || {
@@ -84,7 +85,7 @@ impl ChatView {
             this.update(cx, |view, cx| view.condensing_ended_without_result(cx))
                 .ok();
         });
-        self.condensing = Some(ActiveCondensing {
+        self.open.condensing = Some(ActiveCondensing {
             stop,
             wanted,
             _lane: lane,
@@ -96,7 +97,9 @@ impl ChatView {
     /// Whether condensing, or saving an unsaved reply or an edit, can start now: none of them nor a
     /// request is running, since each stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.condensing.is_none() && self.generation.is_none() && self.saving_reason().is_none()
+        self.open.condensing.is_none()
+            && self.generation.is_none()
+            && self.saving_reason().is_none()
     }
 
     /// Shows how making a Summary ended, on its own or in a turn.
@@ -105,16 +108,17 @@ impl ChatView {
         outcome: Result<Condensed, CondenseError>,
         cx: &mut Context<Self>,
     ) {
-        self.summarizing = false;
+        self.open.summarizing = false;
         // A turn that condenses holds the lane, so nothing condenses on its own meanwhile.
         let wanted = self
+            .open
             .condensing
             .take()
             .map_or(Wanted::IfDue, |active| active.wanted);
         match outcome {
             Ok(Condensed::Stored { .. }) => {
                 if wanted == Wanted::IfDue {
-                    self.condense_failure = None;
+                    self.open.condense_failure = None;
                 }
                 cx.emit(ChatViewEvent::Condensed);
             }
@@ -125,13 +129,13 @@ impl ChatView {
                     Wanted::Again(node_id) => {
                         let failure =
                             format!("Couldn't regenerate the summary. {}", user_text(&error));
-                        self.summary_failures.insert(node_id, failure.into());
+                        self.look_mut(node_id).summary_failure = Some(failure.into());
                     }
                     // A prompt the server could not count asked for no summary, so the banner
                     // has nothing to report: the next request counts again, and goes out with
                     // the oldest messages left out meanwhile.
                     Wanted::IfDue if matches!(error, CondenseError::Count(_)) => {}
-                    Wanted::IfDue => self.condense_failure = Some(user_text(&error).into()),
+                    Wanted::IfDue => self.open.condense_failure = Some(user_text(&error).into()),
                 }
             }
         }
@@ -140,20 +144,11 @@ impl ChatView {
 
     /// The task condensing ended without reporting how, which only a panic in it does.
     fn condensing_ended_without_result(&mut self, cx: &mut Context<Self>) {
-        if self.condensing.take().is_some() {
-            self.summarizing = false;
-            self.condense_failure = Some("Condensing ended without a result.".into());
+        if self.open.condensing.take().is_some() {
+            self.open.summarizing = false;
+            self.open.condense_failure = Some("Condensing ended without a result.".into());
             cx.notify();
         }
-    }
-
-    /// Forgets the condensing of the session no longer shown.
-    pub(super) fn forget_condensing(&mut self) {
-        self.condensing = None;
-        self.summarizing = false;
-        self.lane = SessionLane::default();
-        self.condense_failure = None;
-        self.summary_failures.clear();
     }
 
     /// Condenses again after a failure, from the banner's Retry, unless a request or condensing
@@ -162,14 +157,14 @@ impl ChatView {
         if !self.can_condense() {
             return;
         }
-        self.condense_failure = None;
+        self.open.condense_failure = None;
         window.focus(&self.composer_focus(cx), cx);
         self.start_condensing(Wanted::IfDue, window, cx);
     }
 
     /// Shows why condensing failed, from the banner's Details.
     pub(super) fn show_condense_details(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(report) = self.condense_failure.clone() {
+        if let Some(report) = self.open.condense_failure.clone() {
             show_report(CONDENSE_FAILED_TITLE, report, window, cx);
         }
     }

@@ -35,13 +35,6 @@ pub fn speaker_choice_selector(index: usize) -> String {
     format!("who-speaks-next-{index}")
 }
 
-/// Whether the "Who speaks next?" banner is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WhoSpeaksNext {
-    Hidden,
-    Shown,
-}
-
 /// What the "Who speaks next?" banner offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpeakerChoices {
@@ -69,10 +62,10 @@ fn asks_who_speaks(end: &TurnEnd, mode: ChatMode, replies: usize) -> bool {
 impl ChatView {
     /// What the "Who speaks next?" banner offers, while it is shown.
     pub fn who_speaks_next(&self) -> Option<SpeakerChoices> {
-        if self.who_speaks_next == WhoSpeaksNext::Hidden {
+        if !self.open.asking_who_speaks {
             return None;
         }
-        let shown = self.shown.as_ref()?;
+        let shown = self.open.session.as_ref()?;
         shown.speaker_mode?;
         Some(SpeakerChoices {
             members: shown
@@ -93,13 +86,17 @@ impl ChatView {
     /// Shows the banner when the turn chain that ended with `end` leaves the choice of the next
     /// speaker to the user.
     pub(super) fn ask_who_speaks_after(&mut self, end: &TurnEnd) {
-        let mode = self.shown.as_ref().and_then(|shown| shown.speaker_mode);
+        let mode = self
+            .open
+            .session
+            .as_ref()
+            .and_then(|shown| shown.speaker_mode);
         let replies = self
             .generation
             .as_ref()
             .map_or(0, |generation| generation.replies);
         if mode.is_some_and(|mode| asks_who_speaks(end, mode, replies)) {
-            self.who_speaks_next = WhoSpeaksNext::Shown;
+            self.open.asking_who_speaks = true;
         }
     }
 
@@ -109,8 +106,8 @@ impl ChatView {
         let typing_a_message = self.suggestions.is_none()
             && self.mentions.is_none()
             && !self.composer.read(cx).value().trim().is_empty();
-        if self.who_speaks_next == WhoSpeaksNext::Shown && typing_a_message {
-            self.who_speaks_next = WhoSpeaksNext::Hidden;
+        if self.open.asking_who_speaks && typing_a_message {
+            self.open.asking_who_speaks = false;
             cx.notify();
         }
     }
@@ -119,7 +116,11 @@ impl ChatView {
     /// command). Outside a group, in Directed mode, which never picks a speaker, and without a
     /// connection, it is refused in a note.
     pub fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.shown.as_ref().and_then(|shown| shown.speaker_mode);
+        let mode = self
+            .open
+            .session
+            .as_ref()
+            .and_then(|shown| shown.speaker_mode);
         match mode {
             None => self.show_note(NEXT_OUTSIDE_A_GROUP, cx),
             Some(ChatMode::Directed) => self.show_note(DIRECTED_NEXT, cx),
@@ -145,7 +146,7 @@ impl ChatView {
     pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let announcement = self.who_speaks_next_announcement()?;
         let choices = self.who_speaks_next()?;
-        let shown = self.shown.as_ref()?;
+        let shown = self.open.session.as_ref()?;
         let disconnected = self.connection.is_none();
         let available = |button: Button| {
             button

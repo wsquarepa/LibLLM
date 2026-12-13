@@ -69,7 +69,11 @@ impl ChatView {
     fn rendered_markdown(&self, index: usize) -> Option<&str> {
         match self.messages().get(index) {
             Some(message) if message.role == Role::Summary || message.is_file_row() => None,
-            _ => self.rows.get(index).map(|row| row.body.markdown.as_str()),
+            _ => self
+                .open
+                .rows
+                .get(index)
+                .map(|row| row.body.markdown.as_str()),
         }
     }
 
@@ -127,6 +131,7 @@ impl ChatView {
         CodeBlockHeader {
             shown: self.shows_actions(index, window, cx),
             copied: self
+                .open
                 .copy_feedback
                 .as_ref()
                 .map(|confirmation| &confirmation.copy)
@@ -170,7 +175,7 @@ impl ChatView {
     pub(super) fn confirm_copy(&mut self, row: usize, copied: Copied, cx: &mut Context<Self>) {
         confirm(
             self,
-            |view| &mut view.copy_feedback,
+            |view| &mut view.open.copy_feedback,
             CopyFeedback { row, copied },
             cx,
         );
@@ -179,7 +184,8 @@ impl ChatView {
     /// Whether the message Copy of row `index` is confirming a copy.
     pub(super) fn message_copy_state(&self, index: usize) -> CopyState {
         CopyState::of(
-            self.copy_feedback
+            self.open
+                .copy_feedback
                 .as_ref()
                 .map(|confirmation| &confirmation.copy),
             &CopyFeedback {

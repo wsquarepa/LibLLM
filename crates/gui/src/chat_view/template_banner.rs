@@ -84,14 +84,14 @@ impl ChatView {
 
     /// What the Server template banner says, while a session is open to show it on.
     pub fn template_banner(&self) -> Option<String> {
-        self.shown.as_ref()?;
+        self.open.session.as_ref()?;
         self.template_suggestion
             .as_ref()
             .map(|suggestion| sentence(suggestion).0)
     }
 
     pub(super) fn template_banner_element(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.shown.as_ref()?;
+        self.open.session.as_ref()?;
         let suggestion = self.template_suggestion.as_ref()?;
         let (text, bold) = sentence(suggestion);
         let style = HighlightStyle {

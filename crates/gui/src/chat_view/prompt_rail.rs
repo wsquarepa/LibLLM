@@ -176,7 +176,7 @@ impl ChatView {
 
     /// Scrolls the transcript to put message `message` at the top and stops following the end.
     fn jump_to_prompt(&mut self, message: usize, cx: &mut Context<Self>) {
-        self.follow.following = false;
+        self.open.follow.following = false;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(message));
         cx.notify();
@@ -235,7 +235,7 @@ impl ChatView {
             .messages()
             .get(message)
             .map_or("", |message| message.text.as_str());
-        let hovered = self.hovered_prompt == Some(message);
+        let hovered = self.open.hovered_prompt == Some(message);
         let colors = cx.theme();
         let line = div()
             .h(TICK_THICKNESS)
@@ -266,9 +266,9 @@ impl ChatView {
             .cursor_pointer()
             .on_hover(cx.listener(move |view, entered: &bool, _, cx| {
                 if *entered {
-                    view.hovered_prompt = Some(message);
-                } else if view.hovered_prompt == Some(message) {
-                    view.hovered_prompt = None;
+                    view.open.hovered_prompt = Some(message);
+                } else if view.open.hovered_prompt == Some(message) {
+                    view.open.hovered_prompt = None;
                 }
                 cx.notify();
             }))

@@ -202,7 +202,7 @@ impl ChatView {
     }
 
     fn chip_focus(&self, index: usize, chip: usize) -> Option<&FocusHandle> {
-        self.rows.get(index)?.files.get(chip)
+        self.open.rows.get(index)?.files.get(chip)
     }
 
     /// Whether chip `chip` of row `index` has the keyboard focus.
@@ -250,7 +250,7 @@ impl ChatView {
         else {
             return;
         };
-        let Some(focus) = self.rows.get(index).map(|row| row.focus.clone()) else {
+        let Some(focus) = self.open.rows.get(index).map(|row| row.focus.clone()) else {
             return;
         };
         self.open_attachment_viewer(file, Holding::Stored, &focus, window, cx);

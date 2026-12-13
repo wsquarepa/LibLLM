@@ -119,7 +119,7 @@ impl ChatView {
 
     /// What `@` offers in the open session: its cast in a group, or its one character.
     fn offered_mentions(&self) -> Vec<Mention> {
-        let Some(shown) = self.shown.as_ref() else {
+        let Some(shown) = self.open.session.as_ref() else {
             return Vec::new();
         };
         if shown.speaker_mode.is_some() {
@@ -230,7 +230,7 @@ impl ChatView {
     /// member, where its name is in `body`, and whether anything else is there to post. `None`
     /// outside a group, without a chip, or for a chip whose member has left the cast.
     pub(super) fn draft_mention(&self, text: &str, body: &str, cx: &App) -> Option<DraftMention> {
-        let shown = self.shown.as_ref()?;
+        let shown = self.open.session.as_ref()?;
         shown.speaker_mode?;
         let composer = self.composer.read(cx);
         let span = composer.tokens().first()?;

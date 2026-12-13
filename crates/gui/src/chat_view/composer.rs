@@ -143,7 +143,7 @@ impl ChatView {
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        context_strip_label(self.prompt_tokens, self.context_limit)
+        context_strip_label(self.open.prompt_tokens, self.open.context_limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -156,7 +156,7 @@ impl ChatView {
     /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
         let generation = self.generation.as_ref()?;
-        if self.summarizing {
+        if self.open.summarizing {
             return Some(CONDENSING_STATUS.to_owned());
         }
         let seconds = cx
@@ -164,7 +164,7 @@ impl ChatView {
             .now()
             .saturating_duration_since(generation.started_at)
             .as_secs();
-        let writer = match (&self.draft_speaker, &self.shown) {
+        let writer = match (&self.draft_speaker, &self.open.session) {
             (Some(speaker), _) => &speaker.name,
             (None, _) if self.draft.is_none() && self.answerer() == Answerer::Cast => {
                 return Some(choosing_label(seconds));
@@ -208,7 +208,8 @@ impl ChatView {
     /// window.
     pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let character = self
-            .shown
+            .open
+            .session
             .as_ref()
             .and_then(|shown| shown.authors.character_name());
         let placeholder = placeholder_for(character);
@@ -297,7 +298,7 @@ impl ChatView {
             .failure_line(cx)
             .map(|line| over_list(line, FAILURE_HEIGHT));
         let edit_line = self.composer_edit_line(cx);
-        let note = self.note.clone().map(|note| note_element(note, cx));
+        let note = self.open.note.clone().map(|note| note_element(note, cx));
         let drawers: Vec<_> = self
             .drawer_element(cx)
             .into_iter()
@@ -350,7 +351,7 @@ impl ChatView {
 
     /// The height of the line over the composer, which the banner and the note stand clear of.
     fn floating_line_height(&self) -> Pixels {
-        if self.failure.is_some() {
+        if self.open.failure.is_some() {
             FAILURE_HEIGHT
         } else if self.drawn_status.is_some() {
             STATUS_HEIGHT
@@ -545,7 +546,7 @@ impl ChatView {
     /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
     /// again.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let failure = self.failure.as_ref()?;
+        let failure = self.open.failure.as_ref()?;
         let retry = failure.retry.as_ref().map(|_| {
             div()
                 .flex_shrink_0()

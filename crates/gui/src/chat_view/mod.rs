@@ -6,7 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -70,7 +70,6 @@ pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 use self::row_edit::Editing;
 pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};
-use self::steering::WhoSpeaksNext;
 pub use self::steering::{
     NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
 };
@@ -518,11 +517,13 @@ struct AutoFollow {
     following: bool,
 }
 
-impl AutoFollow {
-    fn new() -> Self {
+impl Default for AutoFollow {
+    fn default() -> Self {
         Self { following: true }
     }
+}
 
+impl AutoFollow {
     fn following(&self) -> bool {
         self.following
     }
@@ -687,67 +688,99 @@ impl Row {
     }
 }
 
-pub struct ChatView {
-    /// The window the chat is in, through which the composer's placeholder is set.
-    window: AnyWindowHandle,
-    display: Arc<DisplaySettings>,
-    /// The rows of the list, the reply streaming in last, kept in step with the messages as the
-    /// view renders.
-    rows: Vec<Row>,
-    /// The reply streaming in as it is shown, updated as the view renders.
-    draft_shown: Option<ShownMessage>,
-    /// The status line's text as it was last drawn.
-    drawn_status: Option<String>,
-    /// The messages whose stored text is shown instead of the rendered message, each in a
-    /// read-only field so it can be selected.
-    raw: HashMap<NodeId, Entity<TextareaState>>,
-    /// The Summaries whose whole text is shown rather than its first lines.
-    expanded_summaries: HashSet<NodeId>,
-    /// The Summaries whose first lines, as last drawn, leave some of their text out.
-    cut_summaries: HashSet<NodeId>,
-    /// Why the last regeneration of each Summary failed, shown on its row until it is
-    /// regenerated or edited, or another session is shown.
-    summary_failures: HashMap<NodeId, SharedString>,
-    /// The messages whose reasoning the user opened or closed, and which of the two. The others
-    /// follow `show_thinking`.
-    reasoning_choices: HashMap<NodeId, bool>,
-    draft_reasoning_choice: Option<bool>,
-    draft_reasoning: DraftReasoning,
-    /// Whether reasoning starts expanded.
-    show_thinking: bool,
-    /// The row the pointer is over.
-    hovered_row: Option<usize>,
-    /// The Copy button that confirms the last copy, while it does.
-    copy_feedback: Option<Confirmation<CopyFeedback>>,
-    row_menu: Entity<RowMenu>,
-    shown: Option<ShownSession>,
-    /// Where replies are requested from. Each turn and each count reads `config.toml` again
-    /// through it.
-    connection: Option<ChatConnection>,
-    generation: Option<ActiveGeneration>,
-    /// What the turns of the shown session and condensing it take turns in.
+/// The session open in the chat and all that belongs to it. Showing another session replaces the
+/// whole of it, so that nothing of the former one stays. With no session open it still holds what
+/// the chat reports.
+#[derive(Default)]
+struct Open {
+    session: Option<ShownSession>,
+    /// What the session's turns and condensing it take turns in.
     lane: SessionLane,
-    /// Condensing the shown session on its own, while it runs.
+    /// Condensing the session on its own, while it runs.
     condensing: Option<ActiveCondensing>,
     /// Whether a Summary is being asked for, by that condensing or by the turn: the line over the
     /// composer then says so to a request that waits for it, and Stop cancels it instead.
     summarizing: bool,
     /// Why the last condensing failed, which the docked banner reports until a later one
-    /// succeeds or another session is shown.
+    /// succeeds.
     condense_failure: Option<SharedString>,
+    failure: Option<Failure>,
+    /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
+    /// floating over the composer until they type or send.
+    note: Option<SharedString>,
+    /// Whether the "Who speaks next?" banner is shown.
+    asking_who_speaks: bool,
+    /// The role problem whose banner the user closed.
+    dismissed_role_problem: Option<SharedString>,
+    /// What closing the window was refused for, each once.
+    refused_close: Vec<Unsaved>,
+    editing: Option<Editing>,
+    /// The rows of the list, the reply streaming in last, kept in step with the messages as the
+    /// view renders.
+    rows: Vec<Row>,
+    /// How the messages whose look the user changed are shown.
+    looks: HashMap<NodeId, MessageLook>,
+    /// The row the pointer is over.
+    hovered_row: Option<usize>,
+    /// The message whose tick on the prompt rail the pointer is on.
+    hovered_prompt: Option<usize>,
+    /// The Copy button that confirms the last copy, while it does.
+    copy_feedback: Option<Confirmation<CopyFeedback>>,
+    follow: AutoFollow,
+    /// How many messages the last count left out, where the next one starts looking.
+    last_drop: usize,
+    prompt_tokens: Option<usize>,
+    /// The most tokens the counted prompt may take, under the config it was counted with.
+    context_limit: Option<usize>,
+    /// The count under way. Replacing it drops what it would still have shown.
+    count_task: Option<Task<()>>,
+}
+
+/// How one message is shown, apart from what is stored of it.
+#[derive(Default)]
+struct MessageLook {
+    /// Its stored text, shown instead of the rendered message in a read-only field so it can be
+    /// selected.
+    raw: Option<Entity<TextareaState>>,
+    /// Whether the user opened its reasoning or closed it. Otherwise it follows `show_thinking`.
+    reasoning_open: Option<bool>,
+    /// Whether the whole text of a Summary is shown rather than its first lines.
+    expanded: bool,
+    /// Whether the first lines of a Summary, as last drawn, leave some of its text out.
+    cut: bool,
+    /// Why the last regeneration of a Summary failed, until it is regenerated or edited.
+    summary_failure: Option<SharedString>,
+}
+
+pub struct ChatView {
+    /// The window the chat is in, through which the composer's placeholder is set.
+    window: AnyWindowHandle,
+    display: Arc<DisplaySettings>,
+    /// The open session.
+    open: Open,
+    /// The reply streaming in as it is shown, updated as the view renders.
+    draft_shown: Option<ShownMessage>,
+    /// The status line's text as it was last drawn.
+    drawn_status: Option<String>,
+    draft_reasoning_choice: Option<bool>,
+    draft_reasoning: DraftReasoning,
+    /// Whether reasoning starts expanded.
+    show_thinking: bool,
+    row_menu: Entity<RowMenu>,
+    /// Where replies are requested from. Each turn and each count reads `config.toml` again
+    /// through it.
+    connection: Option<ChatConnection>,
+    generation: Option<ActiveGeneration>,
     draft: Option<String>,
     /// The member `draft` is by, in a group.
     draft_speaker: Option<DraftSpeaker>,
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
     unsaved_reply: Option<Box<UnsavedReply>>,
-    /// What closing the window was refused for, each once.
-    refused_close: Vec<Unsaved>,
     /// Whether `unsaved_reply` is being saved, until the owner has shown it stored or it has
     /// failed. Nothing that stores messages starts meanwhile.
     saving_reply: bool,
     reasoning: String,
-    failure: Option<Failure>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
     unavailable: Option<SharedString>,
     /// A retry asked for while a generation runs, started once that generation has ended
@@ -757,11 +790,6 @@ pub struct ChatView {
     /// since. Until it does, the reply stays on screen as it streamed, so the row that has the
     /// focus keeps it, and nothing new is started from what is on screen.
     awaiting_reload: bool,
-    /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
-    /// floating over the composer until they type, send or switch session.
-    note: Option<SharedString>,
-    /// The role problem whose banner the user closed.
-    dismissed_role_problem: Option<SharedString>,
     /// What the Server template banner offers, shown on whichever session is open.
     template_suggestion: Option<TemplateSuggestion>,
     /// The commands matching the command name being typed, which the command drawer lists.
@@ -770,8 +798,6 @@ pub struct ChatView {
     macro_listing: MacroListing,
     /// The characters matching the mention being typed, which the mention drawer lists.
     mentions: Option<MentionSuggestions>,
-    /// Whether the "Who speaks next?" banner is shown.
-    who_speaks_next: WhoSpeaksNext,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
     /// Where the message list was painted, from the chat pane's top edge down, which bounds the
@@ -779,7 +805,6 @@ pub struct ChatView {
     list_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the composer card's top edge was painted, which the drawer rests on.
     card_top: Rc<Cell<Option<Pixels>>>,
-    editing: Option<Editing>,
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
     composer: Entity<TextareaState>,
@@ -797,19 +822,8 @@ pub struct ChatView {
     /// The open attachment viewer, which is gone once its dialog is.
     viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
-    follow: AutoFollow,
-    /// The message whose tick on the prompt rail the pointer is on.
-    hovered_prompt: Option<usize>,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer_state: TokenizerState,
-    /// How many messages the shown session's last count left out, where the next one starts
-    /// looking.
-    last_drop: usize,
-    prompt_tokens: Option<usize>,
-    /// The most tokens the counted prompt may take, under the config it was counted with.
-    context_limit: Option<usize>,
-    /// The count under way. Replacing it drops what it would still have shown.
-    count_task: Option<Task<()>>,
     /// The last write the window queued, such as of the open session's sampling preset or persona,
     /// which a request waits for so that it reads what the user picked.
     last_write: Option<PendingWrite>,
@@ -885,48 +899,30 @@ impl ChatView {
         Self {
             window: window.window_handle(),
             display,
-            rows: Vec::new(),
+            open: Open::default(),
             draft_shown: None,
             drawn_status: None,
-            raw: HashMap::new(),
-            expanded_summaries: HashSet::new(),
-            cut_summaries: HashSet::new(),
-            summary_failures: HashMap::new(),
-            reasoning_choices: HashMap::new(),
             draft_reasoning_choice: None,
             draft_reasoning: DraftReasoning::Thinking,
             show_thinking: false,
-            hovered_row: None,
-            copy_feedback: None,
             row_menu: cx.new(|_| RowMenu::default()),
-            shown: None,
             connection: None,
             generation: None,
-            lane: SessionLane::default(),
-            condensing: None,
-            summarizing: false,
-            condense_failure: None,
             draft: None,
             draft_speaker: None,
             unsaved_reply: None,
-            refused_close: Vec::new(),
             saving_reply: false,
             reasoning: String::new(),
-            failure: None,
             unavailable: None,
             queued: None,
             awaiting_reload: false,
-            note: None,
-            dismissed_role_problem: None,
             template_suggestion: None,
             suggestions: None,
             macro_listing: MacroListing::default(),
             mentions: None,
-            who_speaks_next: WhoSpeaksNext::Hidden,
             drawer_scroll: ScrollHandle::new(),
             list_bounds: Rc::default(),
             card_top: Rc::default(),
-            editing: None,
             composer_edit: None,
             composer,
             send_with_enter: true,
@@ -937,13 +933,7 @@ impl ChatView {
             focus_handle: cx.focus_handle(),
             viewer: None,
             scroll: ScrollHandle::new(),
-            follow: AutoFollow::new(),
-            hovered_prompt: None,
             tokenizer_state: TokenizerState::default(),
-            last_drop: 0,
-            prompt_tokens: None,
-            context_limit: None,
-            count_task: None,
             last_write: None,
             path_writes: 0,
             in_flight: InFlight::new(),
@@ -1017,12 +1007,15 @@ impl ChatView {
     }
 
     pub fn shown(&self) -> Option<&ShownSession> {
-        self.shown.as_ref()
+        self.open.session.as_ref()
     }
 
     /// The messages on screen, in order, not counting the reply still streaming.
     pub fn messages(&self) -> &[ChatMessage] {
-        self.shown.as_ref().map_or(&[], |shown| &shown.messages)
+        self.open
+            .session
+            .as_ref()
+            .map_or(&[], |shown| &shown.messages)
     }
 
     /// The reply as received so far, while one is streaming, or as it arrived when it could not
@@ -1061,7 +1054,10 @@ impl ChatView {
 
     /// Why the last send failed, as shown over the composer.
     pub fn error(&self) -> Option<&str> {
-        self.failure.as_ref().map(|failure| failure.reason.as_ref())
+        self.open
+            .failure
+            .as_ref()
+            .map(|failure| failure.reason.as_ref())
     }
 
     /// Why sending is unavailable, shown under the messages until the settings load.
@@ -1071,43 +1067,47 @@ impl ChatView {
 
     /// Whether the error shown offers a retry of the reply.
     pub fn can_retry(&self) -> bool {
-        self.failure
+        self.open
+            .failure
             .as_ref()
             .is_some_and(|failure| failure.retry.is_some())
     }
 
     /// What the editor holds, while a message is open in it.
     pub fn editor_text(&self, cx: &gpui::App) -> Option<String> {
-        self.editing
+        self.open
+            .editing
             .as_ref()
             .map(|editing| editing.state.read(cx).value().to_string())
     }
 
     /// Whether a message is open in the editor.
     pub fn is_editing(&self) -> bool {
-        self.editing.is_some()
+        self.open.editing.is_some()
     }
 
     /// The tokens of the prompt that sending what is composed would build, once counted.
     pub fn prompt_tokens(&self) -> Option<usize> {
-        self.prompt_tokens
+        self.open.prompt_tokens
     }
 
     /// What the last slash command told the user, as shown floating over the composer.
     pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
+        self.open.note.as_deref()
     }
 
     /// Whether message row `index` itself has the keyboard focus.
     pub fn message_focused(&self, index: usize, window: &Window) -> bool {
-        self.rows
+        self.open
+            .rows
             .get(index)
             .is_some_and(|row| row.focus.is_focused(window))
     }
 
     /// Whether the portrait of row `index` has the keyboard focus.
     pub fn portrait_focused(&self, index: usize, window: &Window) -> bool {
-        self.rows
+        self.open
+            .rows
             .get(index)
             .is_some_and(|row| row.portrait.is_focused(window))
     }
@@ -1139,15 +1139,9 @@ impl ChatView {
 
     /// Whether the reasoning of message row `index` is expanded.
     pub fn is_reasoning_open(&self, index: usize) -> bool {
-        self.messages()
-            .get(index)
-            .and_then(|message| message.node_id)
-            .is_some_and(|node_id| {
-                self.reasoning_choices
-                    .get(&node_id)
-                    .copied()
-                    .unwrap_or(self.show_thinking)
-            })
+        self.look(index)
+            .and_then(|look| look.reasoning_open)
+            .unwrap_or(self.show_thinking)
     }
 
     fn is_draft_reasoning_open(&self) -> bool {
@@ -1179,10 +1173,15 @@ impl ChatView {
     }
 
     fn raw_state(&self, index: usize) -> Option<&Entity<TextareaState>> {
-        self.messages()
-            .get(index)
-            .and_then(|message| message.node_id)
-            .and_then(|node_id| self.raw.get(&node_id))
+        self.look(index)?.raw.as_ref()
+    }
+
+    fn look(&self, index: usize) -> Option<&MessageLook> {
+        self.open.looks.get(&self.message_node(index)?)
+    }
+
+    fn look_mut(&mut self, node: NodeId) -> &mut MessageLook {
+        self.open.looks.entry(node).or_default()
     }
 
     /// The header of row `index`. The row after the last message is the reply streaming in,
@@ -1202,7 +1201,11 @@ impl ChatView {
             None => return None,
         };
         let nobody = MessageAuthors::default();
-        let authors = self.shown.as_ref().map_or(&nobody, |shown| &shown.authors);
+        let authors = self
+            .open
+            .session
+            .as_ref()
+            .map_or(&nobody, |shown| &shown.authors);
         let author = authors.author(role, speaker);
         let picture = author
             .portrait
@@ -1226,14 +1229,15 @@ impl ChatView {
     }
 
     fn drawn_text(&self, index: usize, cx: &App) -> Option<String> {
-        self.rows
+        self.open
+            .rows
             .get(index)
             .map(|row| row.body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// Whether the list follows new text.
     pub fn is_following(&self) -> bool {
-        self.follow.following()
+        self.open.follow.following()
     }
 
     /// Whether the list is scrolled to its end.
@@ -1286,24 +1290,9 @@ impl ChatView {
     ) {
         let reloaded = self.end_awaited_reload(window, cx);
         self.close_stored_edit(window, cx);
-        let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
-        let shown = match (shown, self.shown.take()) {
-            (Some(mut incoming), Some(current)) if same_session && self.generation.is_some() => {
-                incoming.messages = current.messages;
-                if let Some(speaker) = &self.draft_speaker {
-                    incoming
-                        .authors
-                        .add_speaker(speaker.id.clone(), speaker.name.clone());
-                }
-                Some(incoming)
-            }
-            (incoming, _) => incoming,
-        };
-        let role_problem = shown.as_ref().and_then(|s| s.role_problem.as_ref());
-        if !same_session || role_problem != self.dismissed_role_problem.as_ref() {
-            self.dismissed_role_problem = None;
-        }
-        if !same_session {
+        if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
+            self.show_again(shown);
+        } else {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
             // What the generation left behind cannot store is still reported.
@@ -1314,29 +1303,15 @@ impl ChatView {
             self.queued = None;
             self.forget_draft(window, cx);
             self.show_chain_turn(ChainTurn::Idle, cx);
-            self.forget_condensing();
-            self.failure = None;
-            self.note = None;
-            self.who_speaks_next = WhoSpeaksNext::Hidden;
-            self.rows.clear();
-            self.raw.clear();
-            self.expanded_summaries.clear();
-            self.cut_summaries.clear();
-            self.reasoning_choices.clear();
-            self.hovered_row = None;
-            self.copy_feedback = None;
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
-            self.follow.resume();
-            self.last_drop = 0;
-            self.prompt_tokens = None;
-            self.context_limit = None;
-        }
-        self.shown = shown;
-        if !same_session {
+            self.open = Open {
+                session: shown,
+                ..Open::default()
+            };
             self.show_active_entries(cx);
         }
         self.sync_placeholder(cx);
-        let edited = self.editing.as_ref().map(|editing| editing.node_id);
+        let edited = self.open.editing.as_ref().map(|editing| editing.node_id);
         let edited = edited.or_else(|| self.composer_edit_node());
         if edited.is_some_and(|node_id| self.row_of(node_id).is_none()) {
             self.drop_edit(window, cx);
@@ -1345,6 +1320,27 @@ impl ChatView {
         cx.notify();
         if reloaded && let Some(request) = self.queued.take() {
             self.begin(request, window, cx);
+        }
+    }
+
+    /// Shows the open session as it is stored now.
+    fn show_again(&mut self, stored: Option<ShownSession>) {
+        let former = std::mem::replace(&mut self.open.session, stored);
+        let Some(session) = self.open.session.as_mut() else {
+            return;
+        };
+        if session.role_problem != self.open.dismissed_role_problem {
+            self.open.dismissed_role_problem = None;
+        }
+        if self.generation.is_some()
+            && let Some(former) = former
+        {
+            session.messages = former.messages;
+            if let Some(speaker) = &self.draft_speaker {
+                session
+                    .authors
+                    .add_speaker(speaker.id.clone(), speaker.name.clone());
+            }
         }
     }
 
@@ -1380,7 +1376,7 @@ impl ChatView {
             self.show_note(message, cx);
             return;
         }
-        self.failure = Some(Failure::plain(message, None));
+        self.open.failure = Some(Failure::plain(message, None));
         cx.notify();
     }
 
@@ -1399,7 +1395,7 @@ impl ChatView {
 
     /// Shows `message` floating over the composer as the answer to a slash command.
     pub fn show_note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.note = Some(message.into());
+        self.open.note = Some(message.into());
         cx.notify();
     }
 
@@ -1453,7 +1449,7 @@ impl ChatView {
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.forget_command_listing();
         self.mentions = None;
-        self.note = None;
+        self.open.note = None;
         self.recount_prompt(cx);
         cx.notify();
     }
@@ -1481,7 +1477,7 @@ impl ChatView {
         {
             return;
         }
-        if self.shown.is_none() {
+        if self.open.session.is_none() {
             cx.emit(ChatViewEvent::StartSession);
             return;
         }
@@ -1528,7 +1524,7 @@ impl ChatView {
         let text = message_text(&composed);
         let mention = self.draft_mention(&composed, text, cx);
         Some(Turn {
-            session_id: self.shown.as_ref()?.id.clone(),
+            session_id: self.open.session.as_ref()?.id.clone(),
             ask: self.composed_ask(text.to_owned(), mention.as_ref()),
             overrides: TurnOverrides::default(),
             storing: Storing::MessageFirst,
@@ -1562,7 +1558,8 @@ impl ChatView {
     /// Who answers in the open session: its group's cast, or one reply.
     fn answerer(&self) -> Answerer {
         if self
-            .shown
+            .open
+            .session
             .as_ref()
             .is_some_and(|shown| shown.speaker_mode.is_some())
         {
@@ -1601,14 +1598,14 @@ impl ChatView {
 
     /// Asks again for the reply that failed, without sending its message twice.
     pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ask) = self.failure.as_ref().and_then(|it| it.retry.clone()) {
+        if let Some(ask) = self.open.failure.as_ref().and_then(|it| it.retry.clone()) {
             self.begin(ask.into(), window, cx);
         }
     }
 
     /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
     fn saving_reason(&self) -> Option<&'static str> {
-        let edit = self.editing.as_ref().is_some_and(Editing::is_saving);
+        let edit = self.open.editing.as_ref().is_some_and(Editing::is_saving);
         self.saving_reply
             .then_some(composer::SAVING_REPLY_REASON)
             .or(edit.then_some(composer::SAVING_EDIT_REASON))
@@ -1642,7 +1639,7 @@ impl ChatView {
     /// Shows what `ask` will leave on screen before it is stored: the messages it replaces are
     /// gone, and a message that was sent or edited is shown as it will be once stored.
     fn show_pending(&mut self, ask: &Ask) {
-        let Some(shown) = self.shown.as_mut() else {
+        let Some(shown) = self.open.session.as_mut() else {
             return;
         };
         if let Ask::RetryReply(node_id) | Ask::Edit { node_id, .. } = ask
@@ -1685,18 +1682,18 @@ impl ChatView {
             self.show_note(dock::CHARACTER_DELETED, cx);
             return;
         }
-        let (Some(shown), Some(connection)) = (&self.shown, self.connection.clone()) else {
+        let (Some(shown), Some(connection)) = (&self.open.session, self.connection.clone()) else {
             return;
         };
         let session_id = shown.id.clone();
         let before = shown.messages.clone();
-        self.failure = None;
-        self.note = None;
-        self.who_speaks_next = WhoSpeaksNext::Hidden;
+        self.open.failure = None;
+        self.open.note = None;
+        self.open.asking_who_speaks = false;
         self.forget_draft(window, cx);
         self.show_who_answers(&request.ask, cx);
         self.draft_reasoning_choice = None;
-        self.follow.resume();
+        self.open.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -1711,7 +1708,7 @@ impl ChatView {
         };
         let turn_stop = stop.clone();
         let last_write = self.last_write.clone();
-        let lane = self.lane.clone();
+        let lane = self.open.lane.clone();
         // Held until nothing of the turn is left to store, even once nobody follows it.
         let in_flight = self.in_flight.guard();
         // It runs whether or not the view is there to follow it, so what it posts is stored.
@@ -1802,9 +1799,9 @@ impl ChatView {
         let Some(generation) = &self.generation else {
             return;
         };
-        if self.summarizing {
+        if self.open.summarizing {
             generation.stop.cancel_summary();
-            if let Some(condensing) = &self.condensing {
+            if let Some(condensing) = &self.open.condensing {
                 condensing.stop.stop();
             }
         } else {
@@ -1848,7 +1845,7 @@ impl ChatView {
             return;
         };
         let Request { ask, mention } = generation.request.clone();
-        if let Some(shown) = self.shown.as_mut() {
+        if let Some(shown) = self.open.session.as_mut() {
             shown.messages = std::mem::take(&mut generation.before);
         }
         let composer_taken = !self.composer.read(cx).value().is_empty();
@@ -1874,7 +1871,7 @@ impl ChatView {
             }
             Ask::Answer { .. } | Ask::RetryReply(_) | Ask::Continue => {}
         }
-        self.failure = Some(Failure::plain(message, None));
+        self.open.failure = Some(Failure::plain(message, None));
         self.finish_generation(cx);
     }
 
@@ -1919,7 +1916,8 @@ impl ChatView {
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.
     fn show_active_entries(&mut self, cx: &mut Context<Self>) {
         let active = self
-            .shown
+            .open
+            .session
             .as_ref()
             .and_then(|shown| self.active_entries.get(&shown.id))
             .cloned()
@@ -1970,11 +1968,12 @@ impl ChatView {
     /// Drops what belongs to the Branch on screen before the stored path moves away from it. An
     /// edit that has changed meanwhile stays for as long as its message is shown.
     fn leave_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing
+        self.open
+            .editing
             .take_if(|editing| editing.unsaved_text(cx).is_none());
         // A reply that failed or could not be stored answers the branch on screen, not the next
         // one.
-        self.failure = None;
+        self.open.failure = None;
         self.forget_draft(window, cx);
     }
 
@@ -2035,13 +2034,13 @@ impl ChatView {
         let (Some(node_id), stored) = (message.node_id, message.stored_text.clone()) else {
             return;
         };
-        if self.raw.remove(&node_id).is_none() {
-            let state = cx.new(|cx| {
+        let raw = &mut self.look_mut(node_id).raw;
+        if raw.take().is_none() {
+            *raw = Some(cx.new(|cx| {
                 let mut state = TextareaState::new(window, cx).auto_grow(1, RAW_MAX_ROWS);
                 state.set_value(stored, window, cx);
                 state
-            });
-            self.raw.insert(node_id, state);
+            }));
         }
         cx.notify();
     }
@@ -2051,7 +2050,7 @@ impl ChatView {
             return;
         };
         let open = self.is_reasoning_open(index);
-        self.reasoning_choices.insert(node_id, !open);
+        self.look_mut(node_id).reasoning_open = Some(!open);
         cx.notify();
     }
 
@@ -2076,9 +2075,9 @@ impl ChatView {
 
     fn hover_row(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
-            self.hovered_row = Some(index);
-        } else if self.hovered_row == Some(index) {
-            self.hovered_row = None;
+            self.open.hovered_row = Some(index);
+        } else if self.open.hovered_row == Some(index) {
+            self.open.hovered_row = None;
         } else {
             return;
         }
@@ -2096,7 +2095,7 @@ impl ChatView {
     fn keep_focus_on_drawn_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let drawn = self.row_count();
         let menu_returns_to = self.row_menu.read(cx).returns_focus_to().cloned();
-        let focus_goes_with_a_row = self.rows.iter().skip(drawn).any(|row| {
+        let focus_goes_with_a_row = self.open.rows.iter().skip(drawn).any(|row| {
             row.focus.contains_focused(window, cx)
                 || menu_returns_to
                     .as_ref()
@@ -2120,7 +2119,7 @@ impl ChatView {
         if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
             if let Some(connection) = self.connection.clone() {
-                self.editing = None;
+                self.open.editing = None;
                 self.open_composer_edit(index, &connection, window, cx);
             }
         } else {
@@ -2130,7 +2129,7 @@ impl ChatView {
     }
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        self.note = None;
+        self.open.note = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_commands_for_draft(cx);
@@ -2174,16 +2173,16 @@ impl ChatView {
     /// the server cannot count, each count asks the owner to probe it again.
     pub(crate) fn recount_prompt(&mut self, cx: &mut Context<Self>) {
         cx.emit(ChatViewEvent::PromptChanged);
-        if self.connection.is_none() || self.shown.is_none() {
-            self.count_task = None;
-            self.prompt_tokens = None;
-            self.context_limit = None;
+        if self.connection.is_none() || self.open.session.is_none() {
+            self.open.count_task = None;
+            self.open.prompt_tokens = None;
+            self.open.context_limit = None;
             return;
         }
         if self.tokenizer_state == TokenizerState::Failed {
             cx.emit(ChatViewEvent::TokenizerFailed);
         }
-        self.count_task = Some(cx.spawn(async move |this, cx| {
+        self.open.count_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNT_DEBOUNCE).await;
             let Ok(Some(read)) = this.update(cx, |view, cx| view.read_next_prompt(cx)) else {
                 return;
@@ -2193,8 +2192,8 @@ impl ChatView {
                 Ok(Err(error)) => {
                     tracing::warn!(error = %error_chain(&error), "chat_view.prompt_read");
                     this.update(cx, |view, cx| {
-                        view.prompt_tokens = None;
-                        view.context_limit = None;
+                        view.open.prompt_tokens = None;
+                        view.open.context_limit = None;
                         cx.notify();
                     })
                     .ok();
@@ -2210,7 +2209,7 @@ impl ChatView {
             // replaced, along with any request it is waiting for.
             let (_superseded_by_next_count, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let (tokenizer, last_drop) = (view.tokenizer_state, view.last_drop);
+                let (tokenizer, last_drop) = (view.tokenizer_state, view.open.last_drop);
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
@@ -2224,9 +2223,9 @@ impl ChatView {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
                         view.tokenizer_state = counted.state;
-                        view.last_drop = counted.dropped;
-                        view.prompt_tokens = Some(counted.count);
-                        view.context_limit = Some(context_limit);
+                        view.open.last_drop = counted.dropped;
+                        view.open.prompt_tokens = Some(counted.count);
+                        view.open.context_limit = Some(context_limit);
                         cx.notify();
                     })
                     .ok();
@@ -2361,7 +2360,7 @@ impl ChatView {
 
     /// Re-reads where the list is after the user scrolled it.
     fn sync_follow(&mut self) {
-        self.follow.scrolled_to(
+        self.open.follow.scrolled_to(
             self.scroll.offset().y.as_f32(),
             self.scroll.max_offset().y.as_f32(),
         );
@@ -2370,9 +2369,9 @@ impl ChatView {
     /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let row_count = self.row_count();
-        self.rows.resize_with(row_count, || Row::new(cx));
-        let messages = self.shown.iter().flat_map(|shown| &shown.messages);
-        for (row, message) in self.rows.iter_mut().zip(messages) {
+        self.open.rows.resize_with(row_count, || Row::new(cx));
+        let messages = self.open.session.iter().flat_map(|shown| &shown.messages);
+        for (row, message) in self.open.rows.iter_mut().zip(messages) {
             row.files.resize_with(message.attachments.len(), || {
                 cx.focus_handle().tab_stop(true)
             });
@@ -2407,7 +2406,7 @@ impl ChatView {
             return false;
         };
         let message = &self.messages()[index];
-        let names = self.shown.as_ref().and_then(|shown| {
+        let names = self.open.session.as_ref().and_then(|shown| {
             shown
                 .authors
                 .role_names(message.role, message.speaker.as_ref())
@@ -2423,11 +2422,11 @@ impl ChatView {
                 )
             });
         if match_in_reasoning {
-            self.reasoning_choices.insert(node, true);
+            self.look_mut(node).reasoning_open = Some(true);
         }
         self.sync_rows(cx);
-        window.focus(&self.rows[index].focus, cx);
-        self.follow.following = false;
+        window.focus(&self.open.rows[index].focus, cx);
+        self.open.follow.following = false;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(index));
         cx.notify();
@@ -2441,15 +2440,16 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let current = self
+            .open
             .rows
             .iter()
             .position(|row| row.focus.contains_focused(window, cx));
-        let Some(index) = cursor_step(current, self.rows.len(), direction) else {
+        let Some(index) = cursor_step(current, self.open.rows.len(), direction) else {
             cx.propagate();
             return;
         };
-        window.focus(&self.rows[index].focus, cx);
-        self.follow.following = false;
+        window.focus(&self.open.rows[index].focus, cx);
+        self.open.follow.following = false;
         self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
     }
@@ -2459,8 +2459,7 @@ impl ChatView {
     /// appends to a row whose text only grew.
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
         let Self {
-            shown,
-            rows,
+            open: Open { session, rows, .. },
             draft,
             draft_speaker,
             draft_shown,
@@ -2468,13 +2467,13 @@ impl ChatView {
             display,
             ..
         } = self;
-        let messages = shown.as_ref().map_or(&[][..], |shown| &shown.messages);
+        let messages = session.as_ref().map_or(&[][..], |shown| &shown.messages);
         for (row, message) in rows.iter_mut().zip(messages) {
             row.body.show(&message.text, cx);
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let speaker = draft_speaker.as_ref().map(|speaker| &speaker.id);
-            let names = shown
+            let names = session
                 .as_ref()
                 .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker));
             display.shown_draft(names.as_ref(), reasoning, draft)
@@ -2495,7 +2494,7 @@ impl Render for ChatView {
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
-        if self.follow.following() {
+        if self.open.follow.following() {
             self.scroll.scroll_to_bottom();
         }
         self.sync_rows(cx);
@@ -2593,7 +2592,7 @@ impl Render for ChatView {
             .size_full()
             .child(self.row_menu.clone())
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
-                if view.editing.is_some() {
+                if view.open.editing.is_some() {
                     view.cancel_edit(window, cx);
                 } else if view.generation.is_some() {
                     view.stop_generation();
@@ -2695,13 +2694,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_list_follows() {
-        assert!(AutoFollow::new().following());
-    }
-
-    #[test]
     fn scrolling_up_stops_following_and_returning_to_the_bottom_resumes_it() {
-        let mut follow = AutoFollow::new();
+        let mut follow = AutoFollow::default();
+        assert!(follow.following());
 
         follow.scrolled_to(-150.0, 400.0);
         assert!(!follow.following());
@@ -2718,7 +2713,7 @@ mod tests {
 
     #[test]
     fn a_list_that_fits_is_always_at_the_bottom() {
-        let mut follow = AutoFollow::new();
+        let mut follow = AutoFollow::default();
 
         follow.scrolled_to(0.0, 0.0);
 

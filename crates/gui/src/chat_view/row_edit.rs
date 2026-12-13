@@ -107,7 +107,7 @@ impl ChatView {
                 }
             });
         window.focus(&state.read(cx).focus_handle(cx), cx);
-        self.editing = Some(Editing {
+        self.open.editing = Some(Editing {
             node_id,
             role,
             original,
@@ -121,6 +121,7 @@ impl ChatView {
     /// Closes the editor without storing what it holds, unless that is being stored.
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
+            .open
             .editing
             .take_if(|editing| !editing.is_saving())
             .is_some()
@@ -140,7 +141,7 @@ impl ChatView {
     /// that did not change closes it without storing anything. While the edit would end what runs,
     /// the editor keeps it and a note says why.
     pub(super) fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(editing), Some(shown)) = (&self.editing, &self.shown) else {
+        let (Some(editing), Some(shown)) = (&self.open.editing, &self.open.session) else {
             return;
         };
         let text = editing.state.read(cx).value().to_string();
@@ -162,13 +163,13 @@ impl ChatView {
             self.show_note(reason, cx);
             return;
         }
-        if let Some(editing) = self.editing.as_mut() {
+        if let Some(editing) = self.open.editing.as_mut() {
             editing.progress = Progress::Saving;
         }
-        self.note = None;
+        self.open.note = None;
         // The reason a reply is unsaved stays with that reply.
         if self.unsaved_reply.is_none() {
-            self.failure = None;
+            self.open.failure = None;
         }
         cx.emit(ChatViewEvent::Save(Save::Edit(edit)));
         cx.notify();
@@ -182,8 +183,8 @@ impl ChatView {
         saved: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.shown.as_ref().map(|shown| &shown.id);
-        let Some(editing) = self.editing.as_mut().filter(|editing| {
+        let shown = self.open.session.as_ref().map(|shown| &shown.id);
+        let Some(editing) = self.open.editing.as_mut().filter(|editing| {
             shown == Some(&edit.session_id)
                 && editing.node_id == edit.node_id
                 && editing.progress == Progress::Saving
@@ -194,7 +195,7 @@ impl ChatView {
             Ok(()) => {
                 editing.progress = Progress::Stored;
                 // The user's own text stands in place of the one whose regeneration failed.
-                self.summary_failures.remove(&edit.node_id);
+                self.look_mut(edit.node_id).summary_failure = None;
             }
             Err(reason) => {
                 editing.progress = Progress::Typing;
@@ -207,6 +208,7 @@ impl ChatView {
     /// composer takes the focus the editor had.
     pub(super) fn close_stored_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stored = self
+            .open
             .editing
             .take_if(|editing| editing.progress == Progress::Stored);
         if stored.is_some_and(|editing| editing.state.read(cx).focus_handle(cx).is_focused(window))

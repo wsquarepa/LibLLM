@@ -61,14 +61,14 @@ impl ChatView {
             (Save::Reply(reply), _) if self.unsaved_reply.as_ref() != Some(reply) => {}
             (Save::Reply(_), Ok(())) => {
                 self.unsaved_reply = None;
-                self.failure = None;
+                self.open.failure = None;
                 self.awaiting_reload = true;
             }
             (Save::Reply(_), Err(reason)) => {
                 self.saving_reply = false;
-                let retry = self.failure.take().and_then(|failure| failure.retry);
+                let retry = self.open.failure.take().and_then(|failure| failure.retry);
                 let reason = format!("The reply could not be saved: {reason}");
-                self.failure = Some(Failure::plain(reason, retry));
+                self.open.failure = Some(Failure::plain(reason, retry));
             }
         }
         cx.notify();
@@ -98,7 +98,7 @@ impl ChatView {
     }
 
     fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.open.editing = None;
         self.end_composer_edit(window, cx);
     }
 
@@ -116,9 +116,9 @@ impl ChatView {
     pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<&'static str> {
         let unsaved = self
             .all_unsaved(cx)
-            .find(|unsaved| !self.refused_close.contains(unsaved))?;
+            .find(|unsaved| !self.open.refused_close.contains(unsaved))?;
         let title = unsaved.title();
-        self.refused_close.push(unsaved);
+        self.open.refused_close.push(unsaved);
         Some(title)
     }
 
@@ -128,7 +128,8 @@ impl ChatView {
 
     /// The text of the open edit, when it differs from what is stored.
     fn unsaved_edit(&self, cx: &App) -> Option<String> {
-        self.editing
+        self.open
+            .editing
             .as_ref()
             .and_then(|editing| editing.unsaved_text(cx))
             .or_else(|| self.unsaved_composer_edit(cx))

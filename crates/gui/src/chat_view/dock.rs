@@ -111,15 +111,16 @@ impl ChatView {
 
     /// Why the open session's roles could not be read, unless its banner was closed.
     fn undismissed_role_problem(&self) -> Option<SharedString> {
-        self.shown
+        self.open
+            .session
             .as_ref()
             .and_then(|shown| shown.role_problem.clone())
-            .filter(|problem| self.dismissed_role_problem.as_ref() != Some(problem))
+            .filter(|problem| self.open.dismissed_role_problem.as_ref() != Some(problem))
     }
 
     /// Closes the banner until another session is shown or the problem changes.
     fn dismiss_role_banner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismissed_role_problem = self.undismissed_role_problem();
+        self.open.dismissed_role_problem = self.undismissed_role_problem();
         // The button that had the focus goes with the banner.
         window.focus(&self.composer_focus(cx), cx);
         cx.notify();

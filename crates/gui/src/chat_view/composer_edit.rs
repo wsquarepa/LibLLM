@@ -117,7 +117,7 @@ impl ChatView {
             composer.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
         });
         self.forget_command_listing();
-        self.note = None;
+        self.open.note = None;
         window.focus(&self.composer_focus(cx), cx);
         self.recount_prompt(cx);
         cx.notify();
@@ -140,7 +140,7 @@ impl ChatView {
         });
         self.attachments.put_back(edit.set_aside_files);
         self.forget_command_listing();
-        self.note = None;
+        self.open.note = None;
         self.recount_prompt(cx);
         cx.notify();
         true

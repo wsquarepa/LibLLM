@@ -213,7 +213,7 @@ impl ChatView {
             idle: self.generation.is_none(),
             connected: self.connection.is_some(),
             unsettled: self.path_writes > 0
-                || self.editing.as_ref().is_some_and(Editing::is_saving)
+                || self.open.editing.as_ref().is_some_and(Editing::is_saving)
                 || self
                     .generation
                     .as_ref()
@@ -270,13 +270,14 @@ impl ChatView {
     /// Whether row `index` shows its action pill: while the pointer is over it or the keyboard
     /// focus is in it.
     pub(super) fn shows_actions(&self, index: usize, window: &Window, cx: &App) -> bool {
-        self.hovered_row == Some(index) || self.row_has_focus(index, window, cx)
+        self.open.hovered_row == Some(index) || self.row_has_focus(index, window, cx)
     }
 
     /// Whether row `index` is open in the row editor.
     fn is_editing_row(&self, index: usize) -> bool {
         self.message_node(index).is_some_and(|node_id| {
-            self.editing
+            self.open
+                .editing
                 .as_ref()
                 .is_some_and(|edit| edit.node_id == node_id)
         })
@@ -367,7 +368,7 @@ impl ChatView {
             .icon(IconName::Close)
             .ghost()
             .xsmall()
-            .disabled(self.editing.as_ref().is_some_and(Editing::is_saving))
+            .disabled(self.open.editing.as_ref().is_some_and(Editing::is_saving))
             .accessibility_label(label.clone())
             .on_click(cx.listener(|view, _, window, cx| view.cancel_edit(window, cx)));
         tooltipped(EDIT_CANCEL_SELECTOR, Some(label), button).into_any_element()
@@ -493,7 +494,8 @@ impl ChatView {
 
     /// Whether the keyboard focus is on row `index` or on something in it.
     fn row_has_focus(&self, index: usize, window: &Window, cx: &App) -> bool {
-        self.rows
+        self.open
+            .rows
             .get(index)
             .is_some_and(|row| row.focus.contains_focused(window, cx))
     }
@@ -501,6 +503,7 @@ impl ChatView {
     /// Whether the focus is in a text field of row `index`, where the message's keys are text.
     fn row_text_field_focused(&self, index: usize, window: &Window, cx: &App) -> bool {
         let editor = self
+            .open
             .editing
             .as_ref()
             .filter(|editing| self.message_node(index) == Some(editing.node_id))

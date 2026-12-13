@@ -135,7 +135,7 @@ fn portrait_tile(
             cx.theme().radius_lg,
             MonogramText::scaled(PORTRAIT_WIDTH),
         ));
-    let Some(row) = header.picture.as_ref().and(view.rows.get(index)) else {
+    let Some(row) = header.picture.as_ref().and(view.open.rows.get(index)) else {
         return portrait.into_any_element();
     };
     let ring = div()
@@ -389,7 +389,7 @@ impl ChatView {
             .when(index < self.unsent_count(), |row| {
                 row.opacity(UNSENT_OPACITY)
             })
-            .track_focus(&self.rows[index].focus)
+            .track_focus(&self.open.rows[index].focus)
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
@@ -410,7 +410,7 @@ impl ChatView {
                     cx.stop_propagation();
                     // A right-click can reach the previous frame's listeners after a session
                     // switch cleared the rows, so a row that is gone is ignored.
-                    let Some(row) = view.rows.get(index) else {
+                    let Some(row) = view.open.rows.get(index) else {
                         return;
                     };
                     window.focus(&row.focus, cx);
@@ -468,9 +468,10 @@ impl ChatView {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let body = &self.rows[index].body;
+        let body = &self.open.rows[index].body;
         let reasoning_open = self.is_reasoning_open(index);
         let editing_here = self
+            .open
             .editing
             .as_ref()
             .filter(|editing| message.node_id == Some(editing.node_id));
@@ -610,7 +611,7 @@ impl ChatView {
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
                 read_only_markdown(
-                    &self.rows[index].body.state,
+                    &self.open.rows[index].body.state,
                     self.code_block_header(index, window, cx),
                     window,
                     cx,
@@ -637,7 +638,7 @@ impl ChatView {
                                     .label("Save")
                                     .xsmall()
                                     .loading(self.saving_reply)
-                                    .disabled(self.condensing.is_some())
+                                    .disabled(self.open.condensing.is_some())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.save_unsaved_reply(cx);
                                     })),

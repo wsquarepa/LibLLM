@@ -45,7 +45,7 @@ impl ChatView {
         };
         let (Some(picture), Some(return_focus)) = (
             header.picture,
-            self.rows.get(index).map(|row| row.portrait.clone()),
+            self.open.rows.get(index).map(|row| row.portrait.clone()),
         ) else {
             return;
         };

@@ -75,7 +75,7 @@ impl ChatView {
     /// headed until the turn announces the speaker. `None` for any other ask, and for a reply
     /// that records no speaker.
     fn rewriting_speaker(&self, ask: &Ask) -> Option<DraftSpeaker> {
-        let shown = self.shown.as_ref()?;
+        let shown = self.open.session.as_ref()?;
         let rewritten = match ask {
             Ask::RetryReply(node_id) => shown
                 .messages
@@ -119,13 +119,13 @@ impl ChatView {
                 cx.notify();
             }
             TurnEvent::Condensing => {
-                self.summarizing = true;
+                self.open.summarizing = true;
                 cx.notify();
             }
             TurnEvent::Condensed(outcome) => self.condensed(outcome, cx),
             TurnEvent::SpeakerStarted { speaker, name } => self.speaker_started(speaker, name, cx),
             TurnEvent::PromptSent { activations } => {
-                if let Some(shown) = &self.shown {
+                if let Some(shown) = &self.open.session {
                     self.active_entries.insert(shown.id.clone(), activations);
                     self.show_active_entries(cx);
                 }
@@ -149,7 +149,7 @@ impl ChatView {
     }
 
     fn speaker_started(&mut self, speaker: CharacterId, name: String, cx: &mut Context<Self>) {
-        if let Some(shown) = self.shown.as_mut() {
+        if let Some(shown) = self.open.session.as_mut() {
             shown.authors.add_speaker(speaker.clone(), name.clone());
         }
         // A continued reply streams after its stored text.
@@ -189,11 +189,12 @@ impl ChatView {
         if self.answerer() == Answerer::Cast {
             self.show_chain_turn(ChainTurn::Running { speaking: None }, cx);
             if let Some(open) = reasoning_choice {
-                self.reasoning_choices.insert(node_id, open);
+                self.look_mut(node_id).reasoning_open = Some(open);
             }
         }
         let names = self
-            .shown
+            .open
+            .session
             .as_ref()
             .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker.as_ref()));
         let reply = self
@@ -205,7 +206,7 @@ impl ChatView {
         };
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
-        if let Some(shown) = self.shown.as_mut() {
+        if let Some(shown) = self.open.session.as_mut() {
             shown.messages.push(ChatMessage {
                 node_id: Some(node_id),
                 role: Role::Assistant,
@@ -252,7 +253,7 @@ impl ChatView {
     /// The task running the turn ended without reporting why, which only a panic in it does.
     pub(super) fn ended_without_result(&mut self, cx: &mut Context<Self>) {
         if self.generation.is_some() {
-            self.summarizing = false;
+            self.open.summarizing = false;
             self.generation_failed("The reply ended without a result.", cx);
         }
     }
@@ -264,7 +265,7 @@ impl ChatView {
         partial: Option<NodeId>,
         cx: &mut Context<Self>,
     ) {
-        self.failure = Some(Failure {
+        self.open.failure = Some(Failure {
             reason: failure.to_string().into(),
             report: format!("{failure}\n\n{}", failure.details).into(),
             retry: self.retry_of_current(partial),
@@ -280,7 +281,7 @@ impl ChatView {
     }
 
     fn generation_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.failure = Some(Failure::plain(message, self.retry_of_current(None)));
+        self.open.failure = Some(Failure::plain(message, self.retry_of_current(None)));
         self.finish_generation(cx);
     }
 

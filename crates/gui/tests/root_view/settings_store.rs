@@ -26,7 +26,6 @@ use adamantine_gui::library::{
 };
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
-#[cfg(unix)]
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, Field, Row, SUMMARY_API_URL_SELECTOR, Section, THEME_SELECT_EDIT_SELECTOR,
     THEME_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,

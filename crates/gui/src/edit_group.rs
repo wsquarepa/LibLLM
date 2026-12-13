@@ -4,9 +4,9 @@
 //! created.
 //!
 //! The view owns the choices, asks about changed ones before anything but Cancel leaves them, and
-//! reports the answer as an `EditGroupEvent`. [`AppView`](crate::app_view::AppView) reads the
-//! stored group, opens the view on it, stores what Save asks for and closes it. Nothing is stored
-//! before Save, so Cancel leaves the stored values, which the dialog opens with the next time.
+//! reports the answer as an `EditGroupEvent`. [`AppView`] reads the stored group, opens the view
+//! on it, stores what Save asks for and closes it. Nothing is stored before Save, so Cancel leaves
+//! the stored values, which the dialog opens with the next time.
 
 use std::collections::HashMap;
 use std::mem;

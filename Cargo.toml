@@ -107,7 +107,10 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zeroize = "1.8.2"
 zstd = "0.13"
 
-# Dependencies carry no debuginfo in dev and test builds: it halved the target dir and cut
-# incremental test-binary relinks by about two thirds. Workspace crates keep full debuginfo.
+[profile.dev]
+debug = "line-tables-only"
+
+# Omitting dependency debuginfo halved the target directory size and cut
+# incremental test-binary relink times by about two thirds.
 [profile.dev.package."*"]
 debug = false

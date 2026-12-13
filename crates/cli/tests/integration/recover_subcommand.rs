@@ -240,6 +240,38 @@ fn list_shows_the_points_of_a_pending_passkey_change_without_settling_it() {
 }
 
 #[test]
+fn a_rebuild_replaces_an_index_that_does_not_parse_after_copying_it_aside() {
+    let dir = common::temp_dir();
+    common::seed_persona_db(&dir.path().join("data.db"));
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    let backups_dir = dir.path().join("backups");
+    let index = backups_dir.join("index.json");
+    std::fs::write(&index, "{").unwrap();
+
+    let output = Command::new(client_bin())
+        .arg("-d")
+        .arg(dir.path())
+        .args(["--no-encrypt", "recover", "rebuild-index"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.starts_with("Warning: failed to parse index file"),
+        "{stderr}"
+    );
+    assert_eq!(output.stdout, b"Rebuilt index with 1 entry/entries.\n");
+    assert_eq!(load_index(&index).unwrap().entries.len(), 1);
+    let copies: Vec<_> = backup_files(&backups_dir)
+        .into_iter()
+        .filter(|(name, _)| name.to_string_lossy().starts_with("index.json."))
+        .map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(copies, [b"{"]);
+}
+
+#[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
     for (rekeyed, opening, other, cut_short) in [
         (false, "old", "new", false),

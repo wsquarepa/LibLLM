@@ -198,9 +198,7 @@ impl ChatView {
         let Some(draft) = running.draft.take() else {
             return;
         };
-        if self.answerer() == Answerer::Cast && draft.reasoning_open.is_some() {
-            self.look_mut(node_id).reasoning_open = draft.reasoning_open;
-        }
+        self.look_mut(node_id).reasoning_open = draft.reasoning_open;
         let reply = draft.show(self.open.session.as_ref(), &self.display);
         let thought_seconds = match draft.thought {
             Thought::Finished(seconds) => seconds,

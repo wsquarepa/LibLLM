@@ -1028,6 +1028,10 @@ async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut Tes
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+    assert!(
+        reasoning_open(&view, &visual, 1),
+        "it stays open once the reply is stored"
+    );
 
     assert_eq!(
         stored_messages(&id)[1],

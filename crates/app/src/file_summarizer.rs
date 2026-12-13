@@ -57,7 +57,7 @@ type FileKey = (String, String);
 
 /// The attempts at file summaries under way, so that whoever needs a summary that is being made
 /// waits for it instead of asking the server again. Cloning shares it: condensing and the
-/// attachment viewer of one data directory use the same one.
+/// attachment viewer of one open database use the same one.
 #[derive(Clone, Default)]
 pub struct SummariesInFlight(Arc<Mutex<HashMap<FileKey, Attempt>>>);
 
@@ -267,7 +267,15 @@ impl FileSummarizer {
         );
         let summary = match tokio::time::timeout(self.per_file_timeout, self.request(file)).await {
             Ok(summary) => summary?,
-            Err(_) => FileSummary::Failed(format!("No summary after {:?}", self.per_file_timeout)),
+            Err(_) => {
+                tracing::warn!(
+                    session_id,
+                    content_hash,
+                    limit = ?self.per_file_timeout,
+                    "files.summary.timeout"
+                );
+                FileSummary::Failed(format!("No summary after {:?}", self.per_file_timeout))
+            }
         };
         tracing::info!(
             session_id,

@@ -19,6 +19,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 blake3.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 image.workspace = true
 markdown.workspace = true
 notify.workspace = true

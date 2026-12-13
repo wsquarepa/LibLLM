@@ -1860,31 +1860,44 @@ async fn a_one_shot_reply_the_receive_rules_remove_says_so_without_saving_a_sess
 }
 
 #[tokio::test]
-async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() {
-    let data = tempfile::tempdir().unwrap();
+async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() -> anyhow::Result<()> {
+    check_unsaved_reply("data: [DONE]\n\n", b"", "The model returned an empty reply").await
+}
+
+#[tokio::test]
+async fn a_server_error_after_output_fails_the_command_without_saving_a_partial_reply()
+-> anyhow::Result<()> {
+    check_unsaved_reply(
+        concat!(
+            "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n",
+            "data: {\"error\":{\"code\":500,\"message\":\"model failed\"}}\n\n",
+        ),
+        b"partial",
+        "model failed",
+    )
+    .await
+}
+
+async fn check_unsaved_reply(body: &str, stdout: &[u8], error: &str) -> anyhow::Result<()> {
+    let data = tempfile::tempdir()?;
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("data: [DONE]\n\n"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .expect(1)
         .mount(&server)
         .await;
     let mut command = plaintext_run(data.path());
     command.args(["--api-url", &server.uri(), "-m", "hello"]);
-    let output = tokio::task::spawn_blocking(move || command.output())
-        .await
-        .unwrap()
-        .unwrap();
+    let output = tokio::task::spawn_blocking(move || command.output()).await??;
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("The model returned an empty reply"),
-        "{stderr}"
-    );
-    assert!(output.stdout.is_empty());
-    let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
-    assert!(db.list_sessions().unwrap().is_empty());
+    assert!(stderr.contains(error), "{stderr}");
+    assert_eq!(output.stdout, stdout);
+    let db = Database::open_for_reading(&data.path().join("data.db"), None)?;
+    assert!(db.list_sessions()?.is_empty());
+    Ok(())
 }
 
 #[tokio::test]

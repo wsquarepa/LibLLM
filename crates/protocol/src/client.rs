@@ -1,18 +1,19 @@
 //! HTTP client for the llama.cpp completions API with streaming support.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::time::Instant;
 
-use crate::error::{ApiError, Result, user_text};
-use futures_util::StreamExt;
+use crate::error::{ApiError, Result};
+use futures_util::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Stream, TryStreamExt, stream,
+};
 use reqwest::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::mpsc;
 
 use adamantine_core::config::{Auth, AuthKind};
 use adamantine_core::sampling::SamplingParams;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, truncate_bytes_with_ellipsis};
 
 /// Maximum accepted body size for `GET /props`. Real props payloads are a few KB;
 /// 1 MiB bounds hostile servers while remaining well above legitimate templates.
@@ -136,29 +137,74 @@ pub struct ApiClient {
 }
 
 #[derive(Deserialize)]
-struct SseChoice {
+struct CompletionChoice {
     text: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct SseEvent {
-    choices: Vec<SseChoice>,
+struct CompletionEvent {
+    choices: Option<Vec<CompletionChoice>>,
+    error: Option<serde_json::Value>,
 }
 
-/// A token event from a streaming completion response.
-pub enum StreamToken {
-    /// The server accepted the request: its response arrived with a success status, so it has
-    /// the prompt. Sent once, before any fragment.
-    Accepted,
-    /// An incremental text fragment received during generation.
-    Token(String),
-    /// Generation completed; contains the full concatenated response text.
-    Done(String),
-    /// An error occurred during streaming; contains the error description.
-    Error(String),
+impl CompletionEvent {
+    fn parse(data: &[u8]) -> Result<Option<String>> {
+        let event: Self = serde_json::from_slice(data).map_err(|_| ApiError::InvalidCompletion)?;
+
+        if let Some(error) = event.error {
+            let message = error
+                .get("message")
+                .and_then(|value| value.as_str())
+                .or_else(|| error.as_str())
+                .unwrap_or_default();
+            return Err(ApiError::Completion {
+                message: truncate_bytes_with_ellipsis(message, MAX_ERROR_BODY_BYTES),
+            });
+        }
+        let choices = event.choices.ok_or(ApiError::MissingField {
+            endpoint: "/completions",
+            field: "choices",
+        })?;
+        Ok(choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.text)
+            .filter(|text| !text.is_empty()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CompletionMode {
+    Stream,
+    Complete,
+}
+
+enum ErrorBody {
+    Excerpt,
+    Omit,
 }
 
 impl ApiClient {
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        on_error: ErrorBody,
+    ) -> Result<reqwest::Response> {
+        let response = apply_auth(&self.auth, request)?.send().await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let body = match on_error {
+            ErrorBody::Excerpt => read_error_body(response).await,
+            ErrorBody::Omit => String::new(),
+        };
+        Err(ApiError::HttpStatus {
+            status: status.as_u16(),
+            body,
+        })
+    }
+
     /// Creates a new client targeting the given base URL (e.g. `http://localhost:5001/v1`).
     ///
     /// When `tls_skip_verify` is true, TLS certificate validation is disabled.
@@ -187,22 +233,13 @@ impl ApiClient {
     pub async fn fetch_model_name(&self) -> Result<String> {
         let url = format!("{}/models", self.base_url);
         let start = Instant::now();
-        let result: Result<String> = async {
-            let resp = apply_auth(
-                &self.auth,
-                self.client
-                    .get(&url)
-                    .timeout(std::time::Duration::from_secs(5)),
-            )?
-            .send()
-            .await?;
-            if !resp.status().is_success() {
-                return Err(ApiError::HttpStatus {
-                    status: resp.status().as_u16(),
-                    body: read_error_body(resp).await,
-                });
-            }
-            let body: serde_json::Value = resp.json().await?;
+        let name = async {
+            let request = self
+                .client
+                .get(url)
+                .timeout(std::time::Duration::from_secs(5));
+            let body: serde_json::Value =
+                self.send(request, ErrorBody::Excerpt).await?.json().await?;
             body["data"][0]["id"]
                 .as_str()
                 .map(String::from)
@@ -211,27 +248,16 @@ impl ApiClient {
                     field: "data[0].id",
                 })
         }
-        .await;
-
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        match &result {
-            Ok(name) => tracing::info!(
-                phase = "request",
-                result = "ok",
-                elapsed_ms = elapsed_ms,
-                model_name_bytes = name.len(),
-                "client.models"
-            ),
-            Err(err) => tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                error = %error_chain(&err),
-                "client.models"
-            ),
-        }
-
-        result
+        .await
+        .inspect_err(|error| log_request_failure("client.models", start, error))?;
+        tracing::info!(
+            phase = "request",
+            result = "ok",
+            elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            model_name_bytes = name.len(),
+            "client.models"
+        );
+        Ok(name)
     }
 
     /// Streams a completion request, writing each token to `writer` as it arrives.
@@ -244,261 +270,63 @@ impl ApiClient {
         sampling: &SamplingParams,
         writer: &mut impl Write,
     ) -> Result<String> {
-        let resp = self.start_completion(prompt, stop_tokens, sampling).await?;
-        let mut full_response = String::new();
-        consume_completion_stream(resp, |text| {
-            write!(writer, "{text}")?;
+        let tokens = self
+            .stream_completion_tokens(prompt, stop_tokens, sampling)
+            .await?;
+        tokio::pin!(tokens);
+        let mut reply = String::new();
+        while let Some(text) = tokens.try_next().await? {
+            writer.write_all(text.as_bytes())?;
             writer.flush()?;
-            full_response.push_str(text);
-            Ok(true)
-        })
-        .await?;
-        Ok(full_response)
-    }
-
-    /// Streams a completion request, sending each token as a `StreamToken` over `sender`.
-    ///
-    /// Sends `StreamToken::Done` on success or `StreamToken::Error` on failure.
-    pub async fn stream_completion_to_channel(
-        &self,
-        prompt: &str,
-        stop_tokens: &[&str],
-        sampling: &SamplingParams,
-        sender: mpsc::Sender<StreamToken>,
-    ) {
-        let result = self
-            .stream_completion_channel_inner(prompt, stop_tokens, sampling, &sender)
-            .await;
-        match result {
-            Ok(full) => {
-                let _ = sender.send(StreamToken::Done(full)).await;
-            }
-            Err(e) => {
-                let _ = sender.send(StreamToken::Error(user_text(&e))).await;
-            }
+            reply.push_str(&text);
         }
+        Ok(reply)
     }
 
-    /// Streams a completion request, sending each text fragment as a `StreamToken::Token` over
-    /// `sender` as it arrives.
-    ///
-    /// Unlike [`Self::stream_completion_to_channel`] the failure is returned typed, so a caller
-    /// can tell a non-2xx status from a dropped connection. Returns the full concatenated
-    /// response on success. Dropping the returned future abandons the request.
+    /// A successful return means the server accepted the prompt. Reading the stream yields
+    /// text fragments or a transport, decoding or server error. Dropping it cancels the read.
     pub async fn stream_completion_tokens(
         &self,
         prompt: &str,
         stop_tokens: &[&str],
         sampling: &SamplingParams,
-        sender: &mpsc::Sender<StreamToken>,
-    ) -> Result<String> {
-        self.stream_completion_channel_inner(prompt, stop_tokens, sampling, sender)
-            .await
-    }
-
-    async fn stream_completion_channel_inner(
-        &self,
-        prompt: &str,
-        stop_tokens: &[&str],
-        sampling: &SamplingParams,
-        sender: &mpsc::Sender<StreamToken>,
-    ) -> Result<String> {
+    ) -> Result<impl Stream<Item = Result<String>> + use<>> {
         let start = Instant::now();
-        tracing::info!(
-            phase = "start",
-            prompt_bytes = prompt.len(),
-            stop_token_count = stop_tokens.len(),
-            max_tokens = sampling.max_tokens,
-            temperature = sampling.temperature,
-            "client.stream"
-        );
-        let resp = match self.start_completion(prompt, stop_tokens, sampling).await {
-            Ok(resp) => resp,
-            Err(err) => {
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "done",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "client.stream"
-                );
-                return Err(err);
-            }
-        };
-        if sender.send(StreamToken::Accepted).await.is_err() {
-            tracing::info!(
-                phase = "done",
-                result = "ok",
-                reason = "receiver_dropped",
-                elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
-                "client.stream"
-            );
-            return Ok(String::new());
-        }
-        let mut stream = resp.bytes_stream();
-        let mut buffer = Vec::<u8>::new();
-        let mut consumed = 0usize;
-        let mut full_response = String::new();
-        let mut token_chunks = 0usize;
-
-        while let Some(chunk) = stream.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(err) => {
-                    let err = ApiError::from(err);
-                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                    tracing::error!(
-                        phase = "done",
-                        result = "error",
-                        elapsed_ms = elapsed_ms,
-                        response_bytes = full_response.len(),
-                        token_chunks = token_chunks,
-                        error = %error_chain(&err),
-                        "client.stream"
-                    );
-                    return Err(err);
-                }
-            };
-            buffer.extend_from_slice(&chunk);
-
-            while let Some((line_start, line_end)) = next_line_bounds(&buffer, consumed) {
-                let line_bytes = &buffer[line_start..line_end];
-                consumed = line_end + 1;
-
-                if let Some(text) = parse_token_line(line_bytes) {
-                    full_response.push_str(&text);
-                    token_chunks += 1;
-                    if sender.send(StreamToken::Token(text)).await.is_err() {
-                        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                        tracing::info!(
-                            phase = "done",
-                            result = "ok",
-                            reason = "receiver_dropped",
-                            elapsed_ms = elapsed_ms,
-                            response_bytes = full_response.len(),
-                            token_chunks = token_chunks,
-                            "client.stream"
-                        );
-                        return Ok(full_response);
-                    }
-                }
-            }
-
-            if consumed > 0 {
-                buffer.drain(..consumed);
-                consumed = 0;
-            }
-        }
-
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!(
-            phase = "done",
-            result = "ok",
-            elapsed_ms = elapsed_ms,
-            response_bytes = full_response.len(),
-            token_chunks = token_chunks,
-            "client.stream"
-        );
-        Ok(full_response)
+        let request =
+            self.completion_request(prompt, stop_tokens, sampling, CompletionMode::Stream);
+        let response = self
+            .send(request, ErrorBody::Excerpt)
+            .await
+            .inspect_err(|err| log_request_failure("client.stream", start, err))?;
+        Ok(completion_tokens(response_reader(response), start)
+            .inspect_err(move |err| log_request_failure("client.stream", start, err)))
     }
 
-    /// Sends a non-streaming completion request and returns the full response content.
+    /// Returns the text of a non-streaming completion or the request, decoding or server error.
     pub async fn complete(
         &self,
         prompt: &str,
         stop_tokens: &[&str],
         sampling: &SamplingParams,
     ) -> Result<String> {
-        let url = self.completions_url();
-        let body = json!({
-            "prompt": prompt,
-            "stream": false,
-            "temperature": sampling.temperature,
-            "max_tokens": sampling.max_tokens,
-            "top_k": sampling.top_k,
-            "top_p": sampling.top_p,
-            "min_p": sampling.min_p,
-            "repeat_last_n": sampling.repeat_last_n,
-            "repeat_penalty": sampling.repeat_penalty,
-            "stop": stop_tokens,
-            "samplers": ["top_k", "top_p", "min_p", "temperature"],
-        });
-
         let start = Instant::now();
-        tracing::info!(
-            phase = "start",
-            prompt_bytes = prompt.len(),
-            stop_token_count = stop_tokens.len(),
-            max_tokens = sampling.max_tokens,
-            temperature = sampling.temperature,
-            "client.complete"
-        );
-        let send_result = apply_auth(&self.auth, self.client.post(&url).json(&body))?
-            .send()
-            .await
-            .map_err(ApiError::from);
-        let resp = match send_result {
-            Ok(resp) => resp,
-            Err(err) => {
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "done",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "client.complete"
-                );
-                return Err(err);
-            }
-        };
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = read_error_body(resp).await;
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "done",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                status = status.as_u16(),
-                body_excerpt_bytes = text.len(),
-                "client.complete"
-            );
-            return Err(ApiError::HttpStatus {
-                status: status.as_u16(),
-                body: text,
-            });
+        let request =
+            self.completion_request(prompt, stop_tokens, sampling, CompletionMode::Complete);
+        let text = async {
+            let response = self.send(request, ErrorBody::Excerpt).await?;
+            CompletionEvent::parse(&response.bytes().await?)
         }
-
-        let json: serde_json::Value = match resp.json().await {
-            Ok(json) => json,
-            Err(err) => {
-                let err = ApiError::from(err);
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "done",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "client.complete"
-                );
-                return Err(err);
-            }
-        };
-        let content = json["choices"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        .await
+        .inspect_err(|err| log_request_failure("client.complete", start, err))?
+        .unwrap_or_default();
         tracing::info!(
             phase = "done",
             result = "ok",
-            elapsed_ms = elapsed_ms,
-            response_bytes = content.len(),
+            elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            response_bytes = text.len(),
             "client.complete"
         );
-        Ok(content)
+        Ok(text)
     }
 
     /// Fetches `{server}/props` as JSON, logging failures under `log_target`.
@@ -506,96 +334,18 @@ impl ApiClient {
     async fn fetch_props_json(&self, log_target: &'static str) -> Option<serde_json::Value> {
         let url = format!("{}/props", self.base_url.trim_end_matches("/v1"));
         let start = Instant::now();
-        let builder = match apply_auth(&self.auth, self.client.get(&url)) {
-            Ok(b) => b,
-            Err(err) => {
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "request",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "{}", log_target
-                );
-                return None;
-            }
-        };
-        let resp = match builder
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(err) => {
-                let err = ApiError::from(err);
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "request",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "{}", log_target
-                );
-                return None;
-            }
-        };
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                status = status.as_u16(),
-                "{}",
-                log_target
-            );
-            return None;
+        let request = self
+            .client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10));
+        let result = async {
+            let response = self.send(request, ErrorBody::Omit).await?;
+            read_props(response_reader(response)).await
         }
-        // Cap the untrusted /props body before JSON parse so a hostile server cannot
-        // force multi-MB allocations during template discovery.
-        let bytes = match resp.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                let err = ApiError::from(err);
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "request",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "{}", log_target
-                );
-                return None;
-            }
-        };
-        if bytes.len() > MAX_PROPS_BODY_BYTES {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                body_bytes = bytes.len(),
-                max_bytes = MAX_PROPS_BODY_BYTES,
-                "{}",
-                log_target
-            );
-            return None;
-        }
-        match serde_json::from_slice(&bytes) {
-            Ok(json) => Some(json),
-            Err(err) => {
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                tracing::error!(
-                    phase = "request",
-                    result = "error",
-                    elapsed_ms = elapsed_ms,
-                    error = %error_chain(&err),
-                    "{}", log_target
-                );
-                None
-            }
-        }
+        .await;
+        result
+            .inspect_err(|err| log_request_failure(log_target, start, err))
+            .ok()
     }
 
     /// Queries the llama.cpp server for its context size (`n_ctx`).
@@ -605,57 +355,33 @@ impl ApiClient {
         let json = self.fetch_props_json("client.props").await?;
         let n_ctx = json["default_generation_settings"]["n_ctx"]
             .as_u64()
-            .map(|n| n as usize);
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        match n_ctx {
-            Some(size) => tracing::info!(
-                phase = "request",
-                result = "ok",
-                elapsed_ms = elapsed_ms,
-                n_ctx = size,
-                "client.props"
-            ),
-            None => tracing::info!(
-                phase = "request",
-                result = "missing",
-                elapsed_ms = elapsed_ms,
-                "client.props"
-            ),
-        }
+            .and_then(|n| usize::try_from(n).ok());
+        tracing::info!(
+            phase = "request",
+            result = if n_ctx.is_some() { "ok" } else { "missing" },
+            elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            n_ctx,
+            "client.props"
+        );
         n_ctx
     }
 
-    /// Queries the server for its chat template (`chat_template` field of `/props`).
-    /// Returns `None` if the field is missing/empty or the request fails.
-    /// Strips trailing NUL bytes (a known llama.cpp quirk).
+    /// Returns a nonempty chat template, stripping the trailing NULs some servers send.
     pub async fn fetch_server_chat_template(&self) -> Option<String> {
         let start = Instant::now();
         let json = self.fetch_props_json("client.props.chat_template").await?;
         let template = json["chat_template"]
             .as_str()
-            .map(|s| s.trim_end_matches('\0').to_owned());
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        match &template {
-            Some(t) if !t.is_empty() => {
-                tracing::info!(
-                    phase = "request",
-                    result = "ok",
-                    elapsed_ms = elapsed_ms,
-                    template_bytes = t.len(),
-                    "client.props.chat_template"
-                );
-                Some(t.clone())
-            }
-            _ => {
-                tracing::info!(
-                    phase = "request",
-                    result = "missing",
-                    elapsed_ms = elapsed_ms,
-                    "client.props.chat_template"
-                );
-                None
-            }
-        }
+            .map(|s| s.trim_end_matches('\0'))
+            .filter(|s| !s.is_empty());
+        tracing::info!(
+            phase = "request",
+            result = if template.is_some() { "ok" } else { "missing" },
+            elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+            template_bytes = template.map(str::len),
+            "client.props.chat_template"
+        );
+        template.map(str::to_owned)
     }
 
     /// POSTs `body` to `{server}{endpoint}` and extracts a token count from the JSON
@@ -671,60 +397,14 @@ impl ApiClient {
     ) -> Result<usize> {
         let url = format!("{}{}", self.base_url.trim_end_matches("/v1"), endpoint);
         let start = Instant::now();
-        let builder =
-            apply_auth(&self.auth, self.client.post(&url).json(&body)).inspect_err(|err| {
-                tracing::error!(
-                    phase = "auth",
-                    result = "error",
-                    error = %error_chain(err),
-                    "{}", log_target
-                );
-            })?;
-
-        let resp = builder.send().await.map_err(|err| {
-            let err = ApiError::from(err);
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                error = %error_chain(&err),
-                "{}", log_target
-            );
-            err
-        })?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                status = status.as_u16(),
-                "{}",
-                log_target
-            );
-            return Err(ApiError::HttpStatus {
-                status: status.as_u16(),
-                body: String::new(),
-            });
+        let request = self.client.post(url).json(&body);
+        let count = async {
+            let response = self.send(request, ErrorBody::Omit).await?;
+            let json = response.json().await?;
+            extract(&json).ok_or(ApiError::MissingField { endpoint, field })
         }
-
-        let json: serde_json::Value = resp.json().await.map_err(|err| {
-            let err = ApiError::from(err);
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            tracing::error!(
-                phase = "request",
-                result = "error",
-                elapsed_ms = elapsed_ms,
-                error = %error_chain(&err),
-                "{}", log_target
-            );
-            err
-        })?;
-
-        let count = extract(&json).ok_or(ApiError::MissingField { endpoint, field })?;
+        .await
+        .inspect_err(|err| log_request_failure(log_target, start, err))?;
 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::debug!(
@@ -780,16 +460,20 @@ impl ApiClient {
         format!("{}/completions", self.base_url)
     }
 
-    async fn start_completion(
+    fn completion_request(
         &self,
         prompt: &str,
         stop_tokens: &[&str],
         sampling: &SamplingParams,
-    ) -> Result<reqwest::Response> {
-        let url = self.completions_url();
+        mode: CompletionMode,
+    ) -> reqwest::RequestBuilder {
+        let operation = match mode {
+            CompletionMode::Stream => "client.stream",
+            CompletionMode::Complete => "client.complete",
+        };
         let body = json!({
             "prompt": prompt,
-            "stream": true,
+            "stream": matches!(mode, CompletionMode::Stream),
             "temperature": sampling.temperature,
             "max_tokens": sampling.max_tokens,
             "top_k": sampling.top_k,
@@ -800,29 +484,49 @@ impl ApiClient {
             "stop": stop_tokens,
             "samplers": ["top_k", "top_p", "min_p", "temperature"],
         });
-
-        let resp = apply_auth(&self.auth, self.client.post(&url).json(&body))?
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = read_error_body(resp).await;
-            tracing::error!(
-                phase = "start",
-                result = "error",
-                status = status.as_u16(),
-                body_excerpt_bytes = text.len(),
-                "client.stream"
-            );
-            return Err(ApiError::HttpStatus {
-                status: status.as_u16(),
-                body: text,
-            });
-        }
-
-        Ok(resp)
+        tracing::info!(
+            operation,
+            phase = "start",
+            prompt_bytes = prompt.len(),
+            stop_token_count = stop_tokens.len(),
+            max_tokens = sampling.max_tokens,
+            temperature = sampling.temperature,
+            "completion request"
+        );
+        self.client.post(self.completions_url()).json(&body)
     }
+}
+
+fn log_request_failure(operation: &str, start: Instant, error: &ApiError) {
+    tracing::error!(
+        operation,
+        phase = "request",
+        result = "error",
+        elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+        error = %error_chain(error),
+        "request failed"
+    );
+}
+
+fn response_reader(response: reqwest::Response) -> impl AsyncBufRead + Unpin {
+    response
+        .bytes_stream()
+        .map_err(|error| io::Error::other(ApiError::from(error)))
+        .into_async_read()
+}
+
+async fn read_props(reader: impl AsyncRead + Unpin) -> Result<serde_json::Value> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_PROPS_BODY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > MAX_PROPS_BODY_BYTES {
+        return Err(ApiError::PropsTooLarge {
+            limit: MAX_PROPS_BODY_BYTES,
+        });
+    }
+    serde_json::from_slice(&bytes).map_err(ApiError::InvalidProps)
 }
 
 /// The first [`MAX_ERROR_BODY_BYTES`] of a non-2xx response body as text, reading no further. A
@@ -859,57 +563,41 @@ async fn read_error_body(mut response: reqwest::Response) -> String {
     format!("{} {note}", String::from_utf8_lossy(&excerpt))
 }
 
-async fn consume_completion_stream<F>(resp: reqwest::Response, mut on_token: F) -> Result<()>
-where
-    F: FnMut(&str) -> Result<bool>,
-{
-    let mut stream = resp.bytes_stream();
-    let mut buffer = Vec::<u8>::new();
-    let mut consumed = 0usize;
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        buffer.extend_from_slice(&chunk);
-
-        while let Some((line_start, line_end)) = next_line_bounds(&buffer, consumed) {
-            let line_bytes = &buffer[line_start..line_end];
-            consumed = line_end + 1;
-
-            if let Some(text) = parse_token_line(line_bytes)
-                && !on_token(&text)?
-            {
-                return Ok(());
+// llama.cpp sends one JSON value per data line. The line reader reassembles UTF-8 across
+// HTTP chunks. A server using multi-line SSE data would need event framing here.
+fn completion_tokens(
+    reader: impl AsyncBufRead + Unpin,
+    start: Instant,
+) -> impl Stream<Item = Result<String>> {
+    stream::try_unfold(
+        (reader.lines(), 0usize, 0usize),
+        move |(mut lines, response_bytes, token_chunks)| async move {
+            while let Some(line) = lines.try_next().await? {
+                let line = line.trim();
+                let data = match line.strip_prefix("data:") {
+                    Some(data) => data.trim(),
+                    None if line.starts_with('{') => line,
+                    None => continue,
+                };
+                if data == "[DONE]" {
+                    break;
+                }
+                if let Some(text) = CompletionEvent::parse(data.as_bytes())? {
+                    let next = (lines, response_bytes + text.len(), token_chunks + 1);
+                    return Ok(Some((text, next)));
+                }
             }
-        }
-
-        if consumed > 0 {
-            buffer.drain(..consumed);
-            consumed = 0;
-        }
-    }
-
-    Ok(())
-}
-
-fn next_line_bounds(buffer: &[u8], start: usize) -> Option<(usize, usize)> {
-    let rel_end = buffer.get(start..)?.iter().position(|&b| b == b'\n')?;
-    Some((start, start + rel_end))
-}
-
-fn parse_token_line(line_bytes: &[u8]) -> Option<String> {
-    let line = std::str::from_utf8(line_bytes).ok()?.trim();
-    if line.is_empty() {
-        return None;
-    }
-
-    let data = line.strip_prefix("data: ").unwrap_or(line);
-    if data == "[DONE]" {
-        return None;
-    }
-
-    let event: SseEvent = serde_json::from_str(data).ok()?;
-    let text = event.choices.first().and_then(|c| c.text.as_deref())?;
-    (!text.is_empty()).then(|| text.to_owned())
+            tracing::info!(
+                phase = "done",
+                result = "ok",
+                elapsed_ms = start.elapsed().as_secs_f64() * 1000.0,
+                response_bytes,
+                token_chunks,
+                "client.stream"
+            );
+            Ok(None)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -922,8 +610,44 @@ mod tests {
     use tracing_subscriber::registry;
 
     use super::*;
+    use crate::error::user_text;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_split_inside_a_record_or_character_never_changes_the_reply() {
+        let wire = concat!(
+            ": ping\n\n",
+            "data: {\"choices\":[{\"text\":\"café\"}]}\r\n\r\n",
+            "data:{\"choices\":[{\"text\":\"終\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{}}\n\n",
+            "data: [DONE]\n\ndata: garbage\n\n",
+        )
+        .as_bytes();
+        for split in 0..=wire.len() {
+            let chunks = stream::iter([Ok(&wire[..split]), Ok(&wire[split..])]);
+            let tokens: Vec<_> = completion_tokens(chunks.into_async_read(), Instant::now())
+                .try_collect()
+                .await
+                .unwrap();
+            assert_eq!(tokens, ["café", "終"], "split at {split}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broken_event_fails_the_stream_without_logging_its_contents() {
+        for line in [
+            "data: {\"error\":{\"message\":\"private\"}}\n\n",
+            "data: {\"private\":true}\n\n",
+            "data: {private\n\n",
+        ] {
+            let error = completion_tokens(line.as_bytes(), Instant::now())
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap_err();
+            assert!(!error_chain(&error).contains("private"));
+        }
+    }
 
     #[tokio::test]
     async fn tokenize_returns_token_count() {
@@ -1067,6 +791,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn props_reads_at_most_one_byte_past_the_limit() {
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(MAX_PROPS_BODY_BYTES, b' ');
+        assert_eq!(read_props(&bytes[..]).await.unwrap(), json!({}));
+
+        bytes.extend_from_slice(b"  more body data");
+        let mut reader = &bytes[..];
+        assert!(matches!(
+            read_props(&mut reader).await,
+            Err(ApiError::PropsTooLarge { .. })
+        ));
+        assert_eq!(reader, b" more body data");
+    }
+
+    #[tokio::test]
     async fn fetch_props_rejects_body_over_max_bytes() {
         let server = MockServer::start().await;
         // Oversized body: padded JSON object larger than MAX_PROPS_BODY_BYTES.
@@ -1205,9 +944,8 @@ mod tests {
         let log = CapturedLog::default();
         let _guard = tracing::subscriber::set_default(registry().with(log.clone()));
 
-        let (sender, _receiver) = mpsc::channel(8);
         let streamed = client
-            .stream_completion_tokens(PROMPT, &[], &sampling, &sender)
+            .stream_completion(PROMPT, &[], &sampling, &mut Vec::new())
             .await
             .unwrap_err();
         client.complete(PROMPT, &[], &sampling).await.unwrap_err();

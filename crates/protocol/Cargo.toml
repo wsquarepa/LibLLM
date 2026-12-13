@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 adamantine-core = { workspace = true }
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["io"] }
 lru.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

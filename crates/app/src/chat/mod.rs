@@ -37,10 +37,11 @@ use adamantine_core::thought::{
     measured_thought_seconds, normalize_assistant_content, split_first_think_block,
 };
 use adamantine_protocol::ApiError;
-use adamantine_protocol::client::{ApiClient, StreamToken};
+use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use futures_util::TryStreamExt as _;
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 
@@ -54,7 +55,6 @@ use crate::sessions::likely_next_speaker;
 use crate::{regex_rules, sampling_presets};
 
 const EVENT_BUFFER: usize = 64;
-const TOKEN_BUFFER: usize = 32;
 const BODY_EXCERPT_CHARS: usize = 500;
 /// A server context size below this is taken for a misreport and ignored, as 3.x did.
 const MIN_SERVER_CONTEXT_SIZE: usize = 1024;
@@ -224,8 +224,8 @@ pub enum ChatEvent {
     /// reply node exists.
     ReplyRemovedByRules,
     /// The request did not complete. The user message stays stored; no reply node exists.
-    /// `status` is the HTTP status when the server answered, and `body_excerpt` its body, or
-    /// the connection error text when it did not.
+    /// HTTP rejections carry their status and body. Transport and midstream failures carry
+    /// the error text without a status.
     Failed {
         url: String,
         status: Option<u16>,
@@ -1079,74 +1079,40 @@ impl GenerationTask {
     async fn stream(&mut self) -> Outcome {
         let stop_tokens = self.prompt.stop_sequences();
         let stop_refs: Vec<&str> = stop_tokens.iter().map(String::as_str).collect();
-        let (token_tx, mut token_rx) = mpsc::channel(TOKEN_BUFFER);
-        let client = self.client.clone();
         let prompt = self
             .prompt
             .fitted(&self.token_counter, self.context_limit)
             .await;
-        let stop = self.stop.0.clone();
-        // A stop asked for before the prompt goes out sends nothing, so it reports no prompt.
-        tokio::select! {
+        let tokens = tokio::select! {
             biased;
-            () = stop.notified() => return Outcome::Stopped,
-            () = std::future::ready(()) => {}
+            () = self.stop.0.notified() => return Outcome::Stopped,
+            result = self.client.stream_completion_tokens(&prompt.text, &stop_refs, &self.sampling) => match result {
+                Ok(tokens) => tokens,
+                Err(error) => return Outcome::Failed(error),
+            },
+        };
+        let sent = ChatEvent::PromptSent {
+            activations: prompt.activations,
+        };
+        if self.events.send(sent).await.is_err() {
+            return Outcome::Stopped;
         }
-        let mut unreported = Some(prompt.activations);
-        let sampling = self.sampling.clone();
-        let request =
-            client.stream_completion_tokens(&prompt.text, &stop_refs, &sampling, &token_tx);
-        tokio::pin!(request);
-        let outcome = loop {
-            tokio::select! {
+        tokio::pin!(tokens);
+        loop {
+            let token = tokio::select! {
                 biased;
-                () = stop.notified() => break Outcome::Stopped,
-                Some(token) = token_rx.recv() => {
-                    let delivered = match token {
-                        StreamToken::Accepted => self.report_sent(&mut unreported).await,
-                        StreamToken::Token(text) => self.emit_fragments(&text).await,
-                        StreamToken::Done(_) | StreamToken::Error(_) => true,
-                    };
-                    if !delivered {
-                        break Outcome::Stopped;
+                () = self.stop.0.notified() => return Outcome::Stopped,
+                token = tokens.try_next() => token,
+            };
+            match token {
+                Ok(Some(text)) => {
+                    if !self.emit_fragments(&text).await {
+                        return Outcome::Stopped;
                     }
                 }
-                result = &mut request => {
-                    break match result {
-                        Ok(_) => Outcome::Completed,
-                        Err(error) => Outcome::Failed(error),
-                    };
-                }
+                Ok(None) => return Outcome::Completed,
+                Err(error) => return Outcome::Failed(error),
             }
-        };
-        // What the client queued before it ended still belongs to the generation.
-        while let Ok(token) = token_rx.try_recv() {
-            match (token, &outcome) {
-                (StreamToken::Accepted, Outcome::Completed | Outcome::Stopped) => {
-                    self.report_sent(&mut unreported).await;
-                }
-                (StreamToken::Token(text), Outcome::Completed) => {
-                    self.emit_fragments(&text).await;
-                }
-                (StreamToken::Token(text), Outcome::Stopped) => {
-                    self.reply.push(&text, (self.clock)());
-                }
-                _ => {}
-            }
-        }
-        outcome
-    }
-
-    /// Reports the prompt sent with its Active entries, the first time only. Returns whether the
-    /// receiver is still there.
-    async fn report_sent(&mut self, unreported: &mut Option<Vec<Activation>>) -> bool {
-        match unreported.take() {
-            Some(activations) => self
-                .events
-                .send(ChatEvent::PromptSent { activations })
-                .await
-                .is_ok(),
-            None => true,
         }
     }
 
@@ -1163,7 +1129,7 @@ impl GenerationTask {
     fn failure_event(&self, error: &ApiError) -> ChatEvent {
         let (status, body) = match error {
             ApiError::HttpStatus { status, body } => (Some(*status), body.clone()),
-            other => (None, error_chain(other)),
+            other => (None, adamantine_protocol::error::user_text(other)),
         };
         ChatEvent::Failed {
             url: self.client.completions_url(),
@@ -2679,6 +2645,34 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_error_after_streamed_text_leaves_the_user_message_ready_to_retry() {
+        let store = store();
+        let server = mock_completions(ResponseTemplate::new(200).set_body_string(concat!(
+            "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n",
+            "data: {\"error\":{\"code\":500,\"message\":\"model failed\"}}\n\n",
+        )))
+        .await;
+        let mut generation = send(
+            &context(&store, &api_url(&server)),
+            &store.session_id,
+            "Hello",
+            &[],
+            StopHandle::default(),
+        )
+        .unwrap();
+        let events = all_events(&mut generation).await;
+        assert!(
+            matches!(events.last(), Some(ChatEvent::Failed { status: None, body_excerpt, .. })
+                if body_excerpt.contains("model failed")),
+            "{events:?}"
+        );
+        assert_eq!(
+            contents(&stored(&store)),
+            [(Role::User, "Hello".to_owned())]
+        );
+    }
+
+    #[tokio::test]
     async fn a_server_error_keeps_the_message_and_reports_url_and_status() {
         let store = store();
         let server =
@@ -3227,22 +3221,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_next_prompt_counts_what_sending_the_draft_then_sends() {
+    async fn the_next_prompt_shows_and_counts_exactly_what_sending_the_draft_sends() {
         for context_limit in [8192, 500] {
             let mut store = store();
             seed(&mut store, padded_history());
             let mut ctx = context(&store, "http://127.0.0.1:9/v1");
             ctx.context_limit = context_limit;
 
-            let counted =
-                tokens_of_next_prompt(&ctx, &store.session_id, "the newest question").await;
+            let preview =
+                next_prompt(&ctx, &store.session_id, "the newest question", None).unwrap();
+            let counted = preview.token_count(TokenizerState::Answering, 0).await;
             let nodes_after_counting = stored(&store).tree.node_count();
             let sent = prompt_sent(&store, &store.session_id, "the newest question", |ctx| {
                 ctx.context_limit = context_limit;
             })
             .await;
 
-            assert_eq!(counted, estimate(&sent), "limit {context_limit}: {sent}");
+            assert_eq!(preview.segments(counted.dropped).to_string(), sent);
+            assert_eq!(
+                counted.count,
+                estimate(&sent),
+                "limit {context_limit}: {sent}"
+            );
             assert_eq!(nodes_after_counting, 6, "counting stores nothing");
         }
     }

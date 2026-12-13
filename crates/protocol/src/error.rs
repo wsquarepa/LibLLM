@@ -30,6 +30,19 @@ pub enum ApiError {
     #[error("API returned {status}")]
     HttpStatus { status: u16, body: String },
 
+    /// A successful HTTP response can carry an error after the first token.
+    #[error("the server reported a completion error")]
+    Completion { message: String },
+
+    #[error("invalid JSON in a completion event")]
+    InvalidCompletion,
+
+    #[error("/props response exceeded {limit} bytes")]
+    PropsTooLarge { limit: usize },
+
+    #[error("invalid JSON in the /props response")]
+    InvalidProps(#[source] serde_json::Error),
+
     /// A required field was absent from a successful server response.
     #[error("{endpoint} response missing `{field}`")]
     MissingField {
@@ -37,7 +50,7 @@ pub enum ApiError {
         field: &'static str,
     },
 
-    /// An I/O error writing to the output stream during streaming completion.
+    /// Reading a response or writing the reply failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
@@ -58,16 +71,19 @@ impl From<reqwest::Error> for ApiError {
 }
 
 /// `error` with its causes as [`error_chain`] renders them, followed by the server's body
-/// excerpt when a cause is [`ApiError::HttpStatus`] with a non-empty body. For text the user
+/// excerpt or completion error message when present. For text the user
 /// reads; a log field takes [`error_chain`], which leaves the body out.
 pub fn user_text(error: &(dyn Error + 'static)) -> String {
     let chain = error_chain(error);
-    let body = std::iter::successors(Some(error), |&cause| cause.source()).find_map(|cause| {
-        match cause.downcast_ref::<ApiError>() {
-            Some(ApiError::HttpStatus { body, .. }) if !body.is_empty() => Some(body),
-            _ => None,
-        }
-    });
+    let body =
+        std::iter::successors(Some(error), |&cause| cause.source()).find_map(|cause| {
+            match cause.downcast_ref::<ApiError>() {
+                Some(
+                    ApiError::HttpStatus { body, .. } | ApiError::Completion { message: body },
+                ) if !body.is_empty() => Some(body),
+                _ => None,
+            }
+        });
     match body {
         Some(body) => format!("{chain}: {body}"),
         None => chain,

@@ -450,14 +450,6 @@ impl PresetSelects {
     }
 }
 
-/// Why something did not happen, shown in the header until a newer error takes its place or a
-/// write ends it: one of any setting in `refused`, so that a click that leaves a refused input and
-/// changes something else does not hide the reason, or any write when nothing was refused.
-struct ShownError {
-    message: SharedString,
-    refused: Vec<&'static str>,
-}
-
 /// The change-passkey form while it is shown in place, redrawn as its state changes.
 struct ShownPasskeyForm {
     form: Entity<PasskeyDialog>,
@@ -558,7 +550,9 @@ pub struct SettingsModal {
     /// How many templates are dismissed, once read.
     dismissed_templates: Option<u64>,
     about: About,
-    error: Option<ShownError>,
+    /// Why something that no row owns did not happen, shown in the header until a newer error
+    /// takes its place or a write of settings ends it.
+    error: Option<SharedString>,
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
     os_sign_in: OsSignIn,
@@ -834,8 +828,7 @@ impl SettingsModal {
     }
 
     fn shown_error(&self) -> Option<&SharedString> {
-        let error = self.error.as_ref().map(|error| &error.message);
-        error.or(self.presets.unread.as_ref())
+        self.error.as_ref().or(self.presets.unread.as_ref())
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
@@ -1177,38 +1170,60 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows why something other than a change of a setting did not happen.
+    /// Shows why something other than a change of a text setting did not happen.
     pub(crate) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(ShownError {
-            message: message.into(),
-            refused: Vec::new(),
-        });
+        self.error = Some(message.into());
         cx.notify();
     }
 
-    /// Shows how the write of the settings called `asked` went, in place of the error it answers.
+    /// Shows how the write of the settings called `asked` went: a refusal beside the row of its
+    /// setting, which a write of that setting ends, and any other failure in the header, which any
+    /// write ends.
     pub(crate) fn settings_written(
         &mut self,
         asked: &[&'static str],
         outcome: &anyhow::Result<()>,
         cx: &mut Context<Self>,
     ) {
-        self.error = match outcome {
-            Ok(()) => self.error.take().filter(|error| {
-                !error.refused.is_empty()
-                    && !error.refused.iter().any(|field| asked.contains(field))
-            }),
-            Err(error) => Some(ShownError {
-                message: format!("{error:#}").into(),
-                refused: match error.downcast_ref() {
-                    Some(SettingsWriteError::Refused(refusals)) => {
-                        refusals.iter().map(SettingRefusal::field).collect()
+        self.error = None;
+        for entry in &mut self.texts {
+            if asked.contains(&entry.setting.name()) {
+                entry.refusal = None;
+            }
+        }
+        match outcome {
+            Ok(()) => {}
+            Err(error) => match error.downcast_ref() {
+                Some(SettingsWriteError::Refused(refusals)) => {
+                    for refusal in refusals {
+                        self.refuse(refusal);
                     }
-                    Some(SettingsWriteError::Config(_)) | None => Vec::new(),
-                },
-            }),
-        };
+                }
+                Some(SettingsWriteError::Config(_)) | None => {
+                    self.error = Some(format!("{error:#}").into());
+                }
+            },
+        }
         cx.notify();
+    }
+
+    /// Says beside its row why `refusal` was made, or in the header for a setting with no text row.
+    fn refuse(&mut self, refusal: &SettingRefusal) {
+        let message = SharedString::from(refusal.to_string());
+        match self
+            .texts
+            .iter_mut()
+            .find(|entry| entry.setting.name() == refusal.field())
+        {
+            Some(entry) => entry.refusal = Some(message),
+            None => self.error = Some(message),
+        }
+    }
+
+    /// Why the last change of the setting of `row` was refused, until it is written again.
+    pub fn refusal(&self, row: Row) -> Option<&str> {
+        let entry = self.texts.iter().find(|entry| entry.setting.row() == row)?;
+        entry.refusal.as_deref()
     }
 
     pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {
@@ -1237,8 +1252,12 @@ impl SettingsModal {
     }
 
     fn commit(&mut self, setting: TextSetting, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = setting.change(&text, self.settings.read(cx)) {
-            cx.emit(SettingsEvent::Change(change));
+        match setting.change(&text, self.settings.read(cx)) {
+            Some(change) => cx.emit(SettingsEvent::Change(change)),
+            None => {
+                self.entry_mut(setting).refusal = None;
+                cx.notify();
+            }
         }
     }
 

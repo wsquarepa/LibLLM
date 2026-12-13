@@ -3421,6 +3421,15 @@ pub(crate) fn corrupt_the_default_instruct_preset() {
         .expect("the preset is corrupted");
 }
 
+/// Why the last change of the setting of `row` was refused.
+pub(crate) fn refusal(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    row: Row,
+) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |s, _| s.refusal(row).map(str::to_owned))
+}
+
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual)
         .read_with(visual, |settings, _| settings.error().map(str::to_owned))

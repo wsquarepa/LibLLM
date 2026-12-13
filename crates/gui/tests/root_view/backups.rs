@@ -706,8 +706,7 @@ async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut T
         number_selector(NumberSetting::KeepAllDays),
         "three",
     );
-    let error = settings_modal(&view, &visual)
-        .read_with(&visual, |s, _| s.error().map(str::to_owned))
+    let error = refusal(&view, &visual, Row::Number(NumberSetting::KeepAllDays))
         .expect("the refusal is shown");
     assert!(error.contains("backup.keep_all_days"), "{error}");
     assert_eq!(saved_config().backup.keep_all_days, 3);
@@ -853,7 +852,12 @@ async fn back_up_now_takes_no_point_when_the_number_being_typed_is_refused(
     click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    let error = refusal(
+        &view,
+        &visual,
+        Row::Number(NumberSetting::RebaseHardCeiling),
+    )
+    .expect("the refusal is shown");
     assert!(error.contains("backup.rebase_hard_ceiling"), "{error}");
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
 }

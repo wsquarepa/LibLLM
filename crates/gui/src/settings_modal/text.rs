@@ -3,12 +3,12 @@
 
 use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::AuthKind;
-use gpui::{AnyElement, App, Context, IntoElement as _, Styled, Window};
+use gpui::{AnyElement, App, Context, IntoElement as _, SharedString, Styled, Window};
 
 use super::field::Field;
 use super::prompt::PromptField;
 use super::rows::CONTROL_HEIGHT;
-use super::{SUMMARY_API_URL_SELECTOR, number_selector, prompt_selector};
+use super::{Row, SUMMARY_API_URL_SELECTOR, number_selector, prompt_selector};
 use crate::form::CommitInput;
 use crate::settings::SettingsStore;
 
@@ -29,6 +29,22 @@ impl TextSetting {
             .chain(NumberSetting::ALL.map(Self::Number))
             .chain([Self::SummaryUrl])
             .chain(PromptKind::ALL.map(Self::Prompt))
+    }
+
+    /// The row that shows it.
+    pub(super) fn row(self) -> Row {
+        match self {
+            Self::Field(Field::ApiUrl) => Row::ApiUrl,
+            Self::Field(field) => Row::AuthField(field),
+            Self::Number(number) => Row::Number(number),
+            Self::SummaryUrl => Row::SummaryApiUrl,
+            Self::Prompt(kind) => Row::Prompt(kind),
+        }
+    }
+
+    /// The setting's name in the refusal of a change of it.
+    pub(super) fn name(self) -> &'static str {
+        self.edit(String::new()).field()
     }
 
     pub(super) fn selector(self) -> &'static str {
@@ -107,6 +123,8 @@ pub(super) struct TextEntry {
     /// The text last put into the input from the settings. Text that differs from it, and from
     /// what the settings say, was typed since, and is not replaced.
     shown: String,
+    /// Why the last change of the setting was refused, until the next write of it.
+    pub(super) refusal: Option<SharedString>,
 }
 
 impl TextEntry {
@@ -133,6 +151,7 @@ impl TextEntry {
             setting,
             input,
             shown: String::new(),
+            refusal: None,
         }
     }
 

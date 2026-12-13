@@ -72,7 +72,8 @@ impl SettingsModal {
                             .child(StyledText::new(trail).with_highlights(highlights)),
                     ),
             )
-            // Why the last change was refused, in room the header has, so that the page stays.
+            // Why something that no row owns did not happen, in room the header has, so that the
+            // page stays.
             .child(
                 div()
                     .flex_1()

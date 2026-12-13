@@ -32,7 +32,7 @@ use adamantine_gui::settings_modal::{
     number_selector, option_title_selector, preset_edit_selector, preset_option_selector,
     preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
     prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
-    settings_status_details_selector, theme_option_selector,
+    settings_status_details_selector, settings_status_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1111,7 +1111,7 @@ async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved
 
     click(&mut visual, TEST_CONNECTION_SELECTOR);
 
-    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert!(error.contains("api_url"), "{error}");
     let saved = saved_config();
     assert_eq!(saved.api_url, None);
@@ -1132,10 +1132,9 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
 
     type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
 
-    let error = settings
-        .read_with(&visual, |s, _| s.error().map(str::to_owned))
-        .expect("the refusal is shown");
+    let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert!(error.contains("api_url"), "{error}");
+    assert_eq!(settings_error(&view, &visual), None);
     assert_eq!(saved_config().api_url, None);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
     assert_eq!(shown.value, "not a url");
@@ -1473,10 +1472,8 @@ async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestApp
 
     type_into(&mut visual, Field::HeaderName.selector(), "bad name");
 
-    let settings = settings_modal(&view, &visual);
-    let error = settings
-        .read_with(&visual, |s, _| s.error().map(str::to_owned))
-        .expect("the refusal is shown");
+    let error =
+        refusal(&view, &visual, Row::AuthField(Field::HeaderName)).expect("the refusal is shown");
     assert!(error.contains("auth.header_name"), "{error}");
     assert_eq!(saved_config_text(), before);
 }
@@ -1646,7 +1643,7 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
         find_setting(&mut visual, query);
         type_into(&mut visual, number_selector(number), text);
 
-        let error = settings_error(&view, &visual).expect("the refusal is shown");
+        let error = refusal(&view, &visual, Row::Number(number)).expect("the refusal is shown");
         assert!(error.contains(field), "{text:?}: {error}");
         assert_eq!(config_file(), before, "{text:?} was saved");
     }
@@ -1681,7 +1678,12 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
     for refused in ["0", "51", "-1", "many", ""] {
         type_into(&mut visual, cap, refused);
 
-        let error = settings_error(&view, &visual).expect("the refusal is shown");
+        let error = refusal(
+            &view,
+            &visual,
+            Row::Number(NumberSetting::MaxConsecutiveReplies),
+        )
+        .expect("the refusal is shown");
         assert!(
             error.contains("group_chat.max_consecutive_turns") && error.contains("1 to 50"),
             "{refused:?}: {error}"
@@ -1762,7 +1764,7 @@ async fn an_invalid_summary_url_is_refused_inline_and_names_its_own_setting(
 
     type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "not a url");
 
-    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    let error = refusal(&view, &visual, Row::SummaryApiUrl).expect("the refusal is shown");
     assert!(error.contains("summarization.api_url"), "{error}");
     assert_eq!(saved_config().summarization.api_url, None);
 }
@@ -1824,7 +1826,8 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     keys(&mut visual, "ctrl-a");
     keys(&mut visual, "backspace");
     keys(&mut visual, filter_shortcut());
-    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
+        .expect("the refusal is shown");
     assert!(error.contains("summarization.prompt"), "{error}");
     assert_eq!(saved_config().summarization.prompt, "Be terse.");
 
@@ -1833,7 +1836,10 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
         saved_config().summarization.prompt,
         SummarizationConfig::default().prompt
     );
-    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(
+        refusal(&view, &visual, Row::Prompt(PromptKind::Conversation)),
+        None
+    );
 }
 
 /// Sets the limit in the open Settings, which is closed afterwards as a user leaves it.
@@ -2015,7 +2021,7 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     keys(&mut visual, "backspace");
     keys(&mut visual, filter_shortcut());
     assert!(
-        settings_error(&view, &visual).is_some(),
+        refusal(&view, &visual, Row::Prompt(PromptKind::File)).is_some(),
         "the blank prompt is refused"
     );
     let default = FilesConfig::default().summary_prompt;
@@ -2023,7 +2029,7 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
 
     click(&mut visual, prompt_reset_selector(PromptKind::File));
 
-    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(refusal(&view, &visual, Row::Prompt(PromptKind::File)), None);
     let shown = settings_modal(&view, &visual)
         .read_with(&visual, |s, cx| s.prompt_text(PromptKind::File, cx));
     assert_eq!(shown, default);
@@ -2591,22 +2597,36 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
 }
 
 #[gpui::test]
-async fn a_refused_change_moves_no_row_of_the_page(cx: &mut TestAppContext) {
+async fn a_refused_text_stays_in_its_field_with_the_reason_beside_it_and_moves_no_row(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::Connection);
-    let row = leak(settings_row_selector(Row::ApiUrl));
-    let before = bounds_of(&mut visual, row);
+    let rows: Vec<_> = [Row::ApiUrl, Row::Authentication, Row::TlsSkipVerify]
+        .map(|row| leak(settings_row_selector(row)))
+        .into();
+    let before: Vec<_> = rows.iter().map(|row| bounds_of(&mut visual, row)).collect();
 
-    type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
+    type_into(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
 
-    assert_eq!(bounds_of(&mut visual, row), before);
-    let error = settings_modal(&view, &visual)
-        .read_with(&visual, |s, _| s.error().map(str::to_owned))
-        .expect("the refusal is shown");
-    click(&mut visual, "settings-error-details");
-    assert_report_text(&shown, "Settings", &[&error]);
+    let after: Vec<_> = rows.iter().map(|row| bounds_of(&mut visual, row)).collect();
+    assert_eq!(after, before);
+    assert_eq!(shown_field(&view, &visual, Field::ApiUrl), "localhost 8080");
+    let reason = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::ApiUrl))).is_some());
+    assert_eq!(settings_error(&view, &visual), None);
+
+    click(&mut visual, section_selector(Section::General));
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::ApiUrl))).is_none());
+    click(&mut visual, section_selector(Section::Connection));
+    assert_eq!(refusal(&view, &visual, Row::ApiUrl).as_ref(), Some(&reason));
+    click(
+        &mut visual,
+        leak(settings_status_details_selector(Row::ApiUrl)),
+    );
+    assert_report_text(&shown, "API URL", &[&reason]);
 }
 
 /// Types `text` into the input at `selector` in place of its text, without committing it and

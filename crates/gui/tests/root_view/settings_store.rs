@@ -30,7 +30,7 @@ use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
-    AUTH_SELECTOR, Field, SUMMARY_API_URL_SELECTOR, Section, THEME_SELECT_EDIT_SELECTOR,
+    AUTH_SELECTOR, Field, Row, SUMMARY_API_URL_SELECTOR, Section, THEME_SELECT_EDIT_SELECTOR,
     THEME_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
     section_selector, theme_option_selector,
 };
@@ -276,20 +276,20 @@ async fn a_refusal_stays_until_its_own_setting_is_written(cx: &mut TestAppContex
     open_settings(&mut visual);
     find_setting(&mut visual, "summary api");
     type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "not a url");
-    let refusal = settings_error(&view, &visual);
-    assert!(refusal.is_some());
+    let reason = refusal(&view, &visual, Row::SummaryApiUrl);
+    assert!(reason.is_some());
 
     find_setting(&mut visual, "theme");
     pick_theme(&mut visual, &ThemeChoice::Dark);
-    assert_eq!(settings_error(&view, &visual), refusal);
-
     find_setting(&mut visual, "summary api");
+    assert_eq!(refusal(&view, &visual, Row::SummaryApiUrl), reason);
+
     type_into(
         &mut visual,
         SUMMARY_API_URL_SELECTOR,
         "http://summaries.test/v1",
     );
-    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(refusal(&view, &visual, Row::SummaryApiUrl), None);
 }
 
 /// A change of `config.toml` from outside the Settings dialog.

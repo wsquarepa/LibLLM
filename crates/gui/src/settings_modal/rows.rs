@@ -570,7 +570,9 @@ impl SettingsModal {
             Row::RebuildIndex => self.rebuild_status(),
             Row::ExportDatabase => self.database_export_status(),
             Row::TestConnection => self.connection_status(),
-            _ => None,
+            _ => self
+                .refusal(row)
+                .map(|refusal| RowStatus::outcome(refusal.to_owned(), true)),
         };
         let action = match row {
             Row::OsSignIn => self.polkit_install_control(cx),

@@ -13,9 +13,9 @@ use crate::BackupConfig;
 use crate::crypto::compute_kek_fingerprint;
 use crate::error::{BackupError, Result};
 use crate::index::{
-    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
-    backup_id_time, generate_backup_id, is_safe_backup_filename, load_index, open_index,
-    parse_backup_filename,
+    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_file_ids,
+    backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, load_index,
+    open_index, parse_backup_filename,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -164,7 +164,10 @@ fn unique_backup_id(
     backups_dir: &Path,
     kind: &BackupFileKind,
 ) -> Result<(String, String, PathBuf)> {
-    let taken = backup_file_ids(backups_dir)?;
+    let taken = backup_file_ids(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
+        path: backups_dir.to_owned(),
+        source,
+    })?;
     let time_id = generate_backup_id();
     let mut id = time_id.clone();
     let mut counter: u16 = 0;
@@ -175,26 +178,6 @@ fn unique_backup_id(
     let filename = backup_filename(&id, kind);
     let path = backups_dir.join(&filename);
     Ok((id, filename, path))
-}
-
-/// The id of every file in `backups_dir` named as a backup file.
-fn backup_file_ids(backups_dir: &Path) -> Result<HashSet<String>> {
-    let mut ids = HashSet::new();
-    for dir_entry in
-        std::fs::read_dir(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
-            path: backups_dir.to_owned(),
-            source,
-        })?
-    {
-        let dir_entry = dir_entry.map_err(|source| BackupError::ReadDirEntry {
-            path: backups_dir.to_owned(),
-            source,
-        })?;
-        if let Some((id, _)) = parse_backup_filename(&dir_entry.file_name().to_string_lossy()) {
-            ids.insert(id);
-        }
-    }
-    Ok(ids)
 }
 
 /// Returns the kind of file to write, a diff naming the latest base, and its payload, already
@@ -330,11 +313,7 @@ pub fn rebuild_index_stepwise<B>(
         .and_then(|()| load_index(&backups_dir.join("index.json")))
     {
         Ok(old_index) => old_index,
-        Err(
-            error @ (BackupError::IndexRead { .. }
-            | BackupError::IndexParse { .. }
-            | BackupError::UnsafeFilename { .. }),
-        ) => {
+        Err(error) if error.is_unreadable_index() => {
             tracing::warn!(error = %error_chain(&error), "backup.rebuild_index.old_index_unreadable");
             BackupIndex::new()
         }

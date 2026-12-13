@@ -381,6 +381,23 @@ pub fn parse_backup_filename(filename: &str) -> Option<(String, BackupFileKind)>
     Some((id.to_owned(), kind))
 }
 
+/// The id of every file in `backups_dir` named as a backup, whatever the index lists. A missing
+/// directory has none.
+pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
+    let entries = match std::fs::read_dir(backups_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = HashSet::new();
+    for entry in entries {
+        if let Some((id, _)) = parse_backup_filename(&entry?.file_name().to_string_lossy()) {
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
 /// Returns true when `name` is safe to use as a backup filename inside the backups directory.
 ///
 /// Rejects empty strings, path separators, parent-directory references, absolute paths, and

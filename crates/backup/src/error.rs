@@ -595,6 +595,16 @@ pub enum BackupError {
     },
 }
 
+impl BackupError {
+    /// Whether the index file itself cannot be used, which Rebuild index is for.
+    pub fn is_unreadable_index(&self) -> bool {
+        matches!(
+            self,
+            Self::IndexRead { .. } | Self::IndexParse { .. } | Self::UnsafeFilename { .. }
+        )
+    }
+}
+
 /// Detail payload for [`BackupError::RekeyJournalUnresolvable`]. Boxed inside the
 /// enum so the common `BackupError` stays small (clippy `result_large_err`).
 #[derive(Debug, thiserror::Error)]

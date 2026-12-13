@@ -260,9 +260,11 @@ async fn the_wizard_takes_no_input_while_it_creates_the_session(cx: &mut TestApp
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     click(&mut visual, WIZARD_NEXT_SELECTOR);
     click(&mut visual, WIZARD_NEXT_SELECTOR);
+    let create = bounds_of(&mut visual, WIZARD_NEXT_SELECTOR);
     let (release, holder) = hold_write_lock();
     click_unsettled(&mut visual, WIZARD_NEXT_SELECTOR);
 
+    assert_eq!(bounds_of(&mut visual, WIZARD_NEXT_SELECTOR), create);
     press_unsettled(&mut visual, "enter down enter tab enter down enter");
     press_unsettled(&mut visual, NEXT_STEP_KEYS);
     click_unsettled(&mut visual, WIZARD_PRESET_SELECTOR);

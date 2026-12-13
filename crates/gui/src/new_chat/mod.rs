@@ -539,7 +539,6 @@ impl NewChatWizard {
             .child(
                 labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
                     .primary()
-                    .loading(self.creating)
                     .disabled(!self.can_advance())
                     .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx))),
             );

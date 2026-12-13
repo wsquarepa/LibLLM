@@ -91,8 +91,8 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 }
 
 impl AppView {
-    /// Begins the restore data operation, or says why a restore cannot start now: a reply streams
-    /// or another data operation runs.
+    /// Begins the restore data operation, or says why a restore cannot start now, as
+    /// [`Self::loan_refusal`] gives it.
     fn begin_restore(&self, cx: &Context<Self>) -> Result<DataOperationGuard, String> {
         match self.loan_refusal(STREAMING_NOTE, cx) {
             Some(note) => Err(note),

@@ -251,7 +251,8 @@ impl AppView {
             Ok(library) => modal.show_presets(Arc::clone(&library.presets), window, cx),
             Err(error) => {
                 tracing::error!(error = %error_chain(&**error), "app_view.settings_presets");
-                modal.fail(error_chain(&**error), cx);
+                let message = format!("The presets cannot be read: {}", error_chain(&**error));
+                modal.fail_presets(message, cx);
             }
         });
     }
@@ -325,6 +326,7 @@ impl AppView {
             return;
         };
         let environment = settings.environment().clone();
+        let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
         let previous = self
             .settings
             .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
@@ -335,7 +337,7 @@ impl AppView {
                 Ok((outcome, adamantine_config::load_at(file.path())?))
             },
             move |view, written, window, cx| {
-                let written = view.settings_written(written, window, cx);
+                let written = view.settings_written(&asked, written, window, cx);
                 then(view, written, window, cx);
             },
             cx,
@@ -343,10 +345,11 @@ impl AppView {
         self.show_changed_settings(&previous, window, cx);
     }
 
-    /// Takes up what a write of settings left: its outcome and the file, or
+    /// Takes up what the write of the settings called `asked` left: its outcome and the file, or
     /// why that cannot be read.
     fn settings_written(
         &mut self,
+        asked: &[&'static str],
         written: anyhow::Result<(Result<(), SettingsWriteError>, Config)>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -359,11 +362,16 @@ impl AppView {
             .settings
             .update(cx, |settings, cx| settings.written(file, cx));
         self.show_changed_settings(&previous, window, cx);
+        if let Some(modal) = self.settings_modal() {
+            modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
+        }
         let Err(error) = outcome else {
             return SettingsWrite::Saved;
         };
         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-        self.show_settings_error(format!("{error:#}"), cx);
+        if self.settings_modal.is_none() {
+            self.fail_in_sidebar(format!("{error:#}"), cx);
+        }
         SettingsWrite::Refused
     }
 

@@ -32,7 +32,9 @@ use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
+use adamantine_app::settings::{
+    NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
+};
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
@@ -435,6 +437,8 @@ struct PresetSelects {
     reasoning: ChoiceSelect<Uuid>,
     /// The stored presets they list, or `None` until they are read.
     stored: Option<Arc<PresetLibrary>>,
+    /// Why the stored presets could not be read, for as long as they cannot.
+    unread: Option<SharedString>,
 }
 
 impl PresetSelects {
@@ -445,6 +449,22 @@ impl PresetSelects {
             PresetKind::Reasoning => &self.reasoning,
         }
     }
+}
+
+/// Why something did not happen, shown in the header.
+struct ShownError {
+    message: SharedString,
+    ended_by: EndedBy,
+}
+
+/// The write whose outcome takes the place of an error. A newer error does too.
+enum EndedBy {
+    /// One of any of these settings, which were refused.
+    Settings(Vec<&'static str>),
+    /// Any: `config.toml` could not be read or written.
+    AnySetting,
+    /// None: the error is about something else.
+    Nothing,
 }
 
 /// The change-passkey form while it is shown in place, redrawn as its state changes.
@@ -582,7 +602,7 @@ pub struct SettingsModal {
     /// How many templates are dismissed, once read.
     dismissed_templates: Option<u64>,
     about: About,
-    error: Option<SharedString>,
+    error: Option<ShownError>,
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
     os_sign_in: OsSignIn,
@@ -688,6 +708,7 @@ impl SettingsModal {
             context: preset_select(PresetKind::Context),
             reasoning: preset_select(PresetKind::Reasoning),
             stored: None,
+            unread: None,
         };
         let (persona_select, persona_subscription) =
             choice_select(Vec::new(), window, cx, |_, persona, _, cx| {
@@ -869,7 +890,12 @@ impl SettingsModal {
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.shown_error().map(SharedString::as_str)
+    }
+
+    fn shown_error(&self) -> Option<&SharedString> {
+        let error = self.error.as_ref().map(|error| &error.message);
+        error.or(self.presets.unread.as_ref())
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
@@ -996,10 +1022,8 @@ impl SettingsModal {
         Some(format!("Set by {variable}"))
     }
 
-    /// Puts the saved settings back into every control, discarding unsaved text and choices and
-    /// why the last change was refused.
+    /// Puts the saved settings back into every control, discarding unsaved text.
     pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
         let settings = self.settings.read(cx);
         let saved = settings.saved().clone();
         let connection = settings.connection().clone();
@@ -1136,7 +1160,14 @@ impl SettingsModal {
                 .update(cx, |select, cx| select.set_items(choices, window, cx));
         }
         self.presets.stored = Some(stored);
+        self.presets.unread = None;
         self.show_presets_in_use(window, cx);
+        cx.notify();
+    }
+
+    /// Says why the stored presets cannot be read.
+    pub(crate) fn fail_presets(&mut self, message: String, cx: &mut Context<Self>) {
+        self.presets.unread = Some(message.into());
         cx.notify();
     }
 
@@ -1197,14 +1228,38 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows why the last change was refused.
+    /// Shows why something other than a change of a setting did not happen.
     pub(crate) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+        self.error = Some(ShownError {
+            message: message.into(),
+            ended_by: EndedBy::Nothing,
+        });
         cx.notify();
     }
 
-    pub(crate) fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
+    /// Shows how the write of the settings called `asked` went, in place of the error it answers.
+    pub(crate) fn settings_written(
+        &mut self,
+        asked: &[&'static str],
+        outcome: &anyhow::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = match outcome {
+            Ok(()) => self.error.take().filter(|error| match &error.ended_by {
+                EndedBy::Settings(refused) => !refused.iter().any(|field| asked.contains(field)),
+                EndedBy::AnySetting => false,
+                EndedBy::Nothing => true,
+            }),
+            Err(error) => Some(ShownError {
+                message: format!("{error:#}").into(),
+                ended_by: match error.downcast_ref() {
+                    Some(SettingsWriteError::Refused(refusals)) => {
+                        EndedBy::Settings(refusals.iter().map(SettingRefusal::field).collect())
+                    }
+                    Some(SettingsWriteError::Config(_)) | None => EndedBy::AnySetting,
+                },
+            }),
+        };
         cx.notify();
     }
 
@@ -1280,13 +1335,12 @@ impl SettingsModal {
         }
     }
 
-    /// Puts the default into the text area of `kind`, saves it and drops any error shown.
+    /// Puts the default into the text area of `kind` and saves it, even when it is saved already,
+    /// which ends a refusal of this prompt.
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         let default = kind.default_text();
-        // A refusal of this prompt is over now, whether or not the default differs from the saved text.
-        self.clear_error(cx);
         self.prompt_field(kind).set_text(&default, window, cx);
-        self.commit_prompt(kind, default, cx);
+        cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {

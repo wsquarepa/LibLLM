@@ -3410,6 +3410,17 @@ pub(crate) fn wait_for_restore(view: &Entity<AppView>, visual: &mut VisualTestCo
     settle_stored_work(visual);
 }
 
+/// Makes the stored default instruct preset unreadable, and the presets with it.
+pub(crate) fn corrupt_the_default_instruct_preset() {
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute(
+            "UPDATE instruct_presets SET input_sequence = CAST(x'ff' AS TEXT) WHERE id = ?1",
+            [adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID.to_string()],
+        )
+        .expect("the preset is corrupted");
+}
+
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual)
         .read_with(visual, |settings, _| settings.error().map(str::to_owned))

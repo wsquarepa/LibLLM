@@ -30,8 +30,9 @@ use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
-    AUTH_SELECTOR, Field, Section, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, auth_mode_selector,
-    preset_option_selector, preset_select_selector, section_selector, theme_option_selector,
+    AUTH_SELECTOR, Field, SUMMARY_API_URL_SELECTOR, Section, THEME_SELECT_EDIT_SELECTOR,
+    THEME_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
+    section_selector, theme_option_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, restore_selector};
@@ -249,6 +250,46 @@ async fn settings_stops_listing_a_preset_whose_delete_was_under_way_as_it_opened
     settle_stored_work(&mut visual);
 
     assert!(!listed(&visual));
+}
+
+#[gpui::test]
+async fn settings_goes_on_saying_that_the_presets_cannot_be_read(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    corrupt_the_default_instruct_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_settings_at(&mut visual, Section::Appearance);
+    let opened = settings_error(&view, &visual);
+    pick_theme(&mut visual, &ThemeChoice::Dark);
+    let after_a_write = settings_error(&view, &visual);
+
+    let error = opened.expect("Settings says why it lists no presets");
+    assert!(error.contains("presets cannot be read"), "{error}");
+    assert_eq!(after_a_write, Some(error));
+}
+
+#[gpui::test]
+async fn a_refusal_stays_until_its_own_setting_is_written(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "summary api");
+    type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "not a url");
+    let refusal = settings_error(&view, &visual);
+    assert!(refusal.is_some());
+
+    find_setting(&mut visual, "theme");
+    pick_theme(&mut visual, &ThemeChoice::Dark);
+    assert_eq!(settings_error(&view, &visual), refusal);
+
+    find_setting(&mut visual, "summary api");
+    type_into(
+        &mut visual,
+        SUMMARY_API_URL_SELECTOR,
+        "http://summaries.test/v1",
+    );
+    assert_eq!(settings_error(&view, &visual), None);
 }
 
 /// A change of `config.toml` from outside the Settings dialog.

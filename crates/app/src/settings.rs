@@ -498,6 +498,17 @@ pub enum SettingRefusal {
     Invalid { field: &'static str, reason: String },
 }
 
+impl SettingRefusal {
+    /// The name of the setting that was not changed, as [`SettingChange::field`] gives it.
+    pub fn field(&self) -> &'static str {
+        match self {
+            Self::Overridden { field, .. }
+            | Self::AuthModeMismatch { field, .. }
+            | Self::Invalid { field, .. } => field,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SettingsWriteError {
     /// The changes not made, in order. The others are saved.

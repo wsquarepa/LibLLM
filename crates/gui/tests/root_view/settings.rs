@@ -2521,13 +2521,7 @@ async fn edit_says_why_when_the_presets_could_not_be_read(cx: &mut TestAppContex
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let startup = plaintext_startup();
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens")
-        .execute(
-            "UPDATE instruct_presets SET input_sequence = CAST(x'ff' AS TEXT) WHERE id = ?1",
-            [DEFAULT_INSTRUCT_PRESET_ID.to_string()],
-        )
-        .expect("the preset is corrupted");
+    corrupt_the_default_instruct_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::Generation);
 

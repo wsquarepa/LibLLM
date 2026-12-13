@@ -77,7 +77,7 @@ impl SettingsModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .children(self.error.clone().map(|message| {
+                    .children(self.shown_error().cloned().map(|message| {
                         feedback_line(ERROR_SELECTOR, "Settings", message, Tone::Failed, cx)
                     })),
             )

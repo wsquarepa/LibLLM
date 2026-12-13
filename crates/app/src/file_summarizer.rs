@@ -392,8 +392,8 @@ impl FileSummarizer {
     async fn wait_or_fail(&mut self, session_id: &str, content_hash: &str) -> Result<()> {
         let timeout = self.per_file_timeout;
         let wait = self.wait_while_pending(session_id, content_hash);
-        if tokio::time::timeout(timeout, wait).await.is_ok() {
-            return Ok(());
+        if let Ok(result) = tokio::time::timeout(timeout, wait).await {
+            return result;
         }
         tracing::warn!(
             result = "timeout",
@@ -652,6 +652,24 @@ mod tests {
         };
         assert_eq!(url, format!("{}/completions", server.uri()));
         assert_eq!(body, "rate limit");
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_summary_propagates_an_unreadable_status() {
+        let store = store();
+        let server = MockServer::start().await;
+        seed(&store, FileSummaryStatus::Pending, "");
+        store
+            .reader
+            .execute_statement("UPDATE file_summaries SET status = 'unknown'")
+            .unwrap();
+
+        let error = summarizer(&store, &server)
+            .wait_or_fail(&store.session_id, &notes().content_hash)
+            .await
+            .expect_err("the stored status is unreadable");
+        assert!(matches!(error, FileSummaryError::Storage(_)), "{error:?}");
+        assert!(error_chain(&error).contains("unknown"), "{error:?}");
     }
 
     #[tokio::test]

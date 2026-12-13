@@ -106,7 +106,6 @@ impl Library {
     pub(crate) fn show_macros(
         &mut self,
         listed: anyhow::Result<Vec<Macro>>,
-        select: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         let list = &mut self.macros;
@@ -115,9 +114,6 @@ impl Library {
                 .map(|macros| macros.into_iter().map(ListedMacro::new).collect())
                 .map_err(|error| format!("{error:#}")),
         );
-        if let Some(name) = select {
-            list.rows.select_id(folded_name(name));
-        }
         list.render_selected(cx);
         cx.notify();
     }
@@ -138,7 +134,7 @@ impl Library {
         }
     }
 
-    fn select_macro(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn select_macro(&mut self, key: String, cx: &mut Context<Self>) {
         if self.macros.rows.select_id(key) {
             self.macros.render_selected(cx);
         }

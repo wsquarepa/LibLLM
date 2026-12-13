@@ -195,7 +195,6 @@ impl AppView {
     /// chat and Settings. A preset library that could not be read keeps the one in use.
     fn global_presets_changed<T: LibraryPreset>(
         &mut self,
-        library: &Entity<Library>,
         listed: Listed<T>,
         presets: Result<PresetLibrary, DbError>,
         cx: &mut Context<Self>,
@@ -204,14 +203,17 @@ impl AppView {
         // is made again rather than done without: a change asked for after this one may still be
         // under way.
         self.work.forget_read(&Read::LibraryGlobalPresets(T::KIND));
-        library.update(cx, |library, cx| {
-            library.show_global_presets(listed.map_err(Into::into), cx);
-        });
-        if let Some(editor) = &self.pending_global_editor
-            && editor.kind == T::KIND
-            && let Some(library) = self.library.clone()
-        {
-            self.list_global_presets::<T>(&library, cx);
+        if let Some(library) = self.library.clone() {
+            library.update(cx, |library, cx| {
+                library.show_global_presets(listed.map_err(Into::into), cx);
+            });
+            if self
+                .pending_global_editor
+                .as_ref()
+                .is_some_and(|editor| editor.kind == T::KIND)
+            {
+                self.list_global_presets::<T>(&library, cx);
+            }
         }
         match presets {
             Ok(presets) => self.use_presets(Arc::new(presets), cx),
@@ -277,7 +279,7 @@ impl AppView {
                     listed,
                     presets,
                 }) => {
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                     library.update(cx, |library, cx| {
                         library.global_preset_saved::<T>(editor, id, window, cx);
                     });
@@ -315,7 +317,7 @@ impl AppView {
                 Ok(Changed {
                     listed, presets, ..
                 }) => {
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                     library.update(cx, |library, cx| {
                         library.global_preset_renamed::<T>(id, window, cx);
                     });
@@ -350,7 +352,7 @@ impl AppView {
                     listed,
                     presets,
                 }) => {
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                     library.update(cx, |library, cx| {
                         library.select_global_preset::<T>(copy, cx)
                     });
@@ -396,7 +398,6 @@ impl AppView {
             return;
         };
         let consequence = deletion_consequence(T::KIND, &name, fallback.as_deref());
-        let library = library.downgrade();
         let this = cx.weak_entity();
         confirm::destructive(
             "Delete preset",
@@ -405,24 +406,13 @@ impl AppView {
             window,
             cx,
             move |_, cx| {
-                let Some(library) = library.upgrade() else {
-                    return;
-                };
-                this.update(cx, |view, cx| {
-                    view.delete_global_preset::<T>(&library, id, cx)
-                })
-                .ok();
+                this.update(cx, |view, cx| view.delete_global_preset::<T>(id, cx))
+                    .ok();
             },
         );
     }
 
-    fn delete_global_preset<T: LibraryPreset>(
-        &mut self,
-        library: &Entity<Library>,
-        id: Uuid,
-        cx: &mut Context<Self>,
-    ) {
-        let library = library.clone();
+    fn delete_global_preset<T: LibraryPreset>(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let config_path = adamantine_config::config_path();
         let config = self.saved_config.clone();
         self.write(
@@ -443,7 +433,7 @@ impl AppView {
                     if settings_default == SettingsDefault::Replaced {
                         view.refresh_settings(window, cx);
                     }
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                 }
                 Err(error) => {
                     report_failure::<T>(
@@ -517,7 +507,7 @@ impl AppView {
                 Ok(Restore::Restored(changed)) => {
                     let Changed { listed, presets, .. } = *changed;
                     tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore");
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                     library.update(cx, |library, cx| library.show_global_note::<T>(None, cx));
                 }
                 Ok(Restore::Refused(refusal)) => {
@@ -563,7 +553,7 @@ impl AppView {
                         refused = outcome.refused.len(),
                         "app_view.preset_restore_deleted"
                     );
-                    view.global_presets_changed(&library, listed, presets, cx);
+                    view.global_presets_changed(listed, presets, cx);
                     let refusals: Vec<String> =
                         outcome.refused.iter().map(ToString::to_string).collect();
                     library.update(cx, |library, cx| {

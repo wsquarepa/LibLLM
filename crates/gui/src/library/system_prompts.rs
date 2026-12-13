@@ -128,20 +128,15 @@ fn open_listed(start: SystemPromptEditorStart, cx: &mut Context<Library>) {
 }
 
 impl Library {
-    /// Shows the stored prompts, or why they could not be read, with the cursor on `select`
-    /// when given, else kept where it was.
+    /// Shows the stored prompts, or why they could not be read.
     pub(crate) fn show_system_prompts(
         &mut self,
         result: anyhow::Result<Vec<PromptEntry>>,
-        select: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         let list = &mut self.system_prompts;
         list.rows
             .relist(result.map_err(|error| format!("{error:#}")));
-        if let Some(id) = select {
-            list.rows.select_id(id);
-        }
         list.render_selected(cx);
         self.leave_empty_detail_view();
         cx.notify();
@@ -174,7 +169,7 @@ impl Library {
         }
     }
 
-    fn select_system_prompt(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn select_system_prompt(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let list = &mut self.system_prompts;
         list.rows.select_id(id);
         list.render_selected(cx);

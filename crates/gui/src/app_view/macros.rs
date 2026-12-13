@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use adamantine_app::macros;
+use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{Context, Entity, Window};
@@ -48,11 +49,22 @@ impl AppView {
             macros::list,
             move |_, listed, _, cx| {
                 library
-                    .update(cx, |library, cx| library.show_macros(listed, None, cx))
+                    .update(cx, |library, cx| library.show_macros(listed, cx))
                     .ok();
             },
             cx,
         );
+    }
+
+    /// Shows the Macros as a change left them in the Library.
+    fn macros_changed(&mut self, listed: Result<Vec<Macro>, DbError>, cx: &mut Context<Self>) {
+        // A reading still under way may predate the change.
+        self.work.forget_read(&Read::LibraryMacros);
+        if let Some(library) = &self.library {
+            library.update(cx, |library, cx| {
+                library.show_macros(listed.map_err(Into::into), cx);
+            });
+        }
     }
 
     pub(super) fn library_macro_request(
@@ -110,11 +122,9 @@ impl AppView {
             move |view, saved, window, cx| match saved {
                 Ok(listed) => {
                     tracing::info!("app_view.macro_save");
-                    // A reading still under way may predate the change.
-                    view.work.forget_read(&Read::LibraryMacros);
+                    view.macros_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.show_macros(listed.map_err(Into::into), Some(&name), cx);
-                        library.macro_saved(editor, window, cx);
+                        library.macro_saved(editor, &name, window, cx);
                     });
                 }
                 Err(error) => {
@@ -179,13 +189,11 @@ impl AppView {
             move |view, deleted, window, cx| match deleted {
                 Ok(listed) => {
                     tracing::info!("app_view.macro_delete");
-                    // A reading still under way may predate the change.
-                    view.work.forget_read(&Read::LibraryMacros);
+                    view.macros_changed(listed, cx);
                     reported.finish(window, cx);
                     library
                         .update(cx, |library, cx| {
-                            library.show_macros(listed.map_err(Into::into), None, cx);
-                            library.return_after_macro_delete(window, cx);
+                            library.return_after_macro_delete(window, cx)
                         })
                         .ok();
                 }

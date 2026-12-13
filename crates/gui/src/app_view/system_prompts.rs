@@ -4,6 +4,7 @@ use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::{session_prompt, system_prompts};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
@@ -12,8 +13,7 @@ use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{
-    EditorId, EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest,
-    SystemPromptSaved,
+    EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
 };
 
 impl AppView {
@@ -172,51 +172,82 @@ impl AppView {
         request: SystemPromptRequest,
         cx: &mut Context<Self>,
     ) {
-        let saving = match &request {
-            SystemPromptRequest::Save { editor, .. } => Some(*editor),
-            SystemPromptRequest::Delete(_) => None,
-        };
+        let asked = request.clone();
         let library = library.clone();
+        match request {
+            SystemPromptRequest::Save {
+                editor,
+                id,
+                name,
+                content,
+            } => self.write_system_prompts(
+                asked,
+                move |db| match id {
+                    Some(id) => system_prompts::save(db, id, &name, &content).map(|()| id),
+                    None => system_prompts::create(db, &name, &content),
+                },
+                move |saved, window, cx| {
+                    library.update(cx, |library, cx| match saved {
+                        Ok(id) => library.system_prompt_saved(editor, id, window, cx),
+                        Err(error) => {
+                            let report = error_chain(error.as_ref());
+                            library.draft_save_failed(editor, report, window, cx);
+                        }
+                    });
+                },
+                cx,
+            ),
+            SystemPromptRequest::Delete(id) => self.write_system_prompts(
+                asked,
+                move |db| system_prompts::delete(db, id),
+                move |deleted, window, cx| {
+                    library.update(cx, |library, cx| library.system_prompt_delete_finished(cx));
+                    if let Err(error) = deleted {
+                        let report = error_chain(error.as_ref());
+                        feedback::failure("Could not delete the system prompt", report, window, cx);
+                    }
+                },
+                cx,
+            ),
+        }
+    }
+
+    /// Runs `write`, shows the prompts it left in the Library, then gives `answer` its outcome.
+    fn write_system_prompts<T: Send + 'static>(
+        &mut self,
+        asked: SystemPromptRequest,
+        write: impl FnOnce(&Database) -> Result<T, DbError> + Send + 'static,
+        answer: impl FnOnce(anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.write(
-            request.clone(),
-            move |db| {
-                let saved = match request {
-                    SystemPromptRequest::Save {
-                        id: Some(id),
-                        name,
-                        content,
-                        ..
-                    } => {
-                        system_prompts::save(db, id, &name, &content)?;
-                        Some(id)
-                    }
-                    SystemPromptRequest::Save {
-                        id: None,
-                        name,
-                        content,
-                        ..
-                    } => Some(system_prompts::create(db, &name, &content)?),
-                    SystemPromptRequest::Delete(id) => {
-                        system_prompts::delete(db, id)?;
-                        None
-                    }
-                };
-                Ok::<_, DbError>((saved, system_prompts::list(db).map_err(anyhow::Error::from)))
-            },
+            asked,
+            move |db| write(db).map(|written| (written, system_prompts::list(db))),
             move |view, written, window, cx| {
-                // A reading still under way may predate the change.
-                view.work.forget_read(&Read::LibrarySystemPrompts);
-                library.update(cx, |library, cx| {
-                    show_written(library, written, saving, window, cx);
+                let written = written.map(|(written, listed)| {
+                    view.system_prompts_changed(listed.map_err(Into::into), cx);
+                    written
                 });
+                answer(written, window, cx);
             },
             cx,
         );
     }
-}
 
-/// The prompts listed and the prompt a save stored, `None` after a delete.
-type Written = anyhow::Result<(Option<Uuid>, anyhow::Result<Vec<PromptEntry>>)>;
+    /// Shows the prompts as a change left them in the Library.
+    fn system_prompts_changed(
+        &mut self,
+        listed: anyhow::Result<Vec<PromptEntry>>,
+        cx: &mut Context<Self>,
+    ) {
+        log_unlisted(&listed);
+        // A reading still under way may predate the change.
+        self.work.forget_read(&Read::LibrarySystemPrompts);
+        if let Some(library) = &self.library {
+            library.update(cx, |library, cx| library.show_system_prompts(listed, cx));
+        }
+    }
+}
 
 fn log_unlisted(listed: &anyhow::Result<Vec<PromptEntry>>) {
     if let Err(error) = listed {
@@ -234,7 +265,7 @@ fn show_listed(
 ) {
     log_unlisted(&listed);
     let failed = listed.is_err();
-    library.show_system_prompts(listed, None, cx);
+    library.show_system_prompts(listed, cx);
     let Some((start, on_saved)) = start else {
         return;
     };
@@ -267,36 +298,5 @@ pub(super) fn prompt_editor_refused(refused: EditorRefused, window: &mut Window,
             window,
             cx,
         ),
-    }
-}
-
-/// Shows the Library what the save that the editor `saving` asked for, or a delete when it is
-/// `None`, left stored, or why it failed.
-fn show_written(
-    library: &mut Library,
-    written: Written,
-    saving: Option<EditorId>,
-    window: &mut Window,
-    cx: &mut Context<Library>,
-) {
-    match written {
-        Ok((saved, entries)) => {
-            log_unlisted(&entries);
-            library.show_system_prompts(entries, saved, cx);
-            match saving.zip(saved) {
-                Some((editor, id)) => library.system_prompt_saved(editor, id, window, cx),
-                None => library.system_prompt_delete_finished(cx),
-            }
-        }
-        Err(error) => {
-            let report = error_chain(error.as_ref());
-            match saving {
-                Some(editor) => library.draft_save_failed(editor, report, window, cx),
-                None => {
-                    library.system_prompt_delete_finished(cx);
-                    feedback::failure("Could not delete the system prompt", report, window, cx);
-                }
-            }
-        }
     }
 }

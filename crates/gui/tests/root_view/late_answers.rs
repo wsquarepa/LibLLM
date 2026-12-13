@@ -1,0 +1,129 @@
+//! What the answer of background work finds once the user has closed or reopened what asked for it.
+
+use std::time::Duration;
+
+use adamantine_app::macros;
+use adamantine_core::macros::Macro;
+use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
+use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
+use adamantine_gui::library::{Kind, global_preset_row_selector, rail_selector};
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
+use adamantine_storage::db::Database;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use uuid::Uuid;
+
+use crate::support::*;
+
+const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
+const MACRO_ROW: &str = "library-macro-row-greet";
+
+/// Lets go of the write lock and waits until everything that waited for it is shown.
+fn store_what_waits(
+    (release, holder): (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>),
+    visual: &mut VisualTestContext,
+) {
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(visual);
+}
+
+fn show_section(visual: &mut VisualTestContext, kind: Kind) {
+    click(visual, leak(rail_selector(kind)));
+}
+
+/// Reopens the Library at `kind`, leaving its reads to wait for the writes under way.
+fn reopen_library(visual: &mut VisualTestContext, kind: Kind) {
+    click_unsettled(visual, LIBRARY_BUTTON_SELECTOR);
+    click_unsettled(visual, leak(rail_selector(kind)));
+}
+
+#[gpui::test]
+async fn a_library_reopened_before_a_preset_is_duplicated_lists_the_presets(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let kind = Kind::InstructPreset;
+    show_section(&mut visual, kind);
+    let rows = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        library(view, visual).read_with(visual, |library, _| library.global_preset_rows(kind).len())
+    };
+    let before = rows(&view, &visual);
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(kind, DEFAULT_INSTRUCT_PRESET_ID)),
+    );
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    press_unsettled(&mut visual, "escape");
+    reopen_library(&mut visual, kind);
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(rows(&view, &visual), before + 1);
+}
+
+#[gpui::test]
+async fn a_library_reopened_before_a_system_prompt_is_deleted_lists_the_prompts(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_preset();
+    let db = stored_database();
+    let kept = Uuid::from_u128(0x5b);
+    for (id, name) in [(PROMPT_ID, "Alpha"), (kept, "Beta")] {
+        db.insert_system_prompt(id, name, "Talk.")
+            .expect("the system prompt is stored");
+    }
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let row = |id| leak(format!("library-system-prompt-{id}"));
+    show_section(&mut visual, Kind::SystemPrompt);
+    click(&mut visual, row(PROMPT_ID));
+    press(&mut visual, "delete");
+    let held = hold_write_lock();
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    press_unsettled(&mut visual, "escape");
+    reopen_library(&mut visual, Kind::SystemPrompt);
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(rendered(&mut visual, row(PROMPT_ID)), None);
+    assert!(rendered(&mut visual, row(kept)).is_some());
+}
+
+#[gpui::test]
+async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    let key = derived_keys(PASSKEY).db_key().clone();
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), Some(&key))
+        .expect("the encrypted database opens");
+    for name in ["greet", "part"] {
+        let stored = Macro {
+            name: name.to_owned(),
+            template: "Hi {{}}".to_owned(),
+        };
+        macros::create(&db, &stored).expect("the macro is stored");
+    }
+    allow_library_reads(&visual);
+    press_library_button(&mut visual);
+    show_section(&mut visual, Kind::Macro);
+    click(&mut visual, MACRO_ROW);
+    press(&mut visual, "delete");
+    let held = hold_write_lock_of(Some(key), String::new());
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    click_unsettled(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    reopen_library(&mut visual, Kind::Macro);
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(rendered(&mut visual, MACRO_ROW), None);
+    assert!(rendered(&mut visual, "library-macro-row-part").is_some());
+}

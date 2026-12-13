@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use adamantine_core::preset::{Diagnostic, Severity};
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, folded_name};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
     FontWeight, Role, SharedString, Subscription, Window, div, prelude::*,
@@ -1000,6 +1000,7 @@ impl Library {
         let Some(then) = self.finish_save(editor) else {
             return;
         };
+        self.select_system_prompt(id, cx);
         self.leave(then, window, cx);
         if let Some(callback) = callback {
             window.defer(cx, move |window, cx| callback(id, window, cx));
@@ -1056,12 +1057,14 @@ impl Library {
     pub(crate) fn macro_saved(
         &mut self,
         editor: EditorId,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(then) = self.finish_save(editor) else {
             return;
         };
+        self.select_macro(folded_name(name), cx);
         self.leave(then, window, cx);
     }
 

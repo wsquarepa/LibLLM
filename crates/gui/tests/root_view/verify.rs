@@ -211,6 +211,12 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 
+    let log = tempfile::NamedTempFile::new().expect("a file for the log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::sync::Mutex::new(log.reopen().expect("the log opens")))
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
     click(&mut visual, leak(check_with_passkey_selector(&diff)));
     type_into_focus(&mut visual, "not the passkey");
     submit_passkey_question(&mut visual);
@@ -230,7 +236,14 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     );
     assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     let config = std::fs::read_to_string(adamantine_config::config_path()).unwrap_or_default();
-    assert!(!config.contains(ARCHIVED_PASSKEY), "{config}");
+    let logged = std::fs::read_to_string(log.path()).expect("the log reads");
+    assert!(logged.contains("app_view.chain_passkey"), "{logged}");
+    let said = format!("{:?}", shown.borrow());
+    for typed in ["not the passkey", ARCHIVED_PASSKEY] {
+        for kept in [&config, &logged, &said] {
+            assert!(!kept.contains(typed), "{kept}");
+        }
+    }
 }
 
 #[cfg(unix)]

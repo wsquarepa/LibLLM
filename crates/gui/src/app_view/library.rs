@@ -13,7 +13,7 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, StoredPicture};
 use anyhow::Context as _;
-use gpui::{App, Context, Entity, FocusHandle, Image, PathPromptOptions, Window, prelude::*};
+use gpui::{App, Context, Entity, Image, PathPromptOptions, Window, prelude::*};
 use uuid::Uuid;
 
 use super::characters::CardWrite;
@@ -307,48 +307,27 @@ impl AppView {
         }
     }
 
-    /// Opens the Library at `start` as [`Self::open_library_editing`] does, in place of Settings.
-    pub(super) fn open_library_for_settings(
-        &mut self,
-        start: LibraryStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let returns_focus = self.make_way(window, cx);
-        self.open_library_returning_to(returns_focus, start, window, cx);
-    }
-
-    /// Opens the Library at `start`, over the chat or over another dialog.
+    /// Opens the Library at the editor `start` asks for, or at its default section for a plain
+    /// browse, over the new-chat wizard or in place of any other modal. Its first frame is always
+    /// final: a start whose editor needs a read (a stored object, or a listing) builds the
+    /// Library without a dialog and shows it once the read has opened the editor, so no other
+    /// section is painted meanwhile. The other starts open their editor before the dialog opens.
+    /// Why not open at the section with a loading line: the editor would then replace that line
+    /// a frame or two later, which is the flash again.
     pub(super) fn open_library_editing(
         &mut self,
         start: LibraryStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let returns_focus = self.focus_after_modal(window, cx);
-        self.open_library_returning_to(returns_focus, start, window, cx);
-    }
-
-    /// Opens the Library at the editor `start` asks for, or at its default section for a plain
-    /// browse, and gives the focus to `returns_focus` once it closes. Its first frame is always
-    /// final: a start whose editor needs a read (a stored object, or a listing) builds the
-    /// Library without a dialog and shows it once the read has opened the editor, so no other
-    /// section is painted meanwhile. The other starts open their editor before the dialog opens.
-    /// Why not open at the section with a loading line: the editor would then replace that line
-    /// a frame or two later, which is the flash again.
-    fn open_library_returning_to(
-        &mut self,
-        returns_focus: FocusHandle,
-        start: LibraryStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.library().is_some() {
+        if self.library().is_some() || self.session.open.is_none() {
             return;
         }
-        if self.session.open.is_none() {
-            return;
-        }
+        let returns_focus = if self.new_chat_wizard().is_some() {
+            self.focus_after_modal(window, cx)
+        } else {
+            self.make_way(window, cx)
+        };
         let reads = start.reads_before_opening();
         let operations = self.data_operations.clone();
         let settings = self.settings.clone();

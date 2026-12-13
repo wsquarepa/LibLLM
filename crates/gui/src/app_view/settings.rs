@@ -222,7 +222,7 @@ impl AppView {
             CardStart::EditPersona(id),
             Arrival::Settings(Section::General),
         );
-        self.open_library_for_settings(start, window, cx);
+        self.open_library_editing(start, window, cx);
     }
 
     pub(super) fn publish_presets(

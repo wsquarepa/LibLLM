@@ -1,11 +1,21 @@
 //! What a modal leaves behind when it goes, whatever makes it go.
 
+use std::time::Duration;
+
 use adamantine_app::sessions_store;
+use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
+use adamantine_core::group_chat::ChatMode;
+use adamantine_core::regex_rules::Target;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-use adamantine_gui::app_view::{OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::app_view::{
+    AppView, OPEN_SETTINGS_KEYS, REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+};
 use adamantine_gui::composer_chips::{
     PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+};
+use adamantine_gui::confirm::{
+    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{EDITOR_BACK_SELECTOR, Kind, rail_selector};
@@ -13,10 +23,10 @@ use adamantine_gui::new_chat::{
     NewChatWizard, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
 };
 use adamantine_storage::db::Database;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
-use crate::late_answers::open_app_with_settings_toast;
+use crate::late_answers::{change_the_group, open_app_with_settings_toast, store_group};
 use crate::support::*;
 
 /// The stored database of an app that [`open_app_with_settings_toast`] opened with `key`.
@@ -119,6 +129,87 @@ async fn a_preset_is_chosen_in_the_wizard_only_when_the_editor_it_opened_saved_i
     assert_eq!(
         wizard_value(&view, &visual, NewChatWizard::sampling_preset),
         DEFAULT_SAMPLING_PRESET_ID
+    );
+}
+
+fn stored_mode(db: &Database) -> ChatMode {
+    let sessions = db.list_sessions().expect("the sessions are listed");
+    sessions_store::open_session(db, &sessions[0].id)
+        .expect("the session opens")
+        .chat_mode
+}
+
+#[gpui::test]
+async fn edit_group_asks_about_its_changes_before_settings_takes_its_place(
+    cx: &mut TestAppContext,
+) {
+    for (answer, settings_open, mode) in [
+        (UNSAVED_CANCEL_SELECTOR, false, ChatMode::default()),
+        (UNSAVED_DISCARD_SELECTOR, true, ChatMode::default()),
+        (UNSAVED_SAVE_SELECTOR, true, ChatMode::Directed),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, key) = open_app_with_settings_toast(cx, store_group);
+        change_the_group(&view, &mut visual);
+
+        click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+        assert!(guard_open(&mut visual), "nothing asked before {answer}");
+        click(&mut visual, answer);
+
+        let open = view.read_with(&visual, |view, _| {
+            (
+                view.edit_group_dialog().is_some(),
+                view.settings_modal().is_some(),
+            )
+        });
+        assert_eq!(open, (!settings_open, settings_open), "{answer}");
+        assert_eq!(stored_mode(&unlocked_database(&key)), mode, "{answer}");
+    }
+}
+
+/// Opens the app with a toast that opens Library › Regex rules.
+fn open_with_a_library_toast(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
+    let startup = startup_after(|db| {
+        store_group(db);
+        adamantine_app::regex_rules::create(db, &display_rule("(", "b", Target::User))
+            .expect("the rule is stored");
+    });
+    let (view, visual) = open_visual_app_with_config(cx, Config::default(), startup);
+    allow_library_reads(&visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    (view, visual)
+}
+
+#[gpui::test]
+async fn the_library_takes_the_place_of_settings_and_of_edit_group(cx: &mut TestAppContext) {
+    let open = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            (
+                view.library_shown(),
+                view.settings_modal().is_some(),
+                view.edit_group_dialog().is_some(),
+            )
+        })
+    };
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_library_toast(cx);
+    press(&mut visual, OPEN_SETTINGS_KEYS);
+    click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+    assert_eq!(open(&view, &visual), (true, false, false));
+    press(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    drop((view, visual));
+
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_library_toast(cx);
+    change_the_group(&view, &mut visual);
+    click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+    assert!(guard_open(&mut visual));
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    assert_eq!(open(&view, &visual), (true, false, false));
+    assert_eq!(
+        library(&view, &visual).read_with(&visual, |library, _| library.kind()),
+        Kind::RegexRule
     );
 }
 

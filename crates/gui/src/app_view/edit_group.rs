@@ -8,7 +8,7 @@ use adamantine_app::sessions_store::{self, GroupEdit, SessionStoreError};
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
+use gpui::{AppContext as _, Context, Entity, EntityId, FocusHandle, Window};
 use gpui_component::WindowExt as _;
 
 use super::modals::Modal;
@@ -16,7 +16,7 @@ use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGroup};
+use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, Next, StoredGroup};
 
 /// The stored group `id` as the dialog opens with it, without its pictures, and the pictures of
 /// every stored character. A deleted member, which only a group stored before a deletion left
@@ -101,11 +101,11 @@ impl AppView {
             &dialog,
             window,
             move |view, dialog, event: &EditGroupEvent, window, cx| match event {
-                EditGroupEvent::Save(choices) => {
-                    view.store_group_edit(dialog, &session_id, choices.clone(), cx);
+                EditGroupEvent::Save(choices, next) => {
+                    view.store_group_edit(dialog, &session_id, choices.clone(), next.clone(), cx);
                 }
-                EditGroupEvent::Cancel => {
-                    view.close_modal(dialog.entity_id(), window, cx);
+                EditGroupEvent::Discard(next) => {
+                    view.leave_edit_group(dialog.entity_id(), next.as_ref(), window, cx);
                 }
             },
         );
@@ -114,8 +114,49 @@ impl AppView {
         window.focus(&focus, cx);
     }
 
-    /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it
-    /// and shows the group again. A change that cannot be stored leaves the dialog open with the
+    /// Closes the dialog whose view is `id` if it is still open, then goes on to `next`.
+    fn leave_edit_group(
+        &mut self,
+        id: EntityId,
+        next: Option<&Next>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_modal(id, window, cx)
+            && let Some(next) = next
+        {
+            next(self, window, cx);
+        }
+    }
+
+    /// Goes on to `next`, which closes Edit group… or opens something in its place, once the
+    /// unsaved-changes guard has asked about a change in it.
+    pub(super) fn after_edit_group(
+        &mut self,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.group_asks_before(next.clone(), window, cx) {
+            next(self, window, cx);
+        }
+    }
+
+    /// Whether the unsaved-changes guard asks about a change in Edit group… first, and goes on to
+    /// `next` itself. See [`EditGroupDialog::asks_before`].
+    pub(super) fn group_asks_before(
+        &self,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.edit_group_dialog().is_some_and(|dialog| {
+            dialog.update(cx, |dialog, cx| dialog.asks_before(Some(next), window, cx))
+        })
+    }
+
+    /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it,
+    /// shows the group again and goes on to `next`. A change that cannot be stored leaves the dialog open with the
     /// reason, which a toast gives when the dialog was closed meanwhile. The write is a session
     /// write, so a request the chat starts meanwhile waits for it, and a running turn chain picks
     /// it up at its next speaker choice.
@@ -124,6 +165,7 @@ impl AppView {
         dialog: &Entity<EditGroupDialog>,
         id: &str,
         choices: GroupChoices,
+        next: Option<Next>,
         cx: &mut Context<Self>,
     ) {
         let id = id.to_owned();
@@ -146,8 +188,8 @@ impl AppView {
                 sessions_store::edit_group(db, &id, &edit)
             },
             move |view, (), window, cx| {
-                view.close_modal(stored, window, cx);
                 view.refresh_open_session(cx);
+                view.leave_edit_group(stored, next.as_ref(), window, cx);
             },
             move |view, message, window, cx| {
                 if view.edit_group_dialog() == Some(&failed) {

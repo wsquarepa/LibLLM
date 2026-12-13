@@ -16,6 +16,7 @@ use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
+use crate::edit_group::Next;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 
@@ -183,9 +184,9 @@ pub(super) fn success_with_details(
 pub(super) fn import_finished(
     imported: usize,
     total: usize,
-    details: impl Fn(&mut Window, &mut App) + 'static,
+    details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<AppView>,
 ) {
     let message: SharedString = format!("Imported {imported} of {total}").into();
     observe(cx, || FeedbackText::Toast(message.clone()));
@@ -194,36 +195,33 @@ pub(super) fn import_finished(
     } else {
         Notification::error(message)
     };
-    push_reopening(notification, details, window, cx);
+    let notification = with_view_action(
+        notification,
+        FEEDBACK_DETAILS_SELECTOR,
+        "Details",
+        details,
+        cx,
+    );
+    window.push_notification(notification, cx);
 }
 
 /// The toast for a commit that was aborted after the Library closed, such as by a failed
 /// guarding backup: it says why, and its Details runs `details` to show the result again.
 pub(super) fn import_aborted(
     reason: SharedString,
-    details: impl Fn(&mut Window, &mut App) + 'static,
+    details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<AppView>,
 ) {
     observe(cx, || FeedbackText::Toast(reason.clone()));
-    push_reopening(Notification::error(reason), details, window, cx);
-}
-
-/// Gives `notification` the Details button that runs `details`.
-fn push_reopening(
-    notification: Notification,
-    details: impl Fn(&mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let details = Rc::new(details);
-    let notification = notification.action(move |_, _, _| {
-        let details = details.clone();
-        Button::new(FEEDBACK_DETAILS_SELECTOR)
-            .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())
-            .label("Details")
-            .on_click(move |_, window, cx| details(window, cx))
-    });
+    let notification = Notification::error(reason);
+    let notification = with_view_action(
+        notification,
+        FEEDBACK_DETAILS_SELECTOR,
+        "Details",
+        details,
+        cx,
+    );
     window.push_notification(notification, cx);
 }
 
@@ -399,7 +397,7 @@ fn opens_themes(
 }
 
 /// Gives `notification` an action button named `selector` and labelled `label`, which runs
-/// `act` on the view.
+/// `act` on the view, once the unsaved-changes guard has asked about a change in Edit group….
 fn with_view_action(
     notification: Notification,
     selector: &'static str,
@@ -408,7 +406,7 @@ fn with_view_action(
     cx: &Context<AppView>,
 ) -> Notification {
     let view = cx.weak_entity();
-    let act = Rc::new(act);
+    let act: Next = Rc::new(act);
     notification.action(move |_, _, _| {
         let view = view.clone();
         let act = act.clone();
@@ -416,7 +414,10 @@ fn with_view_action(
             .debug_selector(move || selector.to_owned())
             .label(label)
             .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| act(view, window, cx)).ok();
+                view.update(cx, |view, cx| {
+                    view.after_edit_group(act.clone(), window, cx)
+                })
+                .ok();
             })
     })
 }

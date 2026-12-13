@@ -162,7 +162,7 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
 }
 
 /// Stores a group of Ada and Bob, as the session the app opens on.
-fn store_group(db: &mut Database) {
+pub(crate) fn store_group(db: &mut Database) {
     let members = [ADA_CARD, BOB_CARD].map(|card| CharacterAttachment::new(import_card(db, card)));
     let group = Session {
         characters: members.to_vec(),
@@ -173,7 +173,7 @@ fn store_group(db: &mut Database) {
 }
 
 /// Opens Edit group… and chooses Directed, which the stored group does not have.
-fn change_the_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+pub(crate) fn change_the_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     activate_window(visual);
     allow_library_reads(visual);
     click(visual, CHARACTER_CHIP_SELECTOR);

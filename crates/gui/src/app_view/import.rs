@@ -2,6 +2,7 @@
 //! Replace, and the commit behind "Import N". The Import view shows it all in the Library.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
@@ -13,13 +14,14 @@ use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
+    AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
 };
 use gpui_component::WindowExt as _;
 
 use super::work::Read;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
+use crate::edit_group::Next;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
 use crate::library::{Arrival, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -168,12 +170,15 @@ impl AppView {
                     return;
                 }
             };
-            this.update_in(cx, |view, window, cx| {
+            let import: Next = Rc::new(move |view, window, cx| {
                 let arrival = match view.library() {
                     Some(_) => Arrival::List,
                     None => Arrival::Outside,
                 };
-                view.import_files(paths, kind, arrival, window, cx);
+                view.import_files(paths.clone(), kind, arrival, window, cx);
+            });
+            this.update_in(cx, |view, window, cx| {
+                view.after_edit_group(import, window, cx);
             })
             .ok();
         })
@@ -439,12 +444,8 @@ impl AppView {
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
-            let this = cx.weak_entity();
-            let reopen = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |view, cx| {
-                    view.reopen_import(import.clone(), window, cx);
-                })
-                .ok();
+            let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                view.reopen_import(import.clone(), window, cx);
             };
             match aborted {
                 Some(reason) => feedback::import_aborted(reason, reopen, window, cx),

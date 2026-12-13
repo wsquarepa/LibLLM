@@ -9,6 +9,8 @@
 //! dialog opens with the next time.
 
 use std::collections::HashMap;
+use std::mem;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::CharacterEntry;
@@ -24,6 +26,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
+use crate::app_view::AppView;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
@@ -99,11 +102,24 @@ pub(crate) struct GroupChoices {
     pub(crate) scenario: String,
 }
 
+/// What the app goes on to once the dialog has closed.
+pub(crate) type Next = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
+
 pub(crate) enum EditGroupEvent {
-    /// Answered by closing the dialog, or by [`EditGroupDialog::fail`].
-    Save(GroupChoices),
+    /// Answered by closing the dialog, or by [`EditGroupDialog::fail`], which drops what was next.
+    Save(GroupChoices, Option<Next>),
     /// The choices are dropped and the dialog closes.
-    Cancel,
+    Discard(Option<Next>),
+}
+
+/// What the dialog waits for.
+enum Progress {
+    Editing,
+    /// The answer of the unsaved-changes guard.
+    Asking,
+    /// What Save asked for to be stored. The dialog takes no input meanwhile, as the answer drops
+    /// what it shows. It holds what had the focus.
+    Saving(FocusHandle),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,9 +166,7 @@ pub struct EditGroupDialog {
     filter: Entity<InputState>,
     /// Why the last Save failed.
     failure: Option<SharedString>,
-    /// What had the focus when Save was asked for, while what it asked for is being stored. The
-    /// dialog then takes no input, as its answer drops what it shows.
-    saving: Option<FocusHandle>,
+    progress: Progress,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -212,7 +226,7 @@ impl EditGroupDialog {
             settings,
             filter,
             failure: None,
-            saving: None,
+            progress: Progress::Editing,
             focus: cx.focus_handle(),
             _subscriptions: [settings_changed, filtering],
         }
@@ -244,7 +258,7 @@ impl EditGroupDialog {
     /// Says why what Save asked for could not be stored, and takes input again.
     pub(crate) fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = Some(message.into());
-        if let Some(focus) = self.saving.take()
+        if let Progress::Saving(focus) = mem::replace(&mut self.progress, Progress::Editing)
             && self.focus.is_focused(window)
         {
             window.focus(&focus, cx);
@@ -270,30 +284,53 @@ impl EditGroupDialog {
     /// whether to save the changes first. Returns whether the dialog may close now, which it may
     /// not while a Save runs.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.saving.is_some() {
-            return false;
+        !self.is_saving() && !self.asks_before(None, window, cx)
+    }
+
+    /// Whether the unsaved-changes guard asks about a change that is not being saved, before
+    /// anything else takes the dialog's place. Discarding the change, or storing it, goes on to
+    /// `next`. A guard already open keeps what its own answer goes on to.
+    pub(crate) fn asks_before(
+        &mut self,
+        next: Option<Next>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.progress {
+            Progress::Editing => {}
+            Progress::Asking => return true,
+            Progress::Saving(_) => return false,
         }
         if !self.is_dirty(cx) {
-            return true;
+            return false;
         }
+        self.progress = Progress::Asking;
         let dialog = cx.entity().downgrade();
         confirm::unsaved_changes(TITLE, window, cx, move |choice, window, cx| {
             dialog
-                .update(cx, |dialog, cx| match choice {
-                    UnsavedChoice::Save => dialog.save(window, cx),
-                    UnsavedChoice::Discard => cx.emit(EditGroupEvent::Cancel),
-                    UnsavedChoice::Cancel => {}
+                .update(cx, |dialog, cx| {
+                    dialog.progress = Progress::Editing;
+                    match choice {
+                        UnsavedChoice::Save => dialog.save(next.clone(), window, cx),
+                        UnsavedChoice::Discard => cx.emit(EditGroupEvent::Discard(next.clone())),
+                        UnsavedChoice::Cancel => {}
+                    }
                 })
                 .ok();
         });
-        false
+        true
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn is_saving(&self) -> bool {
+        matches!(self.progress, Progress::Saving(_))
+    }
+
+    fn save(&mut self, next: Option<Next>, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = None;
-        self.saving = Some(window.focused(cx).unwrap_or_else(|| self.initial_focus(cx)));
+        let focused = window.focused(cx).unwrap_or_else(|| self.initial_focus(cx));
+        self.progress = Progress::Saving(focused);
         window.focus(&self.focus, cx);
-        cx.emit(EditGroupEvent::Save(self.choices(cx)));
+        cx.emit(EditGroupEvent::Save(self.choices(cx), next));
         cx.notify();
     }
 
@@ -497,15 +534,15 @@ impl EditGroupDialog {
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let saving = self.saving.is_some();
+        let saving = self.is_saving();
         let cancel = labelled_button(EDIT_GROUP_CANCEL_SELECTOR, None, "Cancel", None)
             .ghost()
             .disabled(saving)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Cancel)));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(None))));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
             .disabled(saving)
-            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(None, window, cx)));
         h_flex()
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
             .flex_shrink_0()
@@ -564,7 +601,7 @@ impl Render for EditGroupDialog {
             .when(!expanded, |dialog| dialog.child(self.tabs(cx)))
             .child(self.body(cx))
             .child(self.footer(cx))
-            .when(self.saving.is_some(), |dialog| {
+            .when(self.is_saving(), |dialog| {
                 dialog
                     // Tab would take the focus from the dialog itself into what it shows.
                     .capture_key_down(|_, _, cx| cx.stop_propagation())

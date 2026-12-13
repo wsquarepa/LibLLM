@@ -1510,9 +1510,529 @@ impl Render for ComposerChips {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use std::cell::RefCell;
 
-    use super::{ComposerChips, RolePictures};
+    use adamantine_app::session_prompt::{CardNote, CardSlot};
+    use adamantine_core::sampling::{SamplingParams, SamplingPreset};
+    use adamantine_core::system_prompt::SystemPrompt;
+    use gpui::{
+        AppContext as _, Bounds, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
+        size,
+    };
+    use gpui_component::Root;
+
+    use super::*;
+    use crate::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
+
+    const SMALLEST_WINDOW: (f32, f32) = (520., 400.);
+    const NORMAL_WINDOW: (f32, f32) = (1200., 800.);
+    const LONG_NAME: &str = "Cyd Marsh of the very long name that no row has room for";
+
+    type Show = fn(&mut ComposerChips, &mut Context<ComposerChips>);
+    /// Keys and what they report.
+    type Press = (&'static str, Option<ChipEvent>);
+
+    /// The chips at the bottom right of a window, as the composer places them.
+    struct Host(Entity<ComposerChips>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .justify_end()
+                .pb(px(40.))
+                .px(px(16.))
+                .child(self.0.clone())
+        }
+    }
+
+    fn uuid(number: u128) -> Uuid {
+        Uuid::from_u128(number)
+    }
+
+    fn character(number: u128) -> CharacterId {
+        CharacterId::from_uuid(uuid(number))
+    }
+
+    /// Shows `chosen` with the cards Ada, Bob, which cannot be read, and Cyd on offer.
+    fn show_chosen(chosen: Chosen, chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        let entry = |number: u128, name: &str, problem: Option<&str>| CharacterEntry {
+            id: character(number),
+            name: name.to_owned(),
+            problem: problem.map(str::to_owned),
+        };
+        let characters = vec![
+            entry(1, "Ada Lovelace", None),
+            entry(2, "Bob Builder", Some("the card is cut short")),
+            entry(3, LONG_NAME, None),
+        ];
+        let pictures = RolePictures::default();
+        chips.show(characters, Vec::new(), pictures, Some(chosen), cx);
+    }
+
+    fn show_deleted(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        let chosen = Chosen {
+            deleted: true,
+            ..Chosen::default()
+        };
+        show_chosen(chosen, chips, cx);
+    }
+
+    fn show_cast(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        let member = |number: u128, name: &str, talkativeness: f32| CastMember {
+            id: character(number),
+            name: name.to_owned(),
+            talkativeness,
+        };
+        let group = ChosenGroup {
+            cast: vec![
+                member(1, "Ada Lovelace", 0.5),
+                member(2, "Bob Builder", 1.),
+                member(3, LONG_NAME, 0.),
+            ],
+            chat_mode: ChatMode::ActionValue,
+            next_likely: Some(character(1)),
+        };
+        let chosen = Chosen {
+            group: Some(group),
+            ..Chosen::default()
+        };
+        show_chosen(chosen, chips, cx);
+    }
+
+    fn show_speaking_cast(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_cast(chips, cx);
+        let speaking = Some(character(3));
+        chips.show_chain_turn(ChainTurn::Running { speaking }, cx);
+    }
+
+    fn show_presets(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_chosen(Chosen::default(), chips, cx);
+        let preset = |number: u128, name: &str| SamplingPreset {
+            id: uuid(number),
+            name: name.to_owned(),
+            params: SamplingParams::default(),
+        };
+        let listed = SamplingChoices {
+            presets: vec![preset(1, "Default"), preset(2, "Warm")],
+            active: Some(uuid(2)),
+        };
+        chips.show_sampling(Ok(listed), cx);
+    }
+
+    /// Books that the session attaches itself, does not attach, and that every chat attaches.
+    fn show_books(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_chosen(Chosen::default(), chips, cx);
+        let book = |number: u128, name: &str| SessionBook {
+            id: uuid(number),
+            name: name.to_owned(),
+            entries: 1,
+            global: number == 3,
+            attached: number == 1,
+        };
+        let listed = vec![book(1, "Alpha"), book(2, "Beta"), book(3, "Coastline")];
+        chips.show_world_books(Ok(listed), cx);
+        let active = Activation {
+            book: uuid(2),
+            book_name: "Beta".to_owned(),
+            entry: 4,
+            title: "Harbour".to_owned(),
+            keys: Vec::new(),
+        };
+        chips.show_active_entries(vec![active], cx);
+    }
+
+    fn show_prompts(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_chosen(Chosen::default(), chips, cx);
+        let prompt = |number: u128, name: &str| SystemPrompt {
+            id: uuid(number),
+            name: name.to_owned(),
+            content: String::new(),
+            builtin: number == 1,
+        };
+        let note = |text: &str| AuthorNote {
+            text: text.to_owned(),
+            depth: 4,
+            at_top: false,
+        };
+        let choices = PromptChoices {
+            prompts: vec![prompt(1, "Assistant"), prompt(2, "Muse")],
+            linked: uuid(2),
+            built_in: uuid(1),
+            card: CardSlot::Overridden {
+                id: character(1),
+                character: "Ada Lovelace".to_owned(),
+            },
+            note: note(""),
+            card_note: CardNote::Card {
+                id: character(1),
+                note: note("Be brief."),
+            },
+        };
+        chips.show_prompt("session".to_owned(), Ok(choices), cx);
+    }
+
+    /// A chat whose character was deleted, while nothing else is read yet.
+    fn show_loading(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        let chosen = Chosen {
+            deleted: true,
+            ..Chosen::default()
+        };
+        let pictures = RolePictures::default();
+        chips.show(Vec::new(), Vec::new(), pictures, Some(chosen), cx);
+    }
+
+    fn show_failed(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        let unreadable = || anyhow::Error::msg("The list cannot be read");
+        chips.show_sampling(Err(unreadable()), cx);
+        chips.show_world_books(Err(unreadable()), cx);
+        chips.show_prompt("session".to_owned(), Err(unreadable()), cx);
+        chips.show_unavailable(Some(Chosen::default()), "The list cannot be read", cx);
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::keyboard::bind_keys(cx);
+        });
+    }
+
+    /// The chips after `show` in a window of their own, with the menu of `open` open.
+    fn window_showing(
+        show: Show,
+        open: Option<ChipKind>,
+        (width, height): (f32, f32),
+        cx: &mut TestAppContext,
+    ) -> (Entity<ComposerChips>, VisualTestContext) {
+        let chips = cx.new(ComposerChips::new);
+        let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let host = cx.new(|_| Host(chips.clone()));
+            Root::new(host, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        chips.update(&mut visual, show);
+        visual.update(|window, _| window.activate_window());
+        visual.run_until_parked();
+        if let Some(kind) = open {
+            chips
+                .update_in(&mut visual, |chips, window, cx| {
+                    chips.open_menu(kind, window, cx)
+                })
+                .expect("the chip opens its menu");
+            visual.run_until_parked();
+        }
+        (chips, visual)
+    }
+
+    fn chip_selectors() -> Vec<String> {
+        ChipKind::ALL
+            .into_iter()
+            .flat_map(|kind| {
+                [
+                    kind.selector().to_owned(),
+                    chip_chevron_selector(kind, false),
+                ]
+            })
+            .chain([ERROR_SELECTOR.to_owned()])
+            .collect()
+    }
+
+    fn menu_selectors() -> Vec<String> {
+        let fixed = [
+            CHIP_MENU_SELECTOR,
+            "CHARACTER",
+            "CAST",
+            "SAMPLING PRESET",
+            "WORLD BOOKS IN THIS CHAT",
+            "PROMPT",
+            CHECKED_CHOICE_SELECTOR,
+        ];
+        let rows = (1..=3).map(uuid).flat_map(|id| {
+            [
+                character_option_selector(Some(id)),
+                character_edit_selector(id),
+                cast_member_selector(id),
+                cast_next_likely_selector(id),
+                cast_speaking_selector(id),
+                sampling_option_selector(id),
+                sampling_edit_selector(id),
+                sampling_duplicate_selector(id),
+                world_book_option_selector(id),
+                world_book_all_chats_selector(id),
+                world_book_edit_selector(id),
+                prompt_option_selector(id),
+            ]
+        });
+        let below = [
+            CHARACTER_NEW_SELECTOR,
+            "Speaker mode: Action value",
+            CAST_EDIT_GROUP_SELECTOR,
+            SAMPLING_NEW_SELECTOR,
+            WORLD_BOOK_NEW_SELECTOR,
+            ACTIVE_ENTRIES_SELECTOR,
+            "ACTIVE IN LAST TURN (1)",
+            "world-book-active-open-0",
+            PROMPT_EDIT_SELECTOR,
+            PROMPT_DUPLICATE_SELECTOR,
+            PROMPT_NEW_SELECTOR,
+            PROMPT_CARD_LINE_SELECTOR,
+            PROMPT_EDIT_CHARACTER_SELECTOR,
+            PROMPT_NOTE_SELECTOR,
+            PROMPT_DEPTH_SELECTOR,
+            PROMPT_PIN_SELECTOR,
+            PROMPT_CARD_NOTE_SELECTOR,
+            PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
+            PROMPT_FOOTER_SELECTOR,
+        ];
+        fixed
+            .map(str::to_owned)
+            .into_iter()
+            .chain(rows)
+            .chain(below.map(str::to_owned))
+            .collect()
+    }
+
+    /// Where `selector` is drawn, as "left,top widthxheight".
+    fn place(selector: &str, visual: &mut VisualTestContext) -> Option<String> {
+        let Bounds { origin, size } = visual.debug_bounds(selector.to_owned().leak())?;
+        let [left, top, width, height] =
+            [origin.x, origin.y, size.width, size.height].map(f32::from);
+        Some(format!("{left},{top} {width}x{height}"))
+    }
+
+    /// What a screen reader is told of the rows and buttons of the window.
+    fn announced(visual: &mut VisualTestContext) -> Vec<String> {
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        let tree = visual
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the window has an accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("the tree is JSON");
+        let nodes = tree["nodes"].as_object().expect("the tree has nodes");
+        nodes
+            .values()
+            .map(|node| &node["aria"])
+            .filter_map(|aria| {
+                let role = aria["role"].as_str()?;
+                ["Button", "Label", "ListBoxOption", "ListItem"]
+                    .contains(&role)
+                    .then(|| {
+                        let state = ["toggled", "expanded"]
+                            .into_iter()
+                            .filter_map(|state| Some(format!(" {state}={}", aria.get(state)?)))
+                            .collect::<String>();
+                        format!("{role} {}{state}", aria["label"])
+                    })
+            })
+            .collect()
+    }
+
+    /// Each of the `selectors` that is drawn after `show` and where, in a normal window and in the
+    /// smallest, then what a screen reader is told.
+    fn drawn(
+        show: Show,
+        open: Option<ChipKind>,
+        selectors: &[String],
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        let (_, mut normal) = window_showing(show, open, NORMAL_WINDOW, cx);
+        let (_, mut smallest) = window_showing(show, open, SMALLEST_WINDOW, cx);
+        let places = selectors.iter().filter_map(|selector| {
+            let places = [&mut normal, &mut smallest].map(|window| place(selector, window));
+            let [Some(normal), Some(smallest)] = places else {
+                assert_eq!(places, [None, None], "{selector} is in one of the windows");
+                return None;
+            };
+            Some(format!("{selector} | {normal} | {smallest}"))
+        });
+        let places: Vec<_> = places.collect();
+        // The chips' own names are the same whichever menu is open.
+        let chips = if open.is_some() {
+            ChipKind::ALL.len()
+        } else {
+            0
+        };
+        let heard = announced(&mut normal).into_iter().skip(chips);
+        places
+            .into_iter()
+            .chain(heard)
+            .map(|line| line.replace(&uuid(0).to_string()[..35], "#"))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_chips_and_their_menus_keep_their_layout_and_names(cx: &mut TestAppContext) {
+        init(cx);
+        let chips = chip_selectors();
+        let menus = menu_selectors();
+        let character = Some(ChipKind::Character);
+        let cases: [(&str, Show, Option<ChipKind>, &[String]); 8] = [
+            ("loading", show_loading, None, &chips),
+            ("failed", show_failed, None, &chips),
+            ("deleted character", show_deleted, character, &menus),
+            ("cast", show_cast, character, &menus),
+            ("speaking cast", show_speaking_cast, character, &menus),
+            ("sampling", show_presets, Some(ChipKind::Sampling), &menus),
+            (
+                "world books",
+                show_books,
+                Some(ChipKind::WorldBooks),
+                &menus,
+            ),
+            ("prompt", show_prompts, Some(ChipKind::Prompt), &menus),
+        ];
+        let actual: Vec<String> = cases
+            .into_iter()
+            .flat_map(|(name, show, open, selectors)| {
+                std::iter::once(format!("# {name}")).chain(drawn(show, open, selectors, cx))
+            })
+            .collect();
+
+        let mut expected = include_str!("layout.txt").lines();
+        for line in &actual {
+            assert_eq!(
+                Some(line.as_str()),
+                expected.next(),
+                "{}",
+                actual.join("\n")
+            );
+        }
+        assert_eq!(expected.next(), None, "drawn no more");
+    }
+
+    /// What `keys`, pressed one after the other in the freshly opened menu of `kind`, report.
+    fn reported(
+        show: Show,
+        kind: ChipKind,
+        keys: &'static str,
+        cx: &mut TestAppContext,
+    ) -> (Option<ChipEvent>, bool) {
+        let (chips, mut visual) = window_showing(show, Some(kind), NORMAL_WINDOW, cx);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _reports = visual.update(|_, cx| {
+            cx.subscribe(&chips, move |_, event: &ChipEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+        });
+        for key in keys.split(' ') {
+            visual.simulate_keystrokes(key);
+            visual.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("the key is one GPUI knows"),
+            });
+        }
+        let mut events = events.borrow_mut();
+        assert!(events.len() <= 1, "{kind:?} {keys}: {events:?}");
+        let open = chips.read_with(&visual, |chips, _| chips.open_menu_kind().is_some());
+        (events.pop(), open)
+    }
+
+    #[gpui::test]
+    fn each_menu_answers_the_keys_its_rows_allow(cx: &mut TestAppContext) {
+        use ChipEvent::{
+            Character, DuplicateSamplingPreset, DuplicateSystemPrompt, EditGroup,
+            EditSamplingPreset, EditStoredCharacter, EditSystemPrompt, EditWorldBook, NewCharacter,
+            NewSamplingPreset, SamplingPreset, SystemPrompt, WorldBook,
+        };
+        init(cx);
+        let [ada, cyd] = [1, 3].map(character);
+        let [one, two, three] = [1, 2, 3].map(uuid);
+        let edit = "down f2";
+        let duplicate: &str = format!("down {DUPLICATE_ITEM_KEYS}").leak();
+        let detach = WorldBook {
+            id: one,
+            attached: false,
+        };
+        // Enter, F2 and the like do nothing before a row is highlighted, the arrows go round and
+        // pass over an unreadable card, and a focused button keeps Enter to itself.
+        let cases: [(Show, ChipKind, &[Press]); 5] = [
+            (
+                show_deleted,
+                ChipKind::Character,
+                &[
+                    ("enter", None),
+                    ("f2", None),
+                    ("down enter", Some(Character(ada.clone()))),
+                    ("down down enter", Some(Character(cyd.clone()))),
+                    ("down space", None),
+                    (edit, Some(EditStoredCharacter(ada.clone()))),
+                    (duplicate, None),
+                    (NEW_ITEM_KEYS, Some(NewCharacter)),
+                    ("down tab tab enter", Some(EditStoredCharacter(cyd.clone()))),
+                ],
+            ),
+            (
+                show_cast,
+                ChipKind::Character,
+                &[
+                    ("enter", None),
+                    ("up enter", Some(EditStoredCharacter(cyd.clone()))),
+                    ("down space", None),
+                    (edit, Some(EditStoredCharacter(ada.clone()))),
+                    (duplicate, None),
+                    (NEW_ITEM_KEYS, None),
+                    ("down tab enter", Some(EditGroup)),
+                ],
+            ),
+            (
+                show_presets,
+                ChipKind::Sampling,
+                &[
+                    ("enter", None),
+                    ("down down down enter", Some(SamplingPreset(one))),
+                    ("down space", None),
+                    (edit, Some(EditSamplingPreset(one))),
+                    (duplicate, Some(DuplicateSamplingPreset(one))),
+                    (NEW_ITEM_KEYS, Some(NewSamplingPreset)),
+                    ("down tab tab enter", Some(DuplicateSamplingPreset(one))),
+                    ("down tab tab tab tab tab enter", Some(NewSamplingPreset)),
+                ],
+            ),
+            (
+                show_books,
+                ChipKind::WorldBooks,
+                &[
+                    ("enter", None),
+                    ("space", None),
+                    ("down enter", Some(EditWorldBook(one))),
+                    ("down space", Some(detach)),
+                    // The last book is attached to every chat, so it opens but does not toggle.
+                    ("up enter", Some(EditWorldBook(three))),
+                    ("up space", None),
+                    (edit, None),
+                    (duplicate, None),
+                    (NEW_ITEM_KEYS, None),
+                    ("down tab tab enter", Some(EditWorldBook(two))),
+                ],
+            ),
+            (
+                show_prompts,
+                ChipKind::Prompt,
+                &[
+                    ("enter", None),
+                    ("down enter", Some(SystemPrompt(one))),
+                    ("down space", None),
+                    (edit, None),
+                    (duplicate, None),
+                    (NEW_ITEM_KEYS, None),
+                    ("down tab enter", Some(EditSystemPrompt(two))),
+                    ("down tab tab enter", Some(DuplicateSystemPrompt(two))),
+                ],
+            ),
+        ];
+        for (show, kind, presses) in cases {
+            for (keys, expected) in presses {
+                let stays_open = matches!(expected, None | Some(WorldBook { .. }));
+                assert_eq!(
+                    reported(show, kind, keys, cx),
+                    (expected.clone(), stays_open),
+                    "{kind:?} {keys}"
+                );
+            }
+            assert_eq!(reported(show, kind, "down escape", cx), (None, false));
+        }
+    }
 
     #[gpui::test]
     fn a_listing_failure_stays_shown_until_its_own_listing_succeeds(cx: &mut TestAppContext) {

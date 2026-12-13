@@ -1,0 +1,138 @@
+# loading
+character-chip | 593,732 179x28 | 21,300 179x28
+character-chip-chevron-down | 752,740 12x12 | 180,308 12x12
+persona-chip | 776,732 110x28 | 204,300 110x28
+sampling-chip | 890,732 186x28 | 318,300 186x28
+sampling-chip-chevron-down | 1056,740 12x12 | 484,308 12x12
+world-books-chip | 1080,732 50x28 | 400,332 50x28
+world-books-chip-chevron-down | 1110,740 12x12 | 430,340 12x12
+prompt-chip | 1134,732 50x28 | 454,332 50x28
+prompt-chip-chevron-down | 1164,740 12x12 | 484,340 12x12
+Button "Character: Deleted character" expanded=false
+Label "Persona: No persona"
+Button "Sampling preset: No sampling preset" expanded=false
+Button "World books: The World books are loading" expanded=false
+Button "Prompt: The system prompts are loading" expanded=false
+# failed
+character-chip | 511,732 125x28 | 75,300 125x28
+persona-chip | 640,732 110x28 | 204,300 110x28
+sampling-chip | 754,732 186x28 | 318,300 186x28
+sampling-chip-chevron-down | 920,740 12x12 | 484,308 12x12
+world-books-chip | 944,732 64x28 | 264,332 64x28
+world-books-chip-chevron-down | 988,740 12x12 | 308,340 12x12
+prompt-chip | 1012,732 172x28 | 332,332 172x28
+prompt-chip-chevron-down | 1164,740 12x12 | 484,340 12x12
+composer-chips-error | 954,761 225x18 | 274,361 225x18
+Label "Character: No character"
+Label "Persona: No persona"
+Button "Sampling preset: No sampling preset" expanded=false
+Button "World books: 0" expanded=false
+Button "Prompt: No system prompt" expanded=false
+# deleted character
+chip-menu | 452,470 320x253 | 8,38 320x253
+CHARACTER | 457,475 310x27 | 13,43 310x27
+character-option-#1 | 457,530 310x48 | 13,98 310x48
+character-chip-edit-#1 | 733,541 26x26 | 289,109 26x26
+character-option-#2 | 457,580 310x48 | 13,148 310x48
+character-option-#3 | 457,630 310x48 | 13,198 310x48
+character-chip-edit-#3 | 733,641 26x26 | 289,209 26x26
+character-chip-new | 457,683 310x35 | 13,251 310x35
+Button "Edit Ada Lovelace"
+ListBoxOption "Ada Lovelace"
+ListBoxOption "Bob Builder"
+Button "Edit Cyd Marsh of the very long name that no row has room for"
+ListBoxOption "Cyd Marsh of the very long name that no row has room for"
+Button "New character…"
+# cast
+chip-menu | 452,458 320x264.5 | 8,26 320x264.5
+CAST | 457,463 310x27 | 13,31 310x27
+cast-member-#1 | 457,492 310x48 | 13,60 310x48
+cast-next-likely-#1 | 667,506 92x19.5 | 223,74 92x19.5
+cast-member-#2 | 457,542 310x48 | 13,110 310x48
+cast-member-#3 | 457,592 310x48 | 13,160 310x48
+Speaker mode: Action value | 465,653 294x19.5 | 21,221 294x19.5
+cast-edit-group | 457,682.5 310x35 | 13,250.5 310x35
+ListBoxOption "Ada Lovelace, talkativeness 50%, next likely"
+ListBoxOption "Bob Builder, talkativeness 100%"
+ListBoxOption "Cyd Marsh of the very long name that no row has room for, talkativeness 0%"
+Button "Edit group…"
+# speaking cast
+chip-menu | 452,458 320x264.5 | 8,26 320x264.5
+CAST | 457,463 310x27 | 13,31 310x27
+cast-member-#1 | 457,492 310x48 | 13,60 310x48
+cast-member-#2 | 457,542 310x48 | 13,110 310x48
+cast-member-#3 | 457,592 310x48 | 13,160 310x48
+cast-speaking-#3 | 689,606 70x19.5 | 245,174 70x19.5
+Speaker mode: Action value | 465,653 294x19.5 | 21,221 294x19.5
+cast-edit-group | 457,682.5 310x35 | 13,250.5 310x35
+ListBoxOption "Ada Lovelace, talkativeness 50%"
+ListBoxOption "Bob Builder, talkativeness 100%"
+ListBoxOption "Cyd Marsh of the very long name that no row has room for, talkativeness 0%, speaking"
+Button "Edit group…"
+# sampling
+chip-menu | 756,546 320x177 | 76,146 320x177
+SAMPLING PRESET | 761,551 310x27 | 81,151 310x27
+chip-menu-checked-choice | 769,647 14x14 | 89,247 14x14
+sampling-option-#1 | 761,580 310x48 | 81,180 310x48
+sampling-edit-#1 | 1003,591 26x26 | 323,191 26x26
+sampling-duplicate-#1 | 1037,591 26x26 | 357,191 26x26
+sampling-option-#2 | 761,630 310x48 | 81,230 310x48
+sampling-edit-#2 | 1003,641 26x26 | 323,241 26x26
+sampling-duplicate-#2 | 1037,641 26x26 | 357,241 26x26
+sampling-new | 761,683 310x35 | 81,283 310x35
+Button "Edit Default"
+Button "Duplicate Default"
+ListBoxOption "Default"
+Button "Edit Warm"
+Button "Duplicate Warm"
+ListBoxOption "Warm"
+Button "New preset…"
+# world books
+chip-menu | 810,396 320x327 | 130,8 320x315
+WORLD BOOKS IN THIS CHAT | 815,401 310x27 | 135,13 310x27
+chip-menu-checked-choice | 823,573 14x14 | 143,185 14x14
+world-book-option-#1 | 815,456 310x48 | 135,68 310x48
+world-book-edit-#1 | 1091,467 26x26 | 411,79 26x26
+world-book-option-#2 | 815,506 310x48 | 135,118 310x48
+world-book-edit-#2 | 1091,517 26x26 | 411,129 26x26
+world-book-option-#3 | 815,556 310x48 | 135,168 310x48
+world-book-all-chats-#3 | 1018,570 65x19.5 | 338,182 65x19.5
+world-book-edit-#3 | 1091,567 26x26 | 411,179 26x26
+world-book-new | 815,609 310x35 | 135,209 310x35
+world-book-active-entries | 815,646 310x72 | 135,246 310x72
+ACTIVE IN LAST TURN (1) | 815,647 310x27 | 135,247 310x27
+world-book-active-open-0 | 1091,683 26x26 | 411,283 26x26
+Button "Edit Alpha"
+ListBoxOption "Alpha" toggled="True"
+Button "Edit Beta"
+ListBoxOption "Beta" toggled="False"
+Button "Edit Coastline"
+ListBoxOption "Coastline, attached to every chat" toggled="True"
+Button "New World book…"
+Button "Open Harbour"
+ListItem "Harbour, Beta"
+# prompt
+chip-menu | 864,174 320x548.5 | 184,8 320x315
+PROMPT | 869,179 310x27 | 189,13 310x27
+chip-menu-checked-choice | 877,275 14x14 | 197,109 14x14
+prompt-option-#1 | 869,208 310x48 | 189,42 310x48
+prompt-option-#2 | 869,258 310x48 | 189,92 310x48
+prompt-edit | 877,315 68x24 | 197,104 68x24
+prompt-duplicate | 949,315 110x24 | 269,104 110x24
+prompt-new | 1063,315 127x24 | 383,104 127x24
+prompt-card-line | 869,345 310x39 | 189,134 310x39
+prompt-edit-character | 1028,352.5 143x24 | 348,141.5 143x24
+prompt-note | 877,431 294x78 | 197,220 294x78
+prompt-note-depth | 993,555 72x24 | 313,344 72x24
+prompt-note-pin | 877,587 36x20 | 197,376 36x20
+prompt-card-note | 877,613 294x71 | 197,402 294x71
+prompt-card-note-edit-character | 877,660 294x24 | 197,449 294x24
+prompt-footer | 869,690 310x27.5 | 189,479 310x27.5
+ListBoxOption "Assistant"
+ListBoxOption "Muse"
+Button "Edit"
+Button "Duplicate"
+Button "New prompt…"
+Button "Edit character…"
+Button "Expand"
+Button "Edit character…"

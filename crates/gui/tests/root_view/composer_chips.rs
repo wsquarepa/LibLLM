@@ -161,21 +161,6 @@ async fn a_deleted_characters_menu_checks_no_row_and_the_replacement_is_checked_
 }
 
 #[gpui::test]
-async fn the_character_menu_has_a_heading_and_rows_of_its_width(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_deleted_character(&[], None);
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-
-    let heading = rendered(&mut visual, "CHARACTER").expect("the menu shows its heading");
-    let row = rendered(&mut visual, leak(character_option(Some("Bob Builder"))))
-        .expect("the row renders");
-    assert_eq!(heading.size, size(px(310.), px(27.)));
-    assert_eq!(row.size, size(px(310.), px(48.)));
-}
-
-#[gpui::test]
 async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
@@ -818,39 +803,6 @@ async fn the_sampling_chip_shows_the_sessions_preset_and_checks_only_its_row(
     }
 
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Creative");
-}
-
-#[gpui::test]
-async fn the_sampling_menu_fits_four_presets_and_opens_new_preset(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _, _) = startup_with_preset();
-    store_preset(&stored_database(), "Precise", 0.3);
-    store_preset(&stored_database(), "Wild", 1.4);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
-
-    click(&mut visual, SAMPLING_CHIP_SELECTOR);
-
-    let heading = rendered(&mut visual, "SAMPLING PRESET").expect("the menu shows its heading");
-    let chip = rendered(&mut visual, SAMPLING_CHIP_SELECTOR).expect("the chip renders");
-    let row = rendered(&mut visual, sampling_option(DEFAULT_SAMPLING_PRESET_ID))
-        .expect("the active preset renders");
-    let check =
-        rendered(&mut visual, CHECKED_CHOICE_SELECTOR).expect("the active preset is checked");
-    let footer = rendered(&mut visual, "sampling-new").expect("New preset is visible");
-    assert_eq!(heading.size, size(px(310.), px(27.)));
-    assert_eq!(row.size.height, px(48.));
-    assert!(row.contains(&check.center()));
-    assert_eq!(check.left(), row.left() + px(8.));
-    assert_eq!(footer.right() + px(5.), chip.right());
-    assert_eq!(footer.bottom() + px(5.) + px(9.), chip.top());
-    assert_eq!(footer.bottom() - heading.top() + px(10.), px(277.));
-
-    click(&mut visual, "sampling-new");
-    assert_eq!(
-        editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Sampling presets / New preset")
-    );
 }
 
 #[gpui::test]

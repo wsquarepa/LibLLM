@@ -1069,47 +1069,6 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn enter_on_a_row_action_reached_by_tab_runs_it_without_choosing_a_preset(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_preset();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
-    click(&mut visual, SAMPLING_CHIP_SELECTOR);
-    press(&mut visual, "down tab");
-
-    activate_focused(&mut visual);
-
-    assert_eq!(
-        editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Sampling presets / Creative")
-    );
-    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
-}
-
-#[gpui::test]
-async fn enter_on_new_preset_reached_by_tab_opens_the_editor_without_choosing_a_preset(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_preset();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
-    click(&mut visual, SAMPLING_CHIP_SELECTOR);
-    // Past Edit and Duplicate of both presets.
-    press(&mut visual, "down tab tab tab tab tab");
-
-    activate_focused(&mut visual);
-
-    assert_eq!(
-        editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Sampling presets / New preset")
-    );
-    assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
-}
-
-#[gpui::test]
 async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_without_showing_another_section(
     cx: &mut TestAppContext,
 ) {

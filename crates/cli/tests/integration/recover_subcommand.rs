@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use adamantine_app::characters::deleted_cast;
 use adamantine_app::data_dir::cli_command;
 use adamantine_app::writer_lock::WriterLock;
-use adamantine_backup::index::{load_index, save_index};
+use adamantine_backup::index::{BackupEntry, load_index, save_index};
 use adamantine_backup::rekey::{journal_path, prepare_rekey, sidecar_path};
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
@@ -55,7 +55,9 @@ fn recover_list_after_backup() {
     let data_dir = dir.path();
     let db_path = data_dir.join("data.db");
     common::seed_persona_db(&db_path);
-    create_snapshot(data_dir, None, &BackupConfig::default()).expect("create snapshot");
+    for _ in 0..2 {
+        create_snapshot(data_dir, None, &BackupConfig::default()).expect("create snapshot");
+    }
     let backups_dir = data_dir.join("backups");
     let index = load_index(&backups_dir.join("index.json")).expect("load backup index");
     let before = backup_files(&backups_dir);
@@ -76,16 +78,24 @@ fn recover_list_after_backup() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let point = &index.entries[0];
+    let row = |point: &BackupEntry, kind: &str| {
+        format!(
+            "{} {kind} {:<12} {:<12} no         {}    n/a\n",
+            point.id,
+            format_size(point.plaintext_size),
+            format_size(point.stored_size),
+            point.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+        )
+    };
+    let [older, newer] = index.entries.as_slice() else {
+        panic!("two points were taken: {index:?}");
+    };
     let expected = format!(
         "ID                   Type   Plain Size   Stored Size  Encrypted  Created                    Status\n\
-         {}\n\
-         {} base {:<12} {:<12} no         {}    n/a\n",
+         {}\n{}{}",
         "-".repeat(100),
-        point.id,
-        format_size(point.plaintext_size),
-        format_size(point.stored_size),
-        point.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+        row(newer, "diff"),
+        row(older, "base"),
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert!(

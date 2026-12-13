@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use adamantine_app::characters::deleted_cast;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_backup::index::{load_index, save_index};
 use adamantine_backup::rekey::prepare_rekey;
@@ -14,7 +15,7 @@ use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
 use adamantine_core::sampling::SamplingParams;
-use adamantine_storage::db::migrations::rewind::rewind_schema;
+use adamantine_storage::db::migrations::rewind::{OLDEST_REWINDABLE_VERSION, rewind_schema};
 use adamantine_storage::db::{Database, MigrationInputs};
 use common::client_bin;
 
@@ -1024,6 +1025,80 @@ fn discard_newer_data_and_its_old_name_restore_a_backup_from_before_the_preset_i
         );
         assert_eq!(schema_version(&data_dir.join("data.db")), 15, "{flag}");
         assert_eq!(safety_copy_count(data_dir), 1, "{flag}");
+    }
+}
+
+#[test]
+fn a_restored_older_backup_opens_with_each_chats_characters() {
+    let seed_3x =
+        "INSERT INTO characters (slug, name, description, personality, scenario, first_mes,
+             mes_example, system_prompt, post_history_instructions, alternate_greetings,
+             created_at, updated_at)
+         VALUES ('ada', 'Ada', '', '', '', '', '', '', '', '[]', 'then', 'then');
+         INSERT INTO sessions (id, character, created_at, updated_at) VALUES
+             ('solo', 'ada', 'then', 'then'), ('orphan', 'Gone', 'then', 'then'),
+             ('last member', NULL, 'then', 'then'), ('blank', NULL, 'then', 'then');
+         INSERT INTO session_characters (session_id, slug, attach_index) VALUES
+             ('solo', 'ada', 0), ('last member', 'Gone', 0), ('last member', 'ada', 1);";
+    let seed_v27 = "INSERT INTO characters (id, name, name_key, alternate_greetings, created_at,
+             updated_at, deleted_at)
+         VALUES
+             ('6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a01', 'Ada', 'ada', '[]', 'then', 'then', NULL),
+             ('6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a02', 'Gone', 'gone', '[]', 'then', 'then', 'then');
+         INSERT INTO sessions (id, character_id, created_at, updated_at) VALUES
+             ('solo', '6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a01', 'then', 'then'),
+             ('orphan', '6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a02', 'then', 'then'),
+             ('last member', NULL, 'then', 'then'), ('blank', NULL, 'then', 'then');
+         INSERT INTO session_characters (session_id, character_id, attach_index)
+         VALUES ('last member', '6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a01', 1);";
+    for (version, seed) in [(OLDEST_REWINDABLE_VERSION, seed_3x), (27, seed_v27)] {
+        let dir = common::temp_dir();
+        let data_dir = dir.path();
+        let db_path = data_dir.join("data.db");
+        drop(Database::open(&db_path, None).unwrap());
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        rewind_schema(&connection, version).unwrap();
+        connection.execute_batch(seed).unwrap();
+        drop(connection);
+        create_snapshot(data_dir, None, &BackupConfig::default()).unwrap();
+        let index = load_index(&data_dir.join("backups/index.json")).unwrap();
+        let live = Database::open(&db_path, None).unwrap();
+        live.execute_batch("DELETE FROM sessions").unwrap();
+        drop(live);
+
+        let output = restore(data_dir, &[&index.entries[0].id, "--yes"]);
+
+        assert!(
+            output.status.success(),
+            "schema {version}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(schema_version(&db_path), version);
+        let db = Database::open(&db_path, None).unwrap();
+        for (id, character, refusal) in [
+            ("solo", Some("Ada"), None),
+            (
+                "orphan",
+                Some("Gone"),
+                Some(
+                    "this chat's character \"Gone\" was deleted; choose another character to continue it",
+                ),
+            ),
+            ("last member", Some("Ada"), None),
+            ("blank", None, None),
+        ] {
+            let session = db.load_session(id).unwrap();
+            let name = session
+                .character()
+                .map(|id| db.load_character_name(id).unwrap());
+            assert_eq!(name.as_deref(), character, "schema {version}: {id}");
+            let deleted = deleted_cast(&session, &db).unwrap();
+            assert_eq!(
+                deleted.map(|cast| cast.to_string()).as_deref(),
+                refusal,
+                "schema {version}: {id}"
+            );
+        }
     }
 }
 

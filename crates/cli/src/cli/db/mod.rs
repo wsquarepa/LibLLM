@@ -68,7 +68,7 @@ fn resolve_context(
     let db_path = data_dir.join("data.db");
 
     if is_read_only(command) {
-        Database::require_existing(&db_path)?;
+        crate::data_dir::require_database(&data_dir)?;
     }
 
     if args.no_encrypt {
@@ -105,9 +105,9 @@ impl DbContext {
         let key = self.keys.as_ref().map(KeySet::db_key);
         // Only --write holds the writer lock, which migrating the schema needs.
         if write {
-            Ok(crate::data_dir::open_database(&self.data_dir, key)?)
+            crate::data_dir::open_database(&self.data_dir, key)
         } else {
-            Ok(Database::open_for_reading(&self.db_path, key)?)
+            crate::data_dir::open_for_reading(&self.data_dir, key)
         }
     }
 }

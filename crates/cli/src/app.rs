@@ -638,14 +638,14 @@ fn resolve_edit_db(
     let data_dir = adamantine_config::data_dir();
 
     if args.no_encrypt {
-        return Ok(open_database(&data_dir, None)?);
+        return open_database(&data_dir, None);
     }
 
     let resolved =
         validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::WriteDatabase)?;
     match resolved.database {
         Some(database) => Ok(database),
-        None => Ok(open_database(&data_dir, Some(resolved.keys.db_key()))?),
+        None => open_database(&data_dir, Some(resolved.keys.db_key())),
     }
 }
 

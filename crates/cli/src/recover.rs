@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use adamantine_app::backup_restore::{NewerDataLoss, RestoreError, restore_backup};
+use adamantine_app::data_dir::cli_command;
 use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
@@ -269,16 +270,17 @@ fn restore(
     newer_data_loss: NewerDataLoss,
 ) -> Result<()> {
     restore_backup(data_dir, id, keys, archived_keys, newer_data_loss)
-        .map_err(|error| restore_failure(error, id))
+        .map_err(|error| restore_failure(error, data_dir, id))
 }
 
-/// What the user is told when the restore of the backup `id` fails.
-fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
+/// What the user is told when the restore of the backup `id` to `data_dir` fails.
+fn restore_failure(error: RestoreError, data_dir: &Path, id: &str) -> anyhow::Error {
     match error {
         refused @ (RestoreError::WouldDiscardNewerData { .. }
         | RestoreError::LiveDataUnreadable { .. }) => anyhow::anyhow!(
-            "{}; to restore it anyway, run `admc recover restore {id} --discard-newer-data`",
-            error_chain(&refused)
+            "{}; to restore it anyway, run `{} recover restore {id} --discard-newer-data`",
+            error_chain(&refused),
+            cli_command(data_dir)
         ),
         failure => failure.into(),
     }
@@ -289,8 +291,9 @@ fn restore_failure(error: RestoreError, id: &str) -> anyhow::Error {
 /// # Errors
 ///
 /// Refuses with the maintenance message when a re-key journal is pending or the
-/// index format is older than this build: only the writing open, which the app
-/// runs after unlock, resolves either. Other index errors pass through.
+/// index format is older than this build: only a writing open, which the app
+/// runs after unlock and `rebuild-index` without one, resolves either. Other index
+/// errors pass through.
 fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
     match open_index_read_only(&data_dir.join("backups/index.json")) {
         Err(
@@ -298,7 +301,9 @@ fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
         ) => {
             tracing::warn!(error = %error_chain(&refusal), "recover.maintenance_refused");
             bail!(
-                "The backup index needs maintenance; unlock this data directory in Adamantine Chat, then run this again"
+                "The backup index needs maintenance; unlock this data directory in Adamantine Chat \
+                 or, if it does not open, run `{} recover rebuild-index`, then run this again",
+                cli_command(data_dir)
             )
         }
         result => Ok(result?),
@@ -623,9 +628,6 @@ mod tests {
 
     use super::*;
 
-    const HINT: &str =
-        "to restore it anyway, run `admc recover restore the-id --discard-newer-data`";
-
     fn unreadable() -> DbError {
         DbError::SystemTimeBeforeEpoch
     }
@@ -644,9 +646,15 @@ mod tests {
                 source: unreadable(),
             },
         ] {
-            let message = restore_failure(refusal, "the-id").to_string();
+            let directory = Path::new("chats");
 
-            assert!(message.ends_with(HINT), "{message}");
+            let message = restore_failure(refusal, directory, "the-id").to_string();
+
+            let hint = format!(
+                "to restore it anyway, run `{} recover restore the-id --discard-newer-data`",
+                cli_command(directory)
+            );
+            assert!(message.ends_with(&hint), "{message}");
         }
     }
 
@@ -662,7 +670,7 @@ mod tests {
         ] {
             let expected = failure.to_string();
 
-            let message = restore_failure(failure, "the-id").to_string();
+            let message = restore_failure(failure, Path::new("chats"), "the-id").to_string();
 
             assert_eq!(message, expected);
         }

@@ -3,27 +3,75 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DataDirError, MainDatabase};
+use adamantine_app::data_dir::{DatabaseLost, MainDatabase, way_back};
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
+use rusqlite::ErrorCode;
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
 use crate::validation::{self, KeyUse, UnlockSources};
 
 /// Opens the database of `data_dir` as [`adamantine_app::data_dir::open_database`] does, and
-/// says on stderr what the open left out.
-pub(crate) fn open_database(
-    data_dir: &Path,
-    key: Option<&DerivedKey>,
-) -> Result<Database, DataDirError> {
-    let opened = adamantine_app::data_dir::open_database(data_dir, key)?;
+/// says on stderr what the open left out. Errors as [`require_not_lost`] does and with what
+/// [`head_with_the_way_back`] makes of the open's error.
+pub(crate) fn open_database(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Database> {
+    require_not_lost(data_dir)?;
+    let opened = adamantine_app::data_dir::open_database(data_dir, key)
+        .map_err(|error| head_with_the_way_back(data_dir, error.into()))?;
     warn_skipped_imports(&opened);
     Ok(opened.database)
+}
+
+/// Opens the database of `data_dir` through a read-only connection. Errors as
+/// [`Database::open_for_reading`] does, headed as [`head_with_the_way_back`] says.
+pub(crate) fn open_for_reading(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Database> {
+    Database::open_for_reading(&data_dir.join("data.db"), key)
+        .map_err(|error| head_with_the_way_back(data_dir, error.into()))
+}
+
+/// Errors with [`DatabaseLost`] when only backups of the database remain in `data_dir`, where a
+/// writing open would start an empty one.
+fn require_not_lost(data_dir: &Path) -> Result<()> {
+    let lost = DatabaseLost::find(data_dir)
+        .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
+    lost.map_or(Ok(()), |lost| Err(lost.into()))
+}
+
+/// Errors as [`require_not_lost`] does, and with [`adamantine_storage::DbError::Missing`] when
+/// `data_dir` has no database for another reason.
+pub(crate) fn require_database(data_dir: &Path) -> Result<()> {
+    require_not_lost(data_dir)?;
+    Ok(Database::require_existing(&data_dir.join("data.db"))?)
+}
+
+/// `error` of opening the database of `data_dir`, under a line that names the way back from its
+/// backups when the cause is a damaged database. Damage to the first page looks like a wrong
+/// passkey, so the line for either says to check that first.
+pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> anyhow::Error {
+    let code = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+        .and_then(rusqlite::Error::sqlite_error_code);
+    let problem = match code {
+        Some(ErrorCode::DatabaseCorrupt) => "the database is damaged",
+        Some(ErrorCode::NotADatabase) => {
+            "this passkey does not open the database; check it first. If it is the right one, \
+             the database is damaged"
+        }
+        _ => return error,
+    };
+    match way_back(data_dir) {
+        Ok(Some(way_back)) => error.context(format!("{problem}: {way_back}")),
+        Ok(None) => error,
+        Err(unreadable) => error.context(format!(
+            "{problem}; failed to look for backups: {unreadable}"
+        )),
+    }
 }
 
 /// Names on stderr each preset file the import left on disk, each `[[regex]]` entry removed
@@ -79,10 +127,9 @@ fn warn_rejected_presets(rejected_presets: &[RejectedPresetFile]) {
 }
 
 /// Opens the existing database of the data directory through a read-only connection, in
-/// `query_only` mode, without taking the writer lock: nothing is migrated or written. Errors with
-/// [`adamantine_storage::DbError::Missing`] when there is no database,
-/// [`adamantine_storage::DbError::SchemaOutdated`] when it has not been upgraded, and the errors of
-/// unlocking and reading it.
+/// `query_only` mode, without taking the writer lock: nothing is migrated or written. Errors as
+/// [`require_database`] does, with [`adamantine_storage::DbError::SchemaOutdated`] when the
+/// database has not been upgraded, and the errors of unlocking and reading it.
 pub(crate) fn open_read_only(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
@@ -92,17 +139,16 @@ pub(crate) fn open_read_only(
         .data
         .clone()
         .unwrap_or_else(adamantine_config::data_dir);
-    let db_path = data_dir.join("data.db");
-    Database::require_existing(&db_path)?;
+    require_database(&data_dir)?;
 
     let db = if args.no_encrypt {
-        Database::open_for_reading(&db_path, None)?
+        open_for_reading(&data_dir, None)?
     } else {
         let resolved =
             validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::ReadDatabase)?;
         match resolved.database {
             Some(database) => database,
-            None => Database::open_for_reading(&db_path, Some(resolved.keys.db_key()))?,
+            None => open_for_reading(&data_dir, Some(resolved.keys.db_key()))?,
         }
     };
     db.execute_batch("PRAGMA query_only = ON;")

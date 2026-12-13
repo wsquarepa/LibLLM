@@ -129,7 +129,7 @@ Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or rest
 
 `recover` also works in a directory whose `data.db` is missing, empty or damaged. In an encrypted one, every other command that needs the database then names the `recover` commands to run, except that `db import` writes its copy to a directory whose `data.db` is missing or empty.
 
-`rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`. When it can use none of the files, it says why for each, leaves the index as it was and exits non-zero.
+`rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`. When it finds fewer points than the index lists, or can use none of the files, it asks before it replaces the index; without a terminal to ask on it leaves the index as it was, names that way on and exits non-zero. Either way the old index is copied aside and no backup file is removed.
 
 No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one: put it back from a copy of the data directory.
 

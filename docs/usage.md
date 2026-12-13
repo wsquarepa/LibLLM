@@ -333,8 +333,8 @@ skips the backup on closing, so quit with Cmd+Q or close the window to get one.
   it, try one you were changing to when a passkey change was interrupted.
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to
   `backups/index.json.pre-rebuild.bak`. A rebuild that finds fewer points than the index lists
-  asks before replacing it, and one that can use none of the files leaves the index as it was and
-  says why.
+  asks before replacing it, and so does one that can use none of the files, naming each with the
+  reason. Replacing the index then starts an empty one, so that backups go on; the files stay.
 - **Replace database from file…** loads a plaintext copy made by Export database or `admc db
   dump`, after a confirmation and a backup point of your current data. A copy whose schema
   version differs from this build's is refused.

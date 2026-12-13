@@ -2,10 +2,10 @@
 //!
 //! `admc recover rebuild-index` runs it too. The rebuild reconstructs the backup index from the
 //! backup files on disk. It saves only an index it finished, copying the old one aside first; one
-//! with fewer points than the old index is first handed back to be confirmed. The caller holds the
-//! writer lock throughout, the confirmation included, so nothing changes the index between the
-//! rebuild and its save. The desktop app runs it all as the Rebuild index data operation (see
-//! [`crate::data_operation`]).
+//! that may lose points (see [`RebuiltIndex::needs_confirming`]) is first handed back to be
+//! confirmed. The caller holds the writer lock throughout, the confirmation included, so nothing
+//! changes the index between the rebuild and its save. The desktop app runs it all as the Rebuild
+//! index data operation (see [`crate::data_operation`]).
 
 use std::io;
 use std::ops::ControlFlow;
@@ -32,13 +32,6 @@ pub enum RebuildError {
     ReadOldIndex { path: PathBuf, source: io::Error },
     #[error("The backup index could not be copied aside to {path}")]
     CopyAside { path: PathBuf, source: CryptoError },
-    /// Every file was skipped, so the rebuilt index would list nothing while there are files that
-    /// may be backups. Holds one line for each, without terminal control sequences.
-    #[error(
-        "None of the backup files could be used, so the backup index was not replaced.\n{}",
-        skipped.join("\n")
-    )]
-    NothingUsable { skipped: Vec<String> },
     #[error(transparent)]
     Backup(#[from] BackupError),
 }
@@ -48,8 +41,12 @@ pub enum RebuildError {
 pub enum RebuildEnd {
     /// The rebuilt index, of this many points, replaced the old one.
     Saved { points: usize },
-    /// The rebuilt index had fewer points than the old one and was not saved.
-    KeptOld { points: usize, previous: usize },
+    /// The rebuilt index needed confirming and was not saved. `previous` is how many points the
+    /// old one held, when it could be read.
+    KeptOld {
+        points: usize,
+        previous: Option<usize>,
+    },
     /// The rebuild was cancelled before it finished, so nothing was saved.
     Cancelled,
 }
@@ -81,8 +78,10 @@ impl RebuildReport {
                 }
             }
             RebuildEnd::KeptOld { points, previous } => format!(
-                "Kept the old index of {}; the rebuild found {points}.",
-                backup_points(previous)
+                "Kept the old index{}; the rebuild found {points}.",
+                previous
+                    .map(|previous| format!(" of {}", backup_points(previous)))
+                    .unwrap_or_default()
             ),
             RebuildEnd::Cancelled => {
                 "Rebuild index was cancelled. The index was not changed.".to_owned()
@@ -143,11 +142,23 @@ impl RebuiltIndex {
         self.previous.as_ref().ok().copied()
     }
 
-    /// Whether the rebuild found fewer points than the old index held, so saving it needs to
-    /// be confirmed first.
-    pub fn shrinks(&self) -> bool {
+    /// Whether saving it may lose points, so that it needs to be confirmed first: the rebuild
+    /// found fewer than the old index held, or it could use none of the backup files, where an
+    /// old index that cannot be read may have held some. Without such a save a directory whose
+    /// only chain is damaged could never take a backup again.
+    pub fn needs_confirming(&self) -> bool {
+        self.loses_known_points() || (self.points() == 0 && !self.warnings.is_empty())
+    }
+
+    /// Whether the rebuild found fewer points than the old index is known to have held.
+    pub fn loses_known_points(&self) -> bool {
         self.previous_points()
             .is_some_and(|previous| self.points() < previous)
+    }
+
+    /// Why the old index could not be read, when it could not.
+    pub fn unreadable(&self) -> Option<&BackupError> {
+        self.previous.as_ref().err()
     }
 
     /// One line for every backup file the rebuild could not use, without terminal control
@@ -185,7 +196,7 @@ impl RebuiltIndex {
     pub fn keep_old(self) -> RebuildReport {
         let end = RebuildEnd::KeptOld {
             points: self.points(),
-            previous: self.previous_points().unwrap_or_default(),
+            previous: self.previous_points(),
         };
         self.report(end, None)
     }
@@ -218,7 +229,7 @@ pub enum Rebuild {
 ///
 /// An old index that cannot be parsed, the case a rebuild is for, is still copied aside when
 /// the rebuild saves; its points are then not counted. Errors with [`RebuildError`] when the old
-/// index cannot be read, the backup files cannot be listed, or none of them could be used.
+/// index cannot be read or the backup files cannot be listed.
 pub fn rebuild_backup_index(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -234,14 +245,6 @@ pub fn rebuild_backup_index(
             ControlFlow::Continue(())
         }
     })?;
-    if let ControlFlow::Continue((index, skipped)) = &rebuilt
-        && index.entries.is_empty()
-        && !skipped.is_empty()
-    {
-        return Err(RebuildError::NothingUsable {
-            skipped: skipped.clone(),
-        });
-    }
     let old = read_old_index(&index_path)?;
     let previous = load_index(&index_path)
         .map(|index| index.entries.len())
@@ -331,7 +334,7 @@ mod tests {
         let rebuilt = rebuilt(dir.path(), &progress);
         assert_eq!(progress.progress(), Progress { done: 2, total: 2 });
         assert_eq!((rebuilt.points(), rebuilt.previous_points()), (2, Some(2)));
-        assert!(!rebuilt.shrinks());
+        assert!(!rebuilt.needs_confirming());
         let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 2 });
@@ -390,28 +393,53 @@ mod tests {
     }
 
     #[test]
-    fn a_rebuild_that_can_use_no_file_leaves_the_index_and_names_the_files() {
-        let dir = plaintext_points(1);
-        let backups_dir = dir.path().join("backups");
-        let index = std::fs::read(backups_dir.join("index.json")).expect("the index reads");
-        let name = load_index(&backups_dir.join("index.json"))
-            .expect("the index loads")
-            .entries[0]
-            .filename
-            .clone();
-        std::fs::write(backups_dir.join(&name), b"damaged").expect("damaged");
+    fn a_confirmed_rebuild_that_can_use_no_file_lets_backups_go_on() {
+        for (encrypted, readable) in [(false, true), (false, false), (true, true), (true, false)] {
+            let case = format!("encrypted {encrypted}, old index readable {readable}");
+            let dir = tempfile::tempdir().expect("temp dir");
+            let keys = encrypted.then(|| {
+                set_up_passkey(dir.path(), Zeroizing::new("passkey".to_owned()))
+                    .expect("encrypted database is created")
+                    .1
+            });
+            if !encrypted {
+                set_up_plaintext(dir.path()).expect("plaintext database is created");
+            }
+            let back_up = || back_up_now(dir.path(), keys.as_ref(), &AUTOMATIC_BACKUPS_OFF);
+            back_up().expect("a point is taken");
+            let index = dir.path().join("backups/index.json");
+            let name = load_index(&index).expect("the index loads").entries[0]
+                .filename
+                .clone();
+            let file = dir.path().join("backups").join(&name);
+            std::fs::write(&file, b"damaged").expect("the base is damaged");
+            if !readable {
+                std::fs::write(&index, b"damaged").expect("the index is damaged");
+            }
+            let old = index_bytes(dir.path());
+            back_up().expect_err(&case);
 
-        let error = rebuild_backup_index(dir.path(), None, &OperationProgress::default())
-            .expect_err("there is nothing to save");
+            let Rebuild::Ready(rebuilt) =
+                rebuild_backup_index(dir.path(), keys.as_ref(), &OperationProgress::default())
+                    .expect("the rebuild runs")
+            else {
+                panic!("nothing cancelled the rebuild");
+            };
+            assert!(rebuilt.needs_confirming(), "{case}");
+            assert!(
+                rebuilt.warnings()[0].starts_with(&format!("skipping {name}: ")),
+                "{case}"
+            );
+            let copy = rebuilt.save(PRE_REBUILD_COPY).expect("saved").copy;
 
-        assert!(
-            error.to_string().contains(&format!("skipping {name}: ")),
-            "{error}"
-        );
-        assert_eq!(
-            std::fs::read(backups_dir.join("index.json")).expect("the index reads"),
-            index
-        );
+            back_up().unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            let points = load_index(&index).expect("the index loads").entries.len();
+            assert_eq!(points, 1, "{case}");
+            let copied = std::fs::read(copy.expect("there was an index")).expect("it reads");
+            assert_eq!(copied, old, "{case}");
+            let kept = std::fs::read(&file).expect("the damaged file is still there");
+            assert_eq!(kept, b"damaged", "{case}");
+        }
     }
 
     #[test]
@@ -429,7 +457,7 @@ mod tests {
             None,
             "a damaged index is not counted"
         );
-        assert!(!rebuilt.shrinks());
+        assert!(!rebuilt.needs_confirming());
         let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
         let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
         assert_eq!(std::fs::read(copy).expect("the copy reads"), b"damaged");
@@ -452,14 +480,14 @@ mod tests {
         let old = index_bytes(dir.path());
 
         let rebuilt = rebuilt(dir.path(), &OperationProgress::default());
-        assert!(rebuilt.shrinks());
+        assert!(rebuilt.needs_confirming());
         let report = rebuilt.keep_old();
 
         assert_eq!(
             report.end,
             RebuildEnd::KeptOld {
                 points: 2,
-                previous: 3
+                previous: Some(3)
             }
         );
         assert_eq!(

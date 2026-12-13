@@ -345,17 +345,29 @@ impl Recovery<'_> {
             for warning in rebuilt.warnings() {
                 eprintln!("Warning: {warning}");
             }
+            if let Some(unreadable) = rebuilt.unreadable() {
+                eprintln!("Warning: {}", error_chain(unreadable));
+            }
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S.%3fZ");
             let copy_name = format!("index.json.{stamp}.bak");
-            if rebuilt.shrinks() && !confirm_smaller(&rebuilt)? {
-                rebuilt.copy_old(&copy_name)?;
-                return Err(refuse_smaller(&rebuilt, &backups_dir.join(copy_name)));
+            if rebuilt.needs_confirming() {
+                let interactive = crate::interactive::is_interactive();
+                if !interactive || !confirm_replacing(&rebuilt)? {
+                    let copy = rebuilt.copy_old(&copy_name)?;
+                    let refusal = refuse_replacing(&rebuilt, copy.as_deref());
+                    return Err(if interactive {
+                        anyhow::anyhow!(refusal)
+                    } else {
+                        anyhow::anyhow!(
+                            "{refusal}; to replace it anyway, run `{} recover rebuild-index` in a \
+                             terminal, where it asks first",
+                            cli_command(self.data_dir)
+                        )
+                    });
+                }
             }
             let points = rebuilt.points();
             let report = rebuilt.save(&copy_name)?;
-            if let Some(unreadable) = &report.unreadable {
-                eprintln!("Warning: {}", error_chain(unreadable));
-            }
             tracing::info!(
                 phase = "summary",
                 file_count = points,
@@ -486,35 +498,46 @@ fn needs_maintenance(data_dir: &Path, reason: &str) -> anyhow::Error {
     )
 }
 
-/// Asks whether to replace the index with `rebuilt`, which has fewer points. No without a
-/// terminal to ask on.
-fn confirm_smaller(rebuilt: &RebuiltIndex) -> Result<bool> {
-    if !crate::interactive::is_interactive() {
-        return Ok(false);
-    }
-    let question = format!(
-        "Existing index has {} entries; rebuild found {}. Replace anyway?",
-        rebuilt.previous_points().unwrap_or_default(),
-        rebuilt.points()
-    );
+/// Asks whether to replace the index with `rebuilt`, which needs confirming.
+fn confirm_replacing(rebuilt: &RebuiltIndex) -> Result<bool> {
+    let question = if rebuilt.loses_known_points() {
+        format!(
+            "Existing index has {} entries; rebuild found {}. Replace anyway?",
+            rebuilt.previous_points().unwrap_or_default(),
+            rebuilt.points()
+        )
+    } else {
+        "No backup file could be used. Replace the index with an empty one, so that new backups \
+         can be taken?"
+            .to_owned()
+    };
     Ok(crate::interactive::confirm(&question, false)?.unwrap_or(false))
 }
 
-/// The refusal to save `rebuilt`, which has fewer points than the index, copied to `copy`.
-fn refuse_smaller(rebuilt: &RebuiltIndex, copy: &Path) -> anyhow::Error {
-    let previous = rebuilt.previous_points().unwrap_or_default();
+/// The refusal to save `rebuilt`, which was not confirmed. `copy` is where the old index was
+/// copied, if there was one.
+fn refuse_replacing(rebuilt: &RebuiltIndex, copy: Option<&Path>) -> String {
+    let previous = rebuilt.previous_points();
     let points = rebuilt.points();
     tracing::warn!(
         phase = "refused",
-        existing_count = previous,
+        existing_count = ?previous,
         rebuilt_count = points,
         "recover.rebuild_index"
     );
-    anyhow::anyhow!(
-        "refusing to overwrite index ({previous} entries) with fewer ({points}); a backup was \
-         saved to {}",
-        copy.display()
-    )
+    let refusal = if rebuilt.loses_known_points() {
+        format!(
+            "refusing to overwrite index ({} entries) with fewer ({points})",
+            previous.unwrap_or_default()
+        )
+    } else {
+        "refusing to replace the index with an empty one, because no backup file could be used"
+            .to_owned()
+    };
+    match copy {
+        Some(copy) => format!("{refusal}; a backup was saved to {}", copy.display()),
+        None => refusal,
+    }
 }
 
 /// Asks on stdout whether to go on, and reads a line from stdin. Only `y` is yes.

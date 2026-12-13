@@ -409,6 +409,43 @@ fn recover_rejects_a_foreign_directory_without_changing_it() {
 }
 
 #[test]
+fn a_rebuild_that_can_use_no_file_names_the_way_on_when_nobody_can_be_asked() {
+    for old_index in [None, Some("{")] {
+        let dir = common::temp_dir();
+        common::seed_persona_db(&dir.path().join("data.db"));
+        create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        let backups_dir = dir.path().join("backups");
+        let index = backups_dir.join("index.json");
+        let name = load_index(&index).unwrap().entries[0].filename.clone();
+        std::fs::write(backups_dir.join(&name), "damaged").unwrap();
+        if let Some(old_index) = old_index {
+            std::fs::write(&index, old_index).unwrap();
+        }
+        let before = backup_files(&backups_dir);
+
+        let output = recover(dir.path(), &["--no-encrypt"], &["rebuild-index"]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        let way_on = format!(
+            "to replace it anyway, run `{} recover rebuild-index` in a terminal",
+            cli_command(dir.path())
+        );
+        assert!(
+            stderr.contains(&format!("skipping {name}: ")) && stderr.contains(&way_on),
+            "{stderr}"
+        );
+        let mut after = backup_files(&backups_dir);
+        let copies: Vec<_> = after
+            .extract_if(.., |name, _| !before.contains_key(name))
+            .map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(copies, [before[index.file_name().unwrap()].clone()]);
+        assert!(after == before, "{old_index:?}");
+    }
+}
+
+#[test]
 fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
     let dir = directory_with_a_pending_passkey_change(false);
     let rebuilt = recover(dir.path(), &["--passkey", "old"], &["rebuild-index"]);
@@ -427,10 +464,10 @@ fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
         (&[], &[&["verify", "--full"], &archived[..]].concat()),
         (&[], &restore),
         (&[], &[&restore[..], &archived].concat()),
-        (&[], &["rebuild-index"]),
         (&passkey, &["verify", "--full"]),
         (&passkey, &restore),
         (&passkey, &["rebuild-index"]),
+        (&[], &["rebuild-index"]),
     ] {
         let output = recover(dir.path(), options, arguments);
 
@@ -445,8 +482,11 @@ fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
             "{options:?} {arguments:?}: {stderr}"
         );
         assert!(!dir.path().join(".salt").exists(), "{arguments:?}");
+        let after = backup_files(&dir.path().join("backups"));
         assert!(
-            backup_files(&dir.path().join("backups")) == before,
+            before
+                .iter()
+                .all(|(name, bytes)| after.get(name) == Some(bytes)),
             "{options:?} {arguments:?}"
         );
     }

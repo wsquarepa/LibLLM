@@ -393,6 +393,49 @@ async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
 }
 
 #[gpui::test]
+async fn a_rebuild_that_can_use_no_file_asks_with_the_reasons_and_then_starts_an_empty_index(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let startup = plaintext_startup();
+    take_points(1);
+    let file = point_file(0);
+    std::fs::write(&file, "damaged").expect("the only backup file is damaged");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+
+    let name = file.file_name().expect("a file").to_string_lossy();
+    let body = match shown.borrow().last() {
+        Some(FeedbackText::Question { body, .. }) => body.clone(),
+        other => panic!("a question is asked: {other:?}"),
+    };
+    assert!(
+        body.starts_with(
+            "The rebuild found no backup file it can use. Replacing the index starts an empty \
+             one, so that new backup points can be taken. The old index, which cannot be read, \
+             stays copied aside.\n\nThese files stay in the backups folder:\nskipping "
+        ) && body.contains(&*name),
+        "{body}"
+    );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let result = wait_for_rebuild_result(&view, &mut visual);
+    assert!(
+        result.starts_with("Rebuilt the index with 0 backup points. 1 file could not be used."),
+        "{result}"
+    );
+    take_points(1);
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+#[gpui::test]
 async fn closing_the_window_while_a_smaller_rebuild_asks_keeps_the_old_index(
     cx: &mut TestAppContext,
 ) {

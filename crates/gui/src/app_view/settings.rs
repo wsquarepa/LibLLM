@@ -10,17 +10,16 @@ use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
 use anyhow::anyhow;
-use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::library::{CardStart, LibraryStart};
+use super::modals::Modal;
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
-use super::{AppView, Modal, Screen, feedback};
+use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
-use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
-use crate::settings_modal::{About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal};
+use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
@@ -34,11 +33,6 @@ pub(super) fn show_chat_settings(chat: &mut ChatView, config: &Config, cx: &mut 
 }
 
 impl AppView {
-    /// Settings, while it is open.
-    pub fn settings_modal(&self) -> Option<&Entity<SettingsModal>> {
-        self.settings_modal.as_ref().map(|modal| &modal.view)
-    }
-
     /// The settings, every change asked for included.
     pub(super) fn saved<'a>(&self, cx: &'a App) -> &'a Config {
         self.settings.read(cx).saved()
@@ -156,7 +150,7 @@ impl AppView {
             .update(cx, |chat, cx| show_chat_settings(chat, &saved, cx));
         if previous.appearance.theme != saved.appearance.theme {
             self.apply_theme(window, cx);
-            if let Some(library) = self.library.clone() {
+            if let Some(library) = self.library().cloned() {
                 self.show_library_themes(&library, cx);
             }
         }
@@ -362,7 +356,7 @@ impl AppView {
         self.show_changed_settings(&previous, window, cx);
         if let Err(error) = &outcome {
             tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-            if self.settings_modal.is_none() {
+            if self.settings_modal().is_none() {
                 let message = format!("A change in Settings was not saved: {error:#}");
                 self.fail_in_sidebar(message, cx);
             }
@@ -406,7 +400,7 @@ impl AppView {
         }
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
-        if let Some(library) = self.library.clone()
+        if let Some(library) = self.library().cloned()
             && library.read(cx).has_unsaved_draft(cx)
         {
             library.update(cx, |library, cx| {
@@ -414,16 +408,7 @@ impl AppView {
             });
             return;
         }
-        let replaces_dialog = window.has_active_dialog(cx);
-        self.close_every_dialog(window, cx);
-        let returns_focus = if replaces_dialog {
-            self.focus_or_composer(window, cx)
-        } else {
-            self.focus_after_modal(window, cx)
-        };
-        // The dialog hands the focus back to whatever holds it as it opens.
-        window.focus(&returns_focus, cx);
-
+        let returns_focus = self.make_way(window, cx);
         let about = About {
             version: self.update_check.version.clone(),
             channel: self.update_check.channel.clone(),
@@ -440,27 +425,15 @@ impl AppView {
                 app.settings_event(event.clone(), window, cx);
             },
         );
-        let content = modal.clone();
-        let this = cx.weak_entity();
-        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
-            let changing = content.clone();
-            let closed = this.clone();
-            modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
-                .bg(cx.theme().popover)
-                .on_cancel(move |_, _, cx| !changing.read(cx).is_changing_passkey(cx))
-                .on_close(move |_, window, cx| {
-                    closed
-                        .update(cx, |view, cx| view.settings_closed(window, cx))
-                        .ok();
-                })
-        });
+        self.open_modal(
+            Modal::Settings(modal.clone()),
+            returns_focus,
+            events,
+            window,
+            cx,
+        );
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
-        self.settings_modal = Some(Modal {
-            view: modal.clone(),
-            dialog,
-            _events: events,
-        });
         self.publish_themes(&modal, window, cx);
         self.publish_presets(&modal, window, cx);
         modal.update(cx, |modal, cx| modal.show(window, cx));
@@ -470,28 +443,6 @@ impl AppView {
         self.read_os_sign_in(cx);
         self.load_backup_points(cx);
         self.show_row_operation(cx);
-        cx.notify();
-    }
-
-    /// Closes Settings at its own request. Closing the dialog this way runs none of its close
-    /// handlers, so what they do is done here.
-    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.settings_modal.as_ref().map(|modal| modal.dialog) {
-            self.settings_closed(window, cx);
-            window.close_dialog_by_id(dialog, cx);
-        }
-    }
-
-    /// Closing the dialog must not lose what was typed into a field and not yet committed.
-    pub(super) fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal { view: modal, .. }) = self.settings_modal.take() else {
-            return;
-        };
-        self.forget_passkey_form();
-        let changes = modal.read(cx).uncommitted_changes(cx);
-        if !changes.is_empty() {
-            self.apply_settings(changes, |_, _, _, _| {}, window, cx);
-        }
         cx.notify();
     }
 

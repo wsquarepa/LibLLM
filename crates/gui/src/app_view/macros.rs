@@ -35,7 +35,7 @@ const INVALID_TEMPLATE_EXPORTED: &str =
 impl AppView {
     pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library(window, cx);
-        if let Some(library) = &self.library {
+        if let Some(library) = self.library() {
             library.update(cx, |library, cx| library.browse_macros(window, cx));
         }
     }
@@ -62,7 +62,7 @@ impl AppView {
     fn macros_changed(&mut self, listed: Result<Vec<Macro>, DbError>, cx: &mut Context<Self>) {
         // A reading still under way may predate the change.
         self.work.forget_read(&Read::LibraryMacros);
-        if let Some(library) = &self.library {
+        if let Some(library) = self.library() {
             library.update(cx, |library, cx| {
                 library.show_macros(listed.map_err(Into::into), cx);
             });

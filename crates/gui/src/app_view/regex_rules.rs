@@ -80,7 +80,7 @@ impl AppView {
     /// Opens the Library on its Regex rules.
     pub(super) fn open_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library(window, cx);
-        if let Some(library) = self.library.clone() {
+        if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| {
                 library.switch_kind(Kind::RegexRule, window, cx)
             });
@@ -195,7 +195,7 @@ impl AppView {
         }
         // A reading still under way may predate the change.
         self.work.forget_read(&Read::LibraryRegexRules);
-        if let Some(library) = self.library.clone() {
+        if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| {
                 library.show_regex_rules(listed, window, cx);
             });

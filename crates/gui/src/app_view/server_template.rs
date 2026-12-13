@@ -286,7 +286,7 @@ impl AppView {
             }
             TemplateBannerAction::OpenInstructPresets => {
                 self.open_library(window, cx);
-                if let Some(library) = self.library.clone() {
+                if let Some(library) = self.library().cloned() {
                     library.update(cx, |library, cx| {
                         library.switch_kind(Kind::InstructPreset, window, cx);
                     });

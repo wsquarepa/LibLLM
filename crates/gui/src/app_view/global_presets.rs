@@ -205,7 +205,7 @@ impl AppView {
         // is made again rather than done without: a change asked for after this one may still be
         // under way.
         self.work.forget_read(&Read::LibraryGlobalPresets(T::KIND));
-        if let Some(library) = self.library.clone() {
+        if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| {
                 library.show_global_presets(listed.map_err(Into::into), cx);
             });

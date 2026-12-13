@@ -85,7 +85,7 @@ impl AppView {
     fn world_books_changed(&mut self, listed: Listed, cx: &mut Context<Self>) {
         // A reading still under way may predate the change.
         self.work.forget_read(&Read::LibraryWorldBooks);
-        if let Some(library) = &self.library {
+        if let Some(library) = self.library() {
             library.update(cx, |library, cx| {
                 library.show_world_books(listed.map_err(Into::into), cx);
             });
@@ -184,7 +184,7 @@ impl AppView {
                         window,
                         cx,
                     );
-                    view.abandon_hidden_library(&library);
+                    view.abandon_hidden_library(&library, window, cx);
                 }
             },
             cx,

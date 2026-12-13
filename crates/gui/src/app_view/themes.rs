@@ -87,7 +87,7 @@ enum ThemeChangeError {
 impl AppView {
     pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_library(window, cx);
-        if let Some(library) = self.library.clone()
+        if let Some(library) = self.library().cloned()
             && !library.update(cx, |library, cx| library.browse_themes(window, cx))
         {
             feedback::failure(
@@ -238,7 +238,7 @@ impl AppView {
         if let Some(modal) = self.settings_modal().cloned() {
             self.publish_themes(&modal, window, cx);
         }
-        if let Some(library) = self.library.clone() {
+        if let Some(library) = self.library().cloned() {
             self.show_library_themes(&library, cx);
         }
     }
@@ -495,7 +495,7 @@ impl AppView {
                 Ok(()) => {
                     view.show_written_themes(written, window, cx);
                     reported.finish(window, cx);
-                    if let Some(library) = view.library.clone() {
+                    if let Some(library) = view.library().cloned() {
                         library.update(cx, |library, cx| {
                             library.return_to_themes_after_delete(window, cx);
                         });

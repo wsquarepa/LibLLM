@@ -130,7 +130,7 @@ impl AppView {
     /// read, change or install still runs, the row shows it instead, so a Settings opened again
     /// meanwhile cannot start a second one.
     pub(super) fn read_os_sign_in(&mut self, cx: &mut Context<Self>) {
-        if !self.saved(cx).unlock.remember_device || self.settings_modal.is_none() {
+        if !self.saved(cx).unlock.remember_device || self.settings_modal().is_none() {
             return;
         }
         if self.os_sign_in.busy() {

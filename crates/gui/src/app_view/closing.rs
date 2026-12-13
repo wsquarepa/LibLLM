@@ -87,7 +87,7 @@ impl AppView {
     ) -> bool {
         self.save_geometry_now(window, cx);
         if request == CloseRequest::Interactive
-            && let Some(library) = self.library.clone()
+            && let Some(library) = self.library().cloned()
             && library.read(cx).has_unsaved_draft(cx)
         {
             if library.read(cx).saves_to_close_window() {
@@ -308,7 +308,7 @@ impl AppView {
             return;
         }
         if request == CloseRequest::Interactive
-            && let Some(library) = self.library.clone()
+            && let Some(library) = self.library().cloned()
             && library.read(cx).has_unsaved_draft(cx)
         {
             if let Some(availability) = &self.focus_availability {

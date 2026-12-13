@@ -11,13 +11,12 @@ use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
 use gpui_component::WindowExt as _;
 
+use super::modals::Modal;
 use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::work::Read;
-use super::{AppView, Modal, feedback};
-use crate::dialog_controls::modal_frame;
+use super::{AppView, feedback};
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGroup};
-use crate::new_chat::DIALOG_MINIMUM_SIZE;
 
 /// The stored group `id` as the dialog opens with it, without its pictures, and the pictures of
 /// every stored character. A deleted member, which only a group stored before a deletion left
@@ -50,11 +49,6 @@ fn read_group(
 }
 
 impl AppView {
-    /// The Edit group… dialog, while it is open.
-    pub fn edit_group_dialog(&self) -> Option<&Entity<EditGroupDialog>> {
-        self.edit_group.as_ref().map(|modal| &modal.view)
-    }
-
     /// Reads the group `id` off the foreground, then opens Edit group… on it, so that the
     /// dialog's first frame is complete. A group that cannot be read says why in a toast. A
     /// request made while the dialog is open is dropped.
@@ -64,7 +58,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edit_group.is_some() || self.session.open.is_none() {
+        if self.edit_group_dialog().is_some() || self.session.open.is_none() {
             return;
         }
         let returns_focus = self.focus_after_modal(window, cx);
@@ -76,7 +70,7 @@ impl AppView {
             move |db| read_group(db, &read_id, &live),
             move |view, read, window, cx| match read {
                 Ok((group, pictures)) => {
-                    view.show_edit_group(session_id, group, pictures, &returns_focus, window, cx);
+                    view.show_edit_group(session_id, group, pictures, returns_focus, window, cx);
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
@@ -94,7 +88,7 @@ impl AppView {
         session_id: String,
         mut group: StoredGroup,
         pictures: Vec<ReadPicture<CharacterId>>,
-        returns_focus: &FocusHandle,
+        returns_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -110,45 +104,14 @@ impl AppView {
                 EditGroupEvent::Save(choices) => {
                     view.store_group_edit(dialog, &session_id, choices.clone(), cx);
                 }
-                EditGroupEvent::Cancel => view.close_edit_group(dialog, window, cx),
+                EditGroupEvent::Cancel => {
+                    view.close_modal(dialog.entity_id(), window, cx);
+                }
             },
         );
-        let content = dialog.clone();
-        let leaving = dialog.downgrade();
-        let this = cx.weak_entity();
-        // The dialog hands the focus back to whatever holds it as it opens.
-        window.focus(returns_focus, cx);
-        let shown_in = window.open_dialog(cx, move |frame, window, cx| {
-            let closed = this.clone();
-            let leaving = leaving.clone();
-            modal_frame(frame, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
-                .on_cancel(move |_, window, cx| {
-                    leaving
-                        .update(cx, |dialog, cx| dialog.dismissed(window, cx))
-                        .unwrap_or(true)
-                })
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.edit_group = None).ok();
-                })
-        });
-        window.focus(&dialog.read(cx).initial_focus(cx), cx);
-        self.edit_group = Some(Modal {
-            view: dialog,
-            dialog: shown_in,
-            _events: events,
-        });
-    }
-
-    /// Closes `dialog` if it is still the one open.
-    fn close_edit_group(
-        &mut self,
-        dialog: &Entity<EditGroupDialog>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(modal) = self.edit_group.take_if(|modal| modal.view == *dialog) {
-            modal.close(window, cx);
-        }
+        let focus = dialog.read(cx).initial_focus(cx);
+        self.open_modal(Modal::EditGroup(dialog), returns_focus, events, window, cx);
+        window.focus(&focus, cx);
     }
 
     /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it
@@ -164,7 +127,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let id = id.to_owned();
-        let stored = dialog.clone();
+        let stored = dialog.entity_id();
         let failed = dialog.clone();
         let asked = SessionWrite::EditGroup {
             session: id.clone(),
@@ -183,7 +146,7 @@ impl AppView {
                 sessions_store::edit_group(db, &id, &edit)
             },
             move |view, (), window, cx| {
-                view.close_edit_group(&stored, window, cx);
+                view.close_modal(stored, window, cx);
                 view.refresh_open_session(cx);
             },
             move |view, message, window, cx| {

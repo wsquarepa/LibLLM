@@ -21,6 +21,7 @@ mod layout;
 mod library;
 mod macros;
 mod message_search;
+mod modals;
 mod new_chat;
 mod os_sign_in;
 mod passkey_change;
@@ -69,7 +70,7 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
 use gpui::{
-    AnyWindowHandle, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
+    AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
     Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*,
 };
 use gpui_component::dialog::DialogId;
@@ -89,6 +90,7 @@ pub use self::feedback::{
 use self::global_presets::PendingEditor;
 use self::hourly_backup::HourlyBackupTimer;
 use self::message_search::MessageToReveal;
+use self::modals::OpenModal;
 pub use self::os_sign_in::POLKIT_NOT_RELOADED;
 use self::presets::StoredLibrary;
 use self::rebuild_index::PendingRebuild;
@@ -97,19 +99,18 @@ use self::row_operation::RunningRowOperation;
 use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening};
 pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
-use self::work::{Read, Work};
+use self::work::Work;
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
-use crate::edit_group::EditGroupDialog;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorId, EditorStart, Library, TurnPromptPreviewPane};
+use crate::library::{EditorId, EditorStart, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
-use crate::settings_modal::{OsSignIn, Section, SettingsModal};
+use crate::settings_modal::{OsSignIn, Section};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::single_instance::FocusAvailability;
 use crate::startup::ProcessInputs;
@@ -200,21 +201,6 @@ impl Session {
     }
 }
 
-/// A view shown in a dialog of its own, and what listens to it.
-struct Modal<V> {
-    view: Entity<V>,
-    dialog: DialogId,
-    _events: Subscription,
-}
-
-impl<V> Modal<V> {
-    /// Closes the view's own dialog, and not one opened over it since, which the answer of
-    /// background work may find there. None of the dialog's close handlers run.
-    fn close(self, window: &mut Window, cx: &mut App) {
-        window.close_dialog_by_id(self.dialog, cx);
-    }
-}
-
 pub struct AppView {
     screen: Screen,
     session: Session,
@@ -247,7 +233,9 @@ pub struct AppView {
     probe: Option<Task<()>>,
     /// The Server template match.
     server_template: ServerTemplate,
-    settings_modal: Option<Modal<SettingsModal>>,
+    /// The modals open, each over the one before: at most one, or the Library over the new-chat
+    /// wizard, which chooses what is made there.
+    modals: Vec<OpenModal>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
     /// Preset files the import left on disk that the user has not been told about yet.
@@ -258,16 +246,9 @@ pub struct AppView {
     /// `[macros]` entries renamed by the import or removed from the config unimported that the
     /// user has not been told about yet.
     macro_migrations: Vec<MacroMigrationReport>,
-    library: Option<Entity<Library>>,
-    /// Set with `library`.
-    library_dialog: Option<library::LibraryDialog>,
-    _library_subscription: Option<Subscription>,
-    new_chat: Option<Modal<NewChatWizard>>,
     /// The preset editor that a wizard's "+ New preset" opened, and that wizard, which chooses
     /// the preset the editor creates.
     preset_for_wizard: Option<(EditorId, WeakEntity<NewChatWizard>)>,
-    /// The open group's Edit group… dialog, while it is open.
-    edit_group: Option<Modal<EditGroupDialog>>,
     /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
     /// the one before would still have shown.
     os_sign_in_work: Option<Task<()>>,
@@ -473,18 +454,13 @@ impl AppView {
             probed_connection: None,
             probe: None,
             server_template: ServerTemplate::default(),
-            settings_modal: None,
+            modals: Vec::new(),
             passkey_dialog: None,
             remembered_device_problem: None,
             rejected_presets: Vec::new(),
             unimported_regex_rules: Vec::new(),
             macro_migrations: Vec::new(),
-            library: None,
-            library_dialog: None,
-            _library_subscription: None,
-            new_chat: None,
             preset_for_wizard: None,
-            edit_group: None,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),
             unlock_attempt: 0,
@@ -568,24 +544,6 @@ impl AppView {
             .directory()
             .or(self.session.opening.as_ref())
             .map(|directory| directory.path())
-    }
-
-    /// Closes every dialog and forgets what was shown in them, which closing them one at a time
-    /// would do through their close callbacks.
-    fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Closing none would still forget that a field outside the dialogs has the focus.
-        if window.has_active_dialog(cx) {
-            window.close_all_dialogs(cx);
-        }
-        self.put_library_away(cx);
-        self.end_theme_preview(window, cx);
-        self.new_chat = None;
-        self.work.forget_read(&Read::NewChat);
-        self.edit_group = None;
-        self.work.forget_read(&Read::EditGroup);
-        self.settings_closed(window, cx);
-        self.keep_old_index(window, cx);
-        self.pending_discard = None;
     }
 
     /// Runs a slash command, whether it was typed in the composer or picked in the command

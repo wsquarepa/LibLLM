@@ -59,7 +59,7 @@ impl AppView {
                         window,
                         cx,
                     );
-                    view.abandon_hidden_library(&library);
+                    view.abandon_hidden_library(&library, window, cx);
                 }
             },
             cx,

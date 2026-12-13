@@ -169,7 +169,7 @@ impl AppView {
                 }
             };
             this.update_in(cx, |view, window, cx| {
-                let arrival = match view.library {
+                let arrival = match view.library() {
                     Some(_) => Arrival::List,
                     None => Arrival::Outside,
                 };
@@ -197,10 +197,10 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        if self.library.is_none() {
+        if self.library().is_none() {
             self.open_library(window, cx);
         }
-        let Some(library) = self.library.clone() else {
+        let Some(library) = self.library().cloned() else {
             return;
         };
         if library.read(cx).import_committing(cx) {
@@ -429,7 +429,7 @@ impl AppView {
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         self.reload_library_entries(cx);
         self.recheck_new_chat_cards(cx);
-        let library = self.library.clone();
+        let library = self.library().cloned();
         if let Some(library) = &library {
             self.show_library_presets(library, None, cx);
             self.show_library_global_presets(library, cx);
@@ -460,10 +460,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library.is_none() {
+        if self.library().is_none() {
             self.open_library(window, cx);
         }
-        if let Some(library) = self.library.clone() {
+        if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| {
                 library.show_import(import, Arrival::Outside, window, cx)
             });

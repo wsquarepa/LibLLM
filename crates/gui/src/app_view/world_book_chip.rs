@@ -77,7 +77,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.library.clone() {
+        match self.library().cloned() {
             Some(library) => {
                 self.edit_world_book(&library, book, entry, Arrival::Outside, cx);
             }
@@ -125,10 +125,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Entity<crate::library::Library>> {
-        if self.library.is_none() {
+        if self.library().is_none() {
             self.open_library(window, cx);
         }
-        self.library.clone()
+        self.library().cloned()
     }
 
     /// Tells the user that a book was stored but not attached to the chat it was made from.

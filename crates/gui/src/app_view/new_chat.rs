@@ -11,18 +11,16 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, Window, prelude::*};
+use gpui::{Context, Entity, FocusHandle, Image, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
+use super::modals::Modal;
 use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
-use super::{AppView, Modal, feedback};
-use crate::dialog_controls::modal_frame;
+use super::{AppView, feedback};
 use crate::library::{EditorStart, PresetDraft};
-use crate::new_chat::{
-    ChosenCast, ChosenChat, DIALOG_MINIMUM_SIZE, NewChatOffer, NewChatWizard, WizardEvent,
-};
+use crate::new_chat::{ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, WizardEvent};
 
 const NOT_STARTED: &str = "Could not start a new session";
 
@@ -77,18 +75,13 @@ fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionS
 }
 
 impl AppView {
-    /// The new-chat wizard, while it is open.
-    pub fn new_chat_wizard(&self) -> Option<&Entity<NewChatWizard>> {
-        self.new_chat.as_ref().map(|modal| &modal.view)
-    }
-
     /// Reads the saved config and what the wizard offers off the foreground, then opens the
     /// wizard with both, so that its first frame is complete, unless another dialog took over
     /// meanwhile. A config that cannot be read refuses the chat in the sidebar, and an offer
     /// that cannot be read says why in a toast. A request made while the wizard is open is
     /// dropped.
     pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_chat.is_some() || self.session.open.is_none() {
+        if self.new_chat_wizard().is_some() || self.session.open.is_none() {
             return;
         }
         let returns_focus = self.focus_after_modal(window, cx);
@@ -106,10 +99,9 @@ impl AppView {
             move |view, read, window, cx| match read {
                 Ok((default_persona, offer, pictures)) => {
                     let pictures = view.cache_pictures(pictures);
-                    // The dialog hands the focus back to whatever holds it as it opens.
                     if !window.has_active_dialog(cx) {
-                        window.focus(&returns_focus, cx);
-                        view.show_new_chat(default_persona, offer, pictures, window, cx);
+                        let offered = (default_persona, offer, pictures);
+                        view.show_new_chat(offered, returns_focus, window, cx);
                     }
                 }
                 Err(error) if error.is::<ConfigError>() => {
@@ -133,9 +125,12 @@ impl AppView {
     /// Opens the wizard in a dialog.
     fn show_new_chat(
         &mut self,
-        default_persona: Option<PersonaId>,
-        offer: NewChatOffer,
-        persona_pictures: HashMap<PersonaId, Arc<Image>>,
+        (default_persona, offer, persona_pictures): (
+            Option<PersonaId>,
+            NewChatOffer,
+            HashMap<PersonaId, Arc<Image>>,
+        ),
+        returns_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -185,22 +180,9 @@ impl AppView {
                 }
             },
         );
-        let content = wizard.clone();
-        let this = cx.weak_entity();
-        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
-            let closed = this.clone();
-            modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx).on_close(
-                move |_, _, cx| {
-                    closed.update(cx, |view, _| view.new_chat = None).ok();
-                },
-            )
-        });
-        window.focus(&wizard.read(cx).step_focus(cx), cx);
-        self.new_chat = Some(Modal {
-            view: wizard,
-            dialog,
-            _events: events,
-        });
+        let focus = wizard.read(cx).step_focus(cx);
+        self.open_modal(Modal::NewChat(wizard), returns_focus, events, window, cx);
+        window.focus(&focus, cx);
     }
 
     /// Reads the cards of `members` off the foreground and tells the wizard whether they can
@@ -291,8 +273,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = self.new_chat.take_if(|modal| modal.view == *wizard) {
-            modal.close(window, cx);
+        if self.close_modal(wizard.entity_id(), window, cx) {
             self.focus_shown_chat(window, cx);
         }
     }

@@ -2,8 +2,8 @@
 //! bars and panels, and what those controls need to know about the dialog surface they sit on.
 
 use gpui::{
-    App, Div, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size, Styled,
-    StyledText, Window, div, prelude::*, px, size,
+    AnyView, App, Div, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size,
+    Styled, StyledText, Window, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogEntrance};
@@ -81,10 +81,10 @@ pub(crate) fn dialog_size(minimum: Size<Pixels>, window: &Window, cx: &App) -> S
 /// gives for `minimum`, unpadded and centred, shown at once, with no close button of its own,
 /// never closed by a click outside it, and leaving Enter to the focused control instead of
 /// closing.
-pub(crate) fn modal_frame<V: Render>(
+pub(crate) fn modal_frame(
     dialog: Dialog,
     minimum: Size<Pixels>,
-    content: Entity<V>,
+    content: AnyView,
     window: &Window,
     cx: &App,
 ) -> Dialog {

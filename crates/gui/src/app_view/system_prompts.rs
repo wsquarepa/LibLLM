@@ -242,7 +242,7 @@ impl AppView {
         log_unlisted(&listed);
         // A reading still under way may predate the change.
         self.work.forget_read(&Read::LibrarySystemPrompts);
-        if let Some(library) = &self.library {
+        if let Some(library) = self.library() {
             library.update(cx, |library, cx| library.show_system_prompts(listed, cx));
         }
     }

@@ -159,7 +159,7 @@ impl AppView {
                         window,
                         cx,
                     );
-                    view.abandon_hidden_library(&library);
+                    view.abandon_hidden_library(&library, window, cx);
                 }
             },
             cx,
@@ -429,7 +429,7 @@ impl AppView {
                         reported.finish(window, cx);
                         // Closing the confirmation gives the focus back to the grid, which
                         // neither an emptied kind nor the card details view draws.
-                        if view.library.as_ref() == Some(&library) {
+                        if view.shows_library(&library) {
                             library.update(cx, |library, cx| library.close_detail_view(window, cx));
                         }
                     }

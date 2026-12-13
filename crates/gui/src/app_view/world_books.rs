@@ -299,7 +299,8 @@ impl AppView {
     }
 
     /// Attaches the book to every chat, or stops, through `config.toml`; the next turn of every
-    /// chat reads it. A failure is shown at the switch.
+    /// chat reads it. A failure is shown at the switch, or in a toast once the book is off the
+    /// screen.
     fn set_world_book_global(
         &mut self,
         library: &Entity<Library>,
@@ -322,9 +323,19 @@ impl AppView {
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_set_global");
-                    library.update(cx, |library, cx| {
-                        library.fail_world_book_switch(id, format!("{error:#}"), cx);
-                    });
+                    let reason = format!("{error:#}");
+                    let noted = view.shows_library(&library)
+                        && library.update(cx, |library, cx| {
+                            library.note_world_book_switch(id, reason.clone(), cx)
+                        });
+                    if !noted {
+                        let title = if global {
+                            "Could not attach the World book to every chat"
+                        } else {
+                            "Could not detach the World book from every chat"
+                        };
+                        feedback::failure(title, reason, window, cx);
+                    }
                 }
             },
             cx,

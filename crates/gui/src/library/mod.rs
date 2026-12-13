@@ -580,7 +580,7 @@ pub(crate) enum WorldBookRequest {
     /// Write the book to a file the user chooses, then toast its path.
     Export(Uuid),
     /// Attach the book to every chat, or stop. A failure is answered by
-    /// [`Library::fail_world_book_switch`].
+    /// [`Library::note_world_book_switch`].
     SetGlobal {
         id: Uuid,
         global: bool,

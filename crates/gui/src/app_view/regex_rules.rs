@@ -233,7 +233,7 @@ impl AppView {
             library.update(cx, |library, cx| {
                 library.draft_save_failed(*editor, message, window, cx);
             });
-        } else if self.library.as_ref() == Some(library) {
+        } else if self.shows_library(library) {
             library.update(cx, |library, cx| {
                 library.regex_change_failed(request, message, cx);
             });

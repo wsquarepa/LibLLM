@@ -290,6 +290,11 @@ impl AppView {
         }
     }
 
+    /// Whether `library`, which asked for something, is still the one that is open.
+    pub(super) fn shows_library(&self, library: &Entity<Library>) -> bool {
+        self.library.as_ref() == Some(library)
+    }
+
     /// Lets the view of a Library go that is no longer on screen, with what would open in it next.
     pub(super) fn put_library_away(&mut self, cx: &mut Context<Self>) {
         self.work.forget_what_opens_next();
@@ -555,7 +560,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library.as_ref() != Some(library) {
+        if !self.shows_library(library) {
             return;
         }
         let Some(LibraryDialog::Awaited { returns_focus }) = &self.library_dialog else {
@@ -590,7 +595,7 @@ impl AppView {
 
     /// Drops a Library that was never shown, because the read its editor waited for failed.
     pub(super) fn abandon_hidden_library(&mut self, library: &Entity<Library>) {
-        if self.library.as_ref() == Some(library)
+        if self.shows_library(library)
             && matches!(self.library_dialog, Some(LibraryDialog::Awaited { .. }))
         {
             self.library_dialog = None;

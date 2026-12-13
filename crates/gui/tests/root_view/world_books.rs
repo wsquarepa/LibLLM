@@ -31,17 +31,18 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    EDITOR_BACK_SELECTOR, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
-    ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
-    ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
-    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
-    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
-    WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EDITOR_CANCEL_SELECTOR,
-    WORLD_BOOK_EDITOR_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
-    WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR,
-    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR,
-    WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, ENTRY_CASE_SELECTOR,
+    ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR, ENTRY_DEPTH_ERROR_SELECTOR,
+    ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR,
+    ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
+    ENTRY_SECONDARY_KEYS_SELECTOR, ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart,
+    IMPORT_BACK_SELECTOR, Kind, NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
+    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
+    WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
+    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
+    WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor,
+    entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
 use adamantine_gui::sidebar::row_selector;
@@ -639,6 +640,32 @@ async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it_until_it
 
     assert_eq!(rendered(&mut visual, WORLD_BOOK_NOTE_SELECTOR), None);
     assert_eq!(global_entries(), [books.alpha.to_string()]);
+}
+
+#[gpui::test]
+async fn a_switch_that_fails_once_its_book_is_off_the_screen_says_so_in_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, books) = world_books_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    for away in [book_row(books.beta), LIBRARY_CLOSE_SELECTOR] {
+        shown.borrow_mut().clear();
+        click(&mut visual, book_row(books.alpha));
+        let held = HeldConfigWrite::new();
+        click_unsettled(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
+
+        click_unsettled(&mut visual, away);
+        std::fs::write(adamantine_config::config_path(), "worldbooks = [")
+            .expect("the config is overwritten");
+        assert!(held.release(), "the switch waited for the config");
+        settle_stored_work(&mut visual);
+
+        assert_toast_text(&shown, "Could not attach the World book to every chat");
+        std::fs::remove_file(adamantine_config::config_path()).expect("the config is removed");
+    }
 }
 
 /// An entry that activates on `keys`, built from JSON like [`entry`].

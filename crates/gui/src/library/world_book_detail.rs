@@ -63,18 +63,20 @@ impl Library {
         cx.notify();
     }
 
-    /// Shows at the switch why the configuration could not be changed for the book `id`, when it
-    /// is still the one at the cursor.
-    pub(crate) fn fail_world_book_switch(
+    /// Shows at the switch why the configuration could not be changed for the book `id`. Returns
+    /// whether it did: only while that book is the one at the cursor.
+    pub(crate) fn note_world_book_switch(
         &mut self,
         id: Uuid,
-        message: String,
+        reason: String,
         cx: &mut Context<Self>,
-    ) {
-        if self.selected_world_book() == Some(id) {
-            self.world_books.note = Some(message.into());
+    ) -> bool {
+        let at_cursor = self.selected_world_book() == Some(id);
+        if at_cursor {
+            self.world_books.note = Some(reason.into());
             cx.notify();
         }
+        at_cursor
     }
 
     /// What the panel holds for the World book at the cursor: its details, and below them its

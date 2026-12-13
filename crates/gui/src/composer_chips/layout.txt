@@ -132,7 +132,7 @@ world-book-edit-#1 | 1091,467 26x26 | 411,79 26x26
 world-book-option-#2 | 815,506 310x48 | 135,118 310x48
 world-book-edit-#2 | 1091,517 26x26 | 411,129 26x26
 world-book-option-#3 | 815,556 310x48 | 135,168 310x48
-world-book-all-chats-#3 | 1018,570 65x19.5 | 338,182 65x19.5
+world-book-every-session-#3 | 996,570 87x19.5 | 316,182 87x19.5
 world-book-edit-#3 | 1091,567 26x26 | 411,179 26x26
 world-book-new | 815,609 310x35 | 135,209 310x35
 world-book-active-entries | 815,646 310x72 | 135,246 310x72
@@ -143,7 +143,7 @@ ListBoxOption "Alpha" toggled="True"
 Button "Edit Beta"
 ListBoxOption "Beta" toggled="False"
 Button "Edit Coastline"
-ListBoxOption "Coastline, attached to every chat" toggled="True"
+ListBoxOption "Coastline, attached to every session" toggled="True"
 Button "New World book…"
 Button "Open Harbour"
 ListItem "Harbour, Beta"

@@ -294,8 +294,8 @@ without a prompt, so it starts at step 2.
 
 ## World Books
 
-`worldbooks` lists the World books attached to every chat, each by its identity, a UUID. The
-Library's "Attach to every chat" switch on a World book adds it to the list or removes it, and
+`worldbooks` lists the World books attached to every session, each by its identity, a UUID. The
+Library's "Attach to every session" switch on a World book adds it to the list or removes it, and
 deleting a book removes it too.
 
 ```toml

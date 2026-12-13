@@ -141,7 +141,7 @@ pub(super) enum Mark {
     Speaking(Uuid),
     /// A member of the cast that is neither, whose name is cut as short as a marked one's.
     Unmarked,
-    AllChats(Uuid),
+    EverySession(Uuid),
 }
 
 /// What a row does besides being picked.
@@ -735,7 +735,7 @@ fn render_mark(mark: &Mark, cx: &App) -> Div {
         Mark::Unmarked => slot,
         Mark::NextLikely(id) => slot.child(cast::next_likely_mark(*id, cx)),
         Mark::Speaking(id) => slot.child(cast::speaking_mark(*id, cx)),
-        Mark::AllChats(id) => slot.child(world_books::all_chats_mark(*id, cx)),
+        Mark::EverySession(id) => slot.child(world_books::every_session_mark(*id, cx)),
     }
 }
 

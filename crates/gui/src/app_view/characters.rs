@@ -16,7 +16,7 @@ use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
     Arrival, BadName, CharacterEditor, CharacterRequest, CharacterSave, EditorId, Library,
-    LibraryEditor, PersonaSave, Refusal, RoleSave,
+    LibraryEditor, PersonaSave, Refusal, RoleSave, usage_label,
 };
 use crate::portrait::PortraitId;
 
@@ -51,23 +51,15 @@ fn deletion_words(card: &PortraitId) -> DeletionWords {
     }
 }
 
-/// `N chat` or `N chats`.
-fn chats(count: usize) -> String {
-    match count {
-        1 => "1 chat".to_owned(),
-        count => format!("{count} chats"),
-    }
-}
-
 /// The question that confirms deleting a character.
 fn character_deletion_question(usage: &CharacterUsage) -> String {
     let mut question = format!(
-        "Delete \"{}\"? The card and its picture are removed for good. Chats that used it keep \
-         their messages.",
+        "Delete \"{}\"? The card and its picture are removed for good. Sessions that used it \
+         keep their messages.",
         usage.name
     );
     if usage.chats > 0 {
-        question.push_str(&format!(" Used by {}.", chats(usage.chats)));
+        question.push_str(&format!(" {}.", usage_label(usage.chats)));
     }
     question
 }
@@ -80,13 +72,13 @@ fn persona_deletion_question(usage: &PersonaUsage) -> String {
     );
     match usage.chats {
         0 => {}
-        1 => question.push_str(" Used by 1 chat; it continues without a persona."),
+        1 => question.push_str(" Used by 1 session; it continues without a persona."),
         count => question.push_str(&format!(
-            " Used by {count} chats; they continue without a persona."
+            " Used by {count} sessions; they continue without a persona."
         )),
     }
     if usage.is_default {
-        question.push_str(" It is also the default persona for new chats.");
+        question.push_str(" It is also the default persona for new sessions.");
     }
     question
 }
@@ -325,7 +317,7 @@ impl AppView {
         self.relist_sessions(cx);
     }
 
-    /// Asks before deleting the character or persona `card`, naming the chats that use it.
+    /// Asks before deleting the character or persona `card`, naming the sessions that use it.
     pub(super) fn confirm_card_deletion(
         &mut self,
         library: &Entity<Library>,
@@ -470,26 +462,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_character_question_names_its_chats_only_when_it_has_some() {
+    fn a_character_question_names_its_sessions_only_when_it_has_some() {
         let usage = |chats| CharacterUsage {
             name: "Ada".to_owned(),
             chats,
         };
-        let base = "Delete \"Ada\"? The card and its picture are removed for good. Chats that \
-                    used it keep their messages.";
+        let base = "Delete \"Ada\"? The card and its picture are removed for good. Sessions \
+                    that used it keep their messages.";
         assert_eq!(character_deletion_question(&usage(0)), base);
         assert_eq!(
             character_deletion_question(&usage(1)),
-            format!("{base} Used by 1 chat.")
+            format!("{base} Used by 1 session.")
         );
         assert_eq!(
             character_deletion_question(&usage(3)),
-            format!("{base} Used by 3 chats.")
+            format!("{base} Used by 3 sessions.")
         );
     }
 
     #[test]
-    fn a_persona_question_names_its_chats_and_whether_it_is_the_default() {
+    fn a_persona_question_names_its_sessions_and_whether_it_is_the_default() {
         let usage = |chats, is_default| PersonaUsage {
             name: "Charles".to_owned(),
             chats,
@@ -499,13 +491,13 @@ mod tests {
         assert_eq!(persona_deletion_question(&usage(0, false)), base);
         assert_eq!(
             persona_deletion_question(&usage(2, false)),
-            format!("{base} Used by 2 chats; they continue without a persona.")
+            format!("{base} Used by 2 sessions; they continue without a persona.")
         );
         assert_eq!(
             persona_deletion_question(&usage(1, true)),
             format!(
-                "{base} Used by 1 chat; it continues without a persona. It is also the default \
-                 persona for new chats."
+                "{base} Used by 1 session; it continues without a persona. It is also the \
+                 default persona for new sessions."
             )
         );
     }

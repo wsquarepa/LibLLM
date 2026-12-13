@@ -1,5 +1,5 @@
 //! The World books chip's menu: a checkbox row per stored book with its entry count and an Edit
-//! action, and "+ New World book…" below them. A book attached to every chat is checked and
+//! action, and "+ New World book…" below them. A book attached to every session is checked and
 //! cannot be unchecked here; it keeps its Edit. Under them, the "Active in last turn" section
 //! lists the open session's Active entries, each with Open, when the last turn had any.
 //!
@@ -49,9 +49,9 @@ pub fn active_entry_open_selector(position: usize) -> String {
     format!("world-book-active-open-{position}")
 }
 
-/// Names the "All chats" caption of a World book attached to every chat.
-pub fn world_book_all_chats_selector(id: Uuid) -> String {
-    format!("world-book-all-chats-{id}")
+/// Names the "All sessions" caption of a World book attached to every session.
+pub fn world_book_every_session_selector(id: Uuid) -> String {
+    format!("world-book-every-session-{id}")
 }
 
 fn entry_count(book: &SessionBook) -> SharedString {
@@ -82,7 +82,7 @@ pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
     }
 }
 
-/// A book attached to every chat stays checked, so its row picks nothing. It can still be opened,
+/// A book attached to every session stays checked, so its row picks nothing. It can still be opened,
 /// and a screen reader hears why it cannot be unchecked.
 fn row(book: &SessionBook) -> Row {
     let row = Row {
@@ -97,9 +97,9 @@ fn row(book: &SessionBook) -> Row {
     };
     if book.global {
         Row {
-            announced: Some(format!("{}, attached to every chat", book.name).into()),
+            announced: Some(format!("{}, attached to every session", book.name).into()),
             check: Check::Fixed,
-            mark: Some(Mark::AllChats(book.id)),
+            mark: Some(Mark::EverySession(book.id)),
             ..row
         }
     } else {
@@ -114,12 +114,12 @@ fn row(book: &SessionBook) -> Row {
     }
 }
 
-pub(super) fn all_chats_mark(book: Uuid, cx: &App) -> Div {
+pub(super) fn every_session_mark(book: Uuid, cx: &App) -> Div {
     div()
-        .debug_selector(move || world_book_all_chats_selector(book))
+        .debug_selector(move || world_book_every_session_selector(book))
         .text_size(SECONDARY_SIZE)
         .text_color(cx.theme().muted_foreground)
-        .child("All chats")
+        .child("All sessions")
 }
 
 /// The chip's text: how many books apply, then how many entries are active when any are.

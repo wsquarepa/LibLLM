@@ -1,4 +1,4 @@
-//! World books: the Library's list, details and its switch that attaches a book to every chat,
+//! World books: the Library's list, details and its switch that attaches a book to every session,
 //! rename, duplicate, delete, import and export; the editor with its entry list and form; the
 //! composer's World books chip and its menu; and what attached books send with a turn.
 
@@ -16,8 +16,8 @@ use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText};
 use adamantine_gui::composer_chips::{
     ACTIVE_ENTRIES_SELECTOR, CHECKED_CHOICE_SELECTOR, ChipKind, WORLD_BOOK_NEW_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, active_entry_open_selector, world_book_all_chats_selector,
-    world_book_edit_selector, world_book_option_selector,
+    WORLD_BOOKS_CHIP_SELECTOR, active_entry_open_selector, world_book_edit_selector,
+    world_book_every_session_selector, world_book_option_selector,
 };
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, CONFIRM_ERROR_SELECTOR,
@@ -205,8 +205,8 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
         book_details(&view, &visual),
         details(
             "3 entries, 2 enabled",
-            "Used in 1 chat",
-            "Attach Alpha to every chat"
+            "Used by 1 session",
+            "Attach Alpha to every session"
         )
     );
     press(&mut visual, "down");
@@ -215,8 +215,8 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
         book_details(&view, &visual),
         details(
             "1 entry, 1 enabled",
-            "Used in 0 chats",
-            "Attach beta to every chat"
+            "Used by no sessions",
+            "Attach beta to every session"
         )
     );
     press(&mut visual, "down");
@@ -261,7 +261,7 @@ async fn attaching_a_book_to_every_chat_reaches_another_chat_and_detaching_keeps
     assert_eq!(
         chats_with(books.alpha),
         1,
-        "the chat's own attachment stays"
+        "the session's own attachment stays"
     );
     send_message(&view, &mut visual, "Hello");
 
@@ -357,7 +357,7 @@ fn rename_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<St
     })
 }
 
-/// Saves a configuration that attaches `books` to every chat.
+/// Saves a configuration that attaches `books` to every session.
 fn attach_to_every_chat(books: &[Uuid]) {
     adamantine_config::save(&Config {
         worldbooks: books.iter().map(Uuid::to_string).collect(),
@@ -473,7 +473,7 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete World book",
-            body: "Delete the World book \"Alpha\"? Attached to 3 chats and to every chat; it is \
+            body: "Delete the World book \"Alpha\"? Attached to 3 sessions and to every session; it is \
                    removed from them. This cannot be undone."
                 .into(),
         })
@@ -533,7 +533,7 @@ async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_c
     assert!(
         body.starts_with(
             "the World book was deleted, but config.toml could not be checked or updated to \
-             stop attaching it to every chat: failed to parse"
+             stop attaching it to every session: failed to parse"
         ),
         "{body}"
     );
@@ -662,7 +662,7 @@ async fn a_switch_that_fails_once_its_book_is_off_the_screen_says_so_in_a_toast(
         assert!(held.release(), "the switch waited for the config");
         settle_stored_work(&mut visual);
 
-        assert_toast_text(&shown, "Could not attach the World book to every chat");
+        assert_toast_text(&shown, "Could not attach the World book to every session");
         std::fs::remove_file(adamantine_config::config_path()).expect("the config is removed");
     }
 }
@@ -2038,14 +2038,14 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
     assert!(row.contains(&check.center()), "the global book is checked");
     let caption = rendered(
         &mut visual,
-        leak(world_book_all_chats_selector(books.alpha)),
+        leak(world_book_every_session_selector(books.alpha)),
     )
     .expect("the global book is captioned");
     assert!(row.contains(&caption.center()));
     for other in [books.beta, books.coastline] {
         assert!(
-            rendered(&mut visual, leak(world_book_all_chats_selector(other))).is_none(),
-            "only a global book says All chats"
+            rendered(&mut visual, leak(world_book_every_session_selector(other))).is_none(),
+            "only a global book says All sessions"
         );
     }
 
@@ -2189,7 +2189,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
     assert_eq!(
         attached_books(&books.with_alpha),
         [books.alpha],
-        "another chat is left alone"
+        "another session is left alone"
     );
 }
 

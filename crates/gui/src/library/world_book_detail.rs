@@ -1,5 +1,5 @@
-//! The selected World book's details: its name, entry and chat counts, the switch that attaches
-//! it to every chat, and its actions.
+//! The selected World book's details: its name, entry and session counts, the switch that attaches
+//! it to every session, and its actions.
 
 use adamantine_app::worldbooks::WorldBookSummary;
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*};
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::world_book_list::entry_count;
-use super::{Layout, Library, LibraryEvent, WorldBookRequest};
+use super::{Layout, Library, LibraryEvent, WorldBookRequest, usage_label};
 use crate::detail_panel;
 use crate::dialog_controls::{icon_button, labelled_button};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -28,23 +28,20 @@ fn counts_line(book: &WorldBookSummary) -> String {
     format!("{}, {} enabled", entry_count(book.entries), book.enabled)
 }
 
-fn chats_line(book: &WorldBookSummary) -> String {
-    match book.chats {
-        1 => "Used in 1 chat".to_owned(),
-        count => format!("Used in {count} chats"),
-    }
-}
-
 fn switch_label(book: &WorldBookSummary) -> String {
-    format!("Attach {} to every chat", book.name)
+    format!("Attach {} to every session", book.name)
 }
 
 impl Library {
-    /// What the panel says about the World book at the cursor: its entry counts, its chat count
+    /// What the panel says about the World book at the cursor: its entry counts, how many sessions use it
     /// and the accessible label of its switch.
     pub fn world_book_details(&self) -> Option<[String; 3]> {
         let book = self.world_books.rows.selected()?;
-        Some([counts_line(book), chats_line(book), switch_label(book)])
+        Some([
+            counts_line(book),
+            usage_label(book.chats),
+            switch_label(book),
+        ])
     }
 
     /// Why the last change asked of the selected World book did nothing.
@@ -52,7 +49,7 @@ impl Library {
         self.world_books.note.as_deref()
     }
 
-    /// Asks for the book `id` to be attached to every chat, or not, dismissing why the last
+    /// Asks for the book `id` to be attached to every session, or not, dismissing why the last
     /// change asked of it failed.
     fn set_world_book_global(&mut self, id: Uuid, global: bool, cx: &mut Context<Self>) {
         self.world_books.note = None;
@@ -103,14 +100,14 @@ impl Library {
         }
         contents.push(detail_panel::heading(&book.name).into_any_element());
         contents.push(line(counts_line(book)));
-        contents.push(line(chats_line(book)));
+        contents.push(line(usage_label(book.chats)));
         let global = book.global;
         contents.push(
             marked(
                 WORLD_BOOK_GLOBAL_SELECTOR,
                 Switch::new("library-world-book-global-switch")
                     .checked(global)
-                    .label("Attach to every chat")
+                    .label("Attach to every session")
                     .accessibility_label(switch_label(book))
                     .on_click(cx.listener(move |library, checked: &bool, _, cx| {
                         library.set_world_book_global(id, *checked, cx);

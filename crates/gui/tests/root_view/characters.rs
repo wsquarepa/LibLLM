@@ -958,8 +958,8 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
     let ada = character_id(ADA_NAME);
     let question = (
         "Delete character",
-        "Delete \"Ada Lovelace\"? The card and its picture are removed for good. Chats that \
-         used it keep their messages. Used by 2 chats."
+        "Delete \"Ada Lovelace\"? The card and its picture are removed for good. Sessions \
+         that used it keep their messages. Used by 2 sessions."
             .to_owned(),
     );
     click(&mut visual, ada_card());
@@ -1072,8 +1072,8 @@ async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_t
         [(
             "Delete persona",
             "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-             chat; it continues without a persona. It is also the default persona for new \
-             chats."
+             session; it continues without a persona. It is also the default persona for new \
+             sessions."
                 .to_owned()
         )]
     );

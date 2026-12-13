@@ -395,12 +395,19 @@ pub fn rail_count_selector(kind: Kind) -> String {
     format!("library-rail-count-{}", kind.key())
 }
 
+/// `1 session` or `N sessions`.
+pub(crate) fn session_count(count: usize) -> String {
+    match count {
+        1 => "1 session".to_owned(),
+        count => format!("{count} sessions"),
+    }
+}
+
 /// How many sessions use a stored item, as a Library detail or a confirmation says it.
 pub(crate) fn usage_label(count: usize) -> String {
     match count {
         0 => "Used by no sessions".to_owned(),
-        1 => "Used by 1 session".to_owned(),
-        count => format!("Used by {count} sessions"),
+        count => format!("Used by {}", session_count(count)),
     }
 }
 
@@ -565,7 +572,7 @@ pub(crate) enum WorldBookRequest {
     Duplicate(Uuid),
     /// Write the book to a file the user chooses, then toast its path.
     Export(Uuid),
-    /// Attach the book to every chat, or stop. A failure is answered by
+    /// Attach the book to every session, or stop. A failure is answered by
     /// [`Library::note_world_book_switch`].
     SetGlobal {
         id: Uuid,

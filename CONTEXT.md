@@ -92,7 +92,7 @@ One item of a world book: its keys, its content, and the depth and order at whic
 _Avoid_: lore item, world info
 
 **Global world book**:
-A world book attached to every session by the "Attach to every chat" switch in its Library detail panel, in addition to each session's own attachments.
+A world book attached to every session by the "Attach to every session" switch in its Library detail panel, in addition to each session's own attachments.
 _Avoid_: default world book
 
 **Active entry**:

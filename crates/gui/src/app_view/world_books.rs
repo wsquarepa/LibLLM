@@ -14,7 +14,7 @@ use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, EditorId, Library, WorldBookDraft, WorldBookEditor, WorldBookRequest,
+    Arrival, EditorId, Library, WorldBookDraft, WorldBookEditor, WorldBookRequest, session_count,
 };
 
 const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
@@ -28,18 +28,17 @@ fn list_books(db: &Database, config_path: &Path) -> Listed {
     })
 }
 
-/// What a delete confirmation says: the book, and the chats it is attached to, which lose it.
+/// What a delete confirmation says: the book, and the sessions it is attached to, which lose it.
 fn deletion_consequence(book: &WorldBookSummary) -> String {
-    let chats = match book.chats {
-        1 => "1 chat".to_owned(),
-        count => format!("{count} chats"),
-    };
+    let sessions = session_count(book.chats);
     let reach = match (book.chats, book.global) {
         (0, false) => String::new(),
-        (0, true) => " Attached to every chat; it is removed from them.".to_owned(),
-        (1, false) => " Attached to 1 chat; it is removed from it.".to_owned(),
-        (_, false) => format!(" Attached to {chats}; it is removed from them."),
-        (_, true) => format!(" Attached to {chats} and to every chat; it is removed from them."),
+        (0, true) => " Attached to every session; it is removed from them.".to_owned(),
+        (1, false) => " Attached to 1 session; it is removed from it.".to_owned(),
+        (_, false) => format!(" Attached to {sessions}; it is removed from them."),
+        (_, true) => {
+            format!(" Attached to {sessions} and to every session; it is removed from them.")
+        }
     };
     format!(
         "Delete the World book \"{}\"?{reach} This cannot be undone.",
@@ -216,7 +215,7 @@ impl AppView {
     ) {
         let library = library.clone();
         let stored = draft.clone();
-        // Only a book the chip's "+ New World book…" started is attached to a chat.
+        // Only a book the chip's "+ New World book…" started is attached to a session.
         let attach_to = self
             .world_book_for_chat
             .clone()
@@ -292,8 +291,8 @@ impl AppView {
         );
     }
 
-    /// Attaches the book to every chat, or stops, through `config.toml`; the next turn of every
-    /// chat reads it. A failure is shown at the switch, or in a toast once the book is off the
+    /// Attaches the book to every session, or stops, through `config.toml`; the next turn of
+    /// every session reads it. A failure is shown at the switch, or in a toast once the book is off the
     /// screen.
     fn set_world_book_global(
         &mut self,
@@ -324,9 +323,9 @@ impl AppView {
                         });
                     if !noted {
                         let title = if global {
-                            "Could not attach the World book to every chat"
+                            "Could not attach the World book to every session"
                         } else {
-                            "Could not detach the World book from every chat"
+                            "Could not detach the World book from every session"
                         };
                         feedback::failure(title, reason, window, cx);
                     }
@@ -336,7 +335,7 @@ impl AppView {
         );
     }
 
-    /// Asks before deleting, naming the chats the book is attached to.
+    /// Asks before deleting, naming the sessions the book is attached to.
     fn confirm_world_book_deletion(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let config_path = self.config_path(cx);
         self.read(
@@ -429,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_confirmation_names_the_chats_the_book_leaves() {
+    fn a_delete_confirmation_names_the_sessions_the_book_leaves() {
         let says = |chats, global| deletion_consequence(&book(chats, global));
 
         assert_eq!(
@@ -438,18 +437,18 @@ mod tests {
         );
         assert_eq!(
             says(1, false),
-            "Delete the World book \"Lore\"? Attached to 1 chat; it is removed from it. \
+            "Delete the World book \"Lore\"? Attached to 1 session; it is removed from it. \
              This cannot be undone."
         );
         assert_eq!(
             says(0, true),
-            "Delete the World book \"Lore\"? Attached to every chat; it is removed from them. \
+            "Delete the World book \"Lore\"? Attached to every session; it is removed from them. \
              This cannot be undone."
         );
         assert_eq!(
             says(3, true),
-            "Delete the World book \"Lore\"? Attached to 3 chats and to every chat; it is \
-             removed from them. This cannot be undone."
+            "Delete the World book \"Lore\"? Attached to 3 sessions and to every session; \
+             it is removed from them. This cannot be undone."
         );
     }
 }

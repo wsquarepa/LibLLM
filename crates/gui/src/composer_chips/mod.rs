@@ -62,7 +62,7 @@ pub use self::sampling::{
 };
 pub use self::world_books::{
     ACTIVE_ENTRIES_SELECTOR, WORLD_BOOK_NEW_SELECTOR, active_entry_open_selector,
-    world_book_all_chats_selector, world_book_edit_selector, world_book_option_selector,
+    world_book_edit_selector, world_book_every_session_selector, world_book_option_selector,
 };
 use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::PortraitId;
@@ -1203,7 +1203,7 @@ mod tests {
         show_presets_named(&["A", "B", "C", "D", "E", "F", "G"], chips, cx);
     }
 
-    /// Books that the session attaches itself, does not attach, and that every chat attaches.
+    /// Books that the session attaches itself, does not attach, and that every session attaches.
     fn show_books(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
         show_chosen(Chosen::default(), chips, cx);
         let book = |number: u128, name: &str| SessionBook {
@@ -1341,7 +1341,7 @@ mod tests {
                 sampling_edit_selector(id),
                 sampling_duplicate_selector(id),
                 world_book_option_selector(id),
-                world_book_all_chats_selector(id),
+                world_book_every_session_selector(id),
                 world_book_edit_selector(id),
                 prompt_option_selector(id),
             ]
@@ -1587,7 +1587,7 @@ mod tests {
                     ("space", None),
                     ("down enter", Some(EditWorldBook(one))),
                     ("down space", Some(detach)),
-                    // The last book is attached to every chat, so it opens but does not toggle.
+                    // The last book is attached to every session, so it opens but does not toggle.
                     ("up enter", Some(EditWorldBook(three))),
                     ("up space", None),
                     (edit, None),

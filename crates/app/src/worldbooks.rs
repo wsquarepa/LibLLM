@@ -1,7 +1,7 @@
 //! Operations on the World book library: listing with counts, renaming, duplicating, attaching a
-//! book to every chat, and deleting a book from everywhere.
+//! book to every session, and deleting a book from everywhere.
 //!
-//! A book is attached to every chat by its UUID in the `config.toml` `worldbooks` list
+//! A book is attached to every session by its UUID in the `config.toml` `worldbooks` list
 //! (ADR-0027). That list may still hold 3.x names until the config rewrite after the World book
 //! migration succeeds, so an entry counts as naming a book by [`configured_worldbook_id`].
 
@@ -31,7 +31,7 @@ pub struct WorldBookSummary {
     pub enabled: usize,
     /// How many sessions attach the book themselves.
     pub chats: usize,
-    /// Whether the configuration attaches the book to every chat.
+    /// Whether the configuration attaches the book to every session.
     pub global: bool,
 }
 
@@ -58,13 +58,13 @@ pub enum DeleteError {
     Database(#[from] DbError),
     #[error(
         "the World book was deleted, but config.toml could not be checked or updated to stop \
-         attaching it to every chat"
+         attaching it to every session"
     )]
     Config(#[source] ConfigError),
 }
 
 /// Every stored World book in name order, each marked global when the config at `config_path`
-/// attaches it to every chat. Errors when the books cannot be read or the config cannot be read
+/// attaches it to every session. Errors when the books cannot be read or the config cannot be read
 /// or parsed.
 pub fn list(db: &Database, config_path: &Path) -> Result<Vec<WorldBookSummary>, WorldBookError> {
     let config = adamantine_config::load_at(config_path)?;
@@ -89,7 +89,7 @@ pub struct SessionBook {
     pub id: Uuid,
     pub name: String,
     pub entries: usize,
-    /// Whether the configuration attaches the book to every chat, which the Session cannot undo.
+    /// Whether the configuration attaches the book to every session, which the Session cannot undo.
     pub global: bool,
     /// Whether the Session attaches the book itself. A global book can be attached this way too,
     /// and the link matters again if the book stops being global.
@@ -104,7 +104,7 @@ impl SessionBook {
 }
 
 /// The World books that apply to a Session's turns, in the order their entries are scanned: the
-/// `global` ones, which the configuration attaches to every chat, then the Session's own
+/// `global` ones, which the configuration attaches to every session, then the Session's own
 /// `attached` ones, each once. A book applies when either list holds it.
 pub(crate) fn applying_ids(global: &[Uuid], attached: &[Uuid]) -> Vec<Uuid> {
     let mut applying: Vec<Uuid> = Vec::with_capacity(global.len() + attached.len());
@@ -257,7 +257,7 @@ fn write_global(
     config.save()
 }
 
-/// Attaches the World book `id` to every chat, or stops attaching it, through the config at
+/// Attaches the World book `id` to every session, or stops attaching it, through the config at
 /// `config_path`. A session's own attachment to the book is left as it is. Errors when the books
 /// cannot be listed, or the config cannot be read, parsed or written.
 pub fn set_global(

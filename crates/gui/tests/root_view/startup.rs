@@ -7,13 +7,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::chat::system_clock;
-use adamantine_app::data_dir::DataDirState;
+use adamantine_app::data_dir::{DataDirState, set_up_passkey};
 use adamantine_app::os_reauth::AppWindowSlot;
 #[cfg(unix)]
 use adamantine_app::remembered_device::CredentialStore;
 use adamantine_app::settings::Environment;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use adamantine_core::config::Config;
+use adamantine_core::crypto::DerivedKey;
 #[cfg(unix)]
 use adamantine_gui::app_view::REMEMBERED_DEVICE_SETTINGS_SELECTOR;
 use adamantine_gui::app_view::{
@@ -33,6 +34,7 @@ use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::startup::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
 };
+use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use gpui_component::WindowExt as _;
 #[cfg(unix)]
@@ -100,6 +102,61 @@ async fn unlocking_leaves_the_keyboard_to_an_open_dialog(cx: &mut TestAppContext
 
     assert!(dialog_open(&mut visual));
     assert!(!composer_focused(&view, &mut visual));
+}
+
+fn stored_database() -> Vec<u8> {
+    std::fs::read(adamantine_config::data_dir().join("data.db")).expect("the database is read")
+}
+
+/// Gives the database of the data directory the schema version of a newer build, and returns
+/// its bytes.
+fn stamped_by_a_newer_build(key: Option<&DerivedKey>) -> Vec<u8> {
+    let connection = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    if let Some(key) = key {
+        connection
+            .execute_batch(&key.key_pragma())
+            .expect("the key is set");
+    }
+    stamp_newer_schema(&connection).expect("the newer version is stored");
+    drop(connection);
+    stored_database()
+}
+
+#[gpui::test]
+async fn a_plaintext_database_of_a_newer_build_is_refused_on_the_error_screen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let before = stamped_by_a_newer_build(None);
+
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert!(rendered(&mut visual, ERROR_SELECTOR).is_some());
+    let message = error_message(&view, &visual);
+    assert!(message.contains("update the app to open it"), "{message}");
+    assert!(stored_database() == before);
+}
+
+#[gpui::test]
+async fn an_encrypted_database_of_a_newer_build_is_refused_on_the_unlock_screen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let (_, keys) = set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    let before = stamped_by_a_newer_build(Some(keys.db_key()));
+    let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
+
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+
+    let message = unlock_error(&view, &visual).expect("the unlock screen names the reason");
+    assert!(message.contains("update the app to open it"), "{message}");
+    assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
+    assert!(stored_database() == before);
 }
 
 /// Opens an encrypted directory with an askpass program that runs the shell `body`.

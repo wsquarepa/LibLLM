@@ -200,6 +200,18 @@ pub enum DbError {
         current: i64,
     },
 
+    /// A newer build wrote the database. No handle is ever opened on one, so nothing reads it by
+    /// rules this build does not know, and nothing writes to it.
+    #[error(
+        "the database {} has schema version {found}, newer than the {current} this version of the app knows; update the app to open it",
+        path.display()
+    )]
+    SchemaNewer {
+        path: PathBuf,
+        found: i64,
+        current: i64,
+    },
+
     /// Export database was asked to write its copy where the database it copies, or one of its
     /// WAL files, is: the copy would replace the database itself.
     #[error(

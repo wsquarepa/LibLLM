@@ -83,6 +83,10 @@ The lock is held on the empty file `<data_dir>/.lock`; its holder's pid is publi
 
 A read-only command (`search`, `db dump`, and `db sql` or `db shell` without `--write`) exits with code `5` when the database was last written by an older build. Read-only commands hold no writer lock, so they never upgrade the schema. Run any writing `admc` command (for example `admc -d <dir> -m "hi"` or `admc import`) or open the desktop app once, then retry.
 
+## Database Schema Is Newer Than This Build
+
+The desktop app and `admc` refuse a database that a newer version wrote, with "update the app to open it", and leave it as it was. This happens after going back to an earlier version. Update to at least the version that last opened the database, or restore a backup made before that update with `admc recover restore <id>`.
+
 ## Update Problems
 
 Check the installed version:

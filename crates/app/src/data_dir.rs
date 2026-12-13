@@ -789,7 +789,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
-    use adamantine_storage::db::migrations::rewind::rewind_schema;
+    use adamantine_core::text::error_chain;
+    use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
     use zeroize::Zeroizing;
 
     use super::{
@@ -1062,6 +1063,54 @@ mod tests {
         let error = open_plaintext(dir.path()).err().unwrap();
 
         assert!(matches!(error, DataDirError::PlaintextUnreadable { .. }));
+    }
+
+    /// The bytes of `config.toml` and the database in `dir`.
+    fn stored(dir: &Path) -> [Vec<u8>; 2] {
+        ["config.toml", "data.db"].map(|name| fs::read(dir.join(name)).unwrap())
+    }
+
+    #[test]
+    fn a_directory_a_newer_build_wrote_is_refused_and_left_as_it_was() {
+        for passkey_text in [None, Some(PASSKEY)] {
+            let dir = tempfile::tempdir().unwrap();
+            let connection = match passkey_text {
+                None => {
+                    set_up_plaintext(dir.path()).unwrap();
+                    rusqlite::Connection::open(dir.path().join("data.db")).unwrap()
+                }
+                Some(text) => {
+                    let (_, keys) = set_up_passkey(dir.path(), passkey(text)).unwrap();
+                    let connection =
+                        rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+                    connection
+                        .execute_batch(&keys.db_key().key_pragma())
+                        .unwrap();
+                    connection
+                }
+            };
+            stamp_newer_schema(&connection).unwrap();
+            drop(connection);
+            fs::write(dir.path().join("config.toml"), "[macros]\nhi = \"there\"\n").unwrap();
+            let before = stored(dir.path());
+
+            let message = match passkey_text {
+                None => open_plaintext(dir.path())
+                    .err()
+                    .map(|error| error_chain(&error)),
+                Some(text) => unlock(dir.path(), passkey(text))
+                    .err()
+                    .map(|error| error_chain(&error)),
+            }
+            .expect("a newer schema is refused");
+
+            assert!(message.contains("update the app to open it"), "{message}");
+            assert!(
+                stored(dir.path()) == before,
+                "encrypted: {}",
+                passkey_text.is_some()
+            );
+        }
     }
 
     #[test]

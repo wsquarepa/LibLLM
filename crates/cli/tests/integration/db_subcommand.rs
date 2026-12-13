@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::persona::PersonaFile;
 use adamantine_storage::db::Database;
-use adamantine_storage::db::migrations::rewind::rewind_schema;
+use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
 use common::client_bin;
 
 #[test]
@@ -153,6 +153,56 @@ fn read_only_commands_refuse_an_older_schema_and_leave_it_unmigrated() {
         );
     }
     assert!(!dump_path.exists());
+}
+
+#[test]
+fn every_command_refuses_a_newer_schema_and_writes_nothing() {
+    let dir = common::temp_dir();
+    let outside = common::temp_dir();
+    let db_path = dir.path().join("data.db");
+    common::seed_persona_db(&db_path);
+    stamp_newer_schema(&rusqlite::Connection::open(&db_path).unwrap()).unwrap();
+    let before = std::fs::read(&db_path).unwrap();
+    let dump_path = outside.path().join("copy.db");
+    let persona_path = outside.path().join("bob.txt");
+    std::fs::write(&persona_path, "wise").unwrap();
+    let commands: [&[&str]; 8] = [
+        &["search", "alice"],
+        &["db", "sql", "SELECT 1;"],
+        &["db", "shell"],
+        &["db", "dump", "--yes", dump_path.to_str().unwrap()],
+        &["preset", "list", "--kind", "instruct"],
+        &["db", "sql", "--write", "SELECT 1;"],
+        &[
+            "import",
+            "--type",
+            "persona",
+            persona_path.to_str().unwrap(),
+        ],
+        &["-m", "hi"],
+    ];
+
+    for command in commands {
+        let output = Command::new(client_bin())
+            .args(["-d", dir.path().to_str().unwrap(), "--no-encrypt"])
+            .args(command)
+            .stdin(Stdio::null())
+            .output()
+            .expect("spawn client");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        assert!(
+            stderr.contains("update the app to open it"),
+            "{command:?}: {stderr}"
+        );
+        assert!(
+            std::fs::read(&db_path).unwrap() == before,
+            "{command:?} wrote to the database"
+        );
+    }
+    assert!(!dump_path.exists());
+    assert!(!dir.path().join("backups").exists());
 }
 
 #[test]

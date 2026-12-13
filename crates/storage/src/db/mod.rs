@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use rusqlite::{Connection, OpenFlags, Row, types::Type};
+use rusqlite::{Connection, OpenFlags, Row, config::DbConfig, types::Type};
 use uuid::Uuid;
 
 use crate::error::{DbError, Result, query_error};
@@ -101,7 +101,19 @@ fn apply_key(conn: &Connection, key: &DerivedKey) -> Result<()> {
         .map_err(query_error("failed to set database encryption key"))
 }
 
+fn refuse_newer_schema(found: i64, path: &Path) -> Result<()> {
+    if found > CURRENT_VERSION {
+        return Err(DbError::SchemaNewer {
+            path: path.to_path_buf(),
+            found,
+            current: CURRENT_VERSION,
+        });
+    }
+    Ok(())
+}
+
 fn require_current_schema(found: i64, path: &Path) -> Result<()> {
+    refuse_newer_schema(found, path)?;
     if found < CURRENT_VERSION {
         return Err(DbError::SchemaOutdated {
             path: path.to_path_buf(),
@@ -113,21 +125,29 @@ fn require_current_schema(found: i64, path: &Path) -> Result<()> {
 }
 
 /// Opens the connection at `path` with the key, WAL journaling, owner-only file permissions and
-/// foreign keys that every database handle uses. The schema is left as it is.
-fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
+/// foreign keys that every database handle uses, and returns it with the schema version found,
+/// which is left as it is. Errors with [`DbError::SchemaNewer`] before anything is written.
+fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<(Connection, i64)> {
     let conn = Connection::open(path).map_err(query_error(format_args!(
         "failed to open database: {}",
         path.display()
     )))?;
+    if let Some(key) = key {
+        apply_key(&conn, key)?;
+    }
+    let version = migrations::schema_version(&conn)?;
+    if let Err(newer) = refuse_newer_schema(version, path) {
+        // Closing the last connection would otherwise move a write-ahead log the newer build
+        // left into the database.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(query_error("failed to leave the write-ahead log as it is"))?;
+        return Err(newer);
+    }
 
     adamantine_core::crypto::chmod_0600(path).map_err(|source| DbError::Io {
         context: format!("failed to restrict permissions: {}", path.display()),
         source,
     })?;
-
-    if let Some(key) = key {
-        apply_key(&conn, key)?;
-    }
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
         .map_err(query_error("failed to enable WAL mode"))?;
@@ -157,7 +177,7 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<Connection> {
 
     enable_foreign_keys(&conn)?;
 
-    Ok(conn)
+    Ok((conn, version))
 }
 
 fn enable_foreign_keys(conn: &Connection) -> Result<()> {
@@ -179,7 +199,9 @@ pub struct Database {
 
 impl Database {
     /// Opens the database at `path`, creating it when missing, and migrates its schema to
-    /// [`CURRENT_VERSION`]. Only a writer, which holds the data directory's lock, may call this.
+    /// [`CURRENT_VERSION`]. Errors with [`DbError::SchemaNewer`], as every way of opening a
+    /// database does, when a newer build wrote it. Only a writer, which holds the data
+    /// directory's lock, may call this.
     /// A writer must open a data directory through `adamantine_app::data_dir::open_database`:
     /// this migrates with default [`MigrationInputs`], so a pending preset, regex rule or macro
     /// import would be skipped for good.
@@ -203,7 +225,7 @@ impl Database {
             path = path_str.as_str(),
             encrypted = encrypted
             ; {
-                let conn = connect(path, key)?;
+                let (conn, _) = connect(path, key)?;
                 migrations::run_migrations_with_inputs(&conn, inputs)?;
                 Ok(Self { conn, path: path.to_path_buf() })
             }
@@ -230,8 +252,8 @@ impl Database {
             path = path_str.as_str(),
             encrypted = encrypted
             ; {
-                let conn = connect(path, key)?;
-                require_current_schema(migrations::schema_version(&conn)?, path)?;
+                let (conn, version) = connect(path, key)?;
+                require_current_schema(version, path)?;
                 Ok(Self { conn, path: path.to_path_buf() })
             }
         )
@@ -248,8 +270,8 @@ impl Database {
         Ok(database)
     }
 
-    /// [`Self::open_read_only`] without the demand for a current schema, returning the schema
-    /// version found. The caller may only read what a database of that version holds.
+    /// [`Self::open_read_only`] for a database of this build's schema or an older one, returning
+    /// the schema version found. The caller may only read what a database of that version holds.
     pub fn open_read_only_at_any_version(
         path: &Path,
         key: Option<&DerivedKey>,
@@ -276,6 +298,7 @@ impl Database {
                 }
                 enable_foreign_keys(&conn)?;
                 let version = migrations::schema_version(&conn)?;
+                refuse_newer_schema(version, path)?;
                 Ok((Self { conn, path: path.to_path_buf() }, version))
             }
         )
@@ -345,7 +368,7 @@ impl Database {
             // The old connection is closed first, so that a failure to reopen cannot leave it
             // in use.
             self.conn = Connection::open_in_memory()?;
-            self.conn = connect(&self.path, Some(old_key))?;
+            (self.conn, _) = connect(&self.path, Some(old_key))?;
             Err(DbError::RekeyUnconfirmed {
                 path: self.path.clone(),
                 source: Box::new(source),

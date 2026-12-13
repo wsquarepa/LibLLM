@@ -5,10 +5,10 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
-use adamantine_app::data_dir::{DataDirState, classify, read_salt};
+use adamantine_app::data_dir::{DataDirState, UnlockError, classify, read_salt};
 use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
-use adamantine_app::remembered_device::{self, CredentialStore};
+use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_core::crypto;
 use adamantine_core::crypto::{KeySet, derive_key_set};
 use adamantine_core::text::error_chain;
@@ -204,8 +204,8 @@ fn remembered_keys(
     }
 }
 
-/// [`remembered_keys`] without its warning on stderr. Errors only for a database too old to open
-/// read-only, which no other key source would open either.
+/// [`remembered_keys`] without its warning on stderr. Errors only for a database of a newer build,
+/// or one too old to open read-only, which no other key source would open either.
 fn consult_remembered(
     sources: UnlockSources<'_>,
     data_dir: &Path,
@@ -225,18 +225,22 @@ fn consult_remembered(
         }
     }
     if matches!(key_use, KeyUse::WriteDatabase) {
-        return Ok(
-            match remembered_device::unlock(sources.store, sources.os_check(), data_dir) {
-                Ok((opened, keys)) => {
-                    warn_skipped_imports(&opened);
-                    Remembered::Keys(ResolvedKeys {
-                        keys,
-                        database: Some(opened.database),
-                    })
-                }
-                Err(error) => Remembered::NotUsed(format!("Warning: {}", error_chain(&error))),
-            },
-        );
+        return match remembered_device::unlock(sources.store, sources.os_check(), data_dir) {
+            Ok((opened, keys)) => {
+                warn_skipped_imports(&opened);
+                Ok(Remembered::Keys(ResolvedKeys {
+                    keys,
+                    database: Some(opened.database),
+                }))
+            }
+            Err(RememberedDeviceError::Unlock(error)) if is_newer_schema(&error) => {
+                Err(error.into())
+            }
+            Err(error) => Ok(Remembered::NotUsed(format!(
+                "Warning: {}",
+                error_chain(&error)
+            ))),
+        };
     }
 
     let salt = match read_salt(data_dir) {
@@ -265,16 +269,29 @@ fn consult_remembered(
     let path = data_dir.join("data.db");
     let database = match key_use {
         KeyUse::ReadDatabase => Database::open_for_reading(&path, Some(keys.db_key())).map(Some),
-        _ => Database::open_read_only_at_any_version(&path, Some(keys.db_key())).map(|_| None),
+        _ => match Database::open_read_only_at_any_version(&path, Some(keys.db_key())) {
+            // The keys read the version, so they are the right ones.
+            Ok(_) | Err(DbError::SchemaNewer { .. }) => Ok(None),
+            Err(error) => Err(error),
+        },
     };
     match database {
         Ok(database) => Ok(Remembered::Keys(ResolvedKeys { keys, database })),
-        Err(error @ DbError::SchemaOutdated { .. }) => Err(error.into()),
+        Err(error @ (DbError::SchemaOutdated { .. } | DbError::SchemaNewer { .. })) => {
+            Err(error.into())
+        }
         Err(error) => Ok(Remembered::NotUsed(format!(
             "Warning: Remembered device not used: {}",
             error_chain(&error)
         ))),
     }
+}
+
+fn is_newer_schema(error: &UnlockError) -> bool {
+    matches!(
+        error,
+        UnlockError::Storage { source, .. } if matches!(**source, DbError::SchemaNewer { .. })
+    )
 }
 
 pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result<KeySet> {
@@ -331,6 +348,7 @@ mod tests {
     use adamantine_app::data_dir::set_up_passkey;
     use adamantine_app::os_reauth::{OsReauthError, ScriptedAuthenticator};
     use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
+    use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
 
     use super::*;
 
@@ -544,6 +562,34 @@ mod tests {
             );
         }
         assert_eq!(authenticator.checks(), 0);
+    }
+
+    #[test]
+    fn a_newer_database_stops_every_use_but_one_that_needs_only_its_keys() {
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+        let (dir, keys) = opted_in_directory(&store, Gate::Ungated);
+        let connection = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        connection
+            .execute_batch(&keys.db_key().key_pragma())
+            .unwrap();
+        stamp_newer_schema(&connection).unwrap();
+        drop(connection);
+        let resolve = |key_use| {
+            resolve_derived_key(sources(&store, &authenticator), dir.path(), None, key_use)
+        };
+
+        for key_use in [KeyUse::WriteDatabase, KeyUse::ReadDatabase] {
+            let error = resolve(key_use).err().expect("a newer schema is refused");
+            assert!(
+                format!("{error:#}").contains("update the app to open it"),
+                "{error:#}"
+            );
+        }
+        assert_eq!(
+            resolve(KeyUse::KeysOnly).unwrap().keys.to_bytes(),
+            keys.to_bytes()
+        );
     }
 
     /// Writes an executable `/bin/sh` askpass program printing [`PASSKEY`] into `dir`. A child

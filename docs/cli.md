@@ -209,6 +209,8 @@ admc db import --yes edited.db
 
 Read-only database commands and `search` exit with code `1` on a missing database. Run a writing command or open the desktop app to create it first. An older schema exits with code `5`.
 
+Every command that opens the database refuses one written by a newer version of the app, with exit code `1` and nothing written, and asks you to update. `db import` and `recover restore` replace such a database instead of opening it, so they still run.
+
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 
 Commands that write to the data directory hold an exclusive writer lock at `<data_dir>/.lock` before opening the database and through any automatic backup. These include saved `-m` prompts, `--continue`, `import`, `edit`, `preset forget-dismissals` and the other `preset` commands but `list`, `show` and `export`, `recover restore`, `recover rebuild-index`, `db import`, and `db sql` / `db shell` with `--write`. The interactive recovery menu also takes the lock because it can restore or rebuild.

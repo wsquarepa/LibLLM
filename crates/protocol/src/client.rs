@@ -1,6 +1,6 @@
 //! HTTP client for the llama.cpp completions API with streaming support.
 
-use std::io::{self, Write};
+use std::io;
 use std::time::Instant;
 
 use crate::error::{ApiError, Result};
@@ -210,29 +210,6 @@ impl ApiClient {
             "client.models"
         );
         Ok(name)
-    }
-
-    /// Streams a completion request, writing each token to `writer` as it arrives.
-    ///
-    /// Returns the full concatenated response on success.
-    pub async fn stream_completion(
-        &self,
-        prompt: &str,
-        stop_tokens: &[&str],
-        sampling: &SamplingParams,
-        writer: &mut impl Write,
-    ) -> Result<String> {
-        let tokens = self
-            .stream_completion_tokens(prompt, stop_tokens, sampling)
-            .await?;
-        tokio::pin!(tokens);
-        let mut reply = String::new();
-        while let Some(text) = tokens.try_next().await? {
-            writer.write_all(text.as_bytes())?;
-            writer.flush()?;
-            reply.push_str(&text);
-        }
-        Ok(reply)
     }
 
     /// A successful return means the server accepted the prompt. Reading the stream yields
@@ -831,6 +808,15 @@ mod tests {
         assert!(client.fetch_server_context_size().await.is_none());
     }
 
+    /// The whole reply to `prompt`, read as a stream.
+    async fn streamed(client: &ApiClient, prompt: &str) -> Result<String> {
+        client
+            .stream_completion_tokens(prompt, &[], &SamplingParams::default())
+            .await?
+            .try_collect()
+            .await
+    }
+
     /// The body of the error each request that reads one returns when the server answers 500
     /// with `body`.
     async fn error_bodies(body: &str) -> [String; 2] {
@@ -845,9 +831,7 @@ mod tests {
         let sampling = SamplingParams::default();
 
         let complete = client.complete("hi", &[], &sampling).await;
-        let stream = client
-            .stream_completion("hi", &[], &sampling, &mut Vec::new())
-            .await;
+        let stream = streamed(&client, "hi").await;
 
         [complete, stream].map(|result| match result {
             Err(ApiError::HttpStatus { status: 500, body }) => body,
@@ -950,10 +934,7 @@ mod tests {
         let log = CapturedLog::default();
         let _guard = tracing::subscriber::set_default(registry().with(log.clone()));
 
-        let streamed = client
-            .stream_completion(PROMPT, &[], &sampling, &mut Vec::new())
-            .await
-            .unwrap_err();
+        let streamed = streamed(&client, PROMPT).await.unwrap_err();
         client.complete(PROMPT, &[], &sampling).await.unwrap_err();
         crate::summarize::Summarizer::new(client, PROMPT.to_owned())
             .summarize(
@@ -1200,16 +1181,10 @@ mod tests {
             "complete leaked secret: {complete_err}"
         );
 
-        let mut sink = Vec::new();
-        let stream_err = shown(
-            &client
-                .stream_completion("hi", &[], &sampling, &mut sink)
-                .await
-                .unwrap_err(),
-        );
+        let stream_err = shown(&streamed(&client, "hi").await.unwrap_err());
         assert!(
             !stream_err.contains(SECRET),
-            "stream_completion leaked secret: {stream_err}"
+            "stream_completion_tokens leaked secret: {stream_err}"
         );
     }
 

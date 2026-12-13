@@ -975,17 +975,20 @@ impl SettingsModal {
         Some(format!("Set by {variable}"))
     }
 
-    /// Puts the saved settings back into every control, discarding unsaved text.
+    /// Puts the saved settings back into every control. An input that holds text typed since it
+    /// last showed a setting keeps it.
     pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.read(cx);
         let saved = settings.saved().clone();
-        let texts: Vec<_> = self
+        let followed: Vec<_> = self
             .texts
             .iter()
-            .map(|entry| entry.setting.saved(settings))
+            .map(|entry| entry.follow(settings, cx))
             .collect();
-        for (entry, text) in self.texts.iter().zip(texts) {
-            entry.set_text(&text, window, cx);
+        for (entry, saved) in self.texts.iter_mut().zip(followed) {
+            if let Some(saved) = saved {
+                entry.follow_to(saved, window, cx);
+            }
         }
         self.show_chosen_persona(window, cx);
         self.show_chosen_theme(window, cx);

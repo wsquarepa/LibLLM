@@ -1138,7 +1138,7 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
     assert!(error.contains("api_url"), "{error}");
     assert_eq!(saved_config().api_url, None);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
-    assert_eq!(shown.value, "http://localhost:5001/v1");
+    assert_eq!(shown.value, "not a url");
 }
 
 #[gpui::test]
@@ -2607,4 +2607,62 @@ async fn a_refused_change_moves_no_row_of_the_page(cx: &mut TestAppContext) {
         .expect("the refusal is shown");
     click(&mut visual, "settings-error-details");
     assert_report_text(&shown, "Settings", &[&error]);
+}
+
+/// Types `text` into the input at `selector` in place of its text, without committing it and
+/// without waiting for the writes under way.
+fn type_unsettled(visual: &mut VisualTestContext, selector: &'static str, text: &str) {
+    activate_window(visual);
+    click_unsettled(visual, selector);
+    visual.simulate_keystrokes(SELECT_ALL_KEYS);
+    visual.simulate_input(text);
+    visual.run_until_parked();
+}
+
+fn shown_field(view: &Entity<AppView>, visual: &VisualTestContext, field: Field) -> String {
+    settings_modal(view, visual).read_with(visual, |settings, cx| settings.field(field, cx).value)
+}
+
+#[gpui::test]
+async fn text_typed_while_the_write_of_another_setting_runs_is_kept(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Basic);
+    click(&mut visual, section_selector(Section::Appearance));
+    let held = HeldConfigWrite::new();
+
+    click_unsettled(&mut visual, THEME_SELECTOR);
+    click_unsettled(&mut visual, leak(theme_option_selector(&ThemeChoice::Dark)));
+    click_unsettled(&mut visual, section_selector(Section::Connection));
+    type_unsettled(&mut visual, Field::BasicUsername.selector(), "ada");
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
+    assert_eq!(shown_field(&view, &visual, Field::BasicUsername), "ada");
+}
+
+#[gpui::test]
+async fn text_typed_on_after_it_was_entered_survives_the_write_of_what_was_entered(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let held = HeldConfigWrite::new();
+
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "http://a.test/v1");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.simulate_input("/more");
+    visual.run_until_parked();
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(saved_config().api_url.as_deref(), Some("http://a.test/v1"));
+    assert_eq!(
+        shown_field(&view, &visual, Field::ApiUrl),
+        "http://a.test/v1/more"
+    );
 }

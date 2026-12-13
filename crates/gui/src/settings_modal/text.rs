@@ -104,6 +104,9 @@ enum TextInput {
 pub(super) struct TextEntry {
     pub(super) setting: TextSetting,
     input: TextInput,
+    /// The text last put into the input from the settings. Text that differs from it, and from
+    /// what the settings say, was typed since, and is not replaced.
+    shown: String,
 }
 
 impl TextEntry {
@@ -126,7 +129,11 @@ impl TextEntry {
                 move |view, text, _, cx| on_commit(view, setting, text, cx),
             ))
         };
-        Self { setting, input }
+        Self {
+            setting,
+            input,
+            shown: String::new(),
+        }
     }
 
     pub(super) fn text(&self, cx: &App) -> String {
@@ -161,6 +168,23 @@ impl TextEntry {
             TextInput::Line(input) => input.set_text(text, window, cx),
             TextInput::Area(area) => area.set_text(text, window, cx),
         }
+    }
+
+    /// What the input is to hold now that `settings` say what they do, or `None` to leave it as
+    /// it is: the user typed text of their own since the input was last set, and not what the
+    /// settings say.
+    pub(super) fn follow(&self, settings: &SettingsStore, cx: &App) -> Option<String> {
+        let text = self.text(cx);
+        let follows = text == self.shown || self.setting.change(&text, settings).is_none();
+        follows.then(|| self.setting.saved(settings))
+    }
+
+    /// Sets the input to `saved`, which [`Self::follow`] returned.
+    pub(super) fn follow_to(&mut self, saved: String, window: &mut Window, cx: &mut App) {
+        if self.text(cx) != saved {
+            self.set_text(&saved, window, cx);
+        }
+        self.shown = saved;
     }
 
     /// The input, `read_only` when it cannot be edited, which `label` names for assistive

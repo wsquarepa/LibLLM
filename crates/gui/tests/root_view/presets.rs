@@ -844,12 +844,6 @@ fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
     click(visual, leak(selector));
 }
 
-fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    library_closed(view, visual)
-        && !dialog_open(visual)
-        && chip_focused(view, visual, ChipKind::Sampling)
-}
-
 #[gpui::test]
 async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_the_chat(
     cx: &mut TestAppContext,
@@ -872,12 +866,12 @@ async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_th
     );
     set_parameter(&mut visual, Parameter::Temperature, "0.4");
     click(&mut visual, EDITOR_SAVE_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(stored_preset(creative).params.temperature, 0.4);
 
     from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -934,13 +928,13 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
     assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
 
     from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
     click(&mut visual, EDITOR_SAVE_SELECTOR);
 
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     let stored = sampling_presets::list(&stored_database()).expect("presets are listed");
     let copy = stored
         .iter()
@@ -965,7 +959,7 @@ async fn a_new_preset_from_the_chip_returns_to_the_chat_when_saved(cx: &mut Test
     );
     type_into_focus(&mut visual, "Terse");
     press(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(stored_preset_names(), ["Creative", "Default", "Terse"]);
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
@@ -998,7 +992,10 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
             "{keystrokes}"
         );
         press(&mut visual, "escape");
-        assert!(back_in_the_chat(&view, &mut visual), "{keystrokes}");
+        assert!(
+            back_on_the_chip(&view, &mut visual, ChipKind::Sampling),
+            "{keystrokes}"
+        );
     }
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
     assert_eq!(linked_preset(&id), DEFAULT_SAMPLING_PRESET_ID);

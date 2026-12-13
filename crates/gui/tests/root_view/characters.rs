@@ -1209,12 +1209,6 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     assert_eq!(completion_prompts(&runtime, &server).len(), 1);
 }
 
-fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    library_closed(view, visual)
-        && !dialog_open(visual)
-        && chip_focused(view, visual, ChipKind::Character)
-}
-
 #[gpui::test]
 async fn a_character_edited_in_the_library_applies_to_the_open_chat_from_the_next_turn(
     cx: &mut TestAppContext,
@@ -1291,7 +1285,7 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     type_into_focus(&mut visual, "Grace Hopper");
     save(&mut visual);
 
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_on_the_chip(&view, &mut visual, ChipKind::Character));
     let grace = stored_named("Grace Hopper").expect("Save stores the character");
     assert_eq!(stored_card(&grace).name, "Grace Hopper");
     assert_eq!(

@@ -443,11 +443,9 @@ impl AppView {
         if window.has_active_dialog(cx) {
             self.close_every_dialog(window, cx);
         }
-        if !self.sidebar_collapsed() {
-            // The dialog hands the focus back to whatever holds it as it opens.
-            let gear = self.sidebar.read(cx).settings_button_focus().clone();
-            window.focus(&gear, cx);
-        }
+        // The dialog hands the focus back to whatever holds it as it opens.
+        let returns_focus = self.focus_after_modal(window, cx);
+        window.focus(&returns_focus, cx);
 
         let about = About {
             version: self.update_check.version.clone(),

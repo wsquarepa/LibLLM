@@ -63,8 +63,8 @@ impl LibraryStart {
 /// A Library that is built but has no dialog yet, because the editor it starts on is still being
 /// read. Showing it earlier would paint its default section for the time the read takes.
 pub(super) struct HiddenLibrary {
-    /// What had the focus when the Library was asked for, where closing the dialog returns it.
-    returns_focus: Option<FocusHandle>,
+    /// [`AppView::focus_after_modal`] as the Library was asked for.
+    returns_focus: FocusHandle,
 }
 
 /// A [`LibraryStart`] split by the section that opens it, each of which waits for its own
@@ -369,7 +369,7 @@ impl AppView {
         self.chat
             .update(cx, |chat, cx| chat.abandon_composer_edit(window, cx));
         let reads = start.reads_before_opening();
-        let returns_focus = window.focused(cx);
+        let returns_focus = self.focus_after_modal(window, cx);
         let operations = self.data_operations.clone();
         let library = cx.new(|cx| Library::new(operations, window, cx));
         self._library_subscription = Some(cx.subscribe_in(
@@ -520,8 +520,8 @@ impl AppView {
         }
     }
 
-    /// Opens the Library's dialog if it has none yet, over what had the focus when the Library
-    /// was asked for. The focus goes to the editor the start opened, or else to the filter.
+    /// Opens the Library's dialog if it has none yet. The focus goes to the editor the start
+    /// opened, or else to the filter.
     pub(super) fn reveal_library(
         &mut self,
         library: &Entity<Library>,
@@ -535,9 +535,7 @@ impl AppView {
             return;
         };
         let focused = window.focused(cx);
-        if let Some(origin) = &hidden.returns_focus {
-            window.focus(origin, cx);
-        }
+        window.focus(&hidden.returns_focus, cx);
         let content = library.clone();
         let leaving = library.downgrade();
         let this = cx.weak_entity();

@@ -4,7 +4,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Entity, Focusable as _, IntoElement, Pixels, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Window, div,
+    prelude::*, px,
 };
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::{WindowExt as _, window_paddings};
@@ -46,6 +47,31 @@ impl AppView {
         };
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Puts the keyboard in the composer as a chat comes on screen, unless a dialog has it.
+    pub(super) fn focus_shown_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            self.focus_pane(Pane::Composer, window, cx);
+        }
+    }
+
+    /// What gets the focus back when the modal being asked for closes: what has it now if the
+    /// modal is asked for by key, from a field being typed in or from another dialog, otherwise
+    /// the composer. A press of a button leaves the focus on whatever was clicked before it,
+    /// where typed text would be lost.
+    pub(super) fn focus_after_modal(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let keeps_focus = window.last_input_was_keyboard()
+            || window.has_focused_input(cx)
+            || window.has_active_dialog(cx);
+        window
+            .focused(cx)
+            .filter(|focused| keeps_focus && *focused != self.focus_handle)
+            .unwrap_or_else(|| self.chat.read(cx).composer_focus(cx))
     }
 
     /// Focuses the sidebar's search field, bringing a collapsed sidebar back, unless a modal is

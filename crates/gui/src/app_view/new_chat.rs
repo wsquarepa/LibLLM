@@ -73,9 +73,10 @@ impl AppView {
     }
 
     /// Reads the saved config and what the wizard offers off the foreground, then opens the
-    /// wizard with both, so that its first frame is complete. A config that cannot be read
-    /// refuses the chat in the sidebar, and an offer that cannot be read says why in a toast. A
-    /// request made while they are read, or while the wizard is open, is dropped.
+    /// wizard with both, so that its first frame is complete, unless another dialog took over
+    /// meanwhile. A config that cannot be read refuses the chat in the sidebar, and an offer
+    /// that cannot be read says why in a toast. A request made while they are read, or while the
+    /// wizard is open, is dropped.
     pub(super) fn open_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.new_chat.is_some() || self.new_chat_reading.is_some() {
             return;
@@ -83,6 +84,7 @@ impl AppView {
         let Some(location) = self.database_location() else {
             return;
         };
+        let returns_focus = self.focus_after_modal(window, cx);
         let config_path = adamantine_config::config_path();
         let configuring = run_blocking(cx, move || adamantine_config::load_at(&config_path));
         let live = self.portraits.live_keys();
@@ -113,7 +115,11 @@ impl AppView {
                     }
                     (Ok(saved), Ok((offer, pictures))) => {
                         let pictures = view.cache_pictures(pictures);
-                        view.show_new_chat(saved.default_persona, offer, pictures, window, cx);
+                        // The dialog hands the focus back to whatever holds it as it opens.
+                        if !window.has_active_dialog(cx) {
+                            window.focus(&returns_focus, cx);
+                            view.show_new_chat(saved.default_persona, offer, pictures, window, cx);
+                        }
                     }
                 }
             })
@@ -121,7 +127,7 @@ impl AppView {
         }));
     }
 
-    /// Opens the wizard in a dialog, unless another dialog took over while it was read.
+    /// Opens the wizard in a dialog.
     fn show_new_chat(
         &mut self,
         default_persona: Option<PersonaId>,
@@ -130,9 +136,6 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
         let wizard =
             cx.new(|cx| NewChatWizard::new(offer, persona_pictures, default_persona, window, cx));
         self._new_chat_subscription = Some(cx.subscribe_in(
@@ -268,6 +271,7 @@ impl AppView {
             // Closing the dialog this way runs none of its close handlers.
             self.forget_new_chat();
             window.close_dialog(cx);
+            self.focus_shown_chat(window, cx);
         }
         self.show_sessions(Opening::Session(id), cx);
     }

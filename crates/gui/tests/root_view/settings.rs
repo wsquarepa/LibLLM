@@ -49,11 +49,6 @@ fn confirm_dialog(visual: &mut VisualTestContext) {
     press(visual, "enter");
 }
 
-fn gear_focused(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
-    visual.update(|window, cx| sidebar.read(cx).settings_button_focus().is_focused(window))
-}
-
 fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
     view.read_with(visual, |view, _| {
         view.client().cloned().expect("a client is built")
@@ -61,7 +56,7 @@ fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClie
 }
 
 #[gpui::test]
-async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_returns_to_the_gear(
+async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_closes_it(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -78,15 +73,11 @@ async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_retur
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
-    assert!(gear_focused(&view, &mut visual));
 
-    let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
-    visual.update(|window, cx| window.focus(&composer, cx));
     open_settings(&mut visual);
     assert!(dialog_open(&mut visual));
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    assert!(gear_focused(&view, &mut visual));
 
     open_settings(&mut visual);
     click(&mut visual, CLOSE_SELECTOR);

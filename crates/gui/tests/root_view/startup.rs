@@ -34,6 +34,7 @@ use adamantine_gui::startup::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_component::WindowExt as _;
 #[cfg(unix)]
 use tempfile::TempDir;
 
@@ -48,6 +49,7 @@ async fn a_plaintext_directory_opens_straight_into_the_layout(cx: &mut TestAppCo
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert!(view.read_with(&visual, |view, _| view.keys().is_none()));
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    assert_typing_reaches_the_composer(&view, &mut visual);
 }
 
 #[gpui::test]
@@ -83,6 +85,21 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn unlocking_leaves_the_keyboard_to_an_open_dialog(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    visual.simulate_input(PASSKEY);
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
+
+    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+
+    assert!(dialog_open(&mut visual));
+    assert!(!composer_focused(&view, &mut visual));
 }
 
 /// Opens an encrypted directory with an askpass program that runs the shell `body`.
@@ -212,6 +229,7 @@ async fn first_run_passkey_setup_creates_an_encrypted_directory_and_opens_the_la
     assert!(dir.join("data.db").is_file());
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    assert_typing_reaches_the_composer(&view, &mut visual);
     drop(visual);
     drop(view);
     assert_eq!(
@@ -257,6 +275,7 @@ async fn first_run_can_go_without_encryption(cx: &mut TestAppContext) {
     assert!(dir.join("data.db").is_file());
     assert!(!dir.join(".salt").exists());
     assert!(view.read_with(&visual, |view, _| view.keys().is_none()));
+    assert_typing_reaches_the_composer(&view, &mut visual);
 }
 
 #[gpui::test]

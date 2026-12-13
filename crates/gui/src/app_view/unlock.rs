@@ -249,7 +249,7 @@ impl AppView {
         self._screen_subscription = None;
         self.screen = Screen::Main;
         self.reopen_remembered_session(cx);
-        window.focus(&self.focus_handle, cx);
+        self.focus_shown_chat(window, cx);
         self.report_skipped_imports(window, cx);
         self.report_skipped_regex_rules(window, cx);
         self.check_for_update(cx);

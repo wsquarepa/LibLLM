@@ -534,6 +534,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     }
     assert!(!wizard_is_offered(&view, &visual));
     assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    assert_typing_reaches_the_composer(&view, &mut visual);
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
 
     assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));

@@ -164,11 +164,6 @@ pub struct Sidebar {
     query: String,
     messages: MessageSearch,
     focus_handle: FocusHandle,
-    /// Held so that closing the wizard can return the focus to the button that opens it, also
-    /// when the empty list's button opened it and is gone by then.
-    new_chat_focus: FocusHandle,
-    /// Held so that closing Settings can return the focus to the button that opens it.
-    settings_button_focus: FocusHandle,
     row_focus: HashMap<String, FocusHandle>,
     scroll: ScrollHandle,
     update: Option<UpdateOffer>,
@@ -210,8 +205,6 @@ impl Sidebar {
             query: String::new(),
             messages: MessageSearch::new(),
             focus_handle: cx.focus_handle(),
-            new_chat_focus: cx.focus_handle().tab_stop(true),
-            settings_button_focus: cx.focus_handle().tab_stop(true),
             row_focus: HashMap::new(),
             scroll: ScrollHandle::new(),
             update: None,
@@ -219,11 +212,6 @@ impl Sidebar {
             _search_changed: search_changed,
             _rows_changed: rows_changed,
         }
-    }
-
-    /// The focus of the button that opens Settings.
-    pub fn settings_button_focus(&self) -> &FocusHandle {
-        &self.settings_button_focus
     }
 
     /// The focus of the search field, where the keyboard goes when it comes to the sidebar and
@@ -628,10 +616,7 @@ impl Sidebar {
                     .primary()
                     .w_full()
                     .label("New session")
-                    .on_click(cx.listener(|sidebar, _, window, cx| {
-                        window.focus(&sidebar.new_chat_focus, cx);
-                        cx.emit(SidebarEvent::NewChat);
-                    })),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
             )
     }
 }

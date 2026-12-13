@@ -1930,12 +1930,6 @@ async fn a_chat_without_a_card_sends_its_entries_with_char_left_as_written(
     );
 }
 
-fn back_in_the_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
-    library_closed(view, visual)
-        && !dialog_open(visual)
-        && chip_focused(view, visual, ChipKind::WorldBooks)
-}
-
 #[gpui::test]
 async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
     cx: &mut TestAppContext,
@@ -1976,7 +1970,7 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
         Some("Library / World books / Alpha")
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
     press(&mut visual, "down");
@@ -2030,7 +2024,7 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
     assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
     press(&mut visual, "down down");
@@ -2044,7 +2038,7 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
     press(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, "Beta renamed");
     click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_on_the_chip(&view, &mut visual, ChipKind::WorldBooks));
     assert_eq!(stored_book(books.beta).name, "Beta renamed");
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     open_world_books_menu(&mut visual);
@@ -2070,7 +2064,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
         Some("Library / World books / New World book")
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(
         stored_database().list_worldbooks().expect("listed").len(),
         3
@@ -2085,7 +2079,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
     type_into_focus(&mut visual, "ignored");
     click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
 
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
     let harbour = stored_database()
         .find_worldbook("Harbour")
         .expect("books are searched")
@@ -2318,7 +2312,7 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
     );
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_on_the_chip(&view, &mut visual, ChipKind::WorldBooks));
 
     // Three Edit buttons, then "New World book…".
     open_world_books_menu(&mut visual);
@@ -2463,7 +2457,7 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
         Some(1)
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
 
     // The book lost the entry since the turn, so the editor opens at its first one.
     let mut shortened = stored_book(atlas);
@@ -2478,7 +2472,7 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
         Some(0)
     );
     click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
-    assert!(back_in_the_chat(&view, &mut visual));
+    assert!(back_in_the_composer(&view, &mut visual));
 
     // With no entry left, the editor opens with none selected.
     shortened.entries.clear();

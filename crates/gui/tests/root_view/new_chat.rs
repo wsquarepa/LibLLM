@@ -244,7 +244,7 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
         chat_shows(&view, &visual),
         Some(("Ada Lovelace".to_owned(), 1))
     );
-    assert!(composer_focused(&view, &mut visual));
+    assert_typing_reaches_the_composer(&view, &mut visual);
 }
 
 #[gpui::test]
@@ -282,6 +282,7 @@ async fn the_wizard_is_finished_by_mouse(cx: &mut TestAppContext) {
         shown_messages(&view, &visual),
         [(Role::Assistant, "Good day. Shall we *compute*?".to_owned())]
     );
+    assert_typing_reaches_the_composer(&view, &mut visual);
 }
 
 #[gpui::test]

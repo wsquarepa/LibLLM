@@ -8,13 +8,16 @@ use std::sync::Arc;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
-    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar,
-    WORDMARK_SELECTOR,
+    BackendState, ModelStatus, OPEN_SETTINGS_KEYS, Quit, TOGGLE_SIDEBAR_KEYS,
+    TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar, WORDMARK_SELECTOR,
 };
 use adamantine_gui::chat_view::SEND_SELECTOR;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
-use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::sidebar::{
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
+};
 #[cfg(target_os = "linux")]
 use adamantine_gui::startup::init;
 use adamantine_gui::startup::{
@@ -22,9 +25,10 @@ use adamantine_gui::startup::{
     window_options,
 };
 #[cfg(target_os = "linux")]
-use gpui::{Decorations, Tiling, VisualTestContext};
+use gpui::{Decorations, Tiling};
 use gpui::{
-    Focusable as _, Modifiers, MouseButton, OwnedMenuItem, TestAppContext, point, px, size,
+    Focusable as _, Modifiers, MouseButton, OwnedMenuItem, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
@@ -484,6 +488,67 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
     }
     assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
+}
+
+/// Runs `open`, waits for the modal it asks for and closes that with Escape.
+fn open_and_close_a_modal(
+    visual: &mut VisualTestContext,
+    open: impl FnOnce(&mut VisualTestContext),
+) {
+    allow_library_reads(visual);
+    open(visual);
+    wait_until(visual, dialog_open);
+    keys(visual, "escape");
+    assert!(!dialog_open(visual));
+}
+
+#[gpui::test]
+async fn closing_a_modal_opened_by_mouse_puts_the_keyboard_in_the_composer_or_a_field_typed_in(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let searched = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, cx| {
+            view.sidebar().read(cx).query().to_owned()
+        })
+    };
+
+    for button in [
+        SETTINGS_BUTTON_SELECTOR,
+        LIBRARY_BUTTON_SELECTOR,
+        NEW_CHAT_SELECTOR,
+    ] {
+        click_row(&mut visual, &ids[0]);
+        open_and_close_a_modal(&mut visual, |visual| click(visual, button));
+        assert_typing_reaches_the_composer(&view, &mut visual);
+
+        click(&mut visual, SEARCH_FIELD_SELECTOR);
+        open_and_close_a_modal(&mut visual, |visual| click(visual, button));
+        type_text(&mut visual, "a");
+        assert_eq!(searched(&visual), "a", "{button}");
+        keys(&mut visual, "backspace");
+    }
+}
+
+#[gpui::test]
+async fn closing_a_modal_opened_by_key_returns_to_the_row_it_was_opened_from(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    keys(&mut visual, PANE_FOCUS_KEYS[0]);
+    keys(&mut visual, "down down");
+    let row = visual.update(|window, cx| window.focused(cx));
+
+    for shortcut in [OPEN_SETTINGS_KEYS, NEW_ITEM_KEYS] {
+        open_and_close_a_modal(&mut visual, |visual| keys(visual, shortcut));
+
+        let focused = visual.update(|window, cx| window.focused(cx));
+        assert_eq!(focused, row, "{shortcut}");
+    }
 }
 
 #[gpui::test]

@@ -37,7 +37,6 @@ impl Sidebar {
         let new_chat = icon_button("new-chat", IconName::Plus, "New session")
             .tooltip("New session")
             .primary()
-            .track_focus(&self.new_chat_focus)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)));
         // `Input::h` sizes only a multi-line editor's text area; the field's own box takes
         // `Styled::h`.

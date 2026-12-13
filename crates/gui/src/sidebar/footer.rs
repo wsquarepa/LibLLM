@@ -47,7 +47,6 @@ impl Sidebar {
     pub(super) fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let gear = icon_button("open-settings", IconName::Settings, "Settings")
             .tooltip("Settings")
-            .track_focus(&self.settings_button_focus)
             .ghost()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenSettings)));
         h_flex()

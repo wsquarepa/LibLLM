@@ -664,15 +664,23 @@ pub(crate) fn step_until_dialog(visual: &mut VisualTestContext) {
     panic!("no dialog opened within {WAIT_STEPS} steps");
 }
 
-/// Presses the sidebar's Library button with the composer focused.
+/// Types with the keyboard where the app left it and checks that the text reaches the composer.
+pub(crate) fn assert_typing_reaches_the_composer(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    let before = composer_text(view, visual);
+    type_text(visual, "Hello");
+    assert_eq!(composer_text(view, visual), format!("{before}Hello"));
+}
+
+/// Presses the sidebar's Library button.
 pub(crate) fn press_library_button(visual: &mut VisualTestContext) {
-    focus_composer(visual);
     click(visual, LIBRARY_BUTTON_SELECTOR);
 }
 
-/// Presses the sidebar's New session button with the composer focused.
+/// Presses the sidebar's New session button.
 pub(crate) fn press_new_chat_button(visual: &mut VisualTestContext) {
-    focus_composer(visual);
     click(visual, NEW_CHAT_SELECTOR);
 }
 
@@ -2291,6 +2299,20 @@ pub(crate) fn composer_focused(view: &Entity<AppView>, visual: &mut VisualTestCo
     visual.update(|window, cx| chat.read(cx).composer_focus(cx).is_focused(window))
 }
 
+/// Whether the Library closed after an editor that a chip's menu opened by mouse.
+pub(crate) fn back_in_the_composer(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
+    library_closed(view, visual) && !dialog_open(visual) && composer_focused(view, visual)
+}
+
+/// Whether the Library closed after an editor that the menu of the `kind` chip opened by key.
+pub(crate) fn back_on_the_chip(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    kind: ChipKind,
+) -> bool {
+    library_closed(view, visual) && !dialog_open(visual) && chip_focused(view, visual, kind)
+}
+
 pub(crate) fn press(visual: &mut VisualTestContext, keystrokes: &str) {
     visual.simulate_keystrokes(keystrokes);
     settle_stored_work(visual);
@@ -2843,7 +2865,7 @@ pub(crate) fn allow_library_reads(visual: &VisualTestContext) {
     visual.executor().allow_parking();
 }
 
-/// Opens the Library from the composer of a window `width` wide and waits for it to load.
+/// Opens the Library in a window `width` wide and waits for it to load.
 pub(crate) fn open_library(
     cx: &mut TestAppContext,
     startup: Startup,

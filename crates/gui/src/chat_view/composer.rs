@@ -164,23 +164,21 @@ impl ChatView {
             .now()
             .saturating_duration_since(running.started_at)
             .as_secs();
-        let writer = match (self.draft_speaker(), &self.open.session) {
-            (Some(speaker), _) => &speaker.name,
-            (None, _) if running.draft.is_none() && self.answerer() == Answerer::Cast => {
-                return Some(choosing_label(seconds));
-            }
-            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name,
-            (None, None) => "",
-        };
-        Some(writing_label(writer, seconds))
+        if running.draft.is_none() && self.answerer() == Answerer::Cast {
+            return Some(choosing_label(seconds));
+        }
+        let authors = &self.shown()?.authors;
+        let writer = authors.author(Role::Assistant, self.draft_speaker());
+        Some(writing_label(writer.name, seconds))
     }
 
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is
     /// replying", while that reply streams.
     pub fn replying_announcement(&self) -> Option<String> {
         self.open.turn.running()?;
-        self.draft_speaker()
-            .map(|speaker| format!("{} is replying", speaker.name))
+        let authors = &self.shown()?.authors;
+        let speaker = authors.author(Role::Assistant, Some(self.draft_speaker()?));
+        Some(format!("{} is replying", speaker.name))
     }
 
     /// [`Self::writing_status`] as the last frame drew it.

@@ -493,13 +493,6 @@ pub struct MessageHeader {
     pub name_colour: Option<Hsla>,
 }
 
-/// The member a group's reply streaming in is by.
-#[derive(Clone, Debug)]
-struct DraftSpeaker {
-    id: CharacterId,
-    name: String,
-}
-
 /// Who answers in the open session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answerer {
@@ -519,7 +512,7 @@ fn at_bottom(offset_y: f32, max_offset_y: f32) -> bool {
 #[derive(Default)]
 struct Draft {
     /// The member it is by, in a group.
-    speaker: Option<DraftSpeaker>,
+    speaker: Option<CharacterId>,
     text: String,
     /// The model's thinking, ahead of the text.
     reasoning: String,
@@ -533,9 +526,11 @@ struct Draft {
 impl Draft {
     /// It as the chat of `session` shows it.
     fn show(&self, session: Option<&ShownSession>, display: &DisplaySettings) -> ShownMessage {
-        let speaker = self.speaker.as_ref().map(|speaker| &speaker.id);
-        let names =
-            session.and_then(|session| session.authors.role_names(Role::Assistant, speaker));
+        let names = session.and_then(|session| {
+            session
+                .authors
+                .role_names(Role::Assistant, self.speaker.as_ref())
+        });
         display.shown_draft(names.as_ref(), &self.reasoning, &self.text)
     }
 }
@@ -1250,8 +1245,7 @@ impl ChatView {
             ),
             None => {
                 let draft = draft.filter(|_| index == self.messages().len())?;
-                let speaker = draft.speaker.as_ref().map(|speaker| &speaker.id);
-                (Role::Assistant, speaker, None)
+                (Role::Assistant, draft.speaker.as_ref(), None)
             }
         };
         let nobody = MessageAuthors::default();
@@ -1391,9 +1385,10 @@ impl ChatView {
         if let Some(running) = self.open.turn.running() {
             session.messages = former.messages;
             if let Some(speaker) = running.draft.as_ref().and_then(|it| it.speaker.as_ref()) {
+                let author = former.authors.author(Role::Assistant, Some(speaker));
                 session
                     .authors
-                    .add_speaker(speaker.id.clone(), speaker.name.clone());
+                    .add_speaker(speaker.clone(), author.name.to_owned());
             }
             return;
         }

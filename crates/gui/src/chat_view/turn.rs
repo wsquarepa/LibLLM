@@ -14,8 +14,7 @@ use gpui::{App, AsyncWindowContext, Context, SharedString, WeakEntity, Window};
 use tokio::sync::mpsc;
 
 use super::{
-    Answerer, ChatMessage, ChatView, ChatViewEvent, Draft, DraftSpeaker, Failure, Progress,
-    Thought, TurnState,
+    Answerer, ChatMessage, ChatView, ChatViewEvent, Draft, Failure, Progress, Thought, TurnState,
 };
 use crate::app_view::feedback;
 use crate::composer_chips::ChainTurn;
@@ -79,23 +78,12 @@ impl ChatView {
         };
         let continued = rewritten.filter(|_| *ask == Ask::Continue);
         Some(Draft {
-            speaker: rewritten.and_then(|reply| self.speaker_of(reply)),
+            speaker: rewritten
+                .filter(|_| self.answerer() == Answerer::Cast)
+                .and_then(|reply| reply.speaker.clone()),
             text: continued.map_or_else(String::new, |reply| reply.stored_text.clone()),
             ..Draft::default()
         })
-    }
-
-    /// The member who wrote `reply`, in a group. `None` for a reply that records no speaker.
-    fn speaker_of(&self, reply: &ChatMessage) -> Option<DraftSpeaker> {
-        let shown = self.open.session.as_ref()?;
-        shown.speaker_mode?;
-        let id = reply.speaker.clone()?;
-        let name = shown
-            .authors
-            .author(Role::Assistant, Some(&id))
-            .name
-            .to_owned();
-        Some(DraftSpeaker { id, name })
     }
 
     /// Applies the events of condensing until there are no more, or the view is gone.
@@ -158,12 +146,12 @@ impl ChatView {
 
     fn speaker_started(&mut self, speaker: CharacterId, name: String, cx: &mut Context<Self>) {
         if let Some(shown) = self.open.session.as_mut() {
-            shown.authors.add_speaker(speaker.clone(), name.clone());
+            shown.authors.add_speaker(speaker.clone(), name);
         }
         if let Some(draft) = self.open.turn.streaming_draft() {
             // A continued reply streams after its stored text.
             *draft = Draft {
-                speaker: Some(DraftSpeaker { id: speaker, name }),
+                speaker: Some(speaker),
                 text: std::mem::take(&mut draft.text),
                 ..Draft::default()
             };
@@ -172,7 +160,7 @@ impl ChatView {
     }
 
     /// The member the reply on screen is by, in a group.
-    pub(super) fn draft_speaker(&self) -> Option<&DraftSpeaker> {
+    pub(super) fn draft_speaker(&self) -> Option<&CharacterId> {
         self.open.turn.draft()?.speaker.as_ref()
     }
 
@@ -180,7 +168,7 @@ impl ChatView {
     pub(super) fn show_chain_turn(&self, cx: &mut Context<Self>) {
         let turn = match self.open.turn.running() {
             Some(_) if self.answerer() == Answerer::Cast => ChainTurn::Running {
-                speaking: self.draft_speaker().map(|speaker| speaker.id.clone()),
+                speaking: self.draft_speaker().cloned(),
             },
             _ => ChainTurn::Idle,
         };
@@ -208,7 +196,7 @@ impl ChatView {
             shown.messages.push(ChatMessage {
                 node_id: Some(node_id),
                 role: Role::Assistant,
-                speaker: draft.speaker.map(|speaker| speaker.id),
+                speaker: draft.speaker,
                 sent_at: sent_label(&now_iso8601()),
                 text: reply.text,
                 matched_display_rules: reply.matched_display_rules,

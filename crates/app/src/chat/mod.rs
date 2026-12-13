@@ -583,9 +583,8 @@ enum Outcome {
 /// Errors with [`ChatError::SessionNotFound`] when its session is gone,
 /// [`ChatError::NodeNotFound`] when the message it answers is gone, and [`ChatError::Storage`]
 /// when the database cannot be read or written.
-pub fn store_unsaved_reply(ctx: &ChatContext, reply: &UnsavedReply) -> Result<NodeId, ChatError> {
-    let mut db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())?;
-    Ok(reply.store(&mut db)?)
+pub fn store_unsaved_reply(db: &mut Database, reply: &UnsavedReply) -> Result<NodeId, ChatError> {
+    Ok(reply.store(db)?)
 }
 
 impl UnsavedReply {
@@ -2362,7 +2361,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_reply_that_breaks_off_and_cannot_be_stored_comes_back_with_both_reasons() {
-        let store = store();
+        let mut store = store();
         let server = mock_completions(ResponseTemplate::new(200).set_body_string(concat!(
             "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n",
             "data: {\"error\":{\"message\":\"model failed\"}}\n\n",
@@ -2387,7 +2386,7 @@ pub(crate) mod tests {
             .reader
             .execute_batch("DROP TRIGGER fail_replies;")
             .expect("the failure is removed");
-        store_unsaved_reply(&ctx, &reply).expect("the reply is stored");
+        store_unsaved_reply(&mut store.reader, &reply).expect("the reply is stored");
         assert_eq!(
             contents(&stored(&store))[1],
             (Role::Assistant, "partial".to_owned())
@@ -2754,7 +2753,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_reply_that_could_not_be_stored_is_stored_as_it_arrived_once_storage_works() {
-        let store = store();
+        let mut store = store();
         let (stalled_url, _closed) = stalled_stream(&["partial"]).await;
         let stop = StopHandle::default();
         let ctx = context(&store, &stalled_url);
@@ -2778,7 +2777,7 @@ pub(crate) mod tests {
             .execute_batch("DROP TRIGGER fail_head_updates;")
             .expect("the failure is removed");
 
-        let node_id = store_unsaved_reply(&ctx, &reply).expect("the reply is stored");
+        let node_id = store_unsaved_reply(&mut store.reader, &reply).expect("the reply is stored");
 
         let session = stored(&store);
         assert_eq!(

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::chat::Direction;
+use adamantine_app::chat::{self, Direction, UnsavedReply};
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::sessions::likely_next_speaker;
@@ -19,7 +19,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, EntityId, Window};
+use gpui::{App, Context, EntityId, Window};
 use uuid::Uuid;
 
 use super::AppView;
@@ -27,6 +27,7 @@ use super::roles::ReadPicture;
 use super::work::{Asked, Read};
 use crate::chat_view::{ChatMessage, RowEdit, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
+use crate::confirm;
 use crate::edit_group::GroupChoices;
 use crate::new_chat::missing_default_persona;
 use crate::portrait::PortraitId;
@@ -243,6 +244,7 @@ pub(super) enum SessionWrite {
     },
     Delete(String),
     EditMessage(RowEdit),
+    SaveReply(UnsavedReply),
     SwitchBranch {
         session: String,
         at: NodeId,
@@ -358,6 +360,27 @@ impl AppView {
         );
     }
 
+    /// Stores a `reply` that could not be stored when it arrived, then shows its session with it.
+    pub(super) fn save_reply(&mut self, reply: UnsavedReply, cx: &mut Context<Self>) {
+        let (stored, refused) = (reply.clone(), reply.clone());
+        self.write_sessions(
+            "save_unsaved_reply",
+            SessionWrite::SaveReply(reply.clone()),
+            move |db| chat::store_unsaved_reply(db, &reply),
+            move |view, _, _, cx| {
+                view.chat
+                    .update(cx, |chat, cx| chat.reply_save_ended(&stored, Ok(()), cx));
+                view.refresh_open_session(cx);
+            },
+            move |view, reason, _, cx| {
+                view.chat.update(cx, |chat, cx| {
+                    chat.reply_save_ended(&refused, Err(reason), cx);
+                });
+            },
+            cx,
+        );
+    }
+
     /// [`Self::write_sessions`] for a write that moves a stored Branch path, during which the chat
     /// sends nothing.
     pub(super) fn write_branch_path<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
@@ -444,14 +467,74 @@ impl AppView {
         let display = Arc::clone(&self.display);
         let live = self.portraits.live_keys();
         self.sessions_opening = Some(opening.clone());
+        let asked = opening.clone();
         self.read(
             Read::Sessions,
             move |db| read_sessions(db, &opening, &display, &live),
             move |view, read, window, cx| {
                 view.sessions_opening = None;
-                view.sessions_read(read, on_failure, window, cx);
+                match read {
+                    Ok(read) if view.would_drop_unsaved(&read, cx) => {
+                        view.ask_to_leave_unsaved(asked, window, cx);
+                    }
+                    read => view.sessions_read(read, on_failure, window, cx),
+                }
             },
             cx,
+        );
+    }
+
+    /// Whether showing what `read` opened would take the user from a session that is still listed
+    /// while the chat holds something of it that is not stored.
+    fn would_drop_unsaved(&self, read: &SessionsRead, cx: &App) -> bool {
+        let shown = self.open_session_id();
+        let opened = match &read.open {
+            Some(Ok(open)) => Some(open.id.as_str()),
+            Some(Err(_)) | None => None,
+        };
+        opened != shown
+            && read
+                .sessions
+                .iter()
+                .any(|summary| Some(summary.id.as_str()) == shown)
+            && self.chat.read(cx).unsaved(cx).is_some()
+    }
+
+    /// Asks before what the chat holds is dropped for what `opening` opens. Cancel stays, with the
+    /// sessions listed again: one may have been made to be opened.
+    fn ask_to_leave_unsaved(
+        &mut self,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(unsaved) = self.chat.read(cx).unsaved(cx) else {
+            return;
+        };
+        let (leaving, staying) = (cx.weak_entity(), cx.weak_entity());
+        confirm::destructive_or_cancelled(
+            unsaved.title(),
+            "Leaving this session discards what is not saved.",
+            "Discard",
+            window,
+            cx,
+            move |window, cx| {
+                leaving
+                    .update(cx, |view, cx| {
+                        view.chat
+                            .update(cx, |chat, cx| chat.discard_unsaved(window, cx));
+                        view.show_sessions(opening.clone(), cx);
+                    })
+                    .ok();
+            },
+            move |_, cx| {
+                staying
+                    .update(cx, |view, cx| {
+                        view.message_to_reveal = None;
+                        view.relist_sessions(cx);
+                    })
+                    .ok();
+            },
         );
     }
 

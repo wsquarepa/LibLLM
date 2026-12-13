@@ -2744,7 +2744,7 @@ pub(crate) fn submit(visual: &mut VisualTestContext, text: &str) {
 
 /// Puts `text` into the focused composer in one step, as a paste does.
 pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
-    focus_composer(visual);
+    click_unsettled(visual, COMPOSER_SELECTOR);
     visual.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     visual.simulate_keystrokes(PASTE_KEYS);
     visual.run_until_parked();

@@ -64,6 +64,8 @@ pub(crate) enum UnopenedHit {
     MessageGone,
     /// The hit is off the Branch shown while its reply generates, which may not move.
     ReplyGenerating,
+    /// The hit is off the Branch shown while an edit is open, which the move would drop.
+    EditOpen,
 }
 
 impl UnopenedHit {
@@ -73,6 +75,7 @@ impl UnopenedHit {
             Self::SessionGone => "That session no longer exists",
             Self::MessageGone => "That message no longer exists",
             Self::ReplyGenerating => "Wait for the reply to finish",
+            Self::EditOpen => "Save or cancel the open edit first",
         }
     }
 }

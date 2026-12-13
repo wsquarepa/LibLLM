@@ -95,9 +95,9 @@ impl AppView {
     /// opens the session with that message focused at the top of the transcript, its reasoning
     /// expanded when `first_match`, a byte offset in its stored text, lies inside it. Into the
     /// open session the chat view decides first, as it does for a Branch switch: while a reply
-    /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of
-    /// that session is dropped only once a jump to another Branch is stored, so a hit that was
-    /// gone or is on the Branch shown leaves it.
+    /// generates or an edit that changed is open nothing is stored, and a hit off the Branch shown
+    /// says so inline. An editor whose text did not change is closed only once a jump to another
+    /// Branch is stored, so a hit that was gone or is on the Branch shown leaves it.
     /// Nothing is sent until the jump is stored or has failed.
     pub(super) fn open_message(
         &mut self,
@@ -128,10 +128,9 @@ impl AppView {
                         .update(cx, |sidebar, cx| sidebar.hit_opened(cx));
                     return;
                 }
-                JumpInShown::Refused => {
-                    self.sidebar.update(cx, |sidebar, cx| {
-                        sidebar.say_hit_unopened(UnopenedHit::ReplyGenerating, cx);
-                    });
+                JumpInShown::Refused(reason) => {
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.say_hit_unopened(reason, cx));
                     return;
                 }
             }

@@ -1730,7 +1730,7 @@ mod tests {
     #[tokio::test]
     async fn a_reply_that_could_not_be_stored_changes_the_action_values_once_it_is_stored() {
         // Alice speaks first, her turn taking no time: her action value becomes 1.
-        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let mut group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
         let (url, _closed) = stalled_stream(&["Half a"]).await;
         let stop = StopHandle::default();
         let ctx = group.ctx(&url);
@@ -1747,7 +1747,7 @@ mod tests {
             .execute_batch("DROP TRIGGER fail_head_updates;")
             .unwrap();
 
-        store_unsaved_reply(&ctx, reply).unwrap();
+        store_unsaved_reply(&mut group.db, reply).unwrap();
 
         assert_eq!(group.branch()[1].1.as_deref(), Some("Alice"));
         close(&group.action_values(), &[1.0, 0.5]);
@@ -1798,7 +1798,7 @@ mod tests {
                     (Role::User, None, "Question"),
                     (Role::Assistant, Some("Alice"), "Answer"),
                 ];
-                let group = group(ChatMode::RoundRobin, &[(1.0, 0.0), (1.0, 0.0)], &history);
+                let mut group = group(ChatMode::RoundRobin, &[(1.0, 0.0), (1.0, 0.0)], &history);
                 let ask = asks(&group)[index].clone();
                 let case = format!("{ask:?}, {cut_short:?}");
 
@@ -1832,7 +1832,7 @@ mod tests {
                             .db
                             .execute_batch("DROP TRIGGER fail_replies;")
                             .unwrap();
-                        store_unsaved_reply(&ctx, reply).unwrap();
+                        store_unsaved_reply(&mut group.db, reply).unwrap();
                     }
                 }
 
@@ -1933,7 +1933,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_reply_that_cannot_be_stored_ends_the_chain_and_can_be_stored_later() {
-        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+        let mut group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
         let server = replying(&["Hi."]).await;
         let ctx = group.ctx(&api_url(&server));
         group.db.execute_batch(FAIL_REPLIES).unwrap();
@@ -1949,7 +1949,7 @@ mod tests {
             .db
             .execute_batch("DROP TRIGGER fail_replies;")
             .unwrap();
-        store_unsaved_reply(&ctx, reply).unwrap();
+        store_unsaved_reply(&mut group.db, reply).unwrap();
         assert_eq!(
             group.branch()[1],
             (Role::Assistant, Some("Alice".to_owned()), "Hi.".to_owned())

@@ -8,14 +8,14 @@ use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::ChatConnection;
 use adamantine_core::session::NodeId;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
-use super::pending_attachments::PendingAttachments;
+use super::pending_attachments::{EntryId, PendingAttachments};
 use super::{COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_EDIT_SELECTOR, ChatView};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -31,6 +31,9 @@ const LINE_GAP: Pixels = px(6.);
 /// A user message open in the composer, and the draft it set aside.
 pub(super) struct ComposerEdit {
     node_id: NodeId,
+    /// The stored text the edit started from, and the thumbnails of the message's files.
+    original: String,
+    original_files: Vec<EntryId>,
     set_aside_text: String,
     set_aside_files: PendingAttachments,
 }
@@ -72,6 +75,14 @@ impl ChatView {
         self.composer_edit.is_some()
     }
 
+    /// The text of the edit open in the composer, when its text or its files are not those stored.
+    pub(super) fn unsaved_composer_edit(&self, cx: &App) -> Option<String> {
+        let edit = self.composer_edit.as_ref()?;
+        let text = self.composer_text(cx);
+        let changed = text != edit.original || self.attachments.ids() != edit.original_files;
+        changed.then_some(text)
+    }
+
     /// The message the composer is editing, if any.
     pub(super) fn composer_edit_node(&self) -> Option<NodeId> {
         self.composer_edit.as_ref().map(|edit| edit.node_id)
@@ -95,6 +106,9 @@ impl ChatView {
         let (text, files) = (message.stored_text.clone(), message.attachments.clone());
         self.begin_composer_edit(node_id, text, window, cx);
         self.keep_stored_files(files, connection, cx);
+        if let Some(edit) = self.composer_edit.as_mut() {
+            edit.original_files = self.attachments.ids();
+        }
     }
 
     /// Opens again an edit that was refused, with the text and the files it was sent with.
@@ -128,6 +142,8 @@ impl ChatView {
         let set_aside_files = self.attachments.set_aside();
         self.composer_edit = Some(ComposerEdit {
             node_id,
+            original: text.clone(),
+            original_files: Vec::new(),
             set_aside_text,
             set_aside_files,
         });

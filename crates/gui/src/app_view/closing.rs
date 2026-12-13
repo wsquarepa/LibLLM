@@ -10,6 +10,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
 use super::{AppView, Screen, feedback};
+use crate::chat_view::Unsaved;
 use crate::library::Leave;
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
@@ -60,8 +61,8 @@ impl AppView {
     /// A note typed in the open Prompt menu is stored before the window goes, and so is what has
     /// arrived of a reply, which is stopped: before the backup is taken, or, when none is, before
     /// the window closes, which then waits for the writes under way. A further request while it
-    /// waits closes at once. An interactive request that finds a reply that could not be stored on
-    /// screen keeps the window open once, so that its Save can be used, and the next goes on
+    /// waits closes at once. An interactive request that finds an edit or a reply that is not
+    /// stored on screen keeps the window open once, so that it can be saved, and the next goes on
     /// without it.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
@@ -103,6 +104,18 @@ impl AppView {
             self.hold_close(request);
             return false;
         }
+        // What is being written may be what is not stored yet, so that is waited for first.
+        let begins = matches!(
+            self.close_progress,
+            CloseProgress::NotStarted | CloseProgress::BackupAttempted
+        );
+        if begins
+            && !self.work.is_writing()
+            && let Some(unsaved) = self.refused_for(request, cx)
+        {
+            self.stay_open_for(unsaved, window, cx);
+            return false;
+        }
         match self.close_progress {
             CloseProgress::NotStarted if self.unlocked() => {
                 self.start_close_backup(request, window, cx);
@@ -127,10 +140,6 @@ impl AppView {
                     self.finish_after_writes(request, cx);
                     return false;
                 }
-                if self.refused_for_reply(request, cx) {
-                    self.stay_open_for_reply(window, cx);
-                    return false;
-                }
                 true
             }
         }
@@ -152,30 +161,26 @@ impl AppView {
         }
     }
 
-    /// Whether `request` must not close the window yet, because a reply that could not be stored
-    /// is on screen and no request was refused for it.
-    fn refused_for_reply(&self, request: CloseRequest, cx: &App) -> bool {
-        request == CloseRequest::Interactive && self.chat.read(cx).refuses_close()
+    /// The edit or the reply that is not stored for which `request` must not close the window yet,
+    /// because no request was refused for it.
+    fn refused_for(&self, request: CloseRequest, cx: &App) -> Option<Unsaved> {
+        (request == CloseRequest::Interactive)
+            .then(|| self.chat.read(cx).refuses_close(cx))
+            .flatten()
     }
 
-    /// Refuses the close once for the reply that could not be stored. The next request starts
-    /// over.
-    fn stay_open_for_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tracing::warn!(
-            result = "refused",
-            reason = "reply_unsaved",
-            "app_view.close"
+    /// Refuses the close once for `unsaved`. The next request starts over.
+    fn stay_open_for(&mut self, unsaved: Unsaved, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
+        let report = format!(
+            "{}Closing the window again does not save it.",
+            unsaved.kept_by()
         );
-        self.chat.update(cx, |chat, _| chat.close_was_refused());
+        let title = unsaved.title();
+        self.chat
+            .update(cx, |chat, _| chat.close_was_refused(unsaved));
         self.close_progress = CloseProgress::NotStarted;
-        self.stay_open(
-            "The reply is not saved",
-            "To keep the reply, choose Save under it in the chat. Closing the window again does \
-             not save it."
-                .into(),
-            window,
-            cx,
-        );
+        self.stay_open(title, report.into(), window, cx);
     }
 
     /// Takes back a close that cannot go through, and reports why. Call it with no data operation
@@ -280,8 +285,6 @@ impl AppView {
                 view.close_progress = CloseProgress::BackupAttempted;
                 if view.input_blocked() {
                     view.hold_close(request);
-                } else if view.refused_for_reply(request, cx) {
-                    view.stay_open_for_reply(window, cx);
                 } else {
                     view.finish_close(request, window, cx);
                 }
@@ -317,7 +320,10 @@ impl AppView {
             cx.notify();
             return;
         }
-        window.remove_window();
+        match self.refused_for(request, cx) {
+            Some(unsaved) => self.stay_open_for(unsaved, window, cx),
+            None => window.remove_window(),
+        }
     }
 
     /// Waits for any running data operation to end, stores what
@@ -373,9 +379,9 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
-        if self.refused_for_reply(request, cx) {
+        if let Some(unsaved) = self.refused_for(request, cx) {
             drop(operation);
-            self.stay_open_for_reply(window, cx);
+            self.stay_open_for(unsaved, window, cx);
             return;
         }
         if self.backup_index_unavailable() {

@@ -1,11 +1,21 @@
 //! An edit stays in its editor until its text is stored, whatever happens meanwhile.
 
-use adamantine_core::session::Role;
-use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{EDIT_SAVE_WAITS, EDITOR_SELECTOR, retry_row_selector};
+use std::ops::ControlFlow;
+use std::time::Duration;
+
+use adamantine_core::session::{Message, Role, Session};
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::chat_view::{
+    EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR, edit_selector, previous_selector,
+    retry_row_selector,
+};
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
+use adamantine_gui::launch::Startup;
+use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
+use crate::message_search::seeded_sessions;
 use crate::support::*;
 
 /// Opens the editor of the reply or Summary in row `index` and types `addition` at its end. By
@@ -73,45 +83,50 @@ async fn an_edit_saved_while_a_reply_streams_waits_in_its_editor_and_the_reply_g
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"]), phase(&[" reply"])]);
     cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(
-        cx,
-        &stream.api_url,
-        &[(Role::User, "Question"), (Role::Assistant, "Answer")],
-    );
-    send(&mut visual, "More");
-    wait_for_draft(&view, &mut visual, "Half a");
+    for window in [size(px(520.), px(400.)), size(px(1200.), px(800.))] {
+        let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"]), phase(&[" reply"])]);
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, id) = open_chat(
+            cx,
+            &stream.api_url,
+            &[(Role::User, "Question"), (Role::Assistant, "Answer")],
+        );
+        visual.simulate_resize(window);
+        send(&mut visual, "More");
+        wait_for_draft(&view, &mut visual, "Half a");
+        edit_row(&mut visual, 1, ", edited");
+        let place = bounds_of(&mut visual, EDITOR_SELECTOR);
 
-    edit_row(&mut visual, 1, ", edited");
-    press_enter(&mut visual);
-    settle_stored_work(&mut visual);
+        press_enter(&mut visual);
+        settle_stored_work(&mut visual);
 
-    assert_eq!(
-        editor(&view, &visual).as_deref(),
-        Some("Answer, edited"),
-        "the editor stays open"
-    );
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_SAVE_WAITS));
-    stream.release();
-    wait_for_draft(&view, &mut visual, "Half a reply");
-    stream.release();
-    wait_for_idle_chat(&view, &mut visual);
-    assert_eq!(editor(&view, &visual).as_deref(), Some("Answer, edited"));
-    press_enter(&mut visual);
-    settle_stored_work(&mut visual);
+        assert_eq!(
+            editor(&view, &visual).as_deref(),
+            Some("Answer, edited"),
+            "the editor stays open"
+        );
+        assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_SAVE_WAITS));
+        assert_eq!(bounds_of(&mut visual, EDITOR_SELECTOR), place);
+        stream.release();
+        wait_for_draft(&view, &mut visual, "Half a reply");
+        stream.release();
+        wait_for_idle_chat(&view, &mut visual);
+        assert_eq!(editor(&view, &visual).as_deref(), Some("Answer, edited"));
+        press_enter(&mut visual);
+        settle_stored_work(&mut visual);
 
-    assert_eq!(editor(&view, &visual), None);
-    let stored = stored_messages(&id);
-    assert_eq!(
-        stored[2..],
-        [
-            (Role::User, "More".to_owned()),
-            (Role::Assistant, "Half a reply".to_owned()),
-            (Role::Assistant, "Answer, edited".to_owned()),
-        ]
-    );
+        assert_eq!(editor(&view, &visual), None);
+        let stored = stored_messages(&id);
+        assert_eq!(
+            stored[2..],
+            [
+                (Role::User, "More".to_owned()),
+                (Role::Assistant, "Half a reply".to_owned()),
+                (Role::Assistant, "Answer, edited".to_owned()),
+            ]
+        );
+    }
 }
 
 #[gpui::test]
@@ -173,5 +188,174 @@ async fn an_edit_that_is_being_stored_or_fails_keeps_its_editor_and_nothing_move
         assert_eq!(editor(&view, &visual).as_deref(), Some("Answer, edited"));
         assert_eq!(bounds_of(&mut visual, EDITOR_SELECTOR), place);
         assert_eq!(stored_messages(&id).len(), 2);
+    }
+}
+
+/// The sessions "Other" and "Open", which is open, each with [`FOUR_MESSAGES`] and another version
+/// of its first answer.
+fn two_chats() -> (Startup, Vec<String>) {
+    let chat = || {
+        let mut session = Session::default();
+        let mut push = |parent, (role, text): (Role, &str)| {
+            let message = Message::new(role, text.to_owned());
+            Some(session.tree.push(parent, message))
+        };
+        let question = push(None, FOUR_MESSAGES[0]);
+        push(question, (Role::Assistant, "Another answer"));
+        FOUR_MESSAGES[1..].iter().copied().fold(question, push);
+        session
+    };
+    seeded_sessions(vec![("Other", chat()), ("Open", chat())])
+}
+
+/// Where an edit is made: a reply in its row, and a user message in the composer.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Row,
+    Composer,
+}
+
+impl Place {
+    /// Opens one of the last two messages, edits it, and returns the text its editor then holds.
+    fn edit(self, visual: &mut VisualTestContext) -> &'static str {
+        match self {
+            Self::Row => {
+                edit_row(visual, 3, ", edited");
+                "Even more, edited"
+            }
+            Self::Composer => {
+                edit_row(visual, 2, ", edited");
+                "More, edited"
+            }
+        }
+    }
+
+    fn text(self, view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+        match self {
+            Self::Row => editor(view, visual),
+            Self::Composer => chat_value(view, visual, |chat, cx| {
+                chat.is_editing_in_composer()
+                    .then(|| chat.composer_text(cx))
+            }),
+        }
+    }
+}
+
+#[gpui::test]
+async fn leaving_an_edit_for_another_session_asks_first(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for place in [Place::Row, Place::Composer] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+
+        click_row(&mut visual, &ids[0]);
+
+        assert_eq!(
+            place.text(&view, &visual).as_deref(),
+            Some(text),
+            "{place:?}"
+        );
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+
+        click_row(&mut visual, &ids[0]);
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        settle_stored_work(&mut visual);
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[0]));
+        assert_eq!(place.text(&view, &visual), None);
+        assert_eq!(stored_messages(&ids[1]).len(), 5, "nothing is stored");
+    }
+}
+
+#[gpui::test]
+async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for place in [Place::Row, Place::Composer] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+
+        assert!(!visual.simulate_close());
+        wait_until(&mut visual, |visual| {
+            cx.update(|cx| cx.windows().is_empty())
+                || rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+        });
+
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{place:?}");
+        assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
+        assert_report_text(
+            &feedback,
+            "The edit is not saved",
+            &["Closing the window again does not save it."],
+        );
+        assert!(!visual.simulate_close(), "the window waits for the backup");
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
+}
+
+#[gpui::test]
+async fn nothing_in_the_chat_takes_the_place_of_an_edit(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for place in [Place::Row, Place::Composer] {
+        for way in [
+            edit_selector(0),
+            edit_selector(1),
+            previous_selector(1),
+            retry_row_selector(1),
+        ] {
+            let _data_dir = isolated_data_dir();
+            let (startup, _) = two_chats();
+            let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+            visual.simulate_resize(size(px(1200.), px(1200.)));
+            let text = place.edit(&mut visual);
+
+            click(&mut visual, leak(way.clone()));
+            settle_stored_work(&mut visual);
+
+            let kept = place.text(&view, &visual);
+            assert_eq!(kept.as_deref(), Some(text), "{place:?} {way}");
+            assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_IS_OPEN));
+        }
+    }
+}
+
+#[gpui::test]
+async fn an_edit_on_its_way_to_the_database_is_stored_however_the_app_ends(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    for end in ["close", "signal", "platform"] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = Place::Row.edit(&mut visual);
+        let (release, holder) = hold_write_lock();
+        press_enter(&mut visual);
+        visual.run_until_parked();
+        let releasing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            release.send(()).expect("the lock holder is waiting");
+        });
+
+        match end {
+            "close" => assert!(!visual.simulate_close(), "the window waits for the edit"),
+            "signal" => {
+                let window = visual.windows()[0].downcast().expect("the app's window");
+                let answered = cx.update(|cx| answer_quit_signal(window, cx));
+                assert_eq!(answered, ControlFlow::Continue(()));
+            }
+            _ => cx.quit(),
+        }
+
+        releasing.join().expect("the lock is released");
+        holder.join().expect("the lock holder ends");
+        wait_until(&mut visual, |_| {
+            stored_messages(&ids[1]).last() == Some(&(Role::Assistant, text.to_owned()))
+        });
     }
 }

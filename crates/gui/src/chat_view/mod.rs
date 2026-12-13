@@ -17,8 +17,8 @@ use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
 use adamantine_app::chat::turn::{Ask, Storing, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{
-    self, ChatConnection, ChatError, Direction, NextPrompt, SessionLane, StopHandle,
-    TokenizerState, TurnOverrides, UnsavedReply,
+    ChatConnection, ChatError, Direction, NextPrompt, SessionLane, StopHandle, TokenizerState,
+    TurnOverrides, UnsavedReply,
 };
 use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::display::{DisplaySettings, ShownMessage};
@@ -79,6 +79,8 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
+pub use self::unsaved::EDIT_IS_OPEN;
+pub(crate) use self::unsaved::Unsaved;
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChainTurn, ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
@@ -87,6 +89,7 @@ use crate::markdown::prepare;
 use crate::mention_suggestions::MentionSuggestions;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
+use crate::sidebar::message_hits::UnopenedHit;
 use crate::slash_commands;
 use crate::theme;
 use crate::theme::app_colours::speaker_colour;
@@ -116,6 +119,7 @@ mod summary_row;
 mod template_banner;
 mod turn;
 mod turn_prompt_preview;
+mod unsaved;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -420,13 +424,13 @@ pub struct ShownSession {
 pub(crate) enum JumpInShown {
     /// Move the stored path to the message.
     Store,
-    /// Nothing: a reply generates, and the message, on the Branch shown, was revealed.
+    /// Nothing: the path may not move, and the message, on the Branch shown, was revealed.
     Revealed,
-    /// Nothing: a reply generates and the message is off the Branch shown.
-    Refused,
+    /// Nothing: the path may not move and the message is off the Branch shown.
+    Refused(UnopenedHit),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ChatViewEvent {
     /// A message was submitted with no session open. The owner creates one and submits the
     /// composer again once it is shown.
@@ -436,6 +440,9 @@ pub enum ChatViewEvent {
     /// A reply or Summary was edited in its row. The owner stores the edit, answers with
     /// [`ChatView::edit_stored`] or [`ChatView::edit_refused`], and shows the session again.
     SaveEdit(RowEdit),
+    /// A reply that could not be stored is to be stored now. The owner answers with
+    /// [`ChatView::reply_save_ended`] and shows the session again.
+    SaveReply(UnsavedReply),
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
     /// The composer submitted a Macro invocation for the owner to expand.
@@ -711,11 +718,11 @@ pub struct ChatView {
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
     unsaved_reply: Option<UnsavedReply>,
-    /// Whether closing the window was refused once for `unsaved_reply`.
-    unsaved_reply_refused_close: bool,
-    /// Saving `unsaved_reply`, until the owner has shown it stored or it has failed. Nothing that
-    /// stores messages starts meanwhile.
-    reply_save: Option<Task<()>>,
+    /// What closing the window was last refused for.
+    refused_close: Option<Unsaved>,
+    /// Whether `unsaved_reply` is being saved, until the owner has shown it stored or it has
+    /// failed. Nothing that stores messages starts meanwhile.
+    saving_reply: bool,
     reasoning: String,
     failure: Option<Failure>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
@@ -889,8 +896,8 @@ impl ChatView {
             draft: None,
             draft_speaker: None,
             unsaved_reply: None,
-            unsaved_reply_refused_close: false,
-            reply_save: None,
+            refused_close: None,
+            saving_reply: false,
             reasoning: String::new(),
             failure: None,
             unavailable: None,
@@ -1020,57 +1027,41 @@ impl ChatView {
         self.unsaved_reply.is_some()
     }
 
-    /// Stores the reply that arrived but could not be stored, as it arrived, off the foreground.
-    /// Once it is stored the owner shows it with the session; a reply that still cannot be
-    /// stored stays on screen and says why. Save is disabled while condensing runs.
+    /// Asks the owner to store the reply that arrived but could not be stored, as it arrived. Once
+    /// it is stored the owner shows it with the session; a reply that still cannot be stored stays
+    /// on screen and says why. Save is disabled while condensing runs.
     pub fn save_unsaved_reply(&mut self, cx: &mut Context<Self>) {
         if !self.can_condense() {
             return;
         }
-        let (Some(reply), Some(connection)) = (self.unsaved_reply.clone(), self.connection.clone())
-        else {
-            return;
-        };
-        let saving = reply.clone();
-        let saved = tokio_bridge::spawn_blocking(cx, move || {
-            let context = connection.read_context()?;
-            chat::store_unsaved_reply(&context, &saving)
-        });
-        self.reply_save = Some(cx.spawn(async move |this, cx| {
-            let saved = match saved.await {
-                Ok(saved) => saved.map_err(anyhow::Error::from),
-                Err(error) => Err(anyhow::Error::from(error)),
-            };
-            this.update(cx, |view, cx| view.finish_reply_save(&reply, saved, cx))
-                .ok();
-        }));
-        cx.notify();
+        if let Some(reply) = self.unsaved_reply.clone() {
+            self.saving_reply = true;
+            cx.emit(ChatViewEvent::SaveReply(reply));
+            cx.notify();
+        }
     }
 
-    fn finish_reply_save(
+    /// Takes in that `reply` was stored, or why it was not, unless it is no longer on screen.
+    pub(crate) fn reply_save_ended(
         &mut self,
         reply: &UnsavedReply,
-        saved: anyhow::Result<NodeId>,
+        saved: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let still_shown = self.unsaved_reply.as_ref() == Some(reply);
+        if self.unsaved_reply.as_ref() != Some(reply) {
+            return;
+        }
         match saved {
-            Ok(_) => {
-                if still_shown {
-                    self.unsaved_reply = None;
-                    self.failure = None;
-                }
+            Ok(()) => {
+                self.unsaved_reply = None;
+                self.failure = None;
                 self.awaiting_reload = true;
-                cx.emit(ChatViewEvent::Settled);
             }
-            Err(error) => {
-                self.reply_save = None;
-                tracing::error!(error = %error_chain(error.as_ref()), "chat_view.save_unsaved_reply");
-                if still_shown {
-                    let retry = self.failure.take().and_then(|failure| failure.retry);
-                    let reason = format!("The reply could not be saved: {error:#}");
-                    self.failure = Some(Failure::plain(reason, retry));
-                }
+            Err(reason) => {
+                self.saving_reply = false;
+                let retry = self.failure.take().and_then(|failure| failure.retry);
+                let reason = format!("The reply could not be saved: {reason}");
+                self.failure = Some(Failure::plain(reason, retry));
             }
         }
         cx.notify();
@@ -1391,7 +1382,6 @@ impl ChatView {
         // While a reply is unsaved, a Save under way has not ended: the wait was for what came
         // before it.
         if awaited && self.unsaved_reply.is_none() {
-            self.reply_save = None;
             self.forget_draft();
         }
         awaited
@@ -1426,7 +1416,7 @@ impl ChatView {
         self.draft = None;
         self.draft_speaker = None;
         self.unsaved_reply = None;
-        self.unsaved_reply_refused_close = false;
+        self.saving_reply = false;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
     }
@@ -1643,7 +1633,7 @@ impl ChatView {
 
     /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
     fn saving_reason(&self) -> Option<&'static str> {
-        if self.reply_save.is_some() {
+        if self.saving_reply {
             Some(composer::SAVING_REPLY_REASON)
         } else if self.editing.as_ref().is_some_and(Editing::is_saving) {
             Some(composer::SAVING_EDIT_REASON)
@@ -1663,9 +1653,10 @@ impl ChatView {
     }
 
     /// Runs `request`, after ending the generation in progress. What that one posted stays stored,
-    /// and so does what it had received, as a branch. Nothing runs during a Save.
+    /// and so does what it had received, as a branch. Nothing runs during a Save, or takes the place
+    /// of an open edit.
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.waits_for_save(cx) {
+        if self.waits_for_save(cx) || self.keeps_edit_from(&request.ask, cx) {
             return;
         }
         if self.generation.is_some() || self.awaiting_reload {
@@ -1679,17 +1670,12 @@ impl ChatView {
     /// Shows what `ask` will leave on screen before it is stored: the messages it replaces are
     /// gone, and a message that was sent or edited is shown as it will be once stored.
     fn show_pending(&mut self, ask: &Ask) {
+        let first_replaced = self.first_replaced(ask);
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        if let Ask::RetryReply(node_id) | Ask::Edit { node_id, .. } = ask
-            && let Some(position) = shown
-                .messages
-                .iter()
-                .position(|message| message.node_id == Some(*node_id))
-        {
-            shown.messages.truncate(position);
-        }
+        let replaced =
+            first_replaced.map_or_else(Vec::new, |first| shown.messages.split_off(first));
         match ask {
             Ask::Send {
                 text, attachments, ..
@@ -1704,12 +1690,7 @@ impl ChatView {
                 shown.messages.push(pending);
             }
             Ask::Continue => {
-                if shown
-                    .messages
-                    .last()
-                    .is_some_and(|message| message.role == Role::Assistant)
-                    && let Some(original) = shown.messages.pop()
-                {
+                if let Some(original) = replaced.into_iter().next() {
                     self.draft = Some(original.stored_text);
                 }
             }
@@ -1842,16 +1823,6 @@ impl ChatView {
         if let Some(generation) = &self.generation {
             generation.stop.stop();
         }
-    }
-
-    /// Whether a reply that could not be stored is on screen for which closing the window was not
-    /// refused yet.
-    pub(crate) fn refuses_close(&self) -> bool {
-        self.unsaved_reply.is_some() && !self.unsaved_reply_refused_close
-    }
-
-    pub(crate) fn close_was_refused(&mut self) {
-        self.unsaved_reply_refused_close = true;
     }
 
     /// [`Self::finish_for_close`] for an app that quits without waiting for the window, whose
@@ -1996,7 +1967,7 @@ impl ChatView {
     }
 
     fn switch_branch(&mut self, index: usize, direction: Direction, cx: &mut Context<Self>) {
-        if self.generation.is_some() {
+        if self.generation.is_some() || self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
         if let Some(node_id) = self.message_node(index) {
@@ -2014,10 +1985,10 @@ impl ChatView {
         self.forget_draft();
     }
 
-    /// What a jump to message `node` of the shown session may do. While a reply generates it may
-    /// not move the stored path, as the Branch controls may not: a message on the Branch shown is
-    /// revealed instead, as [`reveal_message`](Self::reveal_message) reveals it, and any other is
-    /// refused.
+    /// What a jump to message `node` of the shown session may do. While a reply generates or is
+    /// saved, or an edit is open, it may not move the stored path, as the Branch controls may not:
+    /// a message on the Branch shown is revealed instead, as
+    /// [`reveal_message`](Self::reveal_message) reveals it, and any other is refused.
     pub(crate) fn make_way_for_jump(
         &mut self,
         node: NodeId,
@@ -2025,12 +1996,17 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> JumpInShown {
-        if self.generation.is_none() {
-            JumpInShown::Store
-        } else if self.reveal_message(node, first_match, window, cx) {
+        let held = if self.generation.is_some() || self.saving_reply {
+            UnopenedHit::ReplyGenerating
+        } else if self.has_unsaved_edit(cx) {
+            UnopenedHit::EditOpen
+        } else {
+            return JumpInShown::Store;
+        };
+        if self.reveal_message(node, first_match, window, cx) {
             JumpInShown::Revealed
         } else {
-            JumpInShown::Refused
+            JumpInShown::Refused(held)
         }
     }
 
@@ -2139,16 +2115,23 @@ impl ChatView {
         }
     }
 
+    /// Opens message row `index` for editing. One edit is open at a time: another that changed
+    /// keeps its place, and one that did not is closed.
     fn open_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(message) = self.messages().get(index) else {
+        let Some(role) = self.messages().get(index).map(|message| message.role) else {
             return;
         };
-        if message.role == Role::User {
+        if self.keeps_open_edit(cx) {
+            return;
+        }
+        if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
             if let Some(connection) = self.connection.clone() {
+                self.editing = None;
                 self.open_composer_edit(index, &connection, window, cx);
             }
         } else {
+            self.end_composer_edit(window, cx);
             self.open_row_editor(index, window, cx);
         }
     }

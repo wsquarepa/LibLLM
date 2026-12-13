@@ -6,7 +6,7 @@
 use adamantine_app::{branches, condensing};
 use adamantine_core::session::{NodeId, Role};
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use gpui_component::input::{InputEvent, Position, TextareaState};
 
 use super::{ChatView, ChatViewEvent};
@@ -39,6 +39,12 @@ impl Editing {
     /// input then.
     pub(super) fn is_saving(&self) -> bool {
         self.progress != Progress::Typing
+    }
+
+    /// The text it holds, when that is neither stored nor what the edit started from.
+    pub(super) fn unsaved_text(&self, cx: &App) -> Option<String> {
+        let text = self.state.read(cx).value().to_string();
+        (self.progress != Progress::Stored && text != self.original).then_some(text)
     }
 }
 

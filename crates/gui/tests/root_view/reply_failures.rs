@@ -12,6 +12,8 @@ use adamantine_gui::chat_view::{
     MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector,
     previous_selector, retry_row_selector,
 };
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
+use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -213,7 +215,7 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
 /// before the Save's.
 fn save_and_press_enter(visual: &mut VisualTestContext, writes: &str) {
     let (release, holder) = hold_write_lock_then(writes.to_owned());
-    click(visual, SAVE_UNSAVED_SELECTOR);
+    click_unsettled(visual, SAVE_UNSAVED_SELECTOR);
     press_enter(visual);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
@@ -287,7 +289,7 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
     let send_button = bounds_of(&mut visual, SEND_SELECTOR);
 
     let (release, holder) = hold_write_lock_then("DROP TRIGGER refuse_replies;".to_owned());
-    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    click_unsettled(&mut visual, SAVE_UNSAVED_SELECTOR);
     for typed in ["And then", "/retry", "/continue"] {
         paste_into_composer(&mut visual, typed);
         assert_eq!(note(&mut visual), None);
@@ -298,13 +300,13 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
         press_enter(&mut visual);
         assert_eq!(note(&mut visual).as_deref(), Some(WAITS), "{typed}");
         assert_eq!(composer_text(&view, &visual), typed);
-        press(&mut visual, &["backspace"].repeat(typed.len()).join(" "));
+        press_unsettled(&mut visual, &["backspace"].repeat(typed.len()).join(" "));
     }
     assert_eq!(bounds_of(&mut visual, SEND_SELECTOR), send_button);
     assert_eq!(note(&mut visual), None);
-    click(&mut visual, leak(retry_row_selector(1)));
+    click_unsettled(&mut visual, leak(retry_row_selector(1)));
     assert_eq!(note(&mut visual).as_deref(), Some(WAITS));
-    click(&mut visual, leak(edit_selector(1)));
+    click_unsettled(&mut visual, leak(edit_selector(1)));
     visual.simulate_input(" there");
     press_enter(&mut visual);
     assert_eq!(note(&mut visual).as_deref(), Some(WAITS));
@@ -620,4 +622,41 @@ async fn a_quit_signal_closes_over_a_reply_that_cannot_be_stored(cx: &mut TestAp
 
     assert_eq!(answered, ControlFlow::Continue(()));
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn leaving_a_reply_that_is_not_stored_for_another_session_asks_first(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    for saved_before in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = seeded_startup(&[("Other", 0), ("Open", 0)]);
+        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+        refuse_replies();
+        send_message(&view, &mut visual, "Hello");
+
+        let (release, holder) = hold_write_lock();
+        if saved_before {
+            click_unsettled(&mut visual, SAVE_UNSAVED_SELECTOR);
+        }
+        click_unsettled(&mut visual, leak(row_selector(&ids[0])));
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+        settle_stored_work(&mut visual);
+
+        let kept = Some("Half a".to_owned());
+        assert_eq!(draft(&view, &visual), kept, "{saved_before}");
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        assert_eq!(draft(&view, &visual), kept);
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+
+        click_row(&mut visual, &ids[0]);
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        settle_stored_work(&mut visual);
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[0]));
+        assert_eq!(draft(&view, &visual), None);
+    }
 }

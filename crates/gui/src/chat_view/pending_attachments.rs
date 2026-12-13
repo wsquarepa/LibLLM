@@ -95,6 +95,10 @@ impl PendingAttachments {
         &self.entries
     }
 
+    pub(super) fn ids(&self) -> Vec<EntryId> {
+        self.entries.iter().map(|entry| entry.id).collect()
+    }
+
     pub(super) fn refusals(&self) -> &[SharedString] {
         &self.refusals
     }

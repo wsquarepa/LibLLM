@@ -67,7 +67,7 @@ fn seeded(seeds: &[(&str, &[(Role, &str)])]) -> (Startup, Vec<String>) {
 }
 
 /// [`seeded`] for sessions built by the caller.
-fn seeded_sessions(sessions: Vec<(&str, Session)>) -> (Startup, Vec<String>) {
+pub(crate) fn seeded_sessions(sessions: Vec<(&str, Session)>) -> (Startup, Vec<String>) {
     seeded_with(|_| sessions)
 }
 
@@ -900,27 +900,36 @@ fn branched_after_an_intro() -> Session {
 }
 
 #[gpui::test]
-async fn a_jump_that_moves_the_open_sessions_branch_drops_an_open_edit(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_sessions(vec![("Crossroads", branched_after_an_intro())]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
-    focus_message(&mut visual, 1);
-    keys(&mut visual, "e");
-    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+async fn a_jump_off_the_branch_closes_an_open_editor_unless_its_text_changed(
+    cx: &mut TestAppContext,
+) {
+    for typed in ["", "!"] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = seeded_sessions(vec![("Crossroads", branched_after_an_intro())]);
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let before = shown_texts(&view, &visual);
+        focus_message(&mut visual, 1);
+        keys(&mut visual, "e");
+        visual.simulate_input(typed);
 
-    search(&mut visual, "lighthouse");
-    keys(&mut visual, "down");
-    activate_focused(&mut visual);
+        search(&mut visual, "lighthouse");
+        keys(&mut visual, "down");
+        activate_focused(&mut visual);
 
-    assert_eq!(
-        texts(&shown_messages(&view, &visual))[3],
-        "Follow the lighthouse."
-    );
-    assert!(
-        !chat_value(&view, &visual, |chat, _| chat.is_editing()),
-        "the edit of a message still on the new Branch is dropped, as a Branch switch drops it"
-    );
+        let shown = shown_texts(&view, &visual);
+        let editing = chat_value(&view, &visual, |chat, _| chat.is_editing());
+        if typed.is_empty() {
+            assert_eq!(shown[3], "Follow the lighthouse.");
+            assert!(!editing);
+        } else {
+            assert_eq!(shown, before);
+            assert!(editing);
+            assert_eq!(
+                unopened_hit_line(&view, &visual),
+                Some("Save or cancel the open edit first")
+            );
+        }
+    }
 }
 
 #[gpui::test]

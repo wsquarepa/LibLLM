@@ -176,7 +176,7 @@ impl ChatView {
 
     /// Scrolls the transcript to put message `message` at the top and stops following the end.
     fn jump_to_prompt(&mut self, message: usize, cx: &mut Context<Self>) {
-        self.open.follow.following = false;
+        self.open.scrolled_away = true;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(message));
         cx.notify();

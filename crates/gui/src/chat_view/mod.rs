@@ -509,27 +509,8 @@ enum Answerer {
     Cast,
 }
 
-/// Whether the message list keeps its end in view as text arrives. It follows while the view is
-/// at the bottom, stops when the user scrolls away, and resumes when they return.
-#[derive(Debug)]
-struct AutoFollow {
-    following: bool,
-}
-
-impl Default for AutoFollow {
-    fn default() -> Self {
-        Self { following: true }
-    }
-}
-
-impl AutoFollow {
-    /// Records where a scroll left the list. GPUI's offset runs from zero down to minus the
-    /// largest offset.
-    fn scrolled_to(&mut self, offset_y: f32, max_offset_y: f32) {
-        self.following = at_bottom(offset_y, max_offset_y);
-    }
-}
-
+/// Whether a list that was scrolled to `offset_y` shows its end. GPUI's offset runs from zero down
+/// to minus the largest offset.
 fn at_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     -offset_y >= max_offset_y - BOTTOM_TOLERANCE_PX
 }
@@ -841,7 +822,9 @@ struct Open {
     hovered_prompt: Option<usize>,
     /// The Copy button that confirms the last copy, while it does.
     copy_feedback: Option<Confirmation<CopyFeedback>>,
-    follow: AutoFollow,
+    /// Whether the user scrolled away from the end, which the list otherwise keeps in view as
+    /// text arrives.
+    scrolled_away: bool,
     /// How many messages the last count left out, where the next one starts looking.
     last_drop: usize,
     prompt_tokens: Option<usize>,
@@ -1308,7 +1291,7 @@ impl ChatView {
 
     /// Whether the list follows new text.
     pub fn is_following(&self) -> bool {
-        self.open.follow.following
+        !self.open.scrolled_away
     }
 
     /// Whether the list is scrolled to its end.
@@ -1759,7 +1742,7 @@ impl ChatView {
         self.open.asking_who_speaks = false;
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.follow = AutoFollow::default();
+        self.open.scrolled_away = false;
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -2442,10 +2425,7 @@ impl ChatView {
 
     /// Re-reads where the list is after the user scrolled it.
     fn sync_follow(&mut self) {
-        self.open.follow.scrolled_to(
-            self.scroll.offset().y.as_f32(),
-            self.scroll.max_offset().y.as_f32(),
-        );
+        self.open.scrolled_away = !self.is_at_bottom();
     }
 
     /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
@@ -2508,7 +2488,7 @@ impl ChatView {
         }
         self.sync_rows(cx);
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.follow.following = false;
+        self.open.scrolled_away = true;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(index));
         cx.notify();
@@ -2531,7 +2511,7 @@ impl ChatView {
             return;
         };
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.follow.following = false;
+        self.open.scrolled_away = true;
         self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
     }
@@ -2568,7 +2548,7 @@ impl Render for ChatView {
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
-        if self.open.follow.following {
+        if self.is_following() {
             self.scroll.scroll_to_bottom();
         }
         self.sync_rows(cx);
@@ -2768,29 +2748,14 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_up_stops_following_and_returning_to_the_bottom_resumes_it() {
-        let mut follow = AutoFollow::default();
-        assert!(follow.following);
-
-        follow.scrolled_to(-150.0, 400.0);
-        assert!(!follow.following);
-
-        follow.scrolled_to(-399.0, 400.0);
-        assert!(
-            follow.following,
-            "within the tolerance of the end counts as the bottom"
-        );
-
-        follow.scrolled_to(-400.0, 400.0);
-        assert!(follow.following);
-    }
-
-    #[test]
-    fn a_list_that_fits_is_always_at_the_bottom() {
-        let mut follow = AutoFollow::default();
-
-        follow.scrolled_to(0.0, 0.0);
-
-        assert!(follow.following);
+    fn a_list_is_at_the_bottom_within_the_tolerance_of_its_end_or_when_it_fits() {
+        for (offset_y, max_offset_y, expected) in [
+            (-150.0, 400.0, false),
+            (-399.0, 400.0, true),
+            (-400.0, 400.0, true),
+            (0.0, 0.0, true),
+        ] {
+            assert_eq!(at_bottom(offset_y, max_offset_y), expected, "{offset_y}");
+        }
     }
 }

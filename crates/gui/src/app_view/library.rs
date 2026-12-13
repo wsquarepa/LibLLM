@@ -739,6 +739,19 @@ impl AppView {
         );
     }
 
+    /// Drops the picture still being converted for `card`, as a save asked for now stores a later
+    /// one, and lets `library` ask for another.
+    pub(super) fn drop_picture_change(
+        &mut self,
+        library: &Entity<Library>,
+        card: PortraitId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.work.forget_read(&Read::CardPicture(card)) {
+            library.update(cx, |library, cx| library.cancel_picture_change(cx));
+        }
+    }
+
     fn store_picture(&mut self, target: PortraitId, png: Vec<u8>, cx: &mut Context<Self>) {
         let stored = target.clone();
         self.write(

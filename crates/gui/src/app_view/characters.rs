@@ -244,6 +244,9 @@ impl AppView {
             picture_png,
         } = draft;
         let saving = id.clone();
+        if let (Some(id), Some(_)) = (&id, &picture_png) {
+            self.drop_picture_change(&library, id.clone().into(), cx);
+        }
         self.write(
             asked,
             move |db| -> anyhow::Result<_> {

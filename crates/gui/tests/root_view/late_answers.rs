@@ -1,9 +1,11 @@
 //! What the answer of background work finds once the user has closed or reopened what asked for it.
 
 #[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(unix)]
+use adamantine_app::characters::encode_picture;
 use adamantine_app::macros;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::crypto::DerivedKey;
@@ -28,6 +30,7 @@ use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
+    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
     rail_selector,
 };
@@ -562,4 +565,71 @@ async fn a_cancelled_choice_leaves_the_picture_being_converted(cx: &mut TestAppC
     settle_stored_work(&mut visual);
 
     assert!(picture_of_ada().is_some());
+}
+
+/// Opens Ada's editor while her chosen picture is still being converted, names her `name` there,
+/// chooses `later` as her picture and saves.
+#[cfg(unix)]
+fn save_a_later_picture(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    name: &str,
+    later: PathBuf,
+) {
+    press_unsettled(visual, "f2");
+    let has_picture = |visual: &mut VisualTestContext| {
+        library(view, visual).read_with(visual, |library, cx| {
+            let editor = library.character_editor()?.read(cx);
+            Some(editor.picture().is_some())
+        })
+    };
+    wait_until(visual, |visual| has_picture(visual).is_some());
+    press_unsettled(visual, SELECT_ALL_KEYS);
+    type_into_focus(visual, name);
+    click_unsettled(visual, CHARACTER_EDITOR_PICTURE_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(vec![later]));
+    wait_until(visual, |visual| has_picture(visual) == Some(true));
+    press_unsettled(visual, SAVE_DRAFT_KEYS);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_picture_saved_in_the_editor_replaces_the_one_still_being_converted(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual, mut held) = convert_a_held_picture(cx, data_dir.path());
+    let later = data_dir.path().join("later.png");
+    let bytes = include_bytes!("../../../../packaging/icons/dev.wsquarepa.Adamantine-256.png");
+    std::fs::write(&later, bytes).expect("the picture file is written");
+
+    save_a_later_picture(&view, &mut visual, ADA_NAME, later);
+    wait_until(&mut visual, |_| picture_of_ada().is_some());
+    held.release();
+    settle_stored_work(&mut visual);
+
+    let saved = encode_picture(bytes).expect("the picture converts");
+    assert!(
+        picture_of_ada() == Some(saved),
+        "the earlier choice came last"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_refused_save_of_a_later_picture_lets_another_be_chosen(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual, _held) = convert_a_held_picture(cx, data_dir.path());
+    let later = data_dir.path().join("later.png");
+    std::fs::write(&later, ADA_PICTURE).expect("the picture file is written");
+
+    save_a_later_picture(&view, &mut visual, BOB_NAME, later);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CHARACTER_EDITOR_NAME_ERROR_SELECTOR).is_some()
+    });
+    press_unsettled(&mut visual, "escape");
+    click_unsettled(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    click_unsettled(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+
+    assert!(visual.did_prompt_for_paths());
 }

@@ -205,9 +205,9 @@ impl Work {
     }
 
     /// Drops the read of `key` under way, if any, so that it shows nothing: what it read may be
-    /// older than what is shown now.
-    pub(super) fn forget_read(&mut self, key: &Read) {
-        self.reads.remove(key);
+    /// older than what is shown now. Returns whether there was one.
+    pub(super) fn forget_read(&mut self, key: &Read) -> bool {
+        self.reads.remove(key).is_some()
     }
 
     /// Drops the reads under way that an editor or a delete question would open from, once the

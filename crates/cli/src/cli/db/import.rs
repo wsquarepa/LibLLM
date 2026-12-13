@@ -8,6 +8,7 @@ use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use anyhow::{Context, Result};
 
 use super::DbContext;
+use crate::data_dir::head_with_the_way_back;
 use crate::exit;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
@@ -40,7 +41,11 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     let backup_config = adamantine_config::load()
         .context("the [backup] settings for the pre-import backup could not be read")?
         .backup;
-    database_replace::replace_database(&ctx.data_dir, ctx.keys.as_ref(), path, &backup_config)?;
+    database_replace::replace_database(&ctx.data_dir, ctx.keys.as_ref(), path, &backup_config)
+        .map_err(|error| match error {
+            DatabaseReplaceError::Backup(_) => head_with_the_way_back(&ctx.data_dir, error.into()),
+            other => other.into(),
+        })?;
 
     eprintln!("Imported {} into {}", path.display(), ctx.db_path.display());
     Ok(())

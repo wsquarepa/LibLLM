@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use adamantine_app::data_dir::cli_command;
 use adamantine_backup::index::{BackupIndex, save_index};
 use adamantine_backup::rekey::settle_rekey;
+use adamantine_storage::db::Database;
 
 use crate::common::{self, client_bin};
 use crate::recover_subcommand::{self, PAGE, directory_with_a_pending_passkey_change};
@@ -224,6 +225,26 @@ fn every_command_that_reads_a_lost_index_names_the_rebuild() {
 
             assert_names(&output, dir.path(), "recover rebuild-index`");
         }
+    }
+}
+
+#[test]
+fn a_database_import_that_cannot_back_up_a_damaged_database_names_the_restore() {
+    let dir = directory_with_a_pending_passkey_change(false);
+    finish_the_passkey_change(dir.path(), "old");
+    let copy = common::temp_dir();
+    let copy = copy.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+    for damage in [Damage::CutShort, Damage::FirstPage] {
+        damage.inflict(dir.path());
+
+        let output = admc(
+            dir.path(),
+            Some("old"),
+            &["db", "import", "--yes", copy.to_str().unwrap()],
+        );
+
+        assert_names(&output, dir.path(), "recover list`");
     }
 }
 

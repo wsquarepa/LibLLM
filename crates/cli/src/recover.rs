@@ -15,6 +15,7 @@ use adamantine_backup::index::{
     BackupEntry, BackupIndex, BackupType, KeyStatus, backup_file_ids, chain_root, key_status,
     known_plaintext_size, load_index, open_index, open_index_read_only,
 };
+use adamantine_backup::rekey::{PasskeyChange, passkey_change};
 use adamantine_backup::snapshot::rebuild_index;
 use adamantine_backup::verify::verify_chain_with_index;
 use adamantine_core::text::{error_chain, format_size};
@@ -45,7 +46,10 @@ pub fn run(
     match command {
         Some(RecoverCommand::List) => cmd_list(data_dir, keys),
         Some(RecoverCommand::Verify { full, .. }) => {
-            let index = open_read_only_recover_index(data_dir)?;
+            let (index, change) = open_read_only_recover_index(data_dir)?;
+            if change == PasskeyChange::Pending {
+                return Err(needs_maintenance(data_dir));
+            }
             cmd_verify(
                 data_dir,
                 &index,
@@ -318,26 +322,29 @@ fn require_listed_backups(
 
 /// Opens the backup index without writing it, for `list` and `verify`.
 ///
-/// # Errors
-///
-/// Refuses with the maintenance message when a re-key journal is pending or the
-/// index format is older than this build: only a writing open, which the app
-/// runs after unlock and `rebuild-index` without one, resolves either. Errors
-/// otherwise as [`require_listed_backups`] does.
-fn open_read_only_recover_index(data_dir: &Path) -> Result<BackupIndex> {
-    match open_index_read_only(&data_dir.join("backups/index.json")) {
-        Err(
-            refusal @ (BackupError::IndexOutdated { .. } | BackupError::RekeyJournalPending { .. }),
-        ) => {
-            tracing::warn!(error = %error_chain(&refusal), "recover.maintenance_refused");
-            bail!(
-                "The backup index needs maintenance; unlock this data directory in Adamantine Chat \
-                 or, if it does not open, run `{} recover rebuild-index`, then run this again",
-                cli_command(data_dir)
-            )
+/// Errors with [`needs_maintenance`] when the index format is older than this build, which only a
+/// writing open migrates, and otherwise as [`require_listed_backups`] does.
+fn open_read_only_recover_index(data_dir: &Path) -> Result<(BackupIndex, PasskeyChange)> {
+    let backups_dir = data_dir.join("backups");
+    // Before the index, so that one read in the middle of a change the app is making counts as such.
+    let change = passkey_change(&backups_dir)?;
+    match open_index_read_only(&backups_dir.join("index.json")) {
+        Err(outdated @ BackupError::IndexOutdated { .. }) => {
+            tracing::warn!(error = %error_chain(&outdated), "recover.maintenance_refused");
+            Err(needs_maintenance(data_dir))
         }
-        result => require_listed_backups(data_dir, result),
+        opened => Ok((require_listed_backups(data_dir, opened)?, change)),
     }
+}
+
+/// The refusal of an index that only a writing open can bring up to date, which the app runs
+/// after unlock and `rebuild-index` without one.
+fn needs_maintenance(data_dir: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "The backup index needs maintenance; unlock this data directory in Adamantine Chat or, if \
+         it does not open, run `{} recover rebuild-index`, then run this again",
+        cli_command(data_dir)
+    )
 }
 
 /// The size of the database `entry` restores to, or "unknown" for a point Rebuild index could
@@ -347,7 +354,16 @@ fn plain_size(root: &BackupEntry, entry: &BackupEntry) -> String {
 }
 
 fn cmd_list(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
-    let index = open_read_only_recover_index(data_dir)?;
+    let (index, change) = open_read_only_recover_index(data_dir)?;
+    if change == PasskeyChange::Pending {
+        eprintln!(
+            "Warning: a passkey change has not finished, so these backups may open with the old \
+             passkey or the new one, whatever their status says. `{} recover restore <id>` first \
+             settles the change, with the passkey that opens the database, or with either one \
+             when the database is gone.",
+            cli_command(data_dir)
+        );
+    }
     let kek = adamantine_backup::crypto::resolve_backup_key(keys);
     tracing::info!(
         result = "ok",

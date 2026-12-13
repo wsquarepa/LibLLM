@@ -133,7 +133,11 @@ fn read_only_recover_refuses_old_index_without_writing() {
     index.version = 2;
     save_index(&index_path, &index).expect("save version 2 index");
 
-    assert_read_only_recover_refuses_maintenance(data_dir, &["--no-encrypt"]);
+    assert_refuses_maintenance(
+        data_dir,
+        &["--no-encrypt"],
+        &[&["list"], &["verify"], &["verify", "--full"]],
+    );
 }
 
 /// An encrypted directory with one chat and one backup point, whose passkey change from "old" to
@@ -195,10 +199,44 @@ pub(crate) fn cut_database_short(data_dir: &Path) {
 }
 
 #[test]
-fn read_only_recover_refuses_pending_rekey_without_writing() {
+fn verify_refuses_a_pending_passkey_change_without_writing() {
     let dir = directory_with_a_pending_passkey_change(true);
 
-    assert_read_only_recover_refuses_maintenance(dir.path(), &["--passkey", "new"]);
+    assert_refuses_maintenance(
+        dir.path(),
+        &["--passkey", "new"],
+        &[&["verify"], &["verify", "--full"]],
+    );
+}
+
+#[test]
+fn list_shows_the_points_of_a_pending_passkey_change_without_settling_it() {
+    for (rekeyed, passkey) in [(false, "old"), (true, "new"), (true, "old")] {
+        let dir = directory_with_a_pending_passkey_change(rekeyed);
+        let backups_dir = dir.path().join("backups");
+        let point = load_index(&backups_dir.join("index.json")).unwrap().entries[0]
+            .id
+            .clone();
+        let before = backup_files(&backups_dir);
+        let _writer_lock = WriterLock::acquire(dir.path()).unwrap();
+
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--passkey", passkey, "recover", "list"])
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{passkey}: {stderr}");
+        assert!(stdout.contains(&point), "{passkey}: {stdout}");
+        assert!(
+            stderr.starts_with("Warning: a passkey change has not finished"),
+            "{passkey}: {stderr}"
+        );
+        assert!(backup_files(&backups_dir) == before, "{passkey}");
+    }
 }
 
 #[test]
@@ -274,7 +312,7 @@ fn an_older_builds_index_copy_does_not_block_a_restore_over_a_database_cut_short
     clippy::expect_used,
     reason = "test fixtures contain readable backup files and subprocesses must run"
 )]
-fn assert_read_only_recover_refuses_maintenance(data_dir: &Path, encryption_args: &[&str]) {
+fn assert_refuses_maintenance(data_dir: &Path, encryption_args: &[&str], commands: &[&[&str]]) {
     let message = format!(
         "The backup index needs maintenance; unlock this data directory in Adamantine Chat or, if \
          it does not open, run `{} recover rebuild-index`, then run this again",
@@ -283,7 +321,7 @@ fn assert_read_only_recover_refuses_maintenance(data_dir: &Path, encryption_args
     let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
     let backups_dir = data_dir.join("backups");
     let before = backup_files(&backups_dir);
-    for args in [&["list"][..], &["verify"], &["verify", "--full"]] {
+    for &args in commands {
         let output = Command::new(client_bin())
             .arg("-d")
             .arg(data_dir)

@@ -476,20 +476,12 @@ pub fn load_index(path: &Path) -> Result<BackupIndex> {
 
 /// Opens the index at `path` without writing. A missing index returns an empty index.
 ///
-/// Returns [`BackupError::RekeyJournalPending`] if a re-key journal is present or
-/// [`BackupError::IndexOutdated`] if the index requires migration. Journal inspection
-/// and index read, parse, and validation errors are propagated.
+/// While a passkey change is pending (see [`crate::rekey::passkey_change`]), the index lists every
+/// point, but the keys and file hashes it has for them can be those from before the change.
+///
+/// Returns [`BackupError::IndexOutdated`] if the index requires migration. Index read, parse, and
+/// validation errors are propagated.
 pub fn open_index_read_only(path: &Path) -> Result<BackupIndex> {
-    let backups_dir = path.parent().ok_or_else(|| BackupError::NoParent {
-        path: path.to_owned(),
-    })?;
-    let journal_path = crate::rekey::journal_path(backups_dir);
-    match std::fs::symlink_metadata(&journal_path) {
-        Ok(_) => return Err(BackupError::RekeyJournalPending { path: journal_path }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(BackupError::io("read", &journal_path)(source)),
-    }
-
     let index = load_index(path)?;
     if index.version < SCHEMA_VERSION {
         return Err(BackupError::IndexOutdated {

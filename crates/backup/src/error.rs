@@ -183,10 +183,6 @@ pub enum BackupError {
     },
 
     // ---- rekey ----
-    /// A read-only open refused a pending re-key.
-    #[error("backup re-key journal {path} is pending recovery")]
-    RekeyJournalPending { path: PathBuf },
-
     /// The header of an active base holds another key than the index.
     #[error(
         "base {id}: the key in its header is not the one in the backup index; \

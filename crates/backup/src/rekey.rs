@@ -35,6 +35,25 @@ pub struct RekeyJournal {
     pub new_fp: String,
 }
 
+/// Whether a passkey change has left its journal on disk: one that is running now, or one that was
+/// interrupted and that [`settle_rekey`] finishes or undoes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasskeyChange {
+    Settled,
+    Pending,
+}
+
+/// Reads whether a passkey change is pending in `backups_dir`, without writing. Errors when the
+/// directory cannot be looked at.
+pub fn passkey_change(backups_dir: &Path) -> Result<PasskeyChange> {
+    let path = journal_path(backups_dir);
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => Ok(PasskeyChange::Pending),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PasskeyChange::Settled),
+        Err(source) => Err(BackupError::io("read", &path)(source)),
+    }
+}
+
 pub fn journal_path(backups_dir: &Path) -> PathBuf {
     backups_dir.join(JOURNAL_FILENAME)
 }

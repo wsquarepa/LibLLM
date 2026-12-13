@@ -11,7 +11,7 @@ use adamantine_core::commands::{Action, COMMANDS};
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::{Message, Session, generate_session_id};
-use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS};
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR, OPEN_SETTINGS_KEYS};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
@@ -234,6 +234,41 @@ async fn a_restore_waits_for_a_write_so_the_safety_copy_holds_it(cx: &mut TestAp
     wait_for_restore(&view, &mut visual);
 
     assert!(Write::Fork.is_stored_in(&safety_copy()));
+    assert!(!Write::Fork.is_stored_in(&stored_database()));
+}
+
+#[gpui::test]
+async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    // A close takes a backup first, which waits for the restore by itself, unless one failed.
+    let config = adamantine_config::config_path();
+    std::fs::write(&config, "[backup\n").expect("config is damaged");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    std::fs::remove_file(&config).expect("config is removed");
+    keys(&mut visual, "escape");
+    Write::Fork.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::Fork.ask(&mut visual);
+
+    assert!(!visual.simulate_close(), "the window waits for the write");
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert!(Write::Fork.is_stored_in(&safety_copy()), "the restore ran");
     assert!(!Write::Fork.is_stored_in(&stored_database()));
 }
 

@@ -304,6 +304,7 @@ impl AppView {
     ) {
         let library = library.clone();
         let config = self.saved_config.clone();
+        let typed = name.clone();
         self.write(
             GlobalPresetChange::<T>::Rename {
                 id,
@@ -319,13 +320,19 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(listed, presets, cx);
                     library.update(cx, |library, cx| {
-                        library.global_preset_renamed::<T>(id, window, cx);
+                        library.global_preset_renamed::<T>(id, &typed, window, cx);
                     });
                 }
                 Err(error) => {
                     log_failure::<T>("rename", &error);
                     library.update(cx, |library, cx| {
-                        library.fail_global_rename::<T>(id, format!("{error:#}"), window, cx);
+                        library.fail_global_rename::<T>(
+                            id,
+                            &typed,
+                            format!("{error:#}"),
+                            window,
+                            cx,
+                        );
                     });
                 }
             },

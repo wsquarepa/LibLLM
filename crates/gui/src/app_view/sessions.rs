@@ -586,7 +586,7 @@ impl AppView {
 
     pub(super) fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         let (id, name) = (id.to_owned(), name.to_owned());
-        let renamed = id.clone();
+        let (renamed, typed) = (id.clone(), name.clone());
         self.write_sessions(
             "rename",
             SessionWrite::Rename {
@@ -595,8 +595,9 @@ impl AppView {
             },
             move |db| sessions_store::rename_session(db, &id, &name),
             move |view, (), _, cx| {
-                view.sidebar
-                    .update(cx, |sidebar, cx| sidebar.finish_rename(&renamed, cx));
+                view.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.finish_rename(&renamed, &typed, cx)
+                });
                 view.relist_sessions(cx);
             },
             |view, message, _, cx| view.fail_in_sidebar(message, cx),

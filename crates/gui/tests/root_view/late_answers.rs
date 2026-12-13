@@ -357,3 +357,49 @@ async fn a_created_session_closes_the_wizard_and_not_a_dialog_opened_over_it(
     assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR), None);
 }
+
+/// Opens the Library on the preset "Creative" and asks for `first` as its name, then, with that
+/// still waiting for the write lock, gives up and types `second` into a new rename of the row.
+fn rename_twice(
+    cx: &mut TestAppContext,
+    first: &str,
+    second: &str,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_section(&mut visual, Kind::SamplingPreset);
+    click(&mut visual, preset_row(creative));
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, "f2 ctrl-a");
+    type_into_focus(&mut visual, first);
+    press_unsettled(&mut visual, "enter escape f2 ctrl-a");
+    type_into_focus(&mut visual, second);
+    store_what_waits(held, &mut visual);
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_stored_rename_leaves_the_name_typed_since_into_the_same_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let (_view, mut visual) = rename_twice(cx, "Wild", "Second!");
+    press(&mut visual, "enter");
+
+    assert_eq!(stored_preset_names(), ["Default", "Second!"]);
+}
+
+#[gpui::test]
+async fn a_refused_rename_says_so_in_a_toast_and_not_at_the_name_typed_since(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+
+    let (view, visual) = rename_twice(cx, "default", "Second!");
+
+    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(refusal, None);
+    assert_toast_text(&shown, "Could not rename the preset");
+}

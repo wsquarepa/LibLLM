@@ -166,10 +166,16 @@ impl Library {
         }
     }
 
-    /// Ends the rename of the preset `id`, whose name was stored, with the cursor on it. A rename
-    /// begun since stays as it is.
-    pub(crate) fn preset_renamed(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presets.finish_rename(id, window, cx) {
+    /// Ends the rename of the preset `id` to `name`, which was stored, with the cursor on it. A
+    /// name typed since stays as it is.
+    pub(crate) fn preset_renamed(
+        &mut self,
+        id: Uuid,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presets.finish_rename(id, name, window, cx) {
             self.select_preset(id, cx);
         }
     }
@@ -177,12 +183,13 @@ impl Library {
     pub(crate) fn fail_rename(
         &mut self,
         id: Uuid,
+        name: &str,
         reason: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.presets
-            .fail_rename(id, PRESET_NOT_RENAMED, reason, window, cx);
+            .fail_rename(id, name, PRESET_NOT_RENAMED, reason, window, cx);
         cx.notify();
     }
 

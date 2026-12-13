@@ -411,10 +411,24 @@ impl<T: Row> RenamableList<T> {
         Some((renaming.id, renaming.input.read(cx).value().to_string()))
     }
 
-    /// Ends the rename of the row `id`, whose name was stored, giving the list the focus back.
-    /// Returns whether that row was still being renamed.
-    pub(super) fn finish_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut App) -> bool {
-        self.is_renaming_row(id) && self.end_rename(window, cx)
+    /// Whether the row `id` is being renamed and its input holds `name`. Once it holds another
+    /// name, the answer about `name` is not about what is being typed.
+    fn is_typed(&self, id: Uuid, name: &str, cx: &App) -> bool {
+        self.renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
+    }
+
+    /// Ends the rename of the row `id` to `name`, which was stored, giving the list the focus
+    /// back. Returns whether `name` was still in the row's input.
+    pub(super) fn finish_rename(
+        &mut self,
+        id: Uuid,
+        name: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.is_typed(id, name, cx) && self.end_rename(window, cx)
     }
 
     /// Ends the rename under way, giving the list the focus back. Returns whether there was one.
@@ -431,17 +445,19 @@ impl<T: Row> RenamableList<T> {
         self.renaming = None;
     }
 
-    /// Shows at the row `id` why the name typed was refused, or, once it is no longer being
-    /// renamed, in a toast titled `title`.
+    /// Shows at the row `id` why `name` was refused, or, once its input no longer holds that
+    /// name, in a toast titled `title`.
     pub(super) fn fail_rename(
         &mut self,
         id: Uuid,
+        name: &str,
         title: &'static str,
         reason: String,
         window: &mut Window,
         cx: &mut App,
     ) {
-        match self.renaming.as_mut().filter(|renaming| renaming.id == id) {
+        let is_typed = self.is_typed(id, name, cx);
+        match self.renaming.as_mut().filter(|_| is_typed) {
             Some(renaming) => renaming.error = Some(reason.into()),
             None => feedback::failure(title, reason, window, cx),
         }

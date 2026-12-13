@@ -813,6 +813,28 @@ async fn a_stored_rename_leaves_the_rename_begun_since_alone(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_stored_rename_leaves_the_name_typed_since_into_the_same_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, PANE_FOCUS_KEYS[0]);
+    press_unsettled(&mut visual, "down f2");
+    replace_edited_text(&mut visual, "Wild");
+    press_enter(&mut visual);
+
+    press_unsettled(&mut visual, "escape f2");
+    replace_edited_text(&mut visual, "Second!");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    assert!(is_renaming(&view, &visual));
+    keys(&mut visual, "enter");
+
+    assert_eq!(listed_names(&view, &visual), ["Second!"]);
+}
+
+#[gpui::test]
 async fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
@@ -838,8 +860,7 @@ async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppCont
     replace_edited_text(&mut visual, "   ");
     let row = leak(row_selector(&ids[0]));
     let before = bounds_of(&mut visual, row);
-    visual.simulate_keystrokes("enter");
-    visual.run_until_parked();
+    keys(&mut visual, "enter");
 
     assert_eq!(bounds_of(&mut visual, row), before);
     assert!(rendered(&mut visual, "sidebar-error-details").is_some());

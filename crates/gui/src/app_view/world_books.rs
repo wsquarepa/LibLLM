@@ -132,6 +132,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
+        let typed = name.clone();
         self.write_world_books(
             WorldBookRequest::Rename {
                 id,
@@ -145,13 +146,13 @@ impl AppView {
                 Ok(listed) => {
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.world_book_renamed(id, window, cx);
+                        library.world_book_renamed(id, &typed, window, cx);
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_rename");
                     library.update(cx, |library, cx| {
-                        library.fail_world_book_rename(id, format!("{error:#}"), window, cx);
+                        library.fail_world_book_rename(id, &typed, format!("{error:#}"), window, cx);
                     });
                 }
             },

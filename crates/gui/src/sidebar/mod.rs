@@ -390,12 +390,12 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Ends the rename of the session `id`, whose name was stored. A rename begun since stays as
-    /// it is.
-    pub(crate) fn finish_rename(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Ends the rename of the session `id` to `name`, which was stored. A name typed since stays
+    /// as it is.
+    pub(crate) fn finish_rename(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         if self
             .renaming
-            .take_if(|renaming| renaming.id == id)
+            .take_if(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
             .is_some()
         {
             self.error = None;

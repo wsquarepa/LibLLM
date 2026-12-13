@@ -539,15 +539,16 @@ impl Library {
         }
     }
 
-    /// Ends the rename of the preset `id`, whose name was stored, with the cursor on it. A rename
-    /// begun since stays as it is.
+    /// Ends the rename of the preset `id` to `name`, which was stored, with the cursor on it. A
+    /// name typed since stays as it is.
     pub(crate) fn global_preset_renamed<T: LibraryPreset>(
         &mut self,
         id: Uuid,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if T::shelf_mut(self).finish_rename(id, window, cx) {
+        if T::shelf_mut(self).finish_rename(id, name, window, cx) {
             self.select_global_preset::<T>(id, cx);
         }
     }
@@ -555,11 +556,12 @@ impl Library {
     pub(crate) fn fail_global_rename<T: LibraryPreset>(
         &mut self,
         id: Uuid,
+        name: &str,
         reason: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        T::shelf_mut(self).fail_rename(id, PRESET_NOT_RENAMED, reason, window, cx);
+        T::shelf_mut(self).fail_rename(id, name, PRESET_NOT_RENAMED, reason, window, cx);
         cx.notify();
     }
 

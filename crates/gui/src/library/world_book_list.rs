@@ -165,15 +165,16 @@ impl Library {
         }
     }
 
-    /// Ends the rename of the book `id`, whose name was stored, with the cursor on it. A rename
-    /// begun since stays as it is.
+    /// Ends the rename of the book `id` to `name`, which was stored, with the cursor on it. A
+    /// name typed since stays as it is.
     pub(crate) fn world_book_renamed(
         &mut self,
         id: Uuid,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.world_books.finish_rename(id, window, cx) {
+        if self.world_books.finish_rename(id, name, window, cx) {
             self.select_world_book(id, cx);
         }
     }
@@ -181,12 +182,19 @@ impl Library {
     pub(crate) fn fail_world_book_rename(
         &mut self,
         id: Uuid,
+        name: &str,
         reason: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.world_books
-            .fail_rename(id, "Could not rename the World book", reason, window, cx);
+        self.world_books.fail_rename(
+            id,
+            name,
+            "Could not rename the World book",
+            reason,
+            window,
+            cx,
+        );
         cx.notify();
     }
 

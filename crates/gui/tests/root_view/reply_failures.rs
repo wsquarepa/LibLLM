@@ -795,6 +795,32 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
 }
 
 #[gpui::test]
+async fn a_reply_cut_short_by_the_next_request_that_cannot_be_stored_is_in_a_report(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    refuse_replies();
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+
+    submit(&mut visual, "/retry");
+
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some() && is_generating(&view, visual)
+    });
+    assert_eq!(chat_error(&view, &visual), None);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(&feedback, "A reply is not saved", &["Half a"]);
+}
+
+#[gpui::test]
 async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_each(
     cx: &mut TestAppContext,
 ) {

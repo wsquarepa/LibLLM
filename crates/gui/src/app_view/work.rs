@@ -143,6 +143,7 @@ impl Read {
                 | Self::Themes
                 | Self::Export(_)
                 | Self::CardPicture(_)
+                | Self::DraftPicture(_)
         )
     }
 

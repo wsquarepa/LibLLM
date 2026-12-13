@@ -181,8 +181,7 @@ impl AppView {
 
     /// Covers the window with a dialog that names `progress` and that nothing dismisses.
     fn block_input(&mut self, progress: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.loan_progress = Some(progress);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let shown = window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(BLOCKING_DIALOG_WIDTH)
                 .entrance(DialogEntrance::None)
@@ -199,12 +198,14 @@ impl AppView {
                         .child(progress),
                 )
         });
+        self.loan_progress = Some(shown);
         cx.notify();
     }
 
     fn unblock_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.loan_progress = None;
-        window.close_dialog(cx);
+        if let Some(shown) = self.loan_progress.take() {
+            window.close_dialog_by_id(shown, cx);
+        }
     }
 
     /// Puts what the worker returned back on the session and lets the window take input again.

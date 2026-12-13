@@ -13,7 +13,8 @@ use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::{Message, Session, generate_session_id};
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_REPORT_SELECTOR, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    AppView, FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, OPEN_SETTINGS_KEYS,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::chat_view::COMPOSER_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
@@ -27,7 +28,10 @@ use adamantine_gui::settings_modal::{
     section_selector,
 };
 use adamantine_storage::db::Database;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, InteractiveElement as _, ParentElement as _, TestAppContext, VisualTestContext, div,
+};
+use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
 use crate::support::*;
@@ -456,6 +460,38 @@ async fn a_list_still_being_read_when_the_database_is_lent_is_read_again(cx: &mu
 
     let listed = drawer_macros(&view, &visual);
     assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[gpui::test]
+async fn the_end_of_a_loan_closes_its_own_dialog_and_not_one_opened_over_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    Write::RegexRule.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::RegexRule.ask(&mut visual);
+    press_unsettled(&mut visual, "escape");
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+
+    visual.update(|window, cx| {
+        window.open_dialog(cx, |dialog, _, _| {
+            dialog.child(div().debug_selector(|| "opened-since".to_owned()))
+        });
+    });
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| !input_blocked(&view, visual));
+    settle_stored_work(&mut visual);
+
+    assert!(rendered(&mut visual, "opened-since").is_some());
+    assert_eq!(rendered(&mut visual, LOAN_PROGRESS_SELECTOR), None);
 }
 
 fn encrypted_database() -> Database {

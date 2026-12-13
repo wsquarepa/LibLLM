@@ -71,6 +71,7 @@ use gpui::{
     AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
     Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*,
 };
+use gpui_component::dialog::DialogId;
 use gpui_component::input::Escape;
 use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -332,8 +333,8 @@ pub struct AppView {
     _restore_subscription: Option<Subscription>,
     /// A restore the lost data guard refused, while the question about discarding is open.
     pending_discard: Option<PendingDiscard>,
-    /// What the window shows while the database is lent to a worker and it takes no input.
-    loan_progress: Option<&'static str>,
+    /// What covers the window while the database is lent to a worker and it takes no input.
+    loan_progress: Option<DialogId>,
     /// The files dragged from the platform, while they are over the window.
     file_drag: Option<ExternalPaths>,
     _import_subscription: Option<Subscription>,

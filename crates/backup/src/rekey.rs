@@ -523,4 +523,36 @@ mod tests {
         assert_ne!(fingerprint(&base_id), new, "nothing shows its key changed");
         assert!(!journal_path(&backups_dir).exists());
     }
+
+    #[test]
+    fn rebuilding_the_index_settles_a_pending_rekey_first() {
+        let tmp = TempDir::new().unwrap();
+        make_populated_with_diff(tmp.path(), "old-pw");
+        let old_keys = key_set(tmp.path(), "old-pw");
+        prepare_rekey(tmp.path(), &old_keys, &key_set(tmp.path(), "new-pw")).unwrap();
+        let backups_dir = tmp.path().join("backups");
+
+        let (index, warnings) =
+            crate::snapshot::rebuild_index(&backups_dir, Some(&old_keys)).unwrap();
+
+        assert_eq!(warnings, Vec::<String>::new());
+        assert_eq!(
+            index.entries[0].kek_fingerprint,
+            Some(FingerprintField::Known(compute_kek_fingerprint(
+                old_keys.backup_key()
+            )))
+        );
+        assert!(!journal_path(&backups_dir).exists());
+
+        // An index that cannot be read has no wraps to put back, and a rebuild replaces it.
+        prepare_rekey(tmp.path(), &old_keys, &key_set(tmp.path(), "new-pw")).unwrap();
+        std::fs::write(backups_dir.join("index.json"), "not an index").unwrap();
+        let (index, _) = crate::snapshot::rebuild_index(&backups_dir, Some(&old_keys)).unwrap();
+        assert_eq!(index.entries.len(), 2);
+        assert_eq!(
+            index.entries[0].kek_fingerprint,
+            Some(FingerprintField::Unknown),
+            "only the new passkey, given as an archived one, opens it"
+        );
+    }
 }

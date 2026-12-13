@@ -294,6 +294,9 @@ pub fn rebuild_index(
 ///   honest warning; the DEK is gone with the lost index and cannot be recovered.
 ///
 /// When `keys` is `None`, all encrypted entries are skipped with a warning.
+///
+/// A pending passkey change is settled first (see [`crate::rekey::settle_rekey`]), and its errors
+/// stop the rebuild, except those of reading the index, which is about to be replaced.
 #[expect(
     clippy::expect_used,
     reason = "backup_key is Some on that path: the None case continued above"
@@ -310,6 +313,18 @@ pub fn rebuild_index_stepwise<B>(
         })?;
 
     let backup_key = crate::crypto::resolve_backup_key(keys);
+    // While a passkey change is pending, the index may hold the only copy of a chain key that the
+    // current passkey opens, so the change is settled before that index is replaced. An index
+    // that cannot be read has no such copy, and is what a rebuild is for.
+    match crate::rekey::settle_rekey(data_dir, backup_key) {
+        Ok(())
+        | Err(
+            BackupError::IndexRead { .. }
+            | BackupError::IndexParse { .. }
+            | BackupError::UnsafeFilename { .. },
+        ) => {}
+        Err(error) => return Err(error),
+    }
     let dir_is_encrypted = data_dir.join(".salt").exists();
 
     let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupFileKind)> = Vec::new();

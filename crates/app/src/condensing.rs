@@ -522,12 +522,9 @@ impl CondensePlan {
             });
         };
         match self.destination {
-            SummaryDestination::SpliceAfter(_) => {
-                let id = session.tree.node_count();
-                db.splice_message(&self.session_id, id, current.id, summary)
-                    .map_err(CondenseError::Storage)?;
-                Ok(id)
-            }
+            SummaryDestination::SpliceAfter(_) => db
+                .splice_message(&self.session_id, current.id, summary)
+                .map_err(CondenseError::Storage),
             SummaryDestination::Replace(_) => {
                 store_summary_text(&mut db, &self.session_id, current, &summary.content)?;
                 Ok(current.id)

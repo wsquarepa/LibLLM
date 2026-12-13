@@ -1265,26 +1265,33 @@ impl Database {
         ))
     }
 
-    /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
-    /// the children move under it, it becomes the branch the parent follows, and it follows the
-    /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when
-    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken or the database
-    /// cannot be written.
+    /// Stores `message` between `parent` and the parent's children, all or nothing: the children
+    /// move under it, it becomes the branch the parent follows, and it follows the branch the
+    /// parent followed. The head stays. Returns its id, the next free one as it is stored, so it
+    /// takes none that another writer stored a message under since the session was read. Errors
+    /// with [`DbError::MessageNotFound`] when `parent` is not stored, and with [`DbError::Query`]
+    /// when the database cannot be written.
     pub fn splice_message(
         &mut self,
         session_id: &str,
-        id: NodeId,
         parent: NodeId,
         message: &Message,
-    ) -> Result<()> {
+    ) -> Result<NodeId> {
         let tx = begin_write(&mut self.conn)?;
+        let id: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(query_error("failed to choose the spliced message's id"))?;
         let inserted = tx
             .execute(
                 "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
                  SELECT ?1, ?2, ?3, preferred_child_id, ?4, ?5, ?6, ?7, ?8, ?9
                  FROM messages WHERE session_id = ?2 AND id = ?3",
                 params![
-                    id as i64,
+                    id,
                     session_id,
                     parent as i64,
                     message.role.to_string(),
@@ -1304,12 +1311,14 @@ impl Database {
         }
         tx.execute(
             "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
-            params![id as i64, session_id, parent as i64],
+            params![id, session_id, parent as i64],
         )
         .map_err(query_error("failed to move children under the spliced message"))?;
+        let id = id as NodeId;
         update_preferred_child(&tx, session_id, parent, id)?;
         tx.commit()
-            .map_err(query_error("failed to commit splice_message"))
+            .map_err(query_error("failed to commit splice_message"))?;
+        Ok(id)
     }
 
     /// Makes `head` the session head and records each (parent, child) pair of `choices` as the
@@ -2592,9 +2601,11 @@ mod tests {
         branching_session(&mut db);
         db.select_branch("sess-branch", &[(0, 1)], 1).unwrap();
 
-        db.splice_message("sess-branch", 3, 0, &summary_message())
+        let spliced = db
+            .splice_message("sess-branch", 0, &summary_message())
             .unwrap();
 
+        assert_eq!(spliced, 3);
         let mut tree = db.load_session("sess-branch").unwrap().tree;
         assert_eq!(tree.head(), Some(1));
         assert_eq!(tree.current_branch_ids(), [0, 3, 1]);
@@ -2627,7 +2638,7 @@ mod tests {
             .unwrap();
 
         let error = db
-            .splice_message("sess-splice", 2, 7, &summary_message())
+            .splice_message("sess-splice", 7, &summary_message())
             .unwrap_err();
 
         assert!(
@@ -2639,27 +2650,6 @@ mod tests {
         );
         let loaded = db.load_session("sess-splice").unwrap();
         assert_eq!(loaded.tree.node_count(), 2);
-        assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
-    }
-
-    #[test]
-    fn splicing_under_an_id_already_taken_fails_and_leaves_the_session_as_it_was() {
-        let mut db = setup_db();
-        db.insert_session("sess-splice", &make_session_with_messages(), None)
-            .unwrap();
-
-        let error = db
-            .splice_message("sess-splice", 1, 0, &summary_message())
-            .unwrap_err();
-
-        assert!(matches!(error, DbError::Query { .. }), "{error:?}");
-        let loaded = db.load_session("sess-splice").unwrap();
-        assert_eq!(loaded.tree.node_count(), 2);
-        let reply = loaded.tree.node(1).unwrap();
-        assert_eq!(
-            (reply.parent, reply.message.content.as_str()),
-            (Some(0), "Hi there!")
-        );
         assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
     }
 

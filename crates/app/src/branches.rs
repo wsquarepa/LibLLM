@@ -492,7 +492,6 @@ mod tests {
             .reader
             .splice_message(
                 &store.session_id,
-                4,
                 1,
                 &Message::new(Role::Summary, "They opened.".to_owned()),
             )

@@ -248,6 +248,29 @@ fn a_copy_of_the_index_that_a_power_cut_shortened_is_not_put_in_its_place() {
     assert!(backups.join(JOURNAL_FILENAME).exists());
 }
 
+#[test]
+fn new_headers_without_a_journal_lock_nobody_out() {
+    // Without the old index is also what the older build's Rebuild index left: the chains are
+    // under a key it could not name, and the new passkey opens them.
+    for lost_index in [false, true] {
+        let state = format!("index lost: {lost_index}");
+        let dir = older_directory(&OLDER_STOPS[0]);
+        let backups = dir.path().join("backups");
+        std::fs::remove_file(backups.join(PRE_REKEY_SIDECAR)).unwrap();
+        if lost_index {
+            std::fs::remove_file(backups.join("index.json")).unwrap();
+        }
+        let old = keys(dir.path(), FIXTURE_OLD);
+        let new = keys(dir.path(), FIXTURE_NEW);
+
+        rebuild_and_save(dir.path(), &old).unwrap();
+
+        let archived = lost_index.then_some(&new);
+        assert_points_restore(dir.path(), &old, archived, &state);
+        assert_not_locked_out(dir.path(), &old, &state);
+    }
+}
+
 /// Every file of `dir/backups` with its bytes.
 fn backup_files(dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
     std::fs::read_dir(dir.join("backups"))

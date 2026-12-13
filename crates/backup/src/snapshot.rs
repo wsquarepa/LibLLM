@@ -13,7 +13,8 @@ use crate::BackupConfig;
 use crate::error::{BackupError, Result};
 use crate::index::{
     BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
-    backup_id_time, generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename,
+    backup_id_time, generate_backup_id, is_safe_backup_filename, load_index, open_index,
+    parse_backup_filename,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -65,25 +66,23 @@ fn snapshot(
     let mut index = open_index(&index_path, keys)?;
     let db_key = keys.map(KeySet::db_key);
 
-    let existing_chain_dek: Option<[u8; 32]> = match (backup_key, index.latest_base()) {
-        (Some(kek), Some(base)) => Some(unwrap_chain_dek(base, kek)?),
-        _ => None,
-    };
+    // A newest chain under another passkey cannot be continued, so a new one starts.
+    let chain = index
+        .latest_base()
+        .and_then(|base| Some((base, open_chain(base, backup_key)?)));
 
     let plaintext = crate::export::export_plaintext_db(&db_path, db_key)?;
     let plaintext_hash = crate::hash::hash_bytes(&plaintext);
     let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
-    if only_when_changed && newest.is_some_and(|entry| entry.plaintext_hash == plaintext_hash) {
+    if only_when_changed
+        && chain.is_some()
+        && newest.is_some_and(|entry| entry.plaintext_hash == plaintext_hash)
+    {
         return Ok(Snapshot::Unchanged);
     }
 
-    let (kind, compressed) = build_payload(
-        &plaintext,
-        &index,
-        &backups_dir,
-        &existing_chain_dek,
-        config,
-    )?;
+    let (kind, compressed) = build_payload(&plaintext, &index, &backups_dir, chain, config)?;
+    let chain_dek = chain.and_then(|(_, dek)| dek);
 
     let entry_type = kind.backup_type();
     let (stored, wrapped_dek, kek_fingerprint) = match (backup_key, entry_type) {
@@ -96,7 +95,7 @@ fn snapshot(
             (stored, Some(wrapped), Some(FingerprintField::Known(fp)))
         }
         (Some(_), BackupType::Diff) => {
-            let dek = existing_chain_dek.expect("encrypted diff requires a base key");
+            let dek = chain_dek.expect("encrypted diff requires a base key");
             (
                 crate::crypto::encrypt_payload(&compressed, &dek)?,
                 None,
@@ -192,18 +191,18 @@ fn backup_file_ids(backups_dir: &Path) -> Result<HashSet<String>> {
 /// Returns the kind of file to write, a diff naming the latest base, and its payload, already
 /// zstd-compressed.
 ///
-/// `chain_dek` is the DEK for the current chain. When present, the latest base file is
-/// decrypted under the DEK (not the KEK) before diff computation.
+/// `chain` is the latest base with the DEK of its chain, or with `None` when it is not encrypted.
+/// Without one to continue, the file is a new base.
 fn build_payload(
     plaintext: &[u8],
     index: &BackupIndex,
     backups_dir: &Path,
-    chain_dek: &Option<[u8; 32]>,
+    chain: Option<(&BackupEntry, Option<[u8; 32]>)>,
     config: &BackupConfig,
 ) -> Result<(BackupFileKind, Vec<u8>)> {
     let compress_as_base = || crate::diff::compress(plaintext);
 
-    let Some(latest_base) = index.latest_base() else {
+    let Some((latest_base, chain_dek)) = chain else {
         return Ok((BackupFileKind::Base, compress_as_base()?));
     };
 
@@ -224,7 +223,7 @@ fn build_payload(
                 Some((_, payload)) => payload,
                 None => &base_file_bytes,
             };
-            crate::crypto::decrypt_payload(payload, dek)?
+            crate::crypto::decrypt_payload(payload, &dek)?
         }
         None => base_file_bytes,
     };
@@ -286,10 +285,11 @@ pub fn rebuild_index(
 ///   fresh chain DEK, decompresses to record the real plaintext hash and size,
 ///   re-encrypts the base as type-3 and re-encrypts every following type-1
 ///   (KEK-direct) diff under that same DEK (hashing each diff via chain replay).
-/// - **Header present, but its DEK does not unwrap under the KEK:** the chain was made
-///   under an earlier passkey. The base and the diffs after it are kept as an archived chain
-///   whose key is unknown (`FingerprintField::Unknown`), with the base's wrapped DEK from the
-///   header and no recorded plaintext hash or size, since nothing of them can be read.
+/// - **Header present, but neither its DEK nor the one the old index has for the base unwraps
+///   under the KEK:** the chain was made under an earlier passkey. The base and the diffs after
+///   it are kept as an archived chain whose key is unknown (`FingerprintField::Unknown`), with
+///   the base's wrapped DEK from the header and no recorded plaintext hash or size, since nothing
+///   of them can be read.
 /// - **No header, KEK decrypt fails (type-2 orphaned, index lost):** skips with an
 ///   honest warning; the DEK is gone with the lost index and cannot be recovered.
 ///
@@ -316,15 +316,20 @@ pub fn rebuild_index_stepwise<B>(
     // While a passkey change is pending, the index may hold the only copy of a chain key that the
     // current passkey opens, so the change is settled before that index is replaced. An index
     // that cannot be read has no such copy, and is what a rebuild is for.
-    match crate::rekey::settle_rekey(data_dir, keys) {
-        Ok(())
-        | Err(
-            BackupError::IndexRead { .. }
+    let old_index = match crate::rekey::settle_rekey(data_dir, keys)
+        .and_then(|()| load_index(&backups_dir.join("index.json")))
+    {
+        Ok(old_index) => old_index,
+        Err(
+            error @ (BackupError::IndexRead { .. }
             | BackupError::IndexParse { .. }
-            | BackupError::UnsafeFilename { .. },
-        ) => {}
+            | BackupError::UnsafeFilename { .. }),
+        ) => {
+            tracing::warn!(error = %error_chain(&error), "backup.rebuild_index.old_index_unreadable");
+            BackupIndex::new()
+        }
         Err(error) => return Err(error),
-    }
+    };
     let dir_is_encrypted = data_dir.join(".salt").exists();
 
     let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupFileKind)> = Vec::new();
@@ -428,10 +433,19 @@ pub fn rebuild_index_stepwise<B>(
                         let kek =
                             backup_key.expect("backup_key is Some: None case continued above");
 
-                        if let Some((wrapped, payload)) =
+                        if let Some((header, payload)) =
                             crate::format::decode_base_blob(&file_bytes)
                         {
-                            let Ok(dek) = crate::crypto::unwrap_dek(&wrapped, kek) else {
+                            let in_old_index = old_index
+                                .find_entry(&id)
+                                .and_then(|entry| entry.wrapped_dek.as_ref());
+                            let Some((wrapped, dek)) = std::iter::once(&header)
+                                .chain(in_old_index)
+                                .find_map(|wrapped| {
+                                    let dek = crate::crypto::unwrap_dek(wrapped, kek).ok()?;
+                                    Some((wrapped, dek))
+                                })
+                            else {
                                 tracing::info!(
                                     result = "archived_unknown",
                                     filename = %filename,
@@ -448,7 +462,7 @@ pub fn rebuild_index_stepwise<B>(
                                     stored_size,
                                     encrypted: true,
                                     created_at,
-                                    wrapped_dek: Some(wrapped),
+                                    wrapped_dek: Some(header),
                                     kek_fingerprint: Some(FingerprintField::Unknown),
                                 });
                                 continue;
@@ -482,7 +496,7 @@ pub fn rebuild_index_stepwise<B>(
                                 crate::hash::hash_bytes(&plaintext),
                                 plaintext.len() as u64,
                                 Some(FingerprintField::Known(fp)),
-                                Some(wrapped),
+                                Some(wrapped.clone()),
                             )
                         } else {
                             // No header: try the legacy KEK-direct (type-1) layout. A failure
@@ -887,6 +901,20 @@ fn rebuilt_diff_base<'a>(
                 "skipping {filename}: no base entry in rebuilt index yet"
             ))
         }
+    }
+}
+
+/// The DEK of the chain based on `base`, or `None` inside when the chain is not encrypted.
+/// `None` when `kek`, the backup key of the directory, is not the one the chain is under.
+fn open_chain(base: &BackupEntry, kek: Option<&[u8; 32]>) -> Option<Option<[u8; 32]>> {
+    match kek {
+        Some(kek) => unwrap_chain_dek(base, kek)
+            .inspect_err(|error| {
+                tracing::warn!(id = %base.id, error = %error_chain(error), "backup.snapshot.newest_chain_closed");
+            })
+            .ok()
+            .map(Some),
+        None => (!base.encrypted).then_some(None),
     }
 }
 

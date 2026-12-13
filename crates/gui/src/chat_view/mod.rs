@@ -1375,14 +1375,15 @@ impl ChatView {
         let Some(former) = former else {
             return;
         };
-        if let Some(running) = self.open.turn.running() {
+        let draft = self.open.turn.draft();
+        if let Some(speaker) = draft.and_then(|draft| draft.speaker.as_ref()) {
+            let author = former.authors.author(Role::Assistant, Some(speaker));
+            session
+                .authors
+                .add_speaker(speaker.clone(), author.name.to_owned());
+        }
+        if self.open.turn.running().is_some() {
             session.messages = former.messages;
-            if let Some(speaker) = running.draft.as_ref().and_then(|it| it.speaker.as_ref()) {
-                let author = former.authors.author(Role::Assistant, Some(speaker));
-                session
-                    .authors
-                    .add_speaker(speaker.clone(), author.name.to_owned());
-            }
             return;
         }
         let shown: HashSet<_> = former.messages.iter().map(|it| it.node_id).collect();

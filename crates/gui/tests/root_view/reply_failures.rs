@@ -185,6 +185,29 @@ async fn a_members_reply_that_breaks_off_is_kept_under_their_name_and_retry_asks
 }
 
 #[gpui::test]
+async fn a_members_reply_that_cannot_be_stored_keeps_their_name(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &mock_backend_url(&server),
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    refuse_replies();
+
+    send_message(&view, &mut visual, "Hello both");
+
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+    let header = chat_value(&view, &visual, |chat, cx| chat.message_header(1, cx));
+    assert_eq!(header.expect("the reply has a header").name, ADA);
+}
+
+#[gpui::test]
 async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &[]);

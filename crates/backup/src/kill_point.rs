@@ -1,6 +1,6 @@
 //! The moments a kill can separate. A passkey change and a restore call [`reached`] after each
 //! change they make on disk, and a test records the directory at every one
-//! ([`recording::states_during`]) to check that each state recovers. Outside tests it does nothing.
+//! (`recording::states_during`) to check that each state recovers. Outside tests it does nothing.
 
 /// `change` has just been made on disk, and the next one has not.
 pub fn reached(change: &'static str) {

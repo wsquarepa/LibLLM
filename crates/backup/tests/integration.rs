@@ -10,6 +10,8 @@ use common::key_set;
 use std::path::Path;
 use std::time::Duration;
 
+use chrono::Utc;
+
 use adamantine_backup::BackupConfig;
 use adamantine_backup::index::{self, BackupType};
 use adamantine_backup::restore;
@@ -490,4 +492,79 @@ fn rebase_threshold_triggers_new_base() {
         BackupType::Base,
         "expected second snapshot to be a Base due to rebase threshold being exceeded"
     );
+}
+
+#[test]
+fn pruning_leaves_every_remaining_point_restorable() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = setup_db(dir.path());
+    let config = BackupConfig {
+        rebase_hard_ceiling: 2,
+        ..BackupConfig::default()
+    };
+    let index_path = dir.path().join("backups").join("index.json");
+
+    // Two chains of a base and two diffs: the notes table holds 1 to 6 rows at those points.
+    snapshot::create_snapshot(dir.path(), None, &config).unwrap();
+    for note in 2..=6 {
+        insert_note(&db_path, &format!("note {note}"));
+        snapshot::create_snapshot(dir.path(), None, &config).unwrap();
+    }
+    let mut idx = index::load_index(&index_path).unwrap();
+    let types: Vec<BackupType> = idx.entries.iter().map(|e| e.entry_type).collect();
+    assert_eq!(
+        types,
+        [
+            BackupType::Base,
+            BackupType::Diff,
+            BackupType::Diff,
+            BackupType::Base,
+            BackupType::Diff,
+            BackupType::Diff
+        ]
+    );
+
+    // The second base is 10 days old, and the diff made later that day is the day's newest
+    // point, so only a rule that keeps a surviving diff's base keeps it.
+    let ten_days_ago = (Utc::now() - chrono::Duration::days(10))
+        .date_naive()
+        .and_hms_opt(1, 0, 0)
+        .unwrap()
+        .and_utc();
+    let times = [
+        Utc::now() - chrono::Duration::days(40),
+        Utc::now() - chrono::Duration::days(39),
+        Utc::now() - chrono::Duration::days(38),
+        ten_days_ago,
+        ten_days_ago + chrono::Duration::hours(2),
+        Utc::now() - chrono::Duration::days(2),
+    ];
+    for (entry, time) in idx.entries.iter_mut().zip(times) {
+        entry.created_at = time;
+    }
+    let rows_at: Vec<(String, i64)> = idx
+        .entries
+        .iter()
+        .zip(1..)
+        .map(|(entry, rows)| (entry.id.clone(), rows))
+        .collect();
+    index::save_index(&index_path, &idx).unwrap();
+
+    insert_note(&db_path, "note 7");
+    snapshot::create_snapshot(dir.path(), None, &config).unwrap();
+
+    let remaining = index::load_index(&index_path).unwrap();
+    for id in [&rows_at[3].0, &rows_at[4].0, &rows_at[5].0] {
+        assert!(
+            remaining.entries.iter().any(|e| &e.id == id),
+            "{id} is inside the schedule and was pruned"
+        );
+    }
+    for entry in &remaining.entries {
+        let Some((_, rows)) = rows_at.iter().find(|(id, _)| id == &entry.id) else {
+            continue;
+        };
+        restore::restore_to_point(dir.path(), &entry.id, None, None).unwrap();
+        assert_eq!(count_notes(&db_path), *rows, "restoring {}", entry.id);
+    }
 }

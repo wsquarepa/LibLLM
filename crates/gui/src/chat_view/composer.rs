@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
+    InteractiveElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -282,20 +282,27 @@ impl ChatView {
         }
     }
 
-    /// The card with its status line, or the failure line in its place, the banner docked on it,
-    /// and the context strip. An open command or mention drawer floats on the card's top edge,
-    /// over that line and the banner; otherwise the "Who speaks next?" banner floats over the
-    /// messages above them. The note floats on top of either.
+    /// The card with the room of the status line over it, the banner docked on it, and the context
+    /// strip. That room is always there, so that nothing moves when a reply starts, ends or fails.
+    /// The failure line covers the status line, because an error can come while a reply runs. An
+    /// open command or mention drawer floats on the card's top edge, over that room and the
+    /// banner; otherwise the "Who speaks next?" banner floats over the messages above them. The
+    /// note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         self.drawn_status = self.writing_status(cx);
-        let status = match self.drawn_status.clone() {
-            Some(status) => Some(self.status_line(status, cx)),
-            None => self.failure_line(cx),
-        };
+        let status = div()
+            .relative()
+            .h(STATUS_HEIGHT)
+            .children(
+                self.drawn_status
+                    .clone()
+                    .map(|status| self.status_line(status, cx)),
+            )
+            .children(self.failure_line(cx));
         let edit_line = self.composer_edit_line(cx);
         let note = self.note.clone().map(|note| note_element(note, cx));
         let drawers: Vec<_> = self
@@ -330,7 +337,7 @@ impl ChatView {
                 v_flex()
                     .relative()
                     .children(over_messages)
-                    .children(status)
+                    .child(status)
                     .children(docked)
                     .children(edit_line)
                     .child(
@@ -530,9 +537,9 @@ impl ChatView {
     }
 
     /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
-    /// again. It has the room of the status line it follows, so a failure moves nothing, and
-    /// reaches over the padding under the last message for its second line.
-    fn failure_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// again. It covers the room of the status line and, for its second line, the padding under
+    /// the last message.
+    fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.failure.as_ref()?;
         let retry = failure.retry.as_ref().map(|_| {
             div()
@@ -544,35 +551,30 @@ impl ChatView {
                         .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx))),
                 )
         });
-        let line = h_flex()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(STATUS_HEIGHT + FAILURE_OVERHANG)
-            .px(STATUS_PADDING_X)
-            .pb(FAILURE_PADDING_BOTTOM)
-            .gap(STATUS_GAP)
-            .bg(cx.theme().background)
-            .occlude()
-            .child(ErrorLine {
-                selector: CHAT_ERROR_SELECTOR,
-                details_selector: CHAT_ERROR_DETAILS_SELECTOR,
-                title: FAILURE_REPORT_TITLE,
-                reason: failure.reason.clone(),
-                report: failure.report.clone(),
-            })
-            .children(retry);
         Some(
-            div()
-                .relative()
-                .h(STATUS_HEIGHT)
-                .child(line)
-                .into_any_element(),
+            h_flex()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(STATUS_HEIGHT + FAILURE_OVERHANG)
+                .px(STATUS_PADDING_X)
+                .pb(FAILURE_PADDING_BOTTOM)
+                .gap(STATUS_GAP)
+                .bg(cx.theme().background)
+                .occlude()
+                .child(ErrorLine {
+                    selector: CHAT_ERROR_SELECTOR,
+                    details_selector: CHAT_ERROR_DETAILS_SELECTOR,
+                    title: FAILURE_REPORT_TITLE,
+                    reason: failure.reason.clone(),
+                    report: failure.report.clone(),
+                })
+                .children(retry),
         )
     }
 
-    fn status_line(&self, status: String, cx: &mut Context<Self>) -> AnyElement {
+    fn status_line(&self, status: String, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let stop = Button::new(STATUS_STOP_SELECTOR)
             .text()
@@ -623,7 +625,6 @@ impl ChatView {
                     .debug_selector(|| STATUS_STOP_SELECTOR.to_owned())
                     .child(stop),
             )
-            .into_any_element()
     }
 
     fn context_strip_row(&self, cx: &App) -> Div {

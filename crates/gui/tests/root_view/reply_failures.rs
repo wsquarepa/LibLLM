@@ -226,7 +226,7 @@ async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn the_reason_takes_no_room_from_the_messages_and_covers_none_of_the_reply(
+async fn a_reply_that_starts_and_fails_moves_nothing_and_its_reason_covers_none_of_it(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -235,23 +235,28 @@ async fn the_reason_takes_no_room_from_the_messages_and_covers_none_of_the_reply
     for window in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
         let stream = ScriptedStream::failing(&runtime, vec![vec![long.clone()]]);
         let _data_dir = isolated_data_dir();
-        let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+        let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
         visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let composer = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+
         type_message(&mut visual, "Go on");
         press_enter(&mut visual);
         wait_for_draft(&view, &mut visual, &long);
         draw_again(&mut visual);
-        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
-        let composer = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+
+        assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), composer);
 
         stream.release();
         wait_for_idle_chat(&view, &mut visual);
         draw_again(&mut visual);
 
-        assert_eq!(shown_texts(&view, &visual).len(), 2, "the partial is kept");
+        assert_eq!(shown_texts(&view, &visual).len(), 6, "the partial is kept");
         assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
         assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), composer);
-        let reply = body_text_bounds(&mut visual, 1);
+        let reply = body_text_bounds(&mut visual, 5);
         let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
         let retry = bounds_of(&mut visual, RETRY_SELECTOR);
         for shown in [reason, retry] {
@@ -261,6 +266,32 @@ async fn the_reason_takes_no_room_from_the_messages_and_covers_none_of_the_reply
         assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
         assert!(retry.right() <= composer.right(), "{retry:?} {composer:?}");
     }
+}
+
+#[gpui::test]
+async fn an_error_raised_while_a_reply_is_written_is_shown_at_once(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
+    Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens")
+        .execute_batch(
+            "CREATE TRIGGER refuse_forks BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'injected fork failure'); END;",
+        )
+        .expect("the trigger is created");
+    type_message(&mut visual, "Go on");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "f");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
+    assert!(is_generating(&view, &visual));
 }
 
 #[gpui::test]

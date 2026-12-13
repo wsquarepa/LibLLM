@@ -9,6 +9,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
+use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
@@ -21,14 +22,6 @@ use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
 use crate::settings_modal::{About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
-
-/// What came of a write of settings changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SettingsWrite {
-    Saved,
-    /// A change was refused; the others were written.
-    Refused,
-}
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
 /// messages are and whether reasoning starts expanded. The next prompt is shaped by the file as
@@ -308,20 +301,20 @@ impl AppView {
 
     /// Shows `changes` and writes them in order, in one write off the foreground, in the order of
     /// the other writes. Each stands alone: one refused does not keep the others from being saved.
-    /// Then takes up the file that resulted, which undoes what was not written,
-    /// shows why in Settings, and hands `then` what came of it. Nothing is shown or written unless
-    /// the directory is open.
+    /// Then takes up the file that resulted, which undoes what was not written, shows why in
+    /// Settings, and hands `then` why not every change was made, if so. Nothing is shown or written
+    /// unless the directory is open.
     pub(super) fn apply_settings(
         &mut self,
         changes: Vec<SettingChange>,
-        then: impl FnOnce(&mut Self, SettingsWrite, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, anyhow::Result<()>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let settings = self.settings.read(cx);
         let Some(file) = settings.file() else {
             self.show_settings_error(DATABASE_CLOSED.to_owned(), cx);
-            then(self, SettingsWrite::Refused, window, cx);
+            then(self, Err(anyhow!(DATABASE_CLOSED)), window, cx);
             return;
         };
         let environment = settings.environment().clone();
@@ -355,7 +348,7 @@ impl AppView {
         written: anyhow::Result<(Result<(), SettingsWriteError>, Config)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> SettingsWrite {
+    ) -> anyhow::Result<()> {
         let (outcome, file) = match written {
             Ok((outcome, file)) => (outcome.map_err(Into::into), Some(file)),
             Err(error) => (Err(error), None),
@@ -367,14 +360,13 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
         }
         self.show_changed_settings(&previous, window, cx);
-        let Err(error) = outcome else {
-            return SettingsWrite::Saved;
-        };
-        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-        if self.settings_modal.is_none() {
-            self.fail_in_sidebar(format!("{error:#}"), cx);
+        if let Err(error) = &outcome {
+            tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
+            if self.settings_modal.is_none() {
+                self.fail_in_sidebar(format!("{error:#}"), cx);
+            }
         }
-        SettingsWrite::Refused
+        outcome
     }
 
     /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
@@ -537,7 +529,8 @@ impl AppView {
     /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
     /// a press on a button does not move the focus, so the input being typed in has not
     /// committed its text by being left. Runs `then` once everything is written, along with every
-    /// change asked for before; a refusal is shown in Settings, and `then` does not run.
+    /// change asked for before. When one is not saved, `then` does not run, and Settings' header
+    /// says so: the row with the reason may be in another section.
     fn commit_typed_inputs(
         &mut self,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -554,9 +547,11 @@ impl AppView {
         }
         self.apply_settings(
             changes,
-            |view, written, window, cx| {
-                if written == SettingsWrite::Saved {
-                    then(view, window, cx);
+            |view, written, window, cx| match written {
+                Ok(()) => then(view, window, cx),
+                Err(error) => {
+                    let message = format!("Not started, as a setting was not saved: {error:#}");
+                    view.show_settings_error(message, cx);
                 }
             },
             window,

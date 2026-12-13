@@ -1113,6 +1113,8 @@ async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert!(error.contains("api_url"), "{error}");
+    let not_run = settings_error(&view, &visual).expect("the header says the test did not run");
+    assert!(not_run.contains("api_url"), "{not_run}");
     let saved = saved_config();
     assert_eq!(saved.api_url, None);
     assert_eq!(

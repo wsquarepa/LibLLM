@@ -16,7 +16,6 @@ use uuid::Uuid;
 use super::backend::ModelStatus;
 use super::global_presets::PendingEditor;
 use super::library::LibraryStart;
-use super::settings::SettingsWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
@@ -223,13 +222,16 @@ impl AppView {
             Ok(TemplateDecision::Switch { preset, name }) => {
                 self.show_template_suggestion(None, cx);
                 let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
-                let switched =
-                    move |_: &mut Self, written, window: &mut Window, cx: &mut Context<Self>| {
-                        if written == SettingsWrite::Saved {
+                self.apply_settings(
+                    vec![change],
+                    move |_, written, window, cx| {
+                        if written.is_ok() {
                             feedback::success(switched_message(&name), window, cx);
                         }
-                    };
-                self.apply_settings(vec![change], switched, window, cx);
+                    },
+                    window,
+                    cx,
+                );
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_decide");
@@ -264,13 +266,16 @@ impl AppView {
                 };
                 self.show_template_suggestion(None, cx);
                 let change = SettingChange::DefaultPreset(PresetKind::Instruct, preset);
-                let refused =
-                    move |view: &mut Self, written, _: &mut Window, cx: &mut Context<Self>| {
-                        if written == SettingsWrite::Refused {
+                self.apply_settings(
+                    vec![change],
+                    move |view, written, _, cx| {
+                        if written.is_err() {
                             view.show_template_suggestion(Some(suggestion), cx);
                         }
-                    };
-                self.apply_settings(vec![change], refused, window, cx);
+                    },
+                    window,
+                    cx,
+                );
             }
             TemplateBannerAction::Compare => {
                 let Some(preset) = suggested_preset(&suggestion) else {

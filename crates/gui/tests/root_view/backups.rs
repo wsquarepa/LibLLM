@@ -15,9 +15,9 @@ use adamantine_gui::app_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, INDEX_UNAVAILABLE_NOTE, REBUILD_INDEX_SELECTOR,
-    REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR, backup_point_selector,
-    number_selector,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE,
+    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
+    backup_point_selector, number_selector, section_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_component::WindowExt as _;
@@ -838,27 +838,20 @@ async fn back_up_now_uses_the_retention_number_still_being_typed(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn back_up_now_takes_no_point_when_the_number_being_typed_is_refused(
+async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_from_running(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = data_and_security_with_one_point(cx);
-    type_without_leaving(
-        &mut visual,
-        number_selector(NumberSetting::RebaseHardCeiling),
-        "none",
-    );
+    click(&mut visual, section_selector(Section::Connection));
+    type_into(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    click(&mut visual, section_selector(Section::DataSecurity));
 
     click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = refusal(
-        &view,
-        &visual,
-        Row::Number(NumberSetting::RebaseHardCeiling),
-    )
-    .expect("the refusal is shown");
-    assert!(error.contains("backup.rebase_hard_ceiling"), "{error}");
+    let error = settings_error(&view, &visual).expect("the header says why");
+    assert!(error.contains("api_url"), "{error}");
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
 }
 

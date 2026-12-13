@@ -8,7 +8,7 @@ use adamantine_core::crypto::DerivedKey;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
 use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
-
+use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::composer_chips::{
@@ -25,7 +25,8 @@ use adamantine_gui::edit_group::{
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, global_preset_row_selector, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
+    rail_selector,
 };
 use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
@@ -402,4 +403,52 @@ async fn a_refused_rename_says_so_in_a_toast_and_not_at_the_name_typed_since(
     });
     assert_eq!(refusal, None);
     assert_toast_text(&shown, "Could not rename the preset");
+}
+
+#[gpui::test]
+async fn the_last_row_an_editor_is_asked_for_is_the_one_it_opens_on(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_section(&mut visual, Kind::SamplingPreset);
+    click(&mut visual, preset_row(creative));
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    for id in [creative, DEFAULT_SAMPLING_PRESET_ID] {
+        click_unsettled(&mut visual, preset_row(id));
+        press_unsettled(&mut visual, "enter");
+    }
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(editor_name(&view, &visual), "Default");
+}
+
+#[gpui::test]
+async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let ada = import_card(&mut stored_database(), ADA_CARD);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let character = leak(card_selector(Kind::Character, ada.uuid()));
+    for (kind, row, edit) in [
+        (Kind::SamplingPreset, preset_row(creative), "enter"),
+        (Kind::Character, character, "f2"),
+    ] {
+        show_section(&mut visual, Kind::SamplingPreset);
+        click(&mut visual, preset_row(creative));
+        let held = hold_write_lock();
+        press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+        click_unsettled(&mut visual, leak(rail_selector(kind)));
+        click_unsettled(&mut visual, row);
+        press_unsettled(&mut visual, edit);
+
+        click_unsettled(&mut visual, leak(rail_selector(Kind::Macro)));
+        store_what_waits(held, &mut visual);
+
+        let shown = library(&view, &visual).read_with(&visual, |library, cx| {
+            (library.kind(), library.breadcrumb(cx))
+        });
+        assert_eq!(shown, (Kind::Macro, None), "from {kind:?}");
+    }
 }

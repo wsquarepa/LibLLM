@@ -425,8 +425,10 @@ impl AppView {
                 LibraryEvent::OnceStored(open) => {
                     let library = library.downgrade();
                     let open = Rc::clone(open);
-                    view.after_writes(
-                        move |_, window, cx| {
+                    view.read_files(
+                        Read::NextRow,
+                        || anyhow::Ok(()),
+                        move |_, _, window, cx| {
                             library
                                 .update(cx, |library, cx| library.open_stored(&*open, window, cx))
                                 .ok();
@@ -434,6 +436,7 @@ impl AppView {
                         cx,
                     );
                 }
+                LibraryEvent::SectionChosen => view.work.forget_what_opens_next(),
                 LibraryEvent::LoadPictures(requests) => {
                     view.load_card_pictures(library, requests.clone(), cx);
                 }

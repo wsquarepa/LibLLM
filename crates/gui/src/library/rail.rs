@@ -3,7 +3,7 @@
 use gpui::{Context, Pixels, Role, Window, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
-use super::{Kind, Library, rail_count_selector, rail_selector};
+use super::{Kind, Library, LibraryEvent, rail_count_selector, rail_selector};
 use crate::detail_panel::section_label;
 use crate::keyboard::{
     CursorDirection, LIBRARY_RAIL_CONTEXT, NextItem, PreviousItem, cursor_index,
@@ -75,8 +75,15 @@ impl Library {
         let kinds: Vec<Kind> = entries().map(|(_, kind)| kind).collect();
         let current = kinds.iter().position(|kind| *kind == self.kind);
         if let Some(index) = cursor_index(current, kinds.len(), direction) {
-            self.switch_kind(kinds[index], window, cx);
+            self.choose_kind(kinds[index], window, cx);
         }
+    }
+
+    fn choose_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != self.kind {
+            cx.emit(LibraryEvent::SectionChosen);
+        }
+        self.switch_kind(kind, window, cx);
     }
 
     pub(super) fn reveal_kind(&self, kind: Kind) {
@@ -175,7 +182,7 @@ impl Library {
                     .child(count.to_string())
             }))
             .on_click(cx.listener(move |library, _, window, cx| {
-                library.switch_kind(kind, window, cx);
+                library.choose_kind(kind, window, cx);
                 window.focus(&library.rail_focus, cx);
             }))
     }

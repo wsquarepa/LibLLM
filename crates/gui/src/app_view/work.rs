@@ -8,8 +8,7 @@
 //!   changed before asking for it: an editor never opens on what a write still under way replaces,
 //!   which its Save would put back.
 //!   The reads that do not wait are the ones [`Read::overtakes_writes`] names. An editor filled
-//!   from rows that are already listed needs the same wait: the Library asks for it with
-//!   [`LibraryEvent::OnceStored`].
+//!   from rows that are already listed needs the same wait: [`Read::NextRow`].
 //! - [`AppView::write`] changes the open database and [`AppView::write_files`] what is kept in
 //!   files, `config.toml` and the themes folder. Both join one queue: writes run one at a time in
 //!   the order they were asked for, whatever they change, and their outcomes are handed over in
@@ -28,7 +27,6 @@
 //! hold up: ask first, then write.
 //!
 //! [`DataOperation`]: adamantine_app::data_operation::DataOperation
-//! [`LibraryEvent::OnceStored`]: crate::library::LibraryEvent::OnceStored
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -87,6 +85,9 @@ pub(super) enum Read {
     NextSystemPrompt,
     /// The World book whose editor or delete question opens next.
     NextWorldBook,
+    /// The row of the Library whose editor opens next. Nothing is read: the rows show everything
+    /// changed before once this is handed over.
+    NextRow,
     /// The pictures a view shows its cards with.
     Pictures(EntityId, Vec<PictureRequest>),
     /// The picture file chosen for the draft of an editor form.
@@ -109,6 +110,18 @@ impl Read {
     /// does: its file holds what is stored when it is asked for, and nothing is stored from it.
     fn overtakes_writes(&self) -> bool {
         matches!(self, Self::Export(_))
+    }
+
+    /// Whether an editor or a delete question opens from what a read of this key found.
+    fn opens_next(&self) -> bool {
+        matches!(
+            self,
+            Self::NextCard
+                | Self::NextPreset
+                | Self::NextSystemPrompt
+                | Self::NextWorldBook
+                | Self::NextRow
+        )
     }
 
     /// Whether what a read of this key shows still holds once another database took the place of
@@ -184,6 +197,12 @@ impl Work {
     /// older than what is shown now.
     pub(super) fn forget_read(&mut self, key: &Read) {
         self.reads.remove(key);
+    }
+
+    /// Drops the reads under way that an editor or a delete question would open from, once the
+    /// user has gone elsewhere.
+    pub(super) fn forget_what_opens_next(&mut self) {
+        self.reads.retain(|read, _| !read.opens_next());
     }
 
     /// Drops every read of the open database under way, before it is lent. What takes the

@@ -145,18 +145,8 @@ impl AppView {
         }
     }
 
-    /// Whether the unsaved-changes guard asks about a Library draft or a change in Edit group…
-    /// before the window closes, which discarding or saving it then asks for again.
-    fn asks_before_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(library) = self.library().cloned()
-            && library.read(cx).has_unsaved_draft(cx)
-        {
-            library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow, window, cx);
-            });
-            return true;
-        }
-        self.group_asks_before(Rc::new(Self::close_window), window, cx)
+    fn asks_before_closing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.asks_before(Leave::CloseWindow, Rc::new(Self::close_window), window, cx)
     }
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]

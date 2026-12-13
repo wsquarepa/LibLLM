@@ -614,8 +614,9 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
 #[cfg(unix)]
 mod while_held {
     use adamantine_config::config_path;
-
+    use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
     use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
+    use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 
     use super::*;
     use crate::background_work::ask_for_a_passkey_change;
@@ -652,5 +653,33 @@ mod while_held {
         });
         let changed = derived_keys(NEW_PASSKEY);
         unlocked_database(changed.db_key());
+    }
+
+    /// Settings waits for a `config.toml` that could not be read as the app opened, and the group is
+    /// changed meanwhile.
+    #[gpui::test]
+    async fn settings_that_read_first_ask_about_a_group_changed_meanwhile(cx: &mut TestAppContext) {
+        let _data_dir = isolated_data_dir();
+        let startup = startup_after(store_group);
+        std::fs::write(config_path(), "api_url = nope").expect("the config is broken");
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        std::fs::write(config_path(), "").expect("the config is repaired");
+        let mut held = HeldFile::new(config_path());
+        click_unsettled(&mut visual, SETTINGS_BUTTON_SELECTOR);
+        wait_until(&mut visual, |_| held.has_reader());
+        allow_library_reads(&visual);
+        click_unsettled(&mut visual, CHARACTER_CHIP_SELECTOR);
+        click_unsettled(&mut visual, CAST_EDIT_GROUP_SELECTOR);
+        wait_until(&mut visual, |visual| {
+            view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
+        });
+        choose_directed(&mut visual);
+
+        held.release();
+
+        settle_stored_work(&mut visual);
+        assert!(guard_open(&mut visual), "the change was dropped unasked");
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+        assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
     }
 }

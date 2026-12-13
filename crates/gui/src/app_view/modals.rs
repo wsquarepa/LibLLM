@@ -12,8 +12,8 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 use super::AppView;
 use super::work::Read;
 use crate::dialog_controls::modal_frame;
-use crate::edit_group::EditGroupDialog;
-use crate::library::Library;
+use crate::edit_group::{EditGroupDialog, Next};
+use crate::library::{Leave, Library};
 use crate::new_chat::NewChatWizard;
 use crate::settings_modal::SettingsModal;
 use crate::{library, new_chat, settings_modal};
@@ -225,6 +225,28 @@ impl AppView {
             || self
                 .settings_modal()
                 .is_some_and(|settings| settings.read(cx).is_changing_passkey(cx))
+    }
+
+    /// Whether the unsaved-changes guard asks first about what `leave` would drop, a changed
+    /// Library draft or a change in Edit group…, and goes on to `leave` itself, which is what
+    /// `next` does.
+    pub(super) fn asks_before(
+        &self,
+        leave: Leave,
+        next: Next,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let draft = self
+            .library()
+            .filter(|library| !self.holds_screen(cx) && library.read(cx).has_unsaved_draft(cx));
+        match draft {
+            Some(library) => {
+                library.update(cx, |library, cx| library.request_leave(leave, window, cx));
+                true
+            }
+            None => self.group_asks_before(next, window, cx),
+        }
     }
 
     /// Closes what is open for `newcomer` to take its place, except the wizard that the Library

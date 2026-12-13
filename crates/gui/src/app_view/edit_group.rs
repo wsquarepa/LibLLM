@@ -156,12 +156,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.holds_screen(cx) {
-            return false;
-        }
-        self.edit_group_dialog().is_some_and(|dialog| {
-            dialog.update(cx, |dialog, cx| dialog.asks_before(Some(next), window, cx))
-        })
+        !self.holds_screen(cx)
+            && self.edit_group_dialog().is_some_and(|dialog| {
+                dialog.update(cx, |dialog, cx| dialog.asks_before(Some(next), window, cx))
+            })
     }
 
     /// Stores what `dialog` asks for as the cast and settings of the group `id`, then shows the

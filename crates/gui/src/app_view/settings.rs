@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::probes::{self, ConnectionReport};
@@ -18,6 +19,7 @@ use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
+use crate::edit_group::Next;
 use crate::library::{Arrival, Leave};
 use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
@@ -398,14 +400,8 @@ impl AppView {
             );
             return;
         }
-        // A Library draft that changed comes first, as when the window closes: the
-        // unsaved-changes guard asks about it and then asks for Settings again.
-        if let Some(library) = self.library().cloned()
-            && library.read(cx).has_unsaved_draft(cx)
-        {
-            library.update(cx, |library, cx| {
-                library.request_leave(Leave::OpenSettings(section), window, cx);
-            });
+        let again: Next = Rc::new(move |view, window, cx| view.open_settings(section, window, cx));
+        if self.asks_before(Leave::OpenSettings(section), again, window, cx) {
             return;
         }
         let Some(returns_focus) = self.make_way(Newcomer::Settings, window, cx) else {

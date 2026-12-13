@@ -811,7 +811,7 @@ pub(crate) fn sse_line(token: &str) -> String {
 
 pub(crate) fn sse_body(tokens: &[&str]) -> String {
     let mut body: String = tokens.iter().map(|token| sse_line(token)).collect();
-    body.push_str("data: [DONE]\n\n");
+    body.push_str(STREAM_DONE);
     body
 }
 
@@ -825,8 +825,23 @@ pub(crate) struct ScriptedStream {
     following_prompt: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+const STREAM_DONE: &str = "data: [DONE]\n\n";
+
 impl ScriptedStream {
     pub(crate) fn start(runtime: &Runtime, phases: Vec<Vec<String>>) -> Self {
+        Self::ending_with(runtime, phases, STREAM_DONE)
+    }
+
+    /// A stream that ends with an error of the server in place of the end of the reply.
+    pub(crate) fn failing(runtime: &Runtime, phases: Vec<Vec<String>>) -> Self {
+        Self::ending_with(
+            runtime,
+            phases,
+            "data: {\"error\":{\"message\":\"Model disconnected\"}}\n\n",
+        )
+    }
+
+    fn ending_with(runtime: &Runtime, phases: Vec<Vec<String>>, ending: &'static str) -> Self {
         let next_phase = Arc::new(Notify::new());
         let client_left = Arc::new(AtomicBool::new(false));
         let following_prompt = Arc::new(std::sync::Mutex::new(None));
@@ -840,6 +855,7 @@ impl ScriptedStream {
         runtime.spawn(Self::serve(
             listener,
             phases,
+            ending,
             next_phase.clone(),
             client_left.clone(),
             following_prompt.clone(),
@@ -855,6 +871,7 @@ impl ScriptedStream {
     async fn serve(
         listener: TcpListener,
         phases: Vec<Vec<String>>,
+        ending: &'static str,
         next_phase: Arc<Notify>,
         client_left: Arc<AtomicBool>,
         following_prompt: Arc<std::sync::Mutex<Option<String>>>,
@@ -885,8 +902,7 @@ impl ScriptedStream {
                 }
             }
             next_phase.notified().await;
-            let done = "data: [DONE]\n\n";
-            let framed = format!("{:x}\r\n{done}\r\n0\r\n\r\n", done.len());
+            let framed = format!("{:x}\r\n{ending}\r\n0\r\n\r\n", ending.len());
             writer
                 .write_all(framed.as_bytes())
                 .await
@@ -983,8 +999,8 @@ impl ScriptedReplies {
             tokio::select! {
                 () = disconnected => {}
                 () = release.notified() => {
-                    let done = "data: [DONE]\n\n";
-                    let framed = format!("{:x}\r\n{done}\r\n0\r\n\r\n", done.len());
+                    let framed =
+                        format!("{:x}\r\n{STREAM_DONE}\r\n0\r\n\r\n", STREAM_DONE.len());
                     writer
                         .write_all(framed.as_bytes())
                         .await

@@ -16,8 +16,8 @@ use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM
 use adamantine_gui::app_view::{AppView, ModelStatus, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DRAFT_SELECTOR,
-    MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    UNAVAILABLE_SELECTOR, message_selector, previous_selector,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR,
+    message_selector, previous_selector,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -251,57 +251,6 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     );
     assert_eq!(composer_text(&view, &visual), "");
     assert!(!is_generating(&view, &visual));
-}
-
-#[gpui::test]
-async fn a_failed_send_wraps_its_whole_reason_beside_a_standard_size_retry(
-    cx: &mut TestAppContext,
-) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = start_mock_backend(&runtime);
-    mount_completions(
-        &runtime,
-        &server,
-        ResponseTemplate::new(500)
-            .set_body_string(format!("model exploded\n{}", "and said why ".repeat(60))),
-    );
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    type_message(&mut visual, "Will this work?");
-
-    press_enter(&mut visual);
-    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
-    visual.run_until_parked();
-
-    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
-    let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
-    let retry = bounds_of(&mut visual, RETRY_SELECTOR);
-    assert_near(
-        reason.left() - column.left(),
-        20.,
-        "the reason keeps the lane's padding",
-    );
-    assert!(
-        reason.size.height > px(48.),
-        "the long reason wraps over several lines: {reason:?}"
-    );
-    assert_near(
-        retry.top() - reason.top(),
-        0.,
-        "Retry is beside the reason's first line",
-    );
-    assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
-    assert!(
-        retry.right() <= column.right() - px(20.),
-        "{retry:?} {column:?}"
-    );
-    assert!(
-        retry.size.width < column.size.width / 4.,
-        "{retry:?} {column:?}"
-    );
-    // The toolkit's standard button is two rems high, and its rem is the theme's 14 px.
-    assert_near(retry.size.height, 28., "a standard-size button");
 }
 
 #[gpui::test]

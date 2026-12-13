@@ -136,6 +136,7 @@ pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
+pub const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 /// Names the token count of the context strip under the composer.
 pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";
@@ -552,18 +553,23 @@ fn message_text(composed: &str) -> &str {
     }
 }
 
-/// Why the last request gave no whole reply, or what the user did failed, as shown under the
-/// messages.
+/// Why the last request gave no whole reply, or what the user did failed, as shown over the
+/// composer.
 struct Failure {
     reason: SharedString,
+    /// What its Details shows.
+    report: SharedString,
     /// What answers again the message left without a whole reply.
     retry: Option<Request>,
 }
 
 impl Failure {
+    /// A failure that `reason` says everything about.
     fn plain(reason: impl Into<SharedString>, retry: Option<Request>) -> Self {
+        let reason = reason.into();
         Self {
-            reason: reason.into(),
+            report: reason.clone(),
+            reason,
             retry,
         }
     }
@@ -1267,7 +1273,7 @@ impl ChatView {
         self.generation.is_some()
     }
 
-    /// Why the last send failed, as shown under the messages.
+    /// Why the last send failed, as shown over the composer.
     pub fn error(&self) -> Option<&str> {
         self.failure.as_ref().map(|failure| failure.reason.as_ref())
     }
@@ -1588,7 +1594,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Shows `message` under the messages, as the failure of something the user did that never
+    /// Shows `message` over the composer, as the failure of something the user did that never
     /// reached the model.
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.failure = Some(Failure::plain(message, None));
@@ -2279,10 +2285,11 @@ impl ChatView {
         partial: Option<NodeId>,
         cx: &mut Context<Self>,
     ) {
-        self.failure = Some(Failure::plain(
-            failure.to_string(),
-            self.retry_of_current(partial),
-        ));
+        self.failure = Some(Failure {
+            reason: failure.to_string().into(),
+            report: format!("{failure}\n\n{}", failure.details).into(),
+            retry: self.retry_of_current(partial),
+        });
         self.finish_generation(cx);
     }
 
@@ -2974,10 +2981,6 @@ impl Render for ChatView {
             .when(self.draft.is_some(), |list| {
                 let row = self.streaming_row(window, cx);
                 list.child(message_row::in_column(row, self.chat_width))
-            })
-            .when_some(self.failure.as_ref(), |list, failure| {
-                let line = self.failure_line(failure.reason.clone(), cx);
-                list.child(message_row::in_column(line, self.chat_width))
             });
 
         let (rail_watcher, rail) = self.prompt_rail(cx);

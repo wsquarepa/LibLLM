@@ -7,8 +7,9 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Anchor, AnyWindowHandle, App, Context, Global, InteractiveElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    Anchor, AnyWindowHandle, App, ClipboardItem, Context, Global, InteractiveElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::notification::{Notification, NotificationType};
@@ -21,6 +22,7 @@ use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
+pub const FEEDBACK_REPORT_COPY_SELECTOR: &str = "feedback-report-copy";
 pub const REMEMBERED_DEVICE_SETTINGS_SELECTOR: &str = "remembered-device-settings";
 pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
 pub const REGEX_RULES_SKIPPED_SELECTOR: &str = "regex-rules-skipped";
@@ -443,6 +445,7 @@ fn push_with_details(
     window.push_notification(notification, cx);
 }
 
+/// Shows `report` in a dialog under the heading `title`, with a button that copies it.
 pub(crate) fn show_report(
     title: &'static str,
     report: SharedString,
@@ -454,14 +457,29 @@ pub(crate) fn show_report(
         body: report.clone(),
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title(title).child(
-            div()
-                .id(FEEDBACK_REPORT_SELECTOR)
-                .debug_selector(|| FEEDBACK_REPORT_SELECTOR.to_owned())
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .child(report.clone()),
-        )
+        let copied = report.to_string();
+        let copy = Button::new(FEEDBACK_REPORT_COPY_SELECTOR)
+            .label("Copy")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            });
+        dialog
+            .title(title)
+            .child(
+                div()
+                    .id(FEEDBACK_REPORT_SELECTOR)
+                    .debug_selector(|| FEEDBACK_REPORT_SELECTOR.to_owned())
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .child(report.clone()),
+            )
+            .child(
+                div()
+                    .self_end()
+                    .mt_2()
+                    .debug_selector(|| FEEDBACK_REPORT_COPY_SELECTOR.to_owned())
+                    .child(copy),
+            )
     });
 }
 

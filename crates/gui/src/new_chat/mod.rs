@@ -36,7 +36,7 @@ pub(crate) use self::persona_step::missing_default_persona;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
 use crate::dialog_controls::{
-    DIALOG_BORDER, FooterError, close_button, dialog_size, labelled_button, search_field,
+    DIALOG_BORDER, ErrorLine, close_button, dialog_size, labelled_button, search_field,
 };
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, written};
@@ -563,11 +563,12 @@ impl NewChatWizard {
             .children(back)
             // An error takes the summary's place.
             .map(|footer| match (self.error(), self.step) {
-                (Some(reason), _) => footer.child(FooterError {
+                (Some(reason), _) => footer.child(ErrorLine {
                     selector: WIZARD_ERROR_SELECTOR,
                     details_selector: WIZARD_ERROR_DETAILS_SELECTOR,
                     title: TITLE,
                     reason: reason.to_owned().into(),
+                    report: reason.to_owned().into(),
                 }),
                 // The persona's name sits beside the button that moves on with it.
                 (None, Step::Persona) => footer.child(spacer).children(summary),

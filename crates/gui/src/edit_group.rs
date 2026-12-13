@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    DIALOG_BORDER, FooterError, close_button, dialog_size, labelled_button, search_field,
+    DIALOG_BORDER, ErrorLine, close_button, dialog_size, labelled_button, search_field,
 };
 use crate::group_settings::GroupSettings;
 use crate::keyboard::EDIT_GROUP_CONTEXT;
@@ -515,11 +515,12 @@ impl EditGroupDialog {
             .border_t_1()
             .border_color(cx.theme().border)
             .map(|footer| match self.error() {
-                Some(reason) => footer.child(FooterError {
+                Some(reason) => footer.child(ErrorLine {
                     selector: EDIT_GROUP_ERROR_SELECTOR,
                     details_selector: EDIT_GROUP_ERROR_DETAILS_SELECTOR,
                     title: TITLE,
                     reason: reason.to_owned().into(),
+                    report: reason.to_owned().into(),
                 }),
                 None => footer.child(div().flex_1()),
             })

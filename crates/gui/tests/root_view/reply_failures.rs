@@ -1,14 +1,17 @@
-//! A reply that fails: what is kept of it, what the line under the messages says, and where Retry
+//! A reply that fails: what is kept of it, what the line over the composer says, and where Retry
 //! and Continue go from there.
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR};
 use adamantine_gui::chat_view::{
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, previous_selector, retry_row_selector,
+    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, previous_selector,
+    retry_row_selector,
 };
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::Database;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
@@ -217,6 +220,78 @@ async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) 
     for raw in ["os error", "tcp", "client error", "hunter2"] {
         assert!(!shown.contains(raw), "{raw:?} is in {shown:?}");
     }
+}
+
+#[gpui::test]
+async fn the_reason_takes_no_room_from_the_messages_and_covers_none_of_the_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    cx.executor().allow_parking();
+    let long = ["A line of the reply."; 60].join("\n\n");
+    for window in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
+        let stream = ScriptedStream::failing(&runtime, vec![vec![long.clone()]]);
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        type_message(&mut visual, "Go on");
+        press_enter(&mut visual);
+        wait_for_draft(&view, &mut visual, &long);
+        draw_again(&mut visual);
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let composer = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+
+        stream.release();
+        wait_for_idle_chat(&view, &mut visual);
+        draw_again(&mut visual);
+
+        assert_eq!(shown_texts(&view, &visual).len(), 2, "the partial is kept");
+        assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), composer);
+        let reply = body_text_bounds(&mut visual, 1);
+        let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+        let retry = bounds_of(&mut visual, RETRY_SELECTOR);
+        for shown in [reason, retry] {
+            assert!(shown.top() >= reply.bottom(), "{shown:?} covers {reply:?}");
+            assert!(shown.bottom() <= composer.top(), "{shown:?} {composer:?}");
+        }
+        assert!(retry.left() >= reason.right(), "{retry:?} {reason:?}");
+        assert!(retry.right() <= composer.right(), "{retry:?} {composer:?}");
+    }
+}
+
+#[gpui::test]
+async fn details_shows_the_raw_error_under_the_words_and_copies_both(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    let body = "{\"error\":{\"code\":500,\"message\":\"Out of memory\"}}";
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string(body),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    send_message(&view, &mut visual, "Hello");
+    let shown = shown_failure(&view, &visual);
+    assert!(!shown.contains("\"code\""), "{shown}");
+
+    click(&mut visual, CHAT_ERROR_DETAILS_SELECTOR);
+
+    assert_report_text(
+        &feedback,
+        "What went wrong",
+        &[&shown, "API returned 500", body],
+    );
+    draw_again(&mut visual);
+    click(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR);
+    let copied = visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the report is copied");
+    assert!(copied.contains(&shown) && copied.contains(body), "{copied}");
 }
 
 #[gpui::test]

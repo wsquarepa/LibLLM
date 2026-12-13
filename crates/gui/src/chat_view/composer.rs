@@ -18,10 +18,11 @@ use gpui_kit_assets::IconName;
 
 use super::dock::{CHARACTER_DELETED, floating_layer, note_element};
 use super::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView,
-    REPLYING_STATUS_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR,
-    STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
+    SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
+use crate::dialog_controls::ErrorLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
 const CARD_RADIUS: Pixels = px(16.);
@@ -50,12 +51,17 @@ const STATUS_PADDING_BOTTOM: Pixels = px(8.);
 const STATUS_GAP: Pixels = px(6.);
 const STATUS_LINE_HEIGHT: Pixels = px(16.);
 const STATUS_DOT_SIZE: Pixels = px(6.);
+/// How far the failure line reaches over the messages. The last message keeps more than this
+/// empty under its text.
+const FAILURE_OVERHANG: Pixels = px(12.);
+const FAILURE_PADDING_BOTTOM: Pixels = px(6.);
 const STRIP_PADDING_X: Pixels = px(8.);
 const STRIP_GAP: Pixels = px(8.);
 const STRIP_LINE_HEIGHT: Pixels = px(15.);
 /// The space between the card, the strip under it and the suggestions over it.
 const COMPOSER_GAP: Pixels = px(6.);
 
+const FAILURE_REPORT_TITLE: &str = "What went wrong";
 const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
@@ -276,20 +282,20 @@ impl ChatView {
         }
     }
 
-    /// The card with its status line and the banner docked on it, and the context strip. An
-    /// open command or mention drawer floats on the card's top edge, over the status line and
-    /// the banner; otherwise the "Who speaks next?" banner floats over the messages above them.
-    /// The note floats on top of either.
+    /// The card with its status line, or the failure line in its place, the banner docked on it,
+    /// and the context strip. An open command or mention drawer floats on the card's top edge,
+    /// over that line and the banner; otherwise the "Who speaks next?" banner floats over the
+    /// messages above them. The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         docked: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         self.drawn_status = self.writing_status(cx);
-        let status = self
-            .drawn_status
-            .clone()
-            .map(|status| self.status_line(status, cx));
+        let status = match self.drawn_status.clone() {
+            Some(status) => Some(self.status_line(status, cx)),
+            None => self.failure_line(cx),
+        };
         let edit_line = self.composer_edit_line(cx);
         let note = self.note.clone().map(|note| note_element(note, cx));
         let drawers: Vec<_> = self
@@ -300,7 +306,10 @@ impl ChatView {
         let (over_messages, over_card) = if drawers.is_empty() {
             let banner = self.who_speaks_next_banner(cx);
             let shown = note.is_some() || banner.is_some();
-            let layer = floating_layer().children(note).children(banner);
+            let layer = floating_layer()
+                .when(self.failure.is_some(), |layer| layer.mb(FAILURE_OVERHANG))
+                .children(note)
+                .children(banner);
             (shown.then_some(layer), None)
         } else {
             // A drawer answers what the banner asks, so it takes the banner's place while open.
@@ -518,6 +527,49 @@ impl ChatView {
             .flex_shrink_0()
             .debug_selector(|| STOP_SELECTOR.to_owned())
             .child(button)
+    }
+
+    /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
+    /// again. It has the room of the status line it follows, so a failure moves nothing, and
+    /// reaches over the padding under the last message for its second line.
+    fn failure_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let failure = self.failure.as_ref()?;
+        let retry = failure.retry.as_ref().map(|_| {
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| RETRY_SELECTOR.to_owned())
+                .child(
+                    Button::new(RETRY_SELECTOR)
+                        .label("Retry")
+                        .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx))),
+                )
+        });
+        let line = h_flex()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(STATUS_HEIGHT + FAILURE_OVERHANG)
+            .px(STATUS_PADDING_X)
+            .pb(FAILURE_PADDING_BOTTOM)
+            .gap(STATUS_GAP)
+            .bg(cx.theme().background)
+            .occlude()
+            .child(ErrorLine {
+                selector: CHAT_ERROR_SELECTOR,
+                details_selector: CHAT_ERROR_DETAILS_SELECTOR,
+                title: FAILURE_REPORT_TITLE,
+                reason: failure.reason.clone(),
+                report: failure.report.clone(),
+            })
+            .children(retry);
+        Some(
+            div()
+                .relative()
+                .h(STATUS_HEIGHT)
+                .child(line)
+                .into_any_element(),
+        )
     }
 
     fn status_line(&self, status: String, cx: &mut Context<Self>) -> AnyElement {

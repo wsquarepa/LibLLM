@@ -25,8 +25,8 @@ const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
 /// Two of these lines fit in the height of a control.
-const FOOTER_ERROR_LINE_HEIGHT: Pixels = px(15.);
-const FOOTER_ERROR_DETAILS_GAP: Pixels = px(8.);
+const ERROR_LINE_HEIGHT: Pixels = px(15.);
+const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
 
@@ -192,25 +192,27 @@ pub(crate) fn details_button(
         )
 }
 
-/// Why a dialog's last action failed, for the room its footer has beside the buttons: at most two
-/// lines, no taller than a button, so that showing it takes no height from the dialog's contents.
-/// A longer reason is cut short and gets a Details button, which shows all of it under the heading
-/// `title`.
+/// Why something failed, for a room of fixed height such as that beside the buttons of a dialog's
+/// footer: at most two lines, no taller than a button, so that showing it takes no height from
+/// what is around it. Details opens the whole `report` under the heading `title`, and is there
+/// when the report says more than `reason` or the reason is cut short.
 #[derive(IntoElement)]
-pub(crate) struct FooterError {
+pub(crate) struct ErrorLine {
     pub(crate) selector: &'static str,
     pub(crate) details_selector: &'static str,
     pub(crate) title: &'static str,
     pub(crate) reason: SharedString,
+    pub(crate) report: SharedString,
 }
 
-impl RenderOnce for FooterError {
+impl RenderOnce for ErrorLine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             selector,
             details_selector,
             title,
             reason,
+            report,
         } = self;
         let cut = window.use_keyed_state(selector, cx, |_, _| false);
         let is_cut = *cut.read(cx);
@@ -233,7 +235,7 @@ impl RenderOnce for FooterError {
             .aria_label(reason.clone())
             .flex_1()
             .min_w_0()
-            .gap(FOOTER_ERROR_DETAILS_GAP)
+            .gap(ERROR_DETAILS_GAP)
             .text_size(SUPPORTING_SIZE)
             .text_color(cx.theme().danger)
             .child(
@@ -242,12 +244,12 @@ impl RenderOnce for FooterError {
                     .min_w_0()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .line_height(FOOTER_ERROR_LINE_HEIGHT)
+                    .line_height(ERROR_LINE_HEIGHT)
                     .child(shown),
             )
             .child(watch)
-            .when(is_cut, |line| {
-                line.child(details_button(details_selector, title, reason))
+            .when(is_cut || report != reason, |line| {
+                line.child(details_button(details_selector, title, report))
             })
     }
 }

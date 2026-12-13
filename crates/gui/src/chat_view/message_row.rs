@@ -10,8 +10,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
-use gpui_component::text::TextView;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, StyledExt as _,
     h_flex, v_flex,
@@ -22,14 +20,14 @@ use super::MESSAGE_COLUMN_SELECTOR;
 use super::file_rows::FILE_ROW_LABEL;
 use super::summary_row::UNSENT_OPACITY;
 use super::{
-    CHAT_ERROR_SELECTOR, ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
+    ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, Editing, MessageHeader,
-    RETRY_SELECTOR, RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector,
-    body_selector, display_rules_badge_selector, header_portrait_selector, message_selector,
-    raw_selector, reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
+    RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    display_rules_badge_selector, header_portrait_selector, message_selector, raw_selector,
+    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
     thought_chevron_selector, timestamp_selector,
 };
-use crate::markdown::{literal_markdown, read_only_markdown};
+use crate::markdown::read_only_markdown;
 use crate::panes::CHAT_MIN_WIDTH;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
@@ -49,7 +47,6 @@ const THOUGHT_ICON_SIZE: Pixels = px(14.);
 const THINKING_RULE_WIDTH: Pixels = px(2.);
 const THINKING_PADDING_X: Pixels = px(12.);
 const THINKING_PADDING_Y: Pixels = px(4.);
-const FAILURE_GAP: Pixels = px(8.);
 /// Noto Sans's own line height as a multiple of the text size, which the design frame uses.
 const NORMAL_LINE_HEIGHT: f32 = 1.362;
 /// The space between the edges of the message lane and what a message draws.
@@ -584,42 +581,6 @@ impl ChatView {
                 .into_any_element()
         });
         [toggle].into_iter().chain(thinking).collect()
-    }
-
-    /// Why the last request failed, under the messages and wrapped in full as text that can be
-    /// selected, with a Retry beside it when the reply can be asked for again. The reason is
-    /// also in the line's tooltip and in what a screen reader announces.
-    pub(super) fn failure_line(&self, reason: SharedString, cx: &Context<Self>) -> Div {
-        let shown = literal_markdown(&one_line(&reason));
-        let full = reason.clone();
-        h_flex()
-            .flex_shrink_0()
-            .items_start()
-            .gap(FAILURE_GAP)
-            .px(ROW_PADDING_X + theme::FOCUS_RING_WIDTH)
-            .py(row_padding_top() + theme::FOCUS_RING_WIDTH)
-            .child(
-                div()
-                    .id("chat-failure-reason")
-                    .debug_selector(|| CHAT_ERROR_SELECTOR.to_owned())
-                    .role(gpui::Role::Alert)
-                    .aria_label(reason)
-                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(cx.theme().danger)
-                    .child(TextView::markdown("chat-failure-reason-text", shown)),
-            )
-            .when(self.can_retry(), |line| {
-                line.child(
-                    div()
-                        .flex_shrink_0()
-                        .debug_selector(|| RETRY_SELECTOR.to_owned())
-                        .child(Button::new("chat-retry").label("Retry").on_click(
-                            cx.listener(|view, _, window, cx| view.retry_failed(window, cx)),
-                        )),
-                )
-            })
     }
 
     /// The reply streaming in, or the one that arrived but could not be stored, marked so.

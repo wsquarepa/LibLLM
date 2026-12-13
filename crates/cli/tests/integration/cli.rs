@@ -786,6 +786,49 @@ fn debug_log_redacts_current_and_archived_passkeys() {
     }
 }
 
+#[test]
+fn debug_log_hides_the_secrets_of_the_connection() {
+    for (case, config, api_url) in [
+        (
+            "a login written in the wrong form",
+            "auth = \"hunter2\"\n",
+            "http://127.0.0.1:1/v1",
+        ),
+        (
+            "a login in the URL and one in the environment",
+            "[auth]\ntype = \"bearer\"\ntoken = \"hunter2\"\n",
+            "http://ann:hunter2@127.0.0.1:1/v1",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("debug.log");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        std::fs::write(data_dir.join("config.toml"), config).unwrap();
+        std::fs::write(data_dir.join("data.db"), []).unwrap();
+
+        let output = std::process::Command::new(common::client_bin())
+            .env("ADAMANTINE_AUTH_BEARER_TOKEN", "hunter2")
+            .arg("--data")
+            .arg(&data_dir)
+            .arg("--debug")
+            .arg(&log)
+            .args(["--log-filter", "trace", "--no-encrypt", "-m", "hello"])
+            .args(["--api-url", api_url])
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success(), "{case}");
+        let contents = std::fs::read_to_string(log).unwrap();
+        assert!(contents.contains("config.load"), "{case}: {contents}");
+        let leaks: Vec<_> = contents
+            .lines()
+            .filter(|line| line.contains("hunter2"))
+            .collect();
+        assert!(leaks.is_empty(), "{case}: {leaks:#?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn legacy_migration_passkey_is_only_in_child_environment() {

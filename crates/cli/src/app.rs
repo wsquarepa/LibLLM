@@ -17,6 +17,7 @@ use adamantine_core::session;
 use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
 use adamantine_protocol::error::user_text;
+use adamantine_protocol::redact::redact_error_text;
 use adamantine_storage::db::Database;
 
 use crate::cli;
@@ -414,7 +415,8 @@ fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
             {
                 return format!("{name}=[REDACTED]");
             }
-            arg.to_string()
+            // The URL of --api-url can hold a password.
+            redact_error_text(&arg)
         })
         .collect::<Vec<_>>()
         .join(" ")

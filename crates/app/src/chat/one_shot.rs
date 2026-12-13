@@ -449,11 +449,13 @@ async fn run_and_write(
 /// What `admc` makes of the turn of a one-character chat, in session `id`, that ended with `end`.
 fn solo_turn_ended(id: String, end: TurnEnd) -> Result<(), OneShotError> {
     match end {
-        TurnEnd::HandedBack
-        | TurnEnd::NoMemberEligible
+        TurnEnd::HandedBack => Ok(()),
+        TurnEnd::NoMemberEligible
         | TurnEnd::TurnCap
         | TurnEnd::TimeBudgetSpent
-        | TurnEnd::Stopped { .. } => Ok(()),
+        | TurnEnd::Stopped { .. } => {
+            unreachable!("one character's turn is no chain, and `admc` stops none")
+        }
         TurnEnd::Failed { failure, .. } => Err(OneShotError::Completion(failure)),
         TurnEnd::EmptyReply => Err(OneShotError::EmptyReply),
         TurnEnd::ReplyRemovedByRules => Err(OneShotError::ReplyRemovedByRules),
